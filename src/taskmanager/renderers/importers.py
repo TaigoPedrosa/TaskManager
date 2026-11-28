@@ -200,6 +200,8 @@ class BulkImporter:
                         f"{REFUSED}'{raw['id']}' is archived: run tm spec unarchive {owner} "
                         "to bring it back"
                     )
+            elif parent is not None:
+                self._refuse_reparent(existing, parent)
             node = self._parse_node(
                 raw, kind, config, existing, reviewed, stated or (), parentless=parent is None
             )
@@ -335,6 +337,22 @@ class BulkImporter:
             for node in nodes:
                 roll_up_ancestors(self.ops, node.id, arrived=node.id in arrived)
         return imported
+
+    def _refuse_reparent(self, existing: Node, parent: Node) -> None:
+        """An import adds a parent edge and removes none, so a stored node it names under
+        another parent would end with two."""
+        stored = self.node_repo.get_parent_ids(existing.id)
+        if not stored or parent.id in stored:
+            return
+        moves = {
+            (NodeKind.PLAN, NodeKind.SPEC): f"tm plan move {existing.id} --spec {parent.id}",
+            (NodeKind.TASK, NodeKind.PLAN): f"tm task move {existing.id} --plan {parent.id}",
+        }
+        move = moves.get((existing.kind, parent.kind))
+        how = f"move it with `{move}`" if move else "an import never moves a node"
+        raise ValueError(
+            f"{REFUSED}'{existing.id}' sits under '{stored[0]}', not '{parent.id}'; {how}"
+        )
 
     @staticmethod
     def _parse_dep(dep: Any) -> str:

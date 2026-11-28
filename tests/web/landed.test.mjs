@@ -115,6 +115,12 @@ test('a LANDED node can be reset to, deferred and abandoned from its Actions men
   assert.match(dialog.bodyHtml, /<option value="LANDED">/);
 });
 
+test('a COMPLETED spec or plan offers Reopen and a COMPLETED task does not', () => {
+  const reopens = (kind) => page.nodeActions({ id: 'N', kind, status: 'COMPLETED' }, false)
+    .filter(Boolean).some((item) => item.act === 'reopen');
+  assert.deepEqual(['spec', 'plan', 'task'].map(reopens), [true, true, false]);
+});
+
 test('a page still parsing renders nothing until every script has run', () => {
   const { page: parsing, docListeners, frames } = loadPage({ readyState: 'loading' });
   assert.equal(frames.length, 0);

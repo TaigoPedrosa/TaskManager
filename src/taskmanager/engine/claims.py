@@ -437,6 +437,13 @@ class Claims:
     def node(self, node_id: str) -> Node:
         found = self.nodes.get_node(node_id)
         if found is None:
+            # Imported here: archive imports this module.
+            from taskmanager.engine.archive import archived_owner
+
+            if (owner := archived_owner(self.root, node_id)) is not None:
+                raise OperationError(
+                    f"'{node_id}' is archived: run tm spec unarchive {owner} to bring it back", 404
+                )
             raise OperationError(f"node '{node_id}' not found", 404)
         if found.kind == NodeKind.DECISION:
             raise OperationError(f"'{node_id}' is a decision; use `tm decision`", 400)
@@ -1536,7 +1543,10 @@ class Claims:
             nxt = lifecycle.reopen(self.snapshots.cycle(node), all_done)
         except LifecycleError as exc:
             raise OperationError(str(exc), 409) from exc
-        undo = self._retire_branch(node_id) if new_branch else _nothing
+        # A completed container's branch is on its target already; its new children are cut
+        # from where the target is now.
+        retire = new_branch or stored_status(node) == Status.COMPLETED
+        undo = self._retire_branch(node_id) if retire else _nothing
         try:
             return self._rewrite(node, nxt, ("reopen", note), "task reopen", clear_verdict=True)
         except BaseException:

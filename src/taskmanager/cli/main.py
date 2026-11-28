@@ -785,6 +785,19 @@ _MERGE_OPTION = typer.Option(
 )
 
 
+@plan_app.command("move")
+def plan_move(
+    plan_id: str,
+    spec: Annotated[str, typer.Option("--spec", help="New parent spec ID")],
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """Re-parent a plan and its tasks under a spec that lands on the same branch."""
+    ops = _get_container(_get_root(path)).get(Operations)
+    with _refusing():
+        ops.move_plan(plan_id, spec)
+    print(f"[green]Moved {plan_id} to {spec}[/green]")
+
+
 @plan_app.command("add")
 def plan_add(
     title: str,
@@ -1727,7 +1740,8 @@ def task_reopen(
     ] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch."""
+    """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a COMPLETED
+    spec or plan back to READY for new children, on a new branch."""
     with _refusing():
         status = _claims(_get_root(path)).reopen(node_id, note, new_branch=new_branch)
     print(f"[green]{node_id} is {status.value}[/green]")

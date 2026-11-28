@@ -634,6 +634,30 @@ def test_cli_task_move_reparents_to_another_plan(tmp_path: Path) -> None:
     assert "not found" in res.stderr
 
 
+def test_cli_plan_move_reparents_a_plan_with_its_tasks(tmp_path: Path) -> None:
+    root = str(tmp_path)
+    runner.invoke(app, ["init", "--path", root])
+    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", root])
+    runner.invoke(app, ["spec", "add", "S", "--slug", "S2", "--path", root])
+    runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", root])
+    runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", root])
+
+    res = runner.invoke(app, ["plan", "move", "S1-P1", "--spec", "S2", "--path", root])
+    assert res.exit_code == 0
+    assert "Moved S1-P1 to S2" in res.stdout
+
+    doc = json.loads(
+        runner.invoke(app, ["task", "get", "S1-P1-t1", "--json", "--path", root]).stdout
+    )
+    assert doc["spec_id"] == "S2"
+    res = runner.invoke(app, ["spec", "get", "S1", "--path", root])
+    assert "S1-P1" not in res.stdout
+
+    res = runner.invoke(app, ["plan", "move", "S1-P1", "--spec", "NOPE", "--path", root])
+    assert res.exit_code == 1
+    assert "Spec 'NOPE' not found" in res.stderr
+
+
 def test_cli_section_remove_deletes_a_section(tmp_path: Path) -> None:
     runner.invoke(app, ["init", "--path", str(tmp_path)])
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])

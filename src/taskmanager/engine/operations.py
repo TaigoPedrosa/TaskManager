@@ -885,34 +885,56 @@ class Operations:
         )
 
     def move_task(self, task_id: str, plan_id: str) -> None:
-        with self._checked({task_id}):
-            task_node = self.node_repo.get_node(task_id)
-            if task_node is None:
-                raise OperationError(f"Task '{task_id}' not found", 404)
-            if task_node.kind != NodeKind.TASK:
-                raise OperationError(f"'{task_id}' is not a task", 400)
-            plan_node = self.node_repo.get_node(plan_id)
-            if plan_node is None:
-                raise OperationError(f"Plan '{plan_id}' not found", 404)
-            if plan_node.kind != NodeKind.PLAN:
-                raise OperationError(f"'{plan_id}' is not a plan", 400)
-            # The old parent is read under the write lock, or a concurrent move leaves the task
+        self._move(task_id, plan_id, NodeKind.TASK, NodeKind.PLAN, LedgerCommand.TASK_MOVE)
+
+    def move_plan(self, plan_id: str, spec_id: str) -> None:
+        """A plan, its tasks with it, under another spec that lands on the same branch."""
+        self._move(plan_id, spec_id, NodeKind.PLAN, NodeKind.SPEC, LedgerCommand.PLAN_MOVE)
+
+    def _move(
+        self, node_id: str, parent_id: str, kind: NodeKind, parent_kind: NodeKind, command: str
+    ) -> None:
+        with self._checked({node_id}):
+            node = self.node_repo.get_node(node_id)
+            if node is None:
+                raise OperationError(f"{kind.value.capitalize()} '{node_id}' not found", 404)
+            if node.kind != kind:
+                raise OperationError(f"'{node_id}' is not a {kind.value}", 400)
+            parent = self.node_repo.get_node(parent_id)
+            if parent is None:
+                raise OperationError(
+                    f"{parent_kind.value.capitalize()} '{parent_id}' not found", 404
+                )
+            if parent.kind != parent_kind:
+                raise OperationError(f"'{parent_id}' is not a {parent_kind.value}", 400)
+            if kind == NodeKind.PLAN:
+                self._refuse_retarget(node_id, parent_id)
+            # The old parent is read under the write lock, or a concurrent move leaves the node
             # with two parents.
-            parents = self.node_repo.get_parent_ids(task_id)
-            old_plan = parents[0] if parents else None
-            if old_plan is not None:
-                self.node_repo.remove_relation(old_plan, task_id, RelationType.CONTAINS)
+            parents = self.node_repo.get_parent_ids(node_id)
+            old_parent = parents[0] if parents else None
+            if old_parent is not None:
+                self.node_repo.remove_relation(old_parent, node_id, RelationType.CONTAINS)
             self.node_repo.add_relation(
                 NodeRelation(
-                    source_id=plan_id, target_id=task_id, relation_type=RelationType.CONTAINS
+                    source_id=parent_id, target_id=node_id, relation_type=RelationType.CONTAINS
                 )
             )
-            roll_up_ancestors(self, task_id, arrived=old_plan != plan_id)
-            if old_plan is not None:
-                roll_up_ancestors(self, old_plan, include_self=True)
-        self._ledger(
-            LedgerCommand.TASK_MOVE, target_id=task_id, payload={"from": old_plan, "to": plan_id}
-        )
+            roll_up_ancestors(self, node_id, arrived=old_parent != parent_id)
+            if old_parent is not None:
+                roll_up_ancestors(self, old_parent, include_self=True)
+        self._ledger(command, target_id=node_id, payload={"from": old_parent, "to": parent_id})
+
+    def _refuse_retarget(self, plan_id: str, spec_id: str) -> None:
+        repos: list[str | None] = [*self.repos_of(plan_id)] or [None]
+        for repo in repos:
+            here, there = self.landing_branch(plan_id, repo), self.landing_branch(spec_id, repo)
+            if here != there:
+                raise OperationError(
+                    f"{plan_id} lands on {here} and {spec_id} on {there}: a plan moves only "
+                    "to a spec that lands on the same branch",
+                    409,
+                )
 
     # -- sections -------------------------------------------------------------------------
 

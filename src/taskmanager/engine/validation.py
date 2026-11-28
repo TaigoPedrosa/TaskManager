@@ -269,8 +269,13 @@ def _placement(before: Snapshot, after: Snapshot, n: SnapNode) -> list[Refusal]:
             continue
         if holder.status in ON_TARGET:
             # Its own code is on its target already, so nothing would carry a new child's on.
+            reopen = f"reopen {ancestor} first, or " if holder.status == Status.COMPLETED else ""
             refusals.append(
-                Refusal(n.id, 6, f"{n.id}: {ancestor} is {holder.status}; file a new plan instead")
+                Refusal(
+                    n.id,
+                    6,
+                    f"{n.id}: {ancestor} is {holder.status}; {reopen}file a new plan instead",
+                )
             )
         elif holder.status in _SET_ASIDE_OR_FAILED:
             # The rollup keeps an exit someone chose, so the ancestor would never count this

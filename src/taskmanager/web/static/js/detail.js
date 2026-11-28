@@ -342,7 +342,9 @@ function nodeActions(node, hasLease) {
   const isTask = node.kind === 'task';
   items.push({ act: 'edit', label: 'Edit' });
   if (node.kind !== 'decision') items.push({ act: 'flags', label: 'Flags…' });
-  if (REOPENABLE.includes(node.status)) items.push({ act: 'reopen', label: 'Reopen…' });
+  if (REOPENABLE.includes(node.status) || (node.status === 'COMPLETED' && (node.kind === 'spec' || node.kind === 'plan'))) {
+    items.push({ act: 'reopen', label: 'Reopen…' });
+  }
   if (!hasLease) items.push({ act: 'reset', label: 'Reset…' });
   if (isTask) items.push({ act: 'move', label: 'Move to plan…' });
   items.push(null, { act: 'add-section', label: 'Add section…' });

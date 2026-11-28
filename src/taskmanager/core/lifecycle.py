@@ -221,9 +221,19 @@ def fix_round(c: Cycle) -> int:
 
 
 def reopen(c: Cycle, children_all_completed: bool) -> Cycle:
-    if c.status not in REOPENABLE:
-        raise LifecycleError(f"only FAILED, DEFERRED or ABANDONED reopen; this node is {c.status}")
-    ready = Status.IMPLEMENTED if c.container and children_all_completed else Status.READY
+    """A COMPLETED container reopens to READY to take new children: its landed ones stay
+    COMPLETED, and it lands again once the new ones have."""
+    completed_container = c.container and c.status == Status.COMPLETED
+    if c.status not in REOPENABLE and not completed_container:
+        raise LifecycleError(
+            "only FAILED, DEFERRED or ABANDONED reopen, and a COMPLETED spec or plan; "
+            f"this node is {c.status}"
+        )
+    ready = (
+        Status.IMPLEMENTED
+        if c.container and children_all_completed and not completed_container
+        else Status.READY
+    )
     return Cycle(
         status=ready, container=c.container, review=c.review, fix=c.fix, sensitive=c.sensitive
     )

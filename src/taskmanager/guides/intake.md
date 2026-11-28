@@ -27,7 +27,7 @@ tm attach <spec-id> <file> --source <uri> --caption "<what it is>"
 
 ## 3. A defect against completed work
 
-A node that is `COMPLETED` has landed. Never reset it, and never reopen it: the defect is new work.
+A node that is `COMPLETED` has landed. Never reset it, and never reopen it: the defect is new work. When that work belongs under a `COMPLETED` spec or plan, `tm task reopen` on the container takes it; the landed node itself stays as it is.
 
 1. **Attach the evidence first.** Screenshots, logs and links to a running system can expire. `tm attach <node-id> <file> --source <uri>` onto the completed node, before anything else.
 2. **Read the code that ran.** Find the build or commit the reporter actually used and read the code there, not on the branch or the target's tip. `tm section get <node-id>:merge` names the node's landing merge.

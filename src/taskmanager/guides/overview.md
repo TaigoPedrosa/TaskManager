@@ -113,7 +113,8 @@ Entering `FAILED` opens a decision on the node, "abandon, or investigate?", carr
 
 ## Repairs
 
-- `tm task reopen <id> --note "<why>"`: `FAILED`, `DEFERRED` or `ABANDONED` back into the cycle, counters and outcome cleared, the note kept in `:reopen`. The branch is kept for the next implementer; `--new-branch` starts clean instead. Refused while an open decision blocks the node.
+- `tm task reopen <id> --note "<why>"`: `FAILED`, `DEFERRED` or `ABANDONED` back into the cycle, counters and outcome cleared, the note kept in `:reopen`. The branch is kept for the next implementer; `--new-branch` starts clean instead. A `COMPLETED` spec or plan reopens too, to take new children: it goes back to `READY` on a new branch, its old one set aside as `tm/<container-id>@<n>`, its landed children stay `COMPLETED`, and it lands again once the new ones have. An archived spec is unarchived first. Refused while an open decision blocks the node.
+- `tm plan move <plan-id> --spec <spec-id>`: the plan and its tasks under another spec, refused when that spec lands on another branch or is `COMPLETED`. `tm task move <task-id> --plan <plan-id>` moves one task. An import never moves a node: one naming a stored node under another parent is refused, naming the move.
 - `tm task reset <id> --to IMPLEMENTED --note "<why>"`: a ledgered repair to `READY`, `IMPLEMENTED`, `REVIEWED`, `FIXED`, `LANDED` or `COMPLETED` (with `--outcome` for `REVIEWED` and `FIXED`). A reset to `LANDED` or `COMPLETED` is refused unless the branch is already on its target and the node's verifications pass there.
 - `tm task defer <id> --note "<why>"` and `tm task abandon <id> --note "<why>"`: from any stable status but `COMPLETED`; the note goes to `:deferral` or `:abandonment`.
 - `tm task supersede <old-id> <new-id> --transfer-blocks all`: the old node is `SUPERSEDED` and every dependent points at the new one.

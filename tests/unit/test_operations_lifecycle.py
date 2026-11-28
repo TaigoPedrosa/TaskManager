@@ -202,7 +202,8 @@ def test_a_new_child_under_a_plan_whose_code_landed_is_refused(env: Env, landed:
     _spec, plan, _task = tree(ops)
     set_status(node_repo, plan, landed)
     count = events(ledger)
-    with pytest.raises(OperationError, match=f"{plan} is {landed}; file a new plan") as exc:
+    reopen = f"reopen {plan} first, or " if landed == Status.COMPLETED else ""
+    with pytest.raises(OperationError, match=f"{plan} is {landed}; {reopen}file a new plan") as exc:
         ops.add_task("Late", plan, slug="LATE")
     assert exc.value.status_code == 409
     assert node_repo.get_node(f"{plan}-LATE") is None

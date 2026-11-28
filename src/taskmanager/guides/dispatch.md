@@ -115,7 +115,8 @@ Re-running a failed step unchanged is not a fix. Before anyone answers `investig
 - **Defer**: `tm task defer <id> --note "<why>"`. The note is kept in `:deferral`.
 - **Abandon**: `tm task abandon <id> --note "<why>"`.
 - **Supersede**: `tm task supersede <old-id> <new-id> --transfer-blocks all` sets the old node `SUPERSEDED` and re-points every dependent at the new one, which must already exist.
-- **Reopen**: `tm task reopen <id> --note "<why>"` puts a failed, deferred or abandoned node back into the cycle.
+- **Reopen**: `tm task reopen <id> --note "<why>"` puts a failed, deferred or abandoned node back into the cycle, and a `COMPLETED` spec or plan back to `READY` for new plans or tasks under it.
+- **Move**: `tm plan move <plan-id> --spec <spec-id>` moves a plan and its tasks to a spec that lands on the same branch; `tm task move <task-id> --plan <plan-id>` moves one task.
 - **Repair**: `tm task reset <id> --to READY --note "<why>"`, ledgered, for a stored status that is wrong.
 
 A dependent of a deferred, abandoned or failed node is never stranded silently: the decision tm opens on it asks whether to drop the edge, defer it, or abandon it.

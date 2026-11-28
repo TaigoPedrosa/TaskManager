@@ -79,6 +79,7 @@ class LedgerCommand(StrEnum):
     TASK_DEPENDS = "task depends"
     TASK_UPDATE = "task update"
     TASK_MOVE = "task_move"
+    PLAN_MOVE = "plan_move"
     SECTION_REMOVE = "section_remove"
     LEASE_RELEASE = "lease_release"
     DECISION_ADD = "decision_add"
