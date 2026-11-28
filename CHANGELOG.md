@@ -5,6 +5,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-11-27
+
+### Added
+
+- `tm task reopen` takes a `COMPLETED` spec or plan back to `READY` to hold new work: its landed
+  children stay `COMPLETED`, its branch is set aside as `tm/<id>@<n>`, and it lands again once the
+  new children have. The web's Actions menu offers it. A command on an archived node names
+  `tm spec unarchive`.
+- `tm plan move <plan> --spec <spec>` moves a plan with its tasks, ledgered as `plan_move`, and
+  refuses a spec that lands on another branch.
+
+### Changed
+
+- `tm monitor` prints one batch and exits, with a `re-arm:` line above the `next:` command that
+  continues from it; `--keepalive` streams every batch instead. `--once` is still accepted, so a
+  `next:` line printed by 0.3.24 keeps working. The dispatch guide no longer streams under the
+  Monitor tool.
+
+### Fixed
+
+- An import naming a stored plan or task under a parent other than its own is refused, naming
+  `tm plan move` or `tm task move`. It used to add the second parent and keep the first.
+
 ## [0.3.24] - 2026-11-21
 
 ### Added
@@ -834,7 +857,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.24...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.25...HEAD
+[0.3.25]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.24...v0.3.25
 [0.3.24]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.23...v0.3.24
 [0.3.23]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.22...v0.3.23
 [0.3.22]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.21...v0.3.22

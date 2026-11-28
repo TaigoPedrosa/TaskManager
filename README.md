@@ -189,6 +189,14 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   a tier. A tier left unmapped runs on the harness's own default model. `tm harness list` and
   `tm harness models <name>` show what is available.
 
+## Upgrading to 0.3.25
+
+- `tm monitor` exits after its first batch, printing the `next:` command that re-arms it; start
+  that command in the background after acting on the batch. `--keepalive` streams as plain
+  `tm monitor` did before. `--once` is still accepted and means the same as no flag.
+- A completed spec or plan reopens with `tm task reopen <id> --note "<why>"` to take new plans or
+  tasks, and `tm plan move <plan> --spec <spec>` moves a plan with its tasks.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/), Node 22 for the script tests, and the
