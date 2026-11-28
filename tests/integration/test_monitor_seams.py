@@ -133,6 +133,9 @@ def estate_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
     found = Estate(tmp_path)
     monkeypatch.setattr(cli_main, "SystemClock", lambda: found.clock)
     monkeypatch.setattr(cli_main, "ledger_changes", lambda _claims: lambda: 0)
+    # A merge claim spawns its own runner; the tests run each job in-process, and a second runner
+    # on the same job would count a stop twice.
+    monkeypatch.setattr(Landing, "_launch", lambda _self, _job: None)
     git(tmp_path, "init", "--bare", "-b", "main", str(tmp_path / "core.git"))
     git(tmp_path, "clone", str(tmp_path / "core.git"), str(tmp_path / "core"))
     work = tmp_path / "core"
@@ -250,6 +253,25 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
 
     assert landing.resume(claim["job"], agent="fx", token=claim["token"]) == JobState.NEEDS_AGENT
     assert estate.printed() == ["job stopped again S1-P1-A step_failures=1"]
+
+
+def test_a_merge_claim_in_the_suite_spawns_no_second_runner(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawned: list[object] = []
+    real_popen = subprocess.Popen
+
+    def popen(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        if "taskmanager.engine.landing" in argv:
+            spawned.append(argv)
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    estate.plan(A="--no-review --no-fix --merge spec")
+    estate.implement("S1-P1-A", "a.txt")
+
+    assert estate.land("S1-P1-A") == JobState.SUCCEEDED
+    assert spawned == []
 
 
 def test_a_lease_sweep_prints_one_line_and_never_to_the_session_that_ran_it(estate: Estate) -> None:
