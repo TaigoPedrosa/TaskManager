@@ -285,7 +285,8 @@ def test_facts_read_the_real_claude_s_plugin_list_in_an_empty_profile(
         timeout=60,
     )
     assert listed.returncode == 0, listed.stderr
-    assert json.loads(listed.stdout) == []
+    # Claude lists its own builtin plugins in a profile with nothing installed.
+    assert [p["id"] for p in json.loads(listed.stdout) if p["id"] == doctor.PLUGIN] == []
 
     plugin = _by_name(doctor.facts(repo))["plugin"]
 
