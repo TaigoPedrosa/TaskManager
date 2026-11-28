@@ -10,6 +10,8 @@ import pytest
 from taskmanager.cli.main import _claims
 from taskmanager.core.models import LedgerEvent
 
+REARM = "re-arm: after acting on this batch, run next: in the background\n"
+
 TM = [sys.executable, "-m", "taskmanager.cli.main"]
 HANG_GUARD_SECONDS = 60
 
@@ -47,19 +49,19 @@ def cursor_file(root: Path, session: str) -> Path:
 def root_fixture(tmp_path: Path) -> Path:
     res = tm(tmp_path, "init")
     assert res.returncode == 0, res.stderr
-    started = tm(tmp_path, "monitor", "--once", "--session", "S")
+    started = tm(tmp_path, "monitor", "--session", "S")
     assert started.returncode == 0, started.stderr
     assert started.stdout.startswith("start\ncursor ")
-    assert "\nnext: tm monitor --once --session S --after " in started.stdout
+    assert f"\n{REARM}next: tm monitor --session S --after " in started.stdout
     return tmp_path
 
 
-def test_once_subprocess_prints_the_row_the_cursor_and_the_next_command(root: Path) -> None:
+def test_a_subprocess_prints_the_row_the_cursor_and_the_next_command(root: Path) -> None:
     row = complete_row(root, "S1-P1-a")
-    res = tm(root, "monitor", "--once", "--session", "S")
+    res = tm(root, "monitor", "--session", "S")
     assert res.returncode == 0, res.stderr
     assert res.stdout == (
-        f"task complete S1-P1-a\ncursor {row}\nnext: tm monitor --once --session S --after {row}\n"
+        f"task complete S1-P1-a\ncursor {row}\n{REARM}next: tm monitor --session S --after {row}\n"
     )
 
 
@@ -71,12 +73,12 @@ def test_a_session_resumes_the_batch_a_dying_process_printed_and_next_reads_only
     # printed: the process dies between printing and persisting.
     blocker = cursor_file(root, "S").with_suffix(".tmp")
     blocker.mkdir()
-    died = tm(root, "monitor", "--once", "--session", "S")
+    died = tm(root, "monitor", "--session", "S")
     assert died.returncode == 1
     assert f"task complete S1-P1-a\ncursor {first}\n" in died.stdout
     blocker.rmdir()
 
-    again = tm(root, "monitor", "--once", "--session", "S")
+    again = tm(root, "monitor", "--session", "S")
     assert again.returncode == 0, again.stderr
     assert again.stdout == died.stdout
 
@@ -85,7 +87,7 @@ def test_a_session_resumes_the_batch_a_dying_process_printed_and_next_reads_only
     resumed = tm(root, *next_line.split())
     assert resumed.returncode == 0, resumed.stderr
     assert resumed.stdout == (
-        f"task complete S1-P1-b\ncursor {second}\nnext: tm monitor --once --session S --after {second}\n"
+        f"task complete S1-P1-b\ncursor {second}\n{REARM}next: tm monitor --session S --after {second}\n"
     )
 
 

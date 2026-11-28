@@ -12,6 +12,8 @@ from taskmanager.core.models import LedgerEvent
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.monitor import Monitor
 
+REARM = "re-arm: after acting on this batch, run next: in the background\n"
+
 NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
 runner = CliRunner()
 
@@ -73,41 +75,50 @@ def estate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
 
 def test_monitor_without_a_cursor_prints_start_and_the_ledger_sequence(estate: Estate) -> None:
     last = estate.row("config set", {"key": "a"})
-    result = estate.run("--once")
+    result = estate.run()
     assert result.exit_code == 0, result.output
-    assert result.stdout == f"start\ncursor {last}\nnext: tm monitor --once --after {last}\n"
+    assert result.stdout == f"start\ncursor {last}\n{REARM}next: tm monitor --after {last}\n"
+
+
+def test_monitor_still_takes_the_once_flag_earlier_next_lines_carry(estate: Estate) -> None:
+    last = estate.row("config set", {"key": "a"})
+    result = estate.run("--once", "--after", "0")
+    assert (
+        result.stdout
+        == f"config set config key=a\ncursor {last}\n{REARM}next: tm monitor --after {last}\n"
+    )
 
 
 def test_monitor_session_stores_after_and_scope_then_resumes_from_them(estate: Estate) -> None:
     first = estate.row("config set", {"key": "a"})
-    result = estate.run("--once", "--session", "s1", "--after", "0", "--spec", "S1")
+    result = estate.run("--session", "s1", "--after", "0", "--spec", "S1")
     assert result.exit_code == 0, result.output
     assert result.stdout == (
         f"config set config key=a\ncursor {first}\n"
-        f"next: tm monitor --once --session s1 --after {first} --spec S1\n"
+        f"{REARM}next: tm monitor --session s1 --after {first} --spec S1\n"
     )
     assert estate.stored("s1") == {"after": first, "specs": ["S1"], "due": []}
 
     second = estate.row("config unset", {"key": "a"})
-    result = estate.run("--once", "--session", "s1")
+    result = estate.run("--session", "s1")
     assert result.exit_code == 0, result.output
     assert estate.stored("s1") == {"after": second, "specs": ["S1"], "due": []}
     assert "config unset" in result.stdout
 
 
-def test_monitor_once_skips_dropped_rows_then_gathers_the_settle_window(estate: Estate) -> None:
+def test_monitor_skips_dropped_rows_then_gathers_the_settle_window(estate: Estate) -> None:
     estate.row("config set", {"key": "seen"})
     estate.clock.on_sleep = [
         lambda: estate.row("note add"),
         lambda: estate.row("config set", {"key": "b"}),
         lambda: estate.row("config set", {"key": "c"}),
     ]
-    result = estate.run("--once", "--after", "1")
+    result = estate.run("--after", "1")
     assert result.exit_code == 0, result.output
     last = estate.claims.ops.ledger_repo.after(0)[-1].id
     assert result.stdout == (
         "config set config key=b\nconfig set config key=c\n"
-        f"cursor {last}\nnext: tm monitor --once --after {last}\n"
+        f"cursor {last}\n{REARM}next: tm monitor --after {last}\n"
     )
     assert estate.clock.slept[-1] == 2.0
 
@@ -123,7 +134,7 @@ def test_monitor_stream_prints_each_batch_and_stores_its_cursor(estate: Estate) 
         raise KeyboardInterrupt
 
     estate.clock.on_sleep = [more, stop]
-    result = estate.run("--session", "s2", "--after", "0")
+    result = estate.run("--keepalive", "--session", "s2", "--after", "0")
     assert (
         result.stdout
         == f"config set config key=a\ncursor 1\nconfig set config key=b\ncursor {ids[0]}\n"
@@ -142,7 +153,7 @@ def test_monitor_after_past_the_ledger_exits_2_and_stores_nothing(estate: Estate
 def test_monitor_session_name_outside_the_pattern_exits_2_and_touches_no_file(
     estate: Estate, name: str
 ) -> None:
-    result = estate.run("--once", "--session", name)
+    result = estate.run("--session", name)
     assert result.exit_code == 2
     assert not (estate.root / ".taskmanager" / "monitor").exists()
 
@@ -156,7 +167,7 @@ def test_monitor_failure_exits_1_with_the_reason_and_stores_nothing(
         raise RuntimeError("ledger unreadable")
 
     monkeypatch.setattr(Monitor, "wait", broken)
-    result = estate.run("--once", "--session", "s4", "--after", "0")
+    result = estate.run("--session", "s4", "--after", "0")
     assert result.exit_code == 1
     assert "ledger unreadable" in result.stderr
     assert not estate.cursor_file("s4").exists()

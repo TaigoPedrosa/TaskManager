@@ -1,4 +1,4 @@
-"""Rows the real CLI and the real landing engine write, read back through `tm monitor --once`.
+"""Rows the real CLI and the real landing engine write, read back through `tm monitor`.
 
 A step that must print nothing is followed by a row that always prints (a `config set`), so the
 monitor returns at once and the output is that row alone.
@@ -97,7 +97,7 @@ class Estate:
         self.clock.slept = 0.0
         res = runner.invoke(
             app,
-            ["monitor", "--once", "--after", str(self.after if after is None else after)]
+            ["monitor", "--after", str(self.after if after is None else after)]
             + [*flags, "-C", str(self.root)],
         )
         assert res.exit_code == 0, res.output

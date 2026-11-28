@@ -1494,10 +1494,10 @@ def test_dispatch_text_runs_on_a_background_monitor_and_never_arms_a_loop(
     where: str, rendered: Callable[[str], str]
 ) -> None:
     text = " ".join((rendered("dispatch") if where == "dispatch.md" else _doc_text(where)).split())
-    for gone in ("/loop", "tick_min", "tick_max", "wakeup", "next wake"):
+    for gone in ("/loop", "tick_min", "tick_max", "wakeup", "next wake", "--once", "--keepalive"):
         assert gone not in text
     for held in (
-        "tm monitor --once --session <session> [--spec <id>]…` in the background",
+        "tm monitor --session <session> [--spec <id>]…` in the background",
         "act on each `decision_answer`",
         "report each `decision_add`, each failed step and each spec or plan reaching `COMPLETED`",
         "run one tick, then start the `next:` command",
@@ -1505,7 +1505,7 @@ def test_dispatch_text_runs_on_a_background_monitor_and_never_arms_a_loop(
         "Ticks never overlap",
         "does not stop while work only waits",
         "every in-scope spec is `COMPLETED` or `ABANDONED`",
-        "re-arm it with the last cursor",
+        "start the `next:` command it printed, in the background again",
     ):
         assert held in text
 

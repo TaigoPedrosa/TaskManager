@@ -3298,6 +3298,7 @@ _SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Rows written in the same moment as the first printable one belong in its batch.
 _ONCE_SETTLE_SECONDS = 2.0
 _ONCE_POLL_SECONDS = 3600.0
+_REARM = "re-arm: after acting on this batch, run next: in the background"
 
 
 def _monitor_usage(message: str) -> NoReturn:
@@ -3328,7 +3329,11 @@ def _emit_batch(lines: list[str], cursor: int, trailer: list[str]) -> None:
 
 @app.command("monitor")
 def monitor_cmd(
-    once: Annotated[bool, typer.Option("--once", help="Print one batch and exit")] = False,
+    keepalive: Annotated[
+        bool, typer.Option("--keepalive", help="Stream every batch instead of exiting after one")
+    ] = False,
+    # Accepted for the `next:` lines earlier versions printed, which still re-arm sessions.
+    _once: Annotated[bool, typer.Option("--once", hidden=True)] = False,
     after: Annotated[int | None, typer.Option("--after", help="Ledger id to read past")] = None,
     session: Annotated[
         str | None, typer.Option("--session", help="Keeps a cursor and scope")
@@ -3336,8 +3341,8 @@ def monitor_cmd(
     spec: Annotated[list[str] | None, typer.Option("--spec", help="Spec to scope to")] = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Print what happened in the estate past a cursor: one batch per change, or with `--once` the
-    first batch with something to say and the command that continues from it."""
+    """Print the first batch of what happened in the estate past a cursor, and the command that
+    continues from it; with `--keepalive`, every batch as it comes."""
     if session is not None and not _SESSION_NAME.match(session):
         _monitor_usage(f"a session name matches {_SESSION_NAME.pattern}, not {session!r}")
     root = _get_root(path)
@@ -3356,12 +3361,13 @@ def monitor_cmd(
         )
 
         def trailer(found: int) -> list[str]:
-            if not once:
+            if keepalive:
                 return []
             who = f" --session {session}" if session else ""
             return [
-                f"next: tm monitor --once{who} --after {found}"
-                + "".join(f" --spec {s}" for s in specs or [])
+                _REARM,
+                f"next: tm monitor{who} --after {found}"
+                + "".join(f" --spec {s}" for s in specs or []),
             ]
 
         def settle(found: int, lines: list[str]) -> None:
@@ -3375,14 +3381,14 @@ def monitor_cmd(
             _emit_batch([], cursor, trailer(cursor))
             if file:
                 _write_monitor_cursor(file, cursor, specs, monitor.announced)
-            if once:
+            if not keepalive:
                 return
         while True:
             found = monitor.wait(cursor, specs, session, _ONCE_POLL_SECONDS)
             cursor = found.cursor
             if not found.lines:
                 continue
-            if once:
+            if not keepalive:
                 clock.sleep(_ONCE_SETTLE_SECONDS)
                 more = monitor.batch(cursor, specs, session)
                 settle(more.cursor, [*found.lines, *more.lines])
