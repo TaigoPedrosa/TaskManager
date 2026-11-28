@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from taskmanager.cli import main as cli_main
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
@@ -32,7 +33,9 @@ from taskmanager.engine.archive import (
     ArchiveSchedule,
     archive_due,
     archive_schedule,
+    archive_spec,
     copy_to_archive,
+    missing_node_error,
 )
 from taskmanager.engine.snapshot import SnapshotBuilder
 
@@ -314,7 +317,9 @@ def test_unarchive_restores_every_row_once(estate: Estate) -> None:
 
     assert res.exit_code == 0, res.output
     assert {t: rows(state(estate.root), t) for t in HOT_TABLES} == before
-    assert events(estate.root, "audit.db") == before_events
+    restored = events(estate.root, "audit.db")
+    assert restored[:-1] == before_events
+    assert restored[-1][2:4] == ("unarchive", "S")
     assert {i: tm(estate.root, "render", i).stdout for i in ids} == shown
     assert {i: tm(estate.root, "task", "get", i, "--json").stdout for i in got} == got
     assert all(rows(archive_db(estate.root), t) == [] for t in HOT_TABLES)
@@ -631,7 +636,8 @@ def test_a_restored_archive_keeps_its_audit_trail_and_verifications_when_a_spec_
 
     after = events(dest, "audit.db")
     assert [e for e in after if e[3] == "S1"] == mine
-    assert len([e for e in after if e[3] == "S"]) == 2
+    assert [e[2] for e in after if e[3] == "S"][-1] == "unarchive"
+    assert len([e for e in after if e[3] == "S"]) == 3
     assert [v.target_path for v in Estate(dest).nodes.get_verifications("S1")] == ["mine.py"]
     assert [v.target_path for v in Estate(dest).nodes.get_verifications("S-T1")] == ["a.py"]
 
@@ -729,3 +735,73 @@ def test_restore_refuses_an_archived_spec_that_names_a_different_spec_before_wri
     assert res.exit_code == 1
     assert "'S' names a different node in the destination" in res.stderr
     assert [n.title for n in estate.nodes.list_nodes(kind=NodeKind.SPEC)] == ["other"]
+
+
+def test_an_unarchived_spec_is_not_due_until_a_full_window_has_passed_since(
+    estate: Estate,
+) -> None:
+    estate.spec("OLD")
+    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    assert tm(estate.root, "spec", "archive", "OLD").exit_code == 0
+    assert tm(estate.root, "spec", "unarchive", "OLD").exit_code == 0
+    unarchived = datetime.now(tz=UTC)
+
+    schedule = archive_schedule(
+        estate.nodes.list_nodes(kind=NodeKind.SPEC), estate.ledger, unarchived, 72
+    )
+    assert schedule.due == []
+    assert schedule.next_boundary is not None
+    assert archive_due(estate.root, unarchived + timedelta(hours=71)) == []
+    assert archive_due(estate.root, unarchived + timedelta(hours=73)) == ["OLD"]
+
+
+def test_task_get_on_a_node_archived_before_its_snapshot_prints_the_archived_hint(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    estate.spec("S")
+    real_view = cli_main._view
+
+    def archived_first(container: object) -> object:
+        archive_spec(estate.root, "S")
+        return real_view(container)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cli_main, "_view", archived_first)
+    res = tm(estate.root, "task", "get", "S-task")
+
+    assert res.exit_code == 1
+    assert "'S-task' is archived: run tm spec unarchive S to bring it back" in res.output
+    assert "Traceback" not in res.output
+
+
+def test_a_later_ledger_row_that_is_not_an_unarchive_leaves_the_window_alone(
+    estate: Estate,
+) -> None:
+    estate.spec("OLD")
+    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    estate.ledger.append(
+        LedgerEvent(timestamp=NOW, actor_id="tm", command="task update", target_id="OLD")
+    )
+
+    assert estate.archive(72).due == ["OLD"]
+
+
+def test_a_node_that_is_neither_hot_nor_archived_is_reported_not_found(estate: Estate) -> None:
+    assert str(missing_node_error(estate.root, "NOPE")) == "node 'NOPE' not found"
+
+
+def test_spec_get_after_the_spec_was_archived_prints_the_hint(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    estate.spec("S")
+    real = cli_main._view
+
+    def archived_first(arg: object) -> object:
+        archive_spec(estate.root, "S")
+        return real(arg)
+
+    monkeypatch.setattr(cli_main, "_view", archived_first)
+    res = tm(estate.root, "spec", "get", "S")
+
+    assert res.exit_code == 1
+    assert "'S' is archived: run tm spec unarchive S to bring it back" in res.output
+    assert "Traceback" not in res.output

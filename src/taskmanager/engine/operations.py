@@ -1218,9 +1218,8 @@ class Operations:
         blocked_tasks = blocks or []
         for task_id in blocked_tasks:
             self._refuse_unlinkable(task_id)
-        for named in (raised_by, subject):
-            if named is not None and self.node_repo.get_node(named) is None:
-                raise OperationError(f"'{named}' not found", 404)
+        if subject is not None and self.node_repo.get_node(subject) is None:
+            raise OperationError(f"'{subject}' not found", 404)
 
         data = DecisionData(
             options=parsed_options,

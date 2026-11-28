@@ -656,7 +656,8 @@ def test_an_update_declaring_a_migration_makes_the_node_s_fix_take_a_review(env:
 
 UNREVIEWED_ON_MAIN = (
     "lands on its target main with review off, so its code would land there unreviewed: "
-    "S1-P1's review reads only what lands on its branch; set merge=parent, or turn review on"
+    "S1-P1's review reads only what lands on its branch; set merge=parent, or run "
+    "`tm task update S1-P1-T1 --review` on the task, or `tm task update S1-P1 --no-review` on S1-P1"
 )
 
 
@@ -738,3 +739,18 @@ def test_a_child_already_landing_on_main_unreviewed_does_not_block_a_write_besid
     node_repo.save_node(get(node_repo, task).model_copy(update={"merge": Merge.SPEC}))
     ops.update_node(plan, title="renamed")
     assert get(node_repo, plan).title == "renamed"
+
+
+def test_moving_a_spec_landing_task_under_a_reviewed_plan_is_refused_naming_both_ways_out(
+    env: Env,
+) -> None:
+    node_repo, _runtime, _ledger, ops = env
+    spec, plan, task = tree(ops)
+    ops.update_node(task, review=False, fix=False, merge=Merge.SPEC)
+    reviewed = ops.add_plan("R", spec, slug="P2", review=True, fix=True)
+    with pytest.raises(OperationError) as exc:
+        ops.move_task(task, reviewed)
+    assert f"run `tm task update {task} --review` on the task, or " in str(exc.value)
+    assert f"`tm task update {reviewed} --no-review` on {reviewed}" in str(exc.value)
+    assert get(node_repo, task).review is False
+    assert plan != reviewed

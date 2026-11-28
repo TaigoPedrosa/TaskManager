@@ -752,13 +752,15 @@ def _print_container(
         raise typer.Exit(code=1)
     view = _view(container)
     children = node_repo.get_children(node_id)
+    with _refusing():
+        state = view.display(node)
     if as_json or as_yaml:
-        _emit(_node_row(node, view.display(node)) | {"children": children}, as_yaml)
+        _emit(_node_row(node, state) | {"children": children}, as_yaml)
         return
     print(f"[bold cyan]{label}:[/] {node.id}")
     print(f"[bold]Title:[/] {escape(node.title)}")
     print(f"[bold]Status:[/] {node.status.value}")
-    print(f"[bold]State:[/] {view.display(node)}")
+    print(f"[bold]State:[/] {state}")
     print(f"[bold]Priority:[/] {node.priority}")
     if children:
         print(f"[bold]{children_label}:[/] {escape(', '.join(children))}")
@@ -1186,8 +1188,9 @@ def task_get(
         raise typer.Exit(code=1)
     view = _view(container)
     snapshot = view.snapshot
-    state = view.display(task)
-    superseded_by = view.superseded_by(task_id)
+    with _refusing():
+        state = view.display(task)
+        superseded_by = view.superseded_by(task_id)
     deps = {d: node_repo.get_node(d) for d in node_repo.get_dependencies(task_id)}
     verifications = node_repo.get_verifications(task_id)
     if json_output or yaml_output:

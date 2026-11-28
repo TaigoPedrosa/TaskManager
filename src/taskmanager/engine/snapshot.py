@@ -449,9 +449,16 @@ class DisplayView:
         status = stored_status(node)
         if not isinstance(status, Status):
             return status.value
-        facts = replace(
-            self.builder.facts(node.id, self.snapshot), unmet_condition=self._unmet(node)
-        )
+        try:
+            facts = self.builder.facts(node.id, self.snapshot)
+        except KeyError:
+            # The node was read before this snapshot and left the hot databases in between.
+            # Imported here: archive imports this module's callers.
+            from taskmanager.engine.archive import missing_node_error
+
+            root = self.builder.node_repo.db.taskmanager_dir.parent
+            raise missing_node_error(root, node.id) from None
+        facts = replace(facts, unmet_condition=self._unmet(node))
         return display_status(cycle_in(self.snapshot, node), facts).value
 
     def superseded_by(self, node_id: str) -> dict[str, str] | None:

@@ -43,8 +43,8 @@ REVIEWED_PLAN = {
 MIGRATION = "api/migrations/versions/0002_keys.py"
 UNREVIEWED_ON_MAIN = (
     "S-P-c: lands on its target main with review off, so its code would land there "
-    "unreviewed: S-P's review reads only what lands on its branch; set merge=parent, or turn "
-    "review on"
+    "unreviewed: S-P's review reads only what lands on its branch; set merge=parent, or run "
+    "`tm task update S-P-c --review` on the task, or `tm task update S-P --no-review` on S-P"
 )
 
 Create = Callable[[Path, dict[str, Any]], tuple[int, str]]

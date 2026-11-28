@@ -134,10 +134,20 @@ def _index_tree(repo_root: Path, sha: str, tree: Path, timeout: float | None = N
             capture_output=True,
             check=True,
         )
-        # ponytail: the whole archive sits in memory; stream it through a pipe when a tree
-        # outgrows RAM.
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(build, filter="data")
+        listed = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-tree", "--name-only", sha],
+            capture_output=True,
+            check=True,
+        )
+        # An empty tree archives to a header and no member, which tarfile refuses to open.
+        if listed.stdout:
+            try:
+                # ponytail: the whole archive sits in memory; stream it through a pipe when a
+                # tree outgrows RAM.
+                with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
+                    tar.extractall(build, filter="data")
+            except tarfile.ReadError as exc:
+                return f"`git archive` of {sha} is not a tar tarfile can read: {exc}"
         try:
             init = subprocess.run(
                 ["codegraph", "init", "-y", str(build)],

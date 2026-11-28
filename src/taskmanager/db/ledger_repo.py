@@ -113,6 +113,16 @@ class LedgerRepository:
             events.setdefault(r[4], []).append(_row_to_event(r))
         return events
 
+    def last_command_at(self, command: str) -> dict[str, datetime]:
+        """When the ledger last recorded `command` against each target that has one."""
+        with self.db.get_ledger_connection() as conn:
+            rows = conn.execute(
+                "SELECT target_id, MAX(timestamp) FROM ledger_events "
+                "WHERE command = ? AND target_id IS NOT NULL GROUP BY target_id",
+                [command],
+            ).fetchall()
+        return {r[0]: parse_db_datetime(r[1]) for r in rows}
+
     def completed_at(
         self, target_ids: Iterable[str], statuses: Collection[str] = ("COMPLETED",)
     ) -> dict[str, datetime]:

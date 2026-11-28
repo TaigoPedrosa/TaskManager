@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `tm spec unarchive` restarts the archive window, so the automatic archive no longer takes the
+  spec straight back.
+- `tm task get` and `tm spec get` print the archived hint, not a traceback, for
+  a node archived while they ran.
+- A review claim on a branch whose tree is empty no longer fails with `tarfile.ReadError`.
+- The `tm task move` refusal for a task landing on the spec's branch without review names both
+  ways out: `tm task update <task> --review` or `tm task update <spec> --no-review`.
+- `tm decision add --raised-by` takes a session name as well as a node id, so a session's monitor
+  prints the decisions it raised that are tied to no node.
+
 ## [0.3.25] - 2026-11-27
 
 ### Added

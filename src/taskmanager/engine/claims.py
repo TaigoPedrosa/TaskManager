@@ -438,13 +438,9 @@ class Claims:
         found = self.nodes.get_node(node_id)
         if found is None:
             # Imported here: archive imports this module.
-            from taskmanager.engine.archive import archived_owner
+            from taskmanager.engine.archive import missing_node_error
 
-            if (owner := archived_owner(self.root, node_id)) is not None:
-                raise OperationError(
-                    f"'{node_id}' is archived: run tm spec unarchive {owner} to bring it back", 404
-                )
-            raise OperationError(f"node '{node_id}' not found", 404)
+            raise missing_node_error(self.root, node_id)
         if found.kind == NodeKind.DECISION:
             raise OperationError(f"'{node_id}' is a decision; use `tm decision`", 400)
         return found

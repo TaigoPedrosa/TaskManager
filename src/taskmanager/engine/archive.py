@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.models import Node
+from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.status import DecisionStatus, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
@@ -30,6 +30,7 @@ from taskmanager.engine.claims import LIVE_JOBS
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import OperationError
 
+UNARCHIVE_COMMAND: Final = "unarchive"
 FINISHED: Final = frozenset({Status.COMPLETED, Status.ABANDONED, Status.SUPERSEDED})
 # A table is copied after the one it references. `node_relations` follows, with the rows whose two
 # ends are in the subtree; a row with one end outside it waits in the archive's `external_relations`,
@@ -79,13 +80,18 @@ def completion_times(
 def archive_schedule(
     specs: Iterable[Node], ledger: LedgerRepository, now: datetime, hours: int
 ) -> ArchiveSchedule:
-    """Which of `specs` are finished for longer than `hours`, and when the rest come due."""
+    """Which of `specs` are finished for longer than `hours`, and when the rest come due. A spec
+    brought back by `unarchive_spec` counts its hours from then, so it is not archived again
+    at once."""
     if hours <= 0:
         return ArchiveSchedule([], None)
     keep_for = timedelta(hours=hours)
     due: list[str] = []
     boundaries: list[datetime] = []
-    for spec_id, finished_at in sorted(completion_times(specs, ledger, FINISHED).items()):
+    finished = completion_times(specs, ledger, FINISHED)
+    brought_back = ledger.last_command_at(UNARCHIVE_COMMAND)
+    for spec_id, completed_at in sorted(finished.items()):
+        finished_at = max(completed_at, brought_back.get(spec_id, completed_at))
         if finished_at + keep_for <= now:
             due.append(spec_id)
         else:
@@ -280,6 +286,15 @@ def archived_owner(root: Path, node_id: str) -> str | None:
     return node_id
 
 
+def missing_node_error(root: Path, node_id: str) -> OperationError:
+    """Why `node_id` cannot be read: archived with the spec that holds it, or not there."""
+    if (owner := archived_owner(root, node_id)) is not None:
+        return OperationError(
+            f"'{node_id}' is archived: run tm spec unarchive {owner} to bring it back", 404
+        )
+    return OperationError(f"node '{node_id}' not found", 404)
+
+
 def archive_blockers(root: Path, spec_id: str) -> list[str]:
     """Why `spec_id` cannot be archived now, one line each; empty when it can."""
     _ensure_archive(root)
@@ -432,6 +447,14 @@ def unarchive_spec(root: Path, spec_id: str) -> None:
         return
     with _subtree(db, spec_id, "archive") as conn:
         _move(db, conn, spec_id, _COLD, _HOT)
+    LedgerRepository(db).append(
+        LedgerEvent(
+            timestamp=datetime.now(tz=UTC),
+            actor_id="tm",
+            command=UNARCHIVE_COMMAND,
+            target_id=spec_id,
+        )
+    )
 
 
 def refuse_clashing_archive(root: Path, incoming: Path) -> None:

@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -228,3 +229,37 @@ def test_a_codegraph_the_test_put_on_path_is_found(
 
     assert shutil.which("codegraph") == str(stub)
     assert {f.name: f for f in doctor.facts(tmp_path)}["codegraph"].found == "1.6.0"
+
+
+def test_an_unreadable_archive_of_a_tree_with_files_fails_the_check(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (sha,) = _commits(root, 1)
+
+    def truncated(*args: object, **kwargs: object) -> None:
+        raise tarfile.ReadError("truncated header")
+
+    monkeypatch.setattr(tarfile, "open", truncated)
+    check = NodeVerification(
+        node_id="T1",
+        verification_type=VerificationType.CODEGRAPH_QUERY,
+        target_path="f",
+        expected_pattern=r"\[\]",
+    )
+    result = VerificationEngine(root).verify_assertion(check, target_repo="app", ref=sha)
+
+    assert result.passed is False
+    assert f"`git archive` of {sha} is not a tar tarfile can read: truncated header" in (
+        result.message or ""
+    )
+    assert _cached(root) == set()
+
+
+def test_a_commit_with_an_empty_tree_is_indexed_as_an_empty_directory(root: Path) -> None:
+    repo = root / "app"
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "nothing")
+    sha = _git(repo, "rev-parse", "HEAD")
+
+    _verify(root, sha)
+
+    assert _cached(root) == {sha}

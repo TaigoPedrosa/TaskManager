@@ -277,14 +277,15 @@ def test_a_decision_tied_to_no_node_prints_only_unscoped(kit: Kit) -> None:
 
 def test_a_decision_tied_to_no_node_prints_to_the_session_that_raised_it(kit: Kit) -> None:
     two_specs(kit.claims)
-    decision = kit.claims.ops.add_decision("loose?")
-    node = kit.claims.nodes.get_node(decision)
-    assert node is not None
-    data = {**node.frontmatter["decision"], "raised_by": "wave-1"}
-    kit.claims.nodes.save_node(node.model_copy(update={"frontmatter": {"decision": data}}))
+    kit.claims.ops.actor = "someone-else"
+    decision = kit.claims.ops.add_decision("loose?", raised_by="wave-1")
+    kit.claims.ops.answer_decision(decision, text="yes")
 
-    assert decision_lines(kit, ["S1"], session="wave-1") == ['"loose?"']
-    assert decision_lines(kit, ["S1"], session="wave-2") == []
+    printed = kit.lines(specs=["S1"], session="wave-1")
+    assert [line.split(" ")[0] for line in printed] == ["decision_add", "decision_answer"]
+    assert printed[0].endswith(' "loose?"')
+    assert printed[1].startswith(f"decision_answer {decision} ")
+    assert kit.lines(specs=["S1"], session="wave-2") == []
 
 
 def test_a_config_change_prints_in_every_scope(kit: Kit) -> None:

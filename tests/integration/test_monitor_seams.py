@@ -374,7 +374,7 @@ def test_after_a_spec_is_archived_and_restored_only_the_new_rows_print(estate: E
     estate.tm("spec", "unarchive", "S1")
     estate.tm("config", "set", "verify_timeout", "31")
 
-    assert estate.printed(sentinel=False) == [SENTINEL, SENTINEL]
+    assert estate.printed(sentinel=False) == [SENTINEL, "unarchive S1", SENTINEL]
 
 
 def scoped(estate: Estate, before: int, *flags: str) -> list[str]:

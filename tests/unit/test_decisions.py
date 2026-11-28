@@ -9,7 +9,7 @@ from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.decisions import DecisionData, read_decision
-from taskmanager.engine.operations import Operations
+from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.verification import VerificationEngine
 
 
@@ -62,3 +62,15 @@ def test_decision_data_without_withdrawn_by_and_at_still_validates() -> None:
     data = DecisionData.model_validate({"withdrawn_reason": "moot"})
     assert data.withdrawn_by is None
     assert data.withdrawn_at is None
+
+
+def test_a_decision_raised_by_a_session_name_is_stored_and_a_missing_subject_is_refused(
+    ops_setup: tuple[NodeRepository, Operations],
+) -> None:
+    node_repo, ops = ops_setup
+    decision_id = ops.add_decision("Q", slug="q1", raised_by="wave-1")
+    node = node_repo.get_node(decision_id)
+    assert node is not None
+    assert read_decision(node).raised_by == "wave-1"
+    with pytest.raises(OperationError, match="'ghost' not found"):
+        ops.add_decision("R", slug="r1", subject="ghost")

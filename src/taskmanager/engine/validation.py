@@ -181,7 +181,8 @@ def _unreviewed_on_target(before: Snapshot, after: Snapshot, n: SnapNode) -> lis
             10,
             f"{n.id}: lands on its target {n.top} with review off, so its code would land there "
             f"unreviewed: {parent.id}'s review reads only what lands on its branch; set "
-            "merge=parent, or turn review on",
+            f"merge=parent, or run `tm task update {n.id} --review` on the task, or "
+            f"`tm task update {parent.id} --no-review` on {parent.id}",
         )
     ]
 
