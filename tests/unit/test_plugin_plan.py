@@ -185,4 +185,4 @@ def test_plan_skill_says_a_document_without_spec_has_its_plans_refused() -> None
 
 def test_the_plan_writes_a_commit_subject_and_a_tests_plan() -> None:
     text = SKILL.read_text(encoding="utf-8")
-    assert "`commit:`" in text and "-TESTS" in text
+    assert "`commit:`" in text and "-TESTS" not in text

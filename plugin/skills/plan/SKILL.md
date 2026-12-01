@@ -48,12 +48,12 @@ doc="$(mktemp -d)/plan.yaml"
 
 The document opens with `spec:` holding only `id: <spec-id>`: a key the document omits keeps the spec's current value, and a document with no `spec` has its plans refused unless they already sit under a spec.
 
-- A **plan** is a slice that ships on its own: once its tasks land, something the design promised works. Leave `review`, `fix` and `merge` at their defaults (`tm guide plan` §4): the spec's one review covers everything under it, and every child lands on its parent's branch. Mark a critical task `sensitive:` so it keeps its own review and a re-review of its fix; set a plan's `review: true` only when the design asks for a review of that slice alone.
+- A **plan** is a slice that ships on its own: once its tasks land, something the design promised works, and it is a branch (`tm guide plan` §4). Write every task and its `depends_on` edges first, then set `merge`, `review` and `fix` from each task's place in the graph (`tm guide plan` §4); a task that needs none keeps the defaults, where the spec's one review covers it. Mark a critical task `sensitive:` so it keeps its own review and a re-review of its fix; set a plan's `review: true` only when the design asks for a review of that slice alone.
 - A **task** is one agent's unit, sized by `tm guide plan` §7: an objective of one sentence, a handful of acceptance lines, a `declared_files` list no sibling wants.
 - Every task traces to a line of the `design` or an answered decision. One that traces to neither is out (YAGNI); one the design names for later is its own node with `depends_on` naming the node it waits for, never a sentence in a section (`tm guide plan` §2).
 - Waits are ids in `depends_on`, decisions, or conditions with a command (`tm guide plan` §5), never prose.
 - The spec frontmatter `commit:` holds the squash subject for each repository, as a map from repository to `<type>(<spec-id>): <goal in this repo>`; write it with the spec's other frontmatter (`tm guide plan` §2), one entry per repository in the landing order.
-- The design's **Test plan** becomes one more plan in the spec, `<SPEC>-TESTS`: a task for each seam test, boot test and end-to-end flow it lists, each with `depends_on` naming the implementation it covers. Implementation tasks carry one small verification each, the check that their deliverable exists and behaves, and no coverage obligations of their own. A verification that counts tests says at least N ran, none failed or skipped, read from the class's own report (`tm guide plan` §6).
+- The design's **Test plan** becomes tasks in the plan of the implementation it covers, never a plan of its own: each seam test, boot test and end-to-end flow it lists depends on the task whose code it runs. Implementation tasks carry one small verification each, the check that their deliverable exists and behaves, and no coverage obligations of their own. A verification that counts tests says at least N ran, none failed or skipped, read from the class's own report (`tm guide plan` §6).
 - Each shared contract the design lists under **Seams and contracts** is either the first task, which every task that touches it depends on, or a block copied verbatim into each of those tasks' briefs; never a paraphrase.
 - Section keys and their order, and what goes on the plan rather than the task, follow `tm guide plan` §2. A contract one task writes and another reads, and a ruling several tasks share, go in the plan's `overview`, since only the parent's `context` and `overview` reach a task's brief.
 - Acceptance follows `tm guide plan` §8: one line per fact that must hold, each proved by a verification or by the test plan; a reviewer reads code only and never runs them.
@@ -110,6 +110,7 @@ Report, in this order:
 - each plan with its landing shape, and its tasks with their `depends_on`;
 - each task's verification and the `tm verify run` result that proved it fails;
 - what the design leaves for later, each as its own node with the `depends_on` it waits on;
+- the graph's depth and the tasks ready at each level, as `tm import` prints them; a chain that no shared file or call explains is a defect, fixed before hand-off;
 - the next stage: dispatch, with `tm wave discover` naming what starts first.
 
 Never write the plan as a markdown file in the repo, and never export the estate into the repo to keep one: the spec and its nodes are the plan.

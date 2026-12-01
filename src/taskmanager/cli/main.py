@@ -97,6 +97,7 @@ from taskmanager.engine.landing import Landing
 from taskmanager.engine.monitor import Clock, Monitor, SystemClock, ledger_changes
 from taskmanager.engine.operations import GUIDE_NODE, OperationError, Operations
 from taskmanager.engine.search import SearchEngine, SearchError
+from taskmanager.engine.shape import cross_plan_edges, spec_shapes
 from taskmanager.engine.snapshot import (
     DisplayView,
     SnapshotBuilder,
@@ -3481,6 +3482,15 @@ def import_cmd(
     print(f"[green]Imported {escape(source)}[/green]")
     sys.stdout.write(f"created: {', '.join(imported.created) or '-'}\n")
     sys.stdout.write(f"updated: {', '.join(imported.updated) or '-'}\n")
+    snapshot = container.get(SnapshotBuilder).build()
+    touched = [*imported.created, *imported.updated]
+    for shape in spec_shapes(snapshot, touched):
+        levels = ", ".join(str(n) for n in shape.ready_per_level)
+        sys.stdout.write(f"shape {shape.spec}: depth {shape.depth}; ready per level: {levels}\n")
+    for edge in cross_plan_edges(snapshot, touched):
+        sys.stdout.write(
+            f"crosses plans: {edge.owner} waits on all of {edge.plan} through {edge.through}\n"
+        )
 
 
 @audit_app.command("list")
