@@ -286,7 +286,7 @@ test('empty tabs draw a dash and no rows', async () => {
 test('a spec and a plan show every section, conditions, notes and attachments in Overview', async () => {
   const page = await openData(filled(), 'S1');
   try {
-    assert.deepEqual((await texts(page, '.tabs button')).slice(0, 3), ['Plans1', 'Overview', 'Decisions2']);
+    assert.deepEqual((await texts(page, '.tabs button')).slice(0, 3), ['Plans3', 'Overview', 'Decisions2']);
     await page.click('[data-k="overview"]');
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Conditions1', 'Notes1', 'Attachments1']);
     await page.click('[data-k="events"]');

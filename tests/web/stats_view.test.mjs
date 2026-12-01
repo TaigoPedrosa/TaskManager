@@ -44,7 +44,7 @@ test('the default state shows six tiles with the fixture figures and a window of
   const data = seeded('full');
   const now = Date.parse(data.estate.meta.now);
   const runs = runsOf(data);
-  const landed = runs.filter((r) => r.step === 'merge' && r.outcome === 'landed').length;
+  const landed = runs.filter((r) => r.step === 'merge' && r.outcome === 'landed' && data.estate.nodes[r.node].kind === 'task').length;
   const firstPass = runs.filter((r) => r.step === 'review' && r.round === 1 && r.e);
   const open = data.estate.decisions.filter((d) => d.state === 'open').length;
   const page = await openData(data);
@@ -238,7 +238,7 @@ test('a spec, a harness and a step filter each narrow the figures', async () => 
     assert.notEqual(review, all);
     assert.deepEqual(await texts(page, '.cols2 > div:last-child .chart:first-child .hb .hlab'), ['Review']);
     const specRows = `${qa('.chart')}.find((c) => c.querySelector('h3').textContent === 'By spec').querySelectorAll('tr.click').length`;
-    assert.equal(await page.eval(specRows), 2);
+    assert.equal(await page.eval(specRows), 3);
     await page.click('.pop [data-fk="sp:S1"]');
     assert.equal(await page.eval(specRows), 1);
     await page.click('.pop [data-clear]');

@@ -486,13 +486,12 @@ test('with notify on, a decision reopened after an answer raises one notificatio
   assert.deepEqual(rec.notes, [['decision-a?', 'decision-a']]);
 });
 
-test('with notify on, a run that stays running, a plan failing and a decision answered raise none', async () => {
+test('with notify on, a run that stays running and a decision answered raise none', async () => {
   const { page, rec } = started();
   await page.run('store.setNotify(true)');
   rec.socket.message(
     update(
       { op: 'run', run: run('h2', '2026-01-02T00:00:00+00:00') },
-      { op: 'node', node: node('S1-P1', { kind: 'plan', status: 'FAILED' }) },
       { op: 'node', node: node('S1-P1-b', { status: 'IMPLEMENTING' }) },
       { op: 'decision', decision: decision('decision-z', '2026-02-01T00:00:00+00:00', { state: 'answered' }) },
     ),

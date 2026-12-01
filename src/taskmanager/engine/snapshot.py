@@ -533,6 +533,28 @@ def file_holders(snapshot: Snapshot, node: Node) -> list[str]:
     )
 
 
+def children_holders(snapshot: Snapshot, node: Node) -> list[str]:
+    """A container's unfinished counted children, when every one of them waits: the work they wait
+    on, once each, else none. The siblings they wait on are left out of the answer: the first of a
+    chain of siblings waits on nothing, so a container is held only by outside work."""
+    if node.kind not in CONTAINERS:
+        return []
+    data = snapshot.graph_data()
+    unfinished = [
+        c
+        for c in snapshot.children(node.id)
+        if snapshot.status(c) not in EXITS | {Status.COMPLETED, Status.LANDED}
+    ]
+    held: list[str] = []
+    for child in unfinished:
+        work = waits_on(snapshot, data.nodes[child])[0]
+        if not work:
+            return []
+        held += [h for h in work if h not in held]
+    inside = set(snapshot.descendants(node.id))
+    return [h for h in held if h not in inside]
+
+
 def waits_on(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
     """The work `node` waits to see landed and the open decisions it waits on, its containers'
     edges and its migration chain included: every reason its display blocks on, by name."""
@@ -545,6 +567,7 @@ def waits_on(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
     if holder is not None and holder not in work:
         work.append(holder)
     work += [h for h in file_holders(snapshot, node) if h not in work]
+    work += [h for h in children_holders(snapshot, node) if h not in work]
     return work, [d for d in decisions if snapshot.status(d) == DecisionStatus.OPEN]
 
 

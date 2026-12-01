@@ -12,8 +12,7 @@ function nwBoard(E) {
   const now = store.now();
   const c = { waiting: E.decisions.filter((d) => d.state === 'open').map((d) => ({ dec: d })), implement: [], review: [], fix: [], merge: [], landed: [] };
   for (const t of Object.values(E.nodes)) {
-    if (t.kind !== 'task') continue;
-    const s = taskState(t, E);
+    const s = t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'landed' ? 'landed' : '');
     if (s === 'held' || s === 'failed') c.waiting.push({ t, st: s });
     else if (s === 'implement' || s === 'review' || s === 'fix') c[s].push({ t, st: s });
     else if (s.startsWith('queued-')) c[s.slice(7)]?.push({ t, st: s });
@@ -62,12 +61,12 @@ function nwCard(x, col, E, now) {
     l3 = `${runChip(live)}${n > 1 ? `<span class="rounds">×${n}</span>` : ''}`;
   }
   return `<div class="card${route.item === t.id ? ' sel' : ''}" ${act(t.id)} tabindex="0">
-    <div class="l1">${col === 'waiting' ? SI(x.st) : ''}<span class="id mono trunc" data-tip="${esc(t.id)}">${esc(t.id)}</span><span class="mono sec">${time}</span></div>
+    <div class="l1">${col === 'waiting' ? SI(x.st) : ''}<span class="id mono trunc" data-tip="${esc(t.id)}">${esc(t.id)}</span>${t.kind === 'task' ? '' : `<span class="mono sec kind">${t.kind}</span>`}<span class="mono sec">${time}</span></div>
     <div class="t">${esc(t.title)}</div><div class="l3">${l3}</div></div>`;
 }
 
 function nwAhead(E) {
-  const pend = Object.values(E.nodes).filter((t) => t.kind === 'task' && !EXITED.includes(t.status) && ['ready', 'blocked', 'waiting'].includes(taskState(t, E)));
+  const pend = Object.values(E.nodes).filter((t) => !EXITED.includes(t.status) && (t.kind === 'task' ? ['ready', 'blocked', 'waiting'].includes(taskState(t, E)) : !ownState(t, E) && t.sched.some((x) => x[2] === 'planned')));
   const by = {};
   for (const t of pend) {
     const w = (t.sched.find((x) => x[2] === 'planned') || [E.meta.wave])[0];
@@ -86,7 +85,7 @@ function nwAhead(E) {
 
 function nwChip(x, E) {
   const n = x.t || x.c;
-  const cls = route.item === n.id ? ' sel' : x.t && taskState(x.t, E) === 'ready' ? ' rdy' : '';
+  const cls = route.item === n.id ? ' sel' : x.t && nodeState(x.t, E) === 'ready' ? ' rdy' : '';
   return `<button class="chip${cls}" data-now="open" data-id="${esc(n.id)}" data-tip="${esc(n.title)}">${SI(nodeState(n, E), 's14')}<span>${esc(n.id)}</span>${x.c ? `<span class="sec">${x.n}</span>` : ''}</button>`;
 }
 

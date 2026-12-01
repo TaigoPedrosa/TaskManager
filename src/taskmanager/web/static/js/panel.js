@@ -132,6 +132,13 @@ function pnHeld(t) {
   return chips.length ? `<div class="facts"><span class="k">Held by</span><span class="v">${chips.join('')}</span></div>` : '';
 }
 
+function pnBlockers(n) {
+  const list = n.blocked_by || [];
+  if (!list.length) return '';
+  const chips = list.map(([id, kind]) => `<button class="chip" data-act="open" data-id="${esc(id)}" data-blocker="${esc(kind)}">${store.estate.nodes[id] ? SI(nodeState(store.estate.nodes[id]), 's14', '') : ''}<span>${esc(id)}</span><span class="tag">${esc(kind)}</span></button>`);
+  return `<div class="facts"><span class="k">Blocked by</span><span class="v">${chips.join('')}</span></div>`;
+}
+
 function pnFindings(b) {
   const steps = b.steps || [];
   const done = steps.filter((s) => s.action === 'review' && s.round != null).length;
@@ -216,7 +223,7 @@ function pnTaskItem(t) {
   else if (cur === 'checks') c = pnChecks(t, b);
   else if (cur === 'findings') c = pnFindings(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnBlockers(t)}${tabs}${c}`;
 }
 
 function pnContainerItem(n) {
@@ -238,7 +245,7 @@ function pnContainerItem(n) {
     c = (pnSections(b.sections || []) + pnConditions(b.conditions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
   } else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnBlockers(n)}${tabs}${c}`;
 }
 
 function pnEventItem(e) {

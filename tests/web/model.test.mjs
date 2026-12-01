@@ -165,6 +165,25 @@ test('a finished run and a planned fix leave the task queued, not running', () =
   assert.equal(m('taskState')(E.nodes.ze, E), 'queued-fix');
 });
 
+test('a BLOCKED_BY state reads blocked after landed, failed, waiting and a live run, and before a queued step', () => {
+  const sched = [[3, 'review', 'planned']];
+  const E = estate(
+    [
+      container('S', 'spec', null, ['a', 'b', 'c', 'd', 'e', 'f']),
+      task('a', 'S', 'READY', [], { state: 'BLOCKED_BY_TASK' }),
+      task('b', 'S', 'IMPLEMENTING', sched, { state: 'BLOCKED_BY_FILE' }),
+      task('c', 'S', 'LANDED', [], { state: 'BLOCKED_BY_TASK' }),
+      task('d', 'S', 'FAILED', [], { state: 'BLOCKED_BY_TASK' }),
+      task('e', 'S', 'READY', [], { state: 'BLOCKED_BY_TASK' }),
+      task('f', 'S', 'IMPLEMENTING', [], { state: 'BLOCKED_BY_TASK' }),
+    ],
+    [run('f', 'implement', 1, 5, null, null)],
+    [decision('d1', 'open', ['e'], 1, null)],
+  );
+  const ts = (id) => m('taskState')(E.nodes[id], E);
+  assert.deepEqual(['a', 'b', 'c', 'd', 'e', 'f'].map(ts), ['blocked', 'blocked', 'landed', 'failed', 'waiting', 'implement']);
+});
+
 test('nodeState folds the tasks under a container, failed before waiting before held', () => {
   const E = states();
   const ns = (id) => m('nodeState')(E.nodes[id], E);
@@ -579,7 +598,7 @@ test('every function runs over the seeded full estate', () => {
   assert.equal(m('nodeState')(E.nodes.S1, E), 'failed');
   assert.equal(m('nodeState')(E.nodes.OLD, E), 'landed');
   assert.deepEqual(j(m('attention')(E.nodes.S1, E)), { waiting: 2, held: 1, findings: 1, failed: 0 });
-  assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [1, 11]);
+  assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [2, 14]);
   assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 12]);
   assert.deepEqual(j(m('stripCells')(E.nodes['S1-P1-fixing'], E).map((c) => [c.k, c.s])), [
     ['implement', 'done'],
@@ -590,8 +609,8 @@ test('every function runs over the seeded full estate', () => {
   ]);
   const win = { from: Date.parse(E.meta.now) - 86400000, to: Date.parse(E.meta.now) };
   const F = m('figures')(win, {}, E);
-  assert.equal(F.rs.length, 19);
-  assert.equal(F.lands.length, 1);
+  assert.equal(F.rs.length, 27);
+  assert.equal(F.lands.length, 3);
   assert.equal(F.open, 2);
   assert.ok(F.agent > 0 && F.par >= 1);
   const L = m('lanes')(win, {}, E);
