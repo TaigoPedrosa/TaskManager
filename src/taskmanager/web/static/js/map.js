@@ -10,6 +10,11 @@ const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running',
 const MAP = { depth: 'tasks', open: {}, f: {}, scroll: null };
 
 const mapBucket = (s) => (MDL_RUNNING.includes(s) || s.startsWith('queued') ? 'running' : s);
+// The outline class of a node that blocks the selected task, by the kind of block.
+const mapBlk = (id, E) => {
+  const hit = (E.nodes[route.item]?.blocked_by || []).find(([b]) => b === id);
+  return hit ? ` bk bk-${hit[1]}` : '';
+};
 const mapOn = (pre) => Object.keys(MAP.f).filter((k) => MAP.f[k] && k.startsWith(pre)).map((k) => k.slice(pre.length));
 
 function mapGroups(E) {
@@ -73,7 +78,7 @@ const mapClear = `<div class="empty">${I('funnel', 's20')}<span>Nothing matches 
 function mapHead(c, E) {
   if (c.collapsed) {
     const [d, t] = progress(c.spec, E);
-    return `<button class="mapcard tint-landed" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI('landed', 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
+    return `<button class="mapcard tint-landed${mapBlk(c.spec.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI('landed', 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
   }
   const g = c.g;
   const [d, t] = progress(g, E);
@@ -81,7 +86,7 @@ function mapHead(c, E) {
   if (c.first) {
     out += `<button class="mapspec mono sec trunc" style="left:${c.x}px;max-width:${Math.max(c.w, 320)}px" data-act="${c.done ? 'exp' : 'open'}" data-id="${esc(c.spec.id)}"${c.done ? ' aria-expanded="true"' : ''}>${c.done ? I('chevron-down', 's12') : ''}${esc(c.spec.id)}</button>`;
   }
-  return `${out}<button class="mapplan" style="left:${c.x}px;width:${c.w}px" data-act="open" data-id="${esc(g.id)}" data-tip="${esc(g.title)}">${SI(nodeState(g, E), 's14')}<span class="mono trunc">${esc(g.kind === 'spec' ? g.id : rel(g.id, c.spec.id))}</span><span class="mono sec">${d}/${t}</span></button>`;
+  return `${out}<button class="mapplan${mapBlk(g.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="open" data-id="${esc(g.id)}" data-tip="${esc(g.title)}">${SI(nodeState(g, E), 's14')}<span class="mono trunc">${esc(g.kind === 'spec' ? g.id : rel(g.id, c.spec.id))}</span><span class="mono sec">${d}/${t}</span></button>`;
 }
 
 function mapBody(c, E) {
@@ -108,7 +113,7 @@ function mapBody(c, E) {
   for (const b of c.blocks) {
     const t = b.t;
     const cells = t.sched.map(([w, k, s], i) => `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${i === 0 ? `<span class="mono trunc">${esc(rel(t.id, t.parent))}</span>` : ''}</span>`).join('');
-    out += `<button class="blk tint-${stateKey(taskState(t, E))}${route.item === t.id ? ' sel' : ''}" style="left:${c.x + b.l * MAP_LANE}px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(t.id)}" aria-label="${esc(t.id)}" data-tip="${esc(t.id)}\n${esc(t.title)}">${cells}</button>`;
+    out += `<button class="blk tint-${stateKey(taskState(t, E))}${route.item === t.id ? ' sel' : ''}${mapBlk(t.id, E)}" style="left:${c.x + b.l * MAP_LANE}px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(t.id)}" aria-label="${esc(t.id)}" data-tip="${esc(t.id)}\n${esc(t.title)}">${cells}</button>`;
   }
   return out;
 }
@@ -257,6 +262,11 @@ const MAP_CSS = `
 .blk{position:absolute;display:block;padding:0;border-radius:6px;border:1px solid rgba(27,31,35,.08);overflow:hidden;cursor:pointer}
 .blk:hover{border-color:rgba(27,31,35,.35)}
 .blk.sel{outline:2px solid var(--blue);outline-offset:1px}
+.bk-edge{outline:2px solid var(--needs)}
+.bk-inherited{outline:2px dashed var(--needs)}
+.bk-overlap{outline:2px dotted var(--needs)}
+.bk-chain{outline:2px dashed var(--held)}
+.mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}
 .tint-landed{background:#E9F5EE}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}

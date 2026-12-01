@@ -213,8 +213,8 @@ test('the count of a column is hiddenCount over the heights a test sets', () => 
 test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open item as selected', async () => {
   await withPage({ variant: 'full' }, async (page) => {
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['5', ['S1-P1-ready']], ['7', ['S1-P1-blocked']], ['9', ['S1-P1-waiting']]]);
-    assert.equal(await text(page, '#ahead .hd .n'), '3');
+    assert.deepEqual(rows, [['5', ['S1-P1-ready']], ['7', ['S1-P1-blocked', 'S1-P1-overlap']], ['9', ['S1-P1-waiting', 'S1-P2-inherited']]]);
+    assert.equal(await text(page, '#ahead .hd .n'), '5');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);
     const plain = await page.eval(`getComputedStyle(${q('#ahead .chip[data-id="S1-P1-blocked"]')}).backgroundColor`);

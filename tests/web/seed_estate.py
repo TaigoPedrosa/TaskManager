@@ -143,6 +143,12 @@ def full(s: Seed) -> None:
     blocked = s.add(plan, "blocked", "Blocked by a task", "--depends-on", implementing)
     waiting = s.add(plan, "waiting", "Waiting on a decision")
     ready = s.add(plan, "ready", "Ready", "--depends-on", landed)
+    overlap = s.add(plan, "overlap", "Shares a file with a started task")
+    for node in (implementing, overlap):
+        s.tm("task", "update", node, "--set", 'declared_files=["report.py"]')
+    s.tm("plan", "add", "Follow-up", "--spec", "S1", "--slug", "P2")
+    s.tm("task", "depends", "S1-P2", "--add", implementing)
+    s.add("S1-P2", "inherited", "Inherits a plan's edge")
 
     s.tm("verify", "add", ready, "--type", "file_exists", "--target", "shared.txt")
     s.tm(

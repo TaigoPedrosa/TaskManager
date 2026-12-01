@@ -54,6 +54,7 @@ function taskState(t, E = store.estate) {
   const live = runsOf(t.id, E).find((r) => r.e === null);
   if (live) return live.outcome === 'held' ? 'held' : live.step;
   const next = t.sched.find((x) => x[2] === 'planned');
+  if (t.state?.startsWith('BLOCKED_BY_')) return 'blocked';
   if (t.status !== 'READY' && next) return next[1] === 'merge' ? 'wait-merge' : `queued-${next[1]}`;
   return mdlDepsMet(t, E) ? 'ready' : 'blocked';
 }

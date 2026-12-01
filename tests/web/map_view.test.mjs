@@ -11,6 +11,7 @@ function mapPage(variant) {
 }
 
 const tasksOf = (variant, plan) => Object.values(seeded(variant).estate.nodes).filter((n) => n.kind === 'task' && n.parent === plan);
+const openTasks = (variant) => [...tasksOf(variant, 'S1-P1'), ...tasksOf(variant, 'S1-P2')];
 const ids = (page, sel) => page.$$(sel).map((e) => e.getAttribute('data-id'));
 const px = (el, prop) => parseFloat(new RegExp(`${prop}:([-\\d.]+)px`).exec(el.getAttribute('style'))[1]);
 const route = (page) => JSON.parse(page.run('JSON.stringify(route)'));
@@ -23,7 +24,7 @@ function check(page, k, on = true) {
 
 test('at tasks depth each task is a block with one step icon per scheduled wave', async () => {
   const page = await mapPage('full');
-  const tasks = tasksOf('full', 'S1-P1');
+  const tasks = openTasks('full');
   assert.deepEqual(ids(page, '.blk').sort(), tasks.map((t) => t.id).sort());
   for (const t of tasks) {
     const blk = page.$(`.blk[data-id="${t.id}"]`);
@@ -39,15 +40,15 @@ test('at tasks depth each task is a block with one step icon per scheduled wave'
 test('at plans depth each plan is one block with the step icons of its waves', async () => {
   const page = await mapPage('full');
   page.$('[data-act="depth"][data-k="plans"]').click();
-  assert.deepEqual(ids(page, '.blk'), ['S1-P1']);
+  assert.deepEqual(ids(page, '.blk'), ['S1-P1', 'S1-P2']);
   assert.equal(page.$('[data-act="depth"][data-k="plans"]').getAttribute('aria-checked'), 'true');
   assert.equal(page.$('[data-act="depth"][data-k="tasks"]').getAttribute('aria-checked'), 'false');
-  const waves = new Set(tasksOf('full', 'S1-P1').flatMap((t) => t.sched.map(([w]) => w)));
-  assert.equal(page.$$('.mapwave').length, waves.size);
-  assert.equal(page.$$('.mapland').length, 1);
+  const waves = ['S1-P1', 'S1-P2'].map((plan) => new Set(tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w))));
+  assert.equal(page.$$('.mapwave').length, waves[0].size + waves[1].size);
+  assert.equal(page.$$('.mapland').length, 2);
   assert.equal(page.$('.mapland .mono').textContent, String(seeded('full').estate.nodes['S1-P1'].land));
   page.$('[data-act="depth"][data-k="tasks"]').click();
-  assert.equal(page.$$('.blk').length, tasksOf('full', 'S1-P1').length);
+  assert.equal(page.$$('.blk').length, openTasks('full').length);
 });
 
 test('the wave gutter numbers every wave and marks the current one', async () => {
@@ -92,7 +93,8 @@ test('a filter no node matches shows the empty state and Clear filters brings th
 
 test('the filter card filters by state, by plan and by spec, and each filter clears from its chip', async () => {
   const page = await mapPage('full');
-  const all = tasksOf('full', 'S1-P1').length;
+  const all = openTasks('full').length;
+  const first = tasksOf('full', 'S1-P1').length;
   page.$('[data-act="filter"]').click();
   const groups = page.$$('.pop h4').map((h) => h.textContent);
   assert.deepEqual(groups, ['Spec', 'Plan', 'State']);
@@ -112,10 +114,10 @@ test('the filter card filters by state, by plan and by spec, and each filter cle
   assert.equal(page.$$('.pop input').filter((i) => i.checked).length, 0, 'the card shows the filters that are on');
 
   check(page, 'pl:S1-P1');
-  assert.equal(page.$$('.blk').length, all);
+  assert.equal(page.$$('.blk').length, first);
   assert.equal(page.$$('.mapcard').length, 0, 'no plan of OLD is selected');
   check(page, 'pl:OLD-P');
-  assert.equal(page.$$('.blk').length, all);
+  assert.equal(page.$$('.blk').length, first);
   assert.equal(page.$$('.mapcard').length, 1);
   check(page, 'pl:S1-P1', false);
   assert.equal(page.$$('.blk').length, 0);
@@ -264,7 +266,7 @@ test('rows alternate their fill and the current wave is selected', async () => {
 
 test('a plan without a landing wave is one row tall and draws no landing line', async () => {
   const page = await mapPage('full');
-  page.run(`delete store.estate.nodes['S1-P1'].land; MAP.depth = 'plans'; draw()`);
+  page.run(`delete store.estate.nodes['S1-P1'].land; delete store.estate.nodes['S1-P2'].land; MAP.depth = 'plans'; draw()`);
   assert.equal(page.$$('.mapland').length, 0);
   assert.equal(px(page.$('.blk[data-id="S1-P1"]'), 'height'), 20);
 });

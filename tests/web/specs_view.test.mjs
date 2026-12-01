@@ -25,10 +25,10 @@ const nodes = (variant) => seeded(variant).estate.nodes;
 
 test('one row per node, a spec open and a plan shut, with no header row', async () => {
   const page = await specsPage('full');
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'OLD']);
-  assert.equal(page.$('.sprows').children.length, 3);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'OLD']);
+  assert.equal(page.$('.sprows').children.length, 4);
   row(page, 'S1-P1').querySelector('[data-act="tog"]').click();
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'S1-P2', 'OLD']);
 });
 
 test('a task row has a state chip and no leading icon, a plan row has the icon and the progress', async () => {
@@ -153,7 +153,7 @@ test('the state and spec filters narrow the tree, show every match open, and cle
   assert.equal(page.$('.sprows .empty span').textContent, 'Nothing matches these filters');
   page.$('.sprows .empty button').click();
   assert.equal(page.$$('.chip.filt').length, 0);
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'OLD']);
   page.$('[data-act="filter"]').click();
   check('st:landed');
   page.$('.chip.filt [data-act="unset"]').click();
@@ -162,7 +162,7 @@ test('the state and spec filters narrow the tree, show every match open, and cle
 
 test('a spec with no landed state lists before one that is', async () => {
   const page = await specsPage('full', (e) => { e.meta.specs = ['OLD', 'S1']; });
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'OLD']);
 });
 
 test('the view holds no text but node data and the prototype labels', async () => {

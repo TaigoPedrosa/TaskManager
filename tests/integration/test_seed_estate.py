@@ -24,7 +24,10 @@ def load() -> ModuleType:
 
 
 def seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> dict[str, Any]:
-    root = tmp_path_factory.mktemp(variant)
+    return seeded_in(tmp_path_factory.mktemp(variant), variant)
+
+
+def seeded_in(root: Path, variant: str) -> dict[str, Any]:
     module = load()
     module.seed(root, variant)
     document: dict[str, Any] = module.document(root)
@@ -32,8 +35,16 @@ def seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> dict[str, 
 
 
 @pytest.fixture(scope="module")
-def full(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    return seeded(tmp_path_factory, "full")
+def full_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("full")
+    seeded_in(root, "full")
+    return root
+
+
+@pytest.fixture(scope="module")
+def full(full_root: Path) -> dict[str, Any]:
+    document: dict[str, Any] = load().document(full_root)
+    return document
 
 
 @pytest.fixture(scope="module")
@@ -189,3 +200,24 @@ def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
     )
 
     assert json.loads(out.stdout) == [True, ["estate", "events", "bodies"]]
+
+
+def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_them(
+    full_root: Path,
+) -> None:
+    module = load()
+    tm = module.Seed(full_root).tm
+    # The lease the seed lets lapse must not move between the document and the CLI's reads.
+    tm("config", "set", "lease_ttl", "3600")
+    nodes = module.document(full_root)["estate"]["nodes"]
+
+    live = {i: n for i, n in nodes.items() if not n["archived"]}
+    assert len(live) > 10
+    for node_id, node in live.items():
+        got = json.loads(tm("task", "get", node_id, "--json").stdout)
+        assert (node["state"], [b for b, _ in node["blocked_by"]]) == (
+            got["state"],
+            got["blocked_by"],
+        ), node_id
+    assert nodes["S1-P2-inherited"]["blocked_by"] == [["S1-P1-implementing", "inherited"]]
+    assert nodes["S1-P1-overlap"]["blocked_by"] == [["S1-P1-implementing", "overlap"]]

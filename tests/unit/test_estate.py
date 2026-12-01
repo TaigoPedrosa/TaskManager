@@ -58,7 +58,7 @@ T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
 NOW = T0 + timedelta(days=30)
 
 NODE_FIELDS = {
-    "id", "kind", "title", "status", "rev", "created", "archived", "parent", "children", "deps",
+    "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "archived", "parent", "children", "deps",
     "dependents", "review", "fix", "repo", "target", "branch", "land", "sched", "files",
     "findings_open", "verify",
 }  # fmt: skip

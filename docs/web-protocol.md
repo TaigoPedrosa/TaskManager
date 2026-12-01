@@ -11,6 +11,14 @@ HTTP reads. This is the contract a client of that server builds against.
 ids, open ones first) and `hash`. `nodes` is keyed by id; `runs` and `decisions` are lists. Every
 view of the page is drawn from it (`src/taskmanager/web/estate.py`).
 
+Each node carries `state`, the string `tm task get <id> --json` prints as `state` (`READY`,
+`BLOCKED_BY_TASK`, `AWAITING_DECISION`, `IMPLEMENTING`, ...), beside `status`, the stored one. It
+also carries `blocked_by`, a list of `[id, kind]` in the order `tm task get --json` prints its
+`blocked_by`. `kind` is `edge` (the node's own dependency; a dependency naming a node that is gone
+too), `inherited` (an edge of a plan or spec above it), `chain` (its repository's migration chain
+holder) or `overlap` (a declared file another unlanded node holds). A step's wave is placed after
+the merge of each blocker, unless that wait would close a cycle.
+
 ## Events
 
 `GET /api/events` returns `{"events": [...], "total": n}`, newest first, at most 5000 events with

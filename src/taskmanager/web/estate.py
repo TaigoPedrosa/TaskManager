@@ -33,7 +33,12 @@ from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.git import tracking
 from taskmanager.engine.selection import gated_repos
 from taskmanager.engine.simulate import simulate
-from taskmanager.engine.snapshot import cycle_in, stored_status
+from taskmanager.engine.snapshot import (
+    chain_holder,
+    cycle_in,
+    stored_status,
+    waits_on,
+)
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.web.archived import Stores
 from taskmanager.web.steps import steps_of
@@ -108,7 +113,8 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
     nodes: dict[str, Node] = {i: s.snap.graph_data().nodes[i] for i, s in home.items()}
     work = [i for i, n in nodes.items() if n.kind != NodeKind.DECISION]
 
-    deps, dependents = _depends_on(stores, nodes)
+    deps, dependents, missing = _depends_on(stores, nodes)
+    blocked = {i: _blocked(nodes[i], home[i], missing.get(i, [])) for i in work}
     sections = {k: v for s in reversed(stores) for k, v in _sections(s).items()}
     events = {k: v for s in stores for k, v in _events(s, home).items()}
 
@@ -128,6 +134,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         nodes,
         home,
         deps,
+        blocked,
         max((k for ks in simulated.values() for k, _ in ks), default=0),
     )
 
@@ -139,6 +146,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             home[node_id],
             deps,
             dependents,
+            blocked[node_id],
             instances[node_id],
             lands.get(node_id),
             _files(nodes[node_id], home, sections, git),
@@ -183,10 +191,11 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
 
 def _depends_on(
     stores: list[_Store], nodes: Mapping[str, Node]
-) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Each node's dependencies other than decisions, and each node's or decision's dependents,
-    an archived end included: archiving keeps an edge that leaves the archived subtree in
-    `external_relations`. A spec whose archive stopped half way holds its edges in both stores."""
+) -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, list[str]]]:
+    """Each node's dependencies other than decisions, each node's or decision's dependents, and
+    each node's dependencies that name no node: archiving keeps an edge that leaves the archived
+    subtree in `external_relations`. A spec whose archive stopped half way holds its edges in both
+    stores."""
     edges = [e for s in stores for e in s.snap.graph_data().relations[RelationType.DEPENDS_ON]]
     with stores[1].db.get_state_connection() as conn:
         edges += conn.execute(
@@ -196,11 +205,32 @@ def _depends_on(
         ).fetchall()
     deps: dict[str, list[str]] = {}
     dependents: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
     for source, target in dict.fromkeys(edges):
+        if target not in nodes:
+            missing.setdefault(source, []).append(target)
+            continue
         if nodes[target].kind != NodeKind.DECISION:
             deps.setdefault(source, []).append(target)
         dependents.setdefault(target, []).append(source)
-    return deps, dependents
+    return deps, dependents, missing
+
+
+def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
+    """What `node` waits on as `[id, kind]`, in the order `tm task get` prints `blocked_by`:
+    `edge` its own dependency (a missing one first), `inherited` one of a container above it,
+    `chain` its repository's migration holder, `overlap` a holder of a file it declares."""
+    snap = store.snap
+    work, _ = waits_on(snap, node)
+    owners = snap.edge_owners(node.id)
+    holder = chain_holder(snap, node)
+
+    def kind(dep: str) -> str:
+        if dep in owners:
+            return "edge" if owners[dep] == node.id else "inherited"
+        return "chain" if dep == holder else "overlap"
+
+    return [[d, "edge"] for d in missing] + [[d, kind(d)] for d in work]
 
 
 def _sections(store: _Store) -> dict[tuple[str, str], str]:
@@ -362,6 +392,7 @@ def _place(
     nodes: Mapping[str, Node],
     home: Mapping[str, _Store],
     deps: Mapping[str, list[str]],
+    blocked: Mapping[str, list[list[str]]],
     last_k: int,
 ) -> tuple[int, int, dict[str, int | None]]:
     """Every instance's wave, then `meta.wave - 1`, `meta.total` and each container's `land`."""
@@ -374,17 +405,37 @@ def _place(
             return [node_id]
         return [d for d in snap(node_id).descendants(node_id) if nodes[d].kind == NodeKind.TASK]
 
-    waits: dict[str, set[str]] = {}
+    waits: dict[str, set[str]] = {n: set() for n in instances}
+
+    def reaches(start: str, goal: str) -> bool:
+        seen, todo = set(), [start]
+        while todo:
+            if (cur := todo.pop()) == goal:
+                return True
+            if cur not in seen:
+                seen.add(cur)
+                todo.extend(waits[cur])
+        return False
+
+    def wait(node_id: str, on: str) -> None:
+        # A wait that would close a cycle orders nothing the other side does not already.
+        if on in waits and not reaches(on, node_id):
+            waits[node_id].add(on)
+
+    for node_id in instances:
+        if nodes[node_id].kind in CONTAINERS:
+            for child in snap(node_id).children(node_id):
+                wait(node_id, child)
     for node_id in instances:
         # What a container waits on, every node under it waits on too.
         owners = [node_id]
         while (up := snap(owners[-1]).parent(owners[-1])) is not None:
             owners.append(up)
-        waits[node_id] = {
-            task for owner in owners for dep in deps.get(owner, []) for task in tasks_under(dep)
-        }
-        if nodes[node_id].kind in CONTAINERS:
-            waits[node_id] |= set(snap(node_id).children(node_id))
+        for dep in (d for owner in owners for d in deps.get(owner, [])):
+            for target in tasks_under(dep):
+                wait(node_id, target)
+        for blocker, _ in blocked[node_id]:
+            wait(node_id, blocker)
 
     def merged(node_id: str) -> int:
         return max((i.wave for i in instances[node_id] if i.step == Action.MERGE), default=0)
@@ -428,6 +479,7 @@ def _node(
     store: _Store,
     deps: Mapping[str, list[str]],
     dependents: Mapping[str, list[str]],
+    blocked_by: list[list[str]],
     instances: list[_Instance],
     land: int | None,
     files: list[list[Any]],
@@ -440,6 +492,8 @@ def _node(
         "kind": node.kind.value,
         "title": node.title,
         "status": stored_status(node).value,
+        "state": store.stores[0].display(node),
+        "blocked_by": blocked_by,
         "rev": data.revs.get(node.id, 0),
         "created": node.created_at.isoformat(),
         "archived": store.prefix == "a",
