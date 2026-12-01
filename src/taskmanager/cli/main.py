@@ -2756,11 +2756,11 @@ class _RefusingImporter:
         self._importer = importer
         self._source = source
 
-    def import_dict(self, data: Any, *, restoring: bool = False) -> Imported:
+    def import_dict(self, data: Any, *, restoring: bool = False, move: bool = False) -> Imported:
         if not isinstance(data, dict):
             _refuse_import(self._source, "the document is not a mapping")
         try:
-            return self._importer.import_dict(data, restoring=restoring)
+            return self._importer.import_dict(data, restoring=restoring, move=move)
         except ValueError as exc:
             _refuse_import(self._source, str(exc))
         except (KeyError, TypeError, AttributeError) as exc:
@@ -3456,6 +3456,12 @@ def import_cmd(
     file: Annotated[
         Path | None, typer.Option("--file", "-f", help="File to import (defaults to stdin)")
     ] = None,
+    move: Annotated[
+        bool,
+        typer.Option(
+            "--move", help="Re-parent each unclaimed task or plan listed under another parent"
+        ),
+    ] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Create or update specs, plans, tasks and decisions from one document; all or nothing."""
@@ -3472,7 +3478,7 @@ def import_cmd(
         data = _parse_import(content, fmt)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         _refuse_import(source, str(exc))
-    imported = _RefusingImporter(container.get(BulkImporter), source).import_dict(data)
+    imported = _RefusingImporter(container.get(BulkImporter), source).import_dict(data, move=move)
 
     _record_ledger(
         container,

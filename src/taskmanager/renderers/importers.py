@@ -161,7 +161,9 @@ class BulkImporter:
             )
             raise ValueError(f"{REFUSED}duplicate id {detail}")
 
-    def import_dict(self, data: dict[str, Any], *, restoring: bool = False) -> Imported:
+    def import_dict(
+        self, data: dict[str, Any], *, restoring: bool = False, move: bool = False
+    ) -> Imported:
         self._refuse_unknown_keys(data)
         self._refuse_duplicate_ids(data)
         nodes: list[Node] = []
@@ -172,6 +174,7 @@ class BulkImporter:
         findings: dict[str, list[Finding]] = {}
         reports: dict[str, tuple[list[Check] | None, list[Note] | None]] = {}
         imported = Imported()
+        moves: list[tuple[Node, Node]] = []
         config = self.ops.rules()
 
         def take(
@@ -200,7 +203,7 @@ class BulkImporter:
                         f"{REFUSED}'{raw['id']}' is archived: run tm spec unarchive {owner} "
                         "to bring it back"
                     )
-            elif parent is not None:
+            elif parent is not None and not self._reparents(existing, parent, move):
                 self._refuse_reparent(existing, parent)
             node = self._parse_node(
                 raw, kind, config, existing, reviewed, stated or (), parentless=parent is None
@@ -208,7 +211,13 @@ class BulkImporter:
             nodes.append(node)
             (imported.created if existing is None else imported.updated).append(node.id)
             sections.extend(self._parse_sections(node.id, raw.get("sections")))
-            if parent is not None:
+            if (
+                parent is not None
+                and existing is not None
+                and self._reparents(existing, parent, move)
+            ):
+                moves.append((node, parent))
+            elif parent is not None:
                 relations.append(
                     NodeRelation(
                         source_id=parent.id,
@@ -334,9 +343,26 @@ class BulkImporter:
                 self.node_repo.replace_findings(node_id, found)
             for node_id, (checks, notes) in reports.items():
                 self.node_repo.replace_report(node_id, checks, notes)
+            for node, parent in moves:
+                if node.kind == NodeKind.PLAN:
+                    self.ops.move_plan(node.id, parent.id)
+                else:
+                    self.ops.move_task(node.id, parent.id)
             for node in nodes:
                 roll_up_ancestors(self.ops, node.id, arrived=node.id in arrived)
         return imported
+
+    _MOVABLE = frozenset({(NodeKind.PLAN, NodeKind.SPEC), (NodeKind.TASK, NodeKind.PLAN)})
+
+    def _reparents(self, existing: Node, parent: Node, move: bool) -> bool:
+        """Whether `--move` re-parents `existing` under `parent`, as `tm task move` does."""
+        stored = self.node_repo.get_parent_ids(existing.id)
+        return (
+            move
+            and bool(stored)
+            and parent.id not in stored
+            and (existing.kind, parent.kind) in self._MOVABLE
+        )
 
     def _refuse_reparent(self, existing: Node, parent: Node) -> None:
         """An import adds a parent edge and removes none, so a stored node it names under
@@ -349,7 +375,11 @@ class BulkImporter:
             (NodeKind.TASK, NodeKind.PLAN): f"tm task move {existing.id} --plan {parent.id}",
         }
         move = moves.get((existing.kind, parent.kind))
-        how = f"move it with `{move}`" if move else "an import never moves a node"
+        how = (
+            f"move it with `{move}` or import with --move"
+            if move
+            else "an import never moves a node"
+        )
         raise ValueError(
             f"{REFUSED}'{existing.id}' sits under '{stored[0]}', not '{parent.id}'; {how}"
         )
