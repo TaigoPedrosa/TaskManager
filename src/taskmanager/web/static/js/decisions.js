@@ -7,6 +7,7 @@ const DC = {
   hl: null,
   hlTimer: null,
   after: null,
+  busy: null,
   keep: null,
   queued: false,
 };
@@ -15,6 +16,7 @@ const DC_STATES = [['open', 'waiting', 'Open'], ['answered', 'done', 'Answered']
 const DC_LABEL = { open: 'Open', answered: 'Answered', withdrawn: 'Withdrawn' };
 const DC_HOLD_CHIPS = 4;
 const DC_HL_MS = 1800;
+const DC_DOING = { answered: 'answering', withdrawn: 'withdrawing', open: 'reopening' };
 
 const dcAt = (d) => Date.parse(d.state === 'open' ? d.raised : d.at);
 
@@ -28,6 +30,20 @@ function dcDayLabel(t, now) {
   const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `, ${d.getFullYear()}`;
   return `<span class="wd">${DC_WD[d.getDay()]}</span> ${PN_MON[d.getMonth()]} ${d.getDate()}${year}`;
 }
+
+const dcSpin = () => I('circle-dashed', 's14 dcspin');
+const dcBusyOn = (d, act) => DC.busy?.id === d.id && (act === undefined || DC.busy.act === act);
+// The write succeeded and the decision has not yet changed state in the store.
+const dcPending = (d) => (DC.after?.id === d.id && DC.after.state !== d.state ? DC_DOING[DC.after.state] : null);
+const dcPendMark = (d, cls) => {
+  const doing = dcPending(d);
+  return doing ? `<span class="pend ${cls}" role="img" aria-label="${doing}">${dcSpin()}</span>` : '';
+};
+// A button of the busy decision is disabled; the clicked one also says so and shows the spinner.
+const dcBtn = (d, act, cls, label, icon = '') => {
+  const on = dcBusyOn(d, act);
+  return `<button class="btn${cls}" data-dc="${act}"${on ? ' aria-busy="true"' : ''}${dcBusyOn(d) ? ' disabled' : ''}>${on ? dcSpin() : icon}${label}</button>`;
+};
 
 const dcChosen = (d, a = d) => d.options.find((o) => o[0] === a.chosen)?.[1] ?? a.text;
 
@@ -49,7 +65,7 @@ function dcRow(d, now) {
     ? `<span class="holds">${dcHoldChips(d, DC_HOLD_CHIPS, 'data-dc="open"')}</span>`
     : `<span class="ic">${I('arrow-right', 's14')}</span><span class="ans trunc">${d.state === 'withdrawn' ? esc(d.withdrawn_reason) : pnInl(dcChosen(d))}</span>`;
   const cls = `drow${route.item === d.id ? ' sel' : ''}${DC.hl === d.id ? ' hl' : ''}`;
-  return `<div class="${cls}" data-dc="row" data-id="${esc(d.id)}" tabindex="0">${SI(pnDecIcon(d), '', DC_LABEL[d.state])}<div><div class="q2">${pnInl(d.question)}</div><div class="l2">${second}</div></div>${dcSpecChip(d, 'data-dc="open"')}<span class="mono sec dtime">${when}</span></div>`;
+  return `<div class="${cls}" data-dc="row" data-id="${esc(d.id)}" tabindex="0">${SI(pnDecIcon(d), '', DC_LABEL[d.state])}<div><div class="q2">${pnInl(d.question)}${dcPendMark(d, 'inrow')}</div><div class="l2">${second}</div></div>${dcSpecChip(d, 'data-dc="open"')}<span class="mono sec dtime">${when}</span></div>`;
 }
 
 const dcChev = (shut) => `<span class="chev">${I(shut ? 'chevron-right' : 'chevron-down')}</span>`;
@@ -89,6 +105,7 @@ function dcToolbar() {
 function renderDecisions(root) {
   const E = store.estate;
   const now = store.now();
+  if (DC.after && route.item !== DC.after.id && dcFind(DC.after.id)?.state === DC.after.state) DC.after = null;
   const on = dcSpecKeys().map((k) => k.slice(3));
   const shown = E.decisions.filter((d) => !on.length || on.includes(d.spec || ''));
   const body = DC_STATES.map((s) => dcSection(s, shown.filter((d) => d.state === s[0]).sort((a, b) => dcAt(b) - dcAt(a)), now)).join('');
@@ -119,13 +136,13 @@ function dcOptions(d) {
   const rows = d.options.map(([key, label, desc, rec]) => {
     const cls = open ? (sel === key ? 'on' : '') : d.chosen === key ? 'chosen' : 'muted';
     const lead = open ? '<span class="radio"></span>' : d.chosen === key ? `<span class="ic st-done lead">${I('circle-check')}</span>` : '<span></span>';
-    const attrs = open ? ` data-dc="opt" data-o="${esc(key)}" tabindex="0" role="radio" aria-checked="${sel === key}"` : '';
+    const attrs = open ? ` data-dc="opt" data-o="${esc(key)}" tabindex="0" role="radio" aria-checked="${sel === key}"${dcBusyOn(d) ? ' aria-disabled="true"' : ''}` : '';
     return `<div class="opt ${cls}"${attrs}>${lead}<div><div class="lab">${pnInl(label)}</div>${desc ? `<div class="desc">${pnInl(desc)}</div>` : ''}</div><div class="meta">${rec ? `<span class="recd">${I('star', 's12')}Recommended</span>` : ''}<span class="mono">${esc(key)}</span></div></div>`;
   });
   if (open && d.custom) {
     const f = dcForm(d.id);
-    rows.push(`<div class="opt ${sel === '__other' ? 'on' : ''}" data-dc="opt" data-o="__other" tabindex="0" role="radio" aria-checked="${sel === '__other'}"><span class="radio"></span><div class="lab">Other</div><div></div></div>`);
-    if (sel === '__other') rows.push(`<div class="dfield tight"><textarea data-dc-field="text" aria-label="Answer">${esc(f.text || '')}</textarea></div>`);
+    rows.push(`<div class="opt ${sel === '__other' ? 'on' : ''}" data-dc="opt" data-o="__other" tabindex="0" role="radio" aria-checked="${sel === '__other'}"${dcBusyOn(d) ? ' aria-disabled="true"' : ''}><span class="radio"></span><div class="lab">Other</div><div></div></div>`);
+    if (sel === '__other') rows.push(`<div class="dfield tight"><textarea data-dc-field="text" aria-label="Answer"${dcBusyOn(d) ? ' disabled' : ''}>${esc(f.text || '')}</textarea></div>`);
   }
   if (d.state === 'answered' && !known) {
     rows.push(`<div class="opt chosen"><span class="ic st-done lead">${I('circle-check')}</span><div><div class="lab">Other</div><div class="desc">${pnInl(d.text)}</div></div><div></div></div>`);
@@ -135,17 +152,18 @@ function dcOptions(d) {
 
 function dcActions(d) {
   const f = dcForm(d.id);
+  const lock = dcBusyOn(d) ? ' disabled' : '';
   if (d.state === 'open') {
     if (f.wd) {
-      return `<div class="dfield"><label for="wd-${esc(d.id)}">Reason</label><input class="txt" id="wd-${esc(d.id)}" data-dc-field="why" value="${esc(f.why || '')}"></div><div class="dacts"><button class="btn danger" data-dc="wdgo">${I('ban', 's14')}Withdraw</button><button class="btn" data-dc="wdx">Cancel</button></div>`;
+      return `<div class="dfield"><label for="wd-${esc(d.id)}">Reason</label><input class="txt" id="wd-${esc(d.id)}" data-dc-field="why" value="${esc(f.why || '')}"${lock}></div><div class="dacts">${dcBtn(d, 'wdgo', ' danger', 'Withdraw', I('ban', 's14'))}<button class="btn" data-dc="wdx"${lock}>Cancel</button></div>`;
     }
-    return `<div class="dfield"><label for="rat-${esc(d.id)}">Rationale</label><textarea id="rat-${esc(d.id)}" data-dc-field="rat">${esc(f.rat || '')}</textarea></div><div class="dacts"><button class="btn primary" data-dc="answer"${dcCanAnswer(d) ? '' : ' disabled'}>Answer</button><button class="btn" data-dc="wd">Withdraw</button></div>`;
+    return `<div class="dfield"><label for="rat-${esc(d.id)}">Rationale</label><textarea id="rat-${esc(d.id)}" data-dc-field="rat"${lock}>${esc(f.rat || '')}</textarea></div><div class="dacts">${dcBtn(d, 'answer', ' primary', 'Answer').replace('<button', `<button${dcCanAnswer(d) ? '' : ' disabled'}`)}<button class="btn" data-dc="wd"${lock}>Withdraw</button></div>`;
   }
   const known = d.options.some((o) => o[0] === d.chosen);
   const said = d.state === 'answered'
     ? (known && d.text ? `<div class="sect"><h3>Answer</h3>${md(d.text)}</div>` : '') + (d.rationale ? `<div class="sect"><h3>Rationale</h3>${md(d.rationale)}</div>` : '')
     : `<div class="sect"><h3>Reason</h3>${d.withdrawn_reason ? md(d.withdrawn_reason) : pnDash}</div>`;
-  return `${said}<div class="dacts"><button class="btn" data-dc="reopen">${I('rotate-ccw', 's14')}Reopen</button></div>`;
+  return `${said}<div class="dacts">${dcBtn(d, 'reopen', '', 'Reopen', I('rotate-ccw', 's14'))}</div>`;
 }
 
 function dcAttachments(d) {
@@ -191,7 +209,7 @@ function dcPanel(d) {
     + (open ? '' : f(d.state === 'withdrawn' ? 'Withdrawn' : 'Answered', `<span class="mono">${pnDT(Date.parse(d.at))}</span>`))
     + (!open && d.by ? f('By', `<span class="mono">${esc(d.by)}</span>`) : '')
     + (d.previous ? f('Previous', `<span class="tag">${pnInl(dcChosen(d, d.previous))}</span>`) : '');
-  return `<h2 class="ptitle dtitle" tabindex="-1">${SI(pnDecIcon(d), 's20', DC_LABEL[d.state])}<span>${pnInl(d.question)}</span></h2><div class="facts dfacts">${facts}</div>${d.context ? `<div class="sect"><h3>Context</h3>${md(d.context)}</div>` : ''}${dcOptions(d)}${dcActions(d)}${dcAttachments(d)}`;
+  return `<h2 class="ptitle dtitle" tabindex="-1">${SI(pnDecIcon(d), 's20', DC_LABEL[d.state])}<span>${pnInl(d.question)}</span>${dcPendMark(d, 'intitle')}</h2><div class="facts dfacts">${facts}</div>${d.context ? `<div class="sect"><h3>Context</h3>${md(d.context)}</div>` : ''}${dcOptions(d)}${dcActions(d)}${dcAttachments(d)}`;
 }
 
 PANEL_ITEMS.decision = dcPanel;
@@ -211,30 +229,58 @@ function dcHighlight(id) {
   draw();
 }
 
-function dcDone(id, state) {
+function dcDone(id, state, act) {
   DC.after = { id, state };
+  DC.keep = { sel: `#panel [data-dc="${act}"]` };
   draw();
 }
 
-async function dcAnswer(d) {
+// Changed in place, not redrawn, so the typed text and caret survive. Chrome drops focus from a
+// button that becomes disabled, so the clicked one is focused again when the write ends.
+function dcBusyPanel(on, act) {
+  document.querySelectorAll('#panel [data-dc], #panel [data-dc-field]').forEach((el) => {
+    const edit = el.hasAttribute('data-dc-field');
+    if (on) el.disabled = true;
+    else if (edit || el.getAttribute('data-dc') !== 'answer') el.disabled = false;
+    if (el.getAttribute('data-dc') === 'opt') el.toggleAttribute('aria-disabled', on);
+  });
+  const btn = document.querySelector(`#panel [data-dc="${act}"]`);
+  if (!btn) return;
+  if (on) btn.setAttribute('aria-busy', 'true');
+  else btn.removeAttribute('aria-busy');
+  if (on) btn.insertAdjacentHTML('afterbegin', dcSpin());
+  else btn.querySelector('.dcspin')?.remove();
+}
+
+async function dcWrite(d, act, send, state, onOk) {
+  if (dcPending(d)) return;
+  DC.busy = { id: d.id, act };
+  dcBusyPanel(true, act);
+  let ok = false;
+  try {
+    ok = await send();
+  } finally {
+    DC.busy = null;
+  }
+  if (!ok) {
+    dcBusyPanel(false, act);
+    const answer = document.querySelector('#panel [data-dc="answer"]');
+    if (answer && route.item === d.id) answer.disabled = !dcCanAnswer(d);
+    document.querySelector(`#panel [data-dc="${act}"]`)?.focus();
+    return;
+  }
+  onOk();
+  dcDone(d.id, state, act);
+}
+
+const dcAnswer = (d) => {
   const f = dcForm(d.id);
   const sel = dcSelected(d);
   const body = sel === '__other' ? { option: null, text: f.text, rationale: f.rat || '' } : { option: sel, text: '', rationale: f.rat || '' };
-  if (!(await store.answer(d.id, body))) return;
-  delete DC.form[d.id];
-  dcDone(d.id, 'answered');
-}
-
-async function dcWithdraw(d) {
-  if (!(await store.withdraw(d.id, dcForm(d.id).why || ''))) return;
-  delete DC.form[d.id];
-  dcDone(d.id, 'withdrawn');
-}
-
-async function dcReopen(d) {
-  if (!(await store.reopen(d.id))) return;
-  dcDone(d.id, 'open');
-}
+  return dcWrite(d, 'answer', () => store.answer(d.id, body), 'answered', () => delete DC.form[d.id]);
+};
+const dcWithdraw = (d) => dcWrite(d, 'wdgo', () => store.withdraw(d.id, dcForm(d.id).why || ''), 'withdrawn', () => delete DC.form[d.id]);
+const dcReopen = (d) => dcWrite(d, 'reopen', () => store.reopen(d.id), 'open', () => {});
 
 function dcFormEdit(d, change, focus) {
   Object.assign(dcForm(d.id), change);
@@ -245,6 +291,7 @@ function dcFormEdit(d, change, focus) {
 function dcPanelAct(el) {
   const d = dcFind(route.item);
   const act = el.getAttribute('data-dc');
+  if (DC.busy) return;
   if (act === 'opt') {
     const o = el.getAttribute('data-o');
     dcFormEdit(d, { sel: o }, o === '__other' ? '#panel [data-dc-field="text"]' : `#panel [data-dc="opt"][data-o="${o}"]`);
@@ -376,6 +423,10 @@ const DC_CSS = `
 .dfield label{display:block;color:var(--sec);font-size:12px;font-weight:500;margin-bottom:6px}
 .dacts{display:flex;gap:8px;margin-top:16px}
 .btn.danger{color:var(--red);border-color:var(--red)}
+.btn[aria-busy]{cursor:progress}
+.dcspin{animation:dcspin 1s linear infinite}
+@keyframes dcspin{to{transform:rotate(360deg)}}
+.pend{display:inline-flex;vertical-align:middle;margin-left:8px;color:var(--sec)}
 `;
 
 if (document.head) {
