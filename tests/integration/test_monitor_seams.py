@@ -447,7 +447,7 @@ def test_a_scoped_monitor_prints_another_specs_move_only_when_one_of_its_nodes_w
     ]
 
 
-def test_a_decision_tied_to_no_node_prints_unscoped_or_to_the_session_that_raised_it(
+def test_a_decision_tied_to_no_node_prints_in_every_scope_and_one_tied_elsewhere_does_not(
     estate: Estate,
 ) -> None:
     estate.plan("S1", X1="--no-review --no-fix")
@@ -487,9 +487,12 @@ def test_a_decision_tied_to_no_node_prints_unscoped_or_to_the_session_that_raise
     estate.tm("config", "set", "verify_timeout", "30")
 
     mine, theirs = 'decision_add decision-mine "Mine?"', 'decision_add decision-theirs "Theirs?"'
-    assert scoped(estate, before, "--spec", "S1", "--session", "wave-2") == [mine]
-    assert scoped(estate, before, "--spec", "S2", "--session", "wave-2") == [theirs]
     loose, raised = 'decision_add decision-loose "Loose?"', 'decision_add decision-raised "Raised?"'
+    assert scoped(estate, before, "--spec", "S1", "--session", "wave-2") == [loose, raised, mine]
+    assert scoped(estate, before, "--spec", "S2", "--session", "wave-2") == [loose, raised, theirs]
     assert scoped(estate, before) == [loose, raised, mine, theirs]
-    assert scoped(estate, before, "--spec", "S1") == [mine]
-    assert scoped(estate, before, "--spec", "S1", "--session", "wave-1") == [raised, mine]
+    assert scoped(estate, before, "--spec", "S1") == [loose, raised, mine]
+    assert scoped(estate, before, "--spec", "S1", "--session", "wave-1") == [loose, raised, mine]
+    answer = "decision_answer decision-loose option=a effect=none affected=[]"
+    estate.tm("decision", "answer", "decision-loose", "--option", "a")
+    assert scoped(estate, before, "--spec", "S2")[-1] == answer

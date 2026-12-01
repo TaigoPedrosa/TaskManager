@@ -181,7 +181,8 @@ class Monitor:
         tied = [d for d, dep in snap.edges if dep == found.id]
         tied += [n for n in (decision.raised_by, decision.subject) if n is not None]
         tied = [n for n in tied if n in nodes]
-        return any(_in_scope(snap, nodes[n], specs) for n in tied)
+        # A decision tied to no node belongs to no spec, so no scope has ground to hide it.
+        return not tied or any(_in_scope(snap, nodes[n], specs) for n in tied)
 
     def _held_results(
         self, snap: Snapshot, specs: list[str] | None

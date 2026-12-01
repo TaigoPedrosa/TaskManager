@@ -267,12 +267,16 @@ def test_a_decision_prints_when_its_raiser_or_its_subject_is_in_scope(kit: Kit) 
     assert decision_lines(kit, ["S1"]) == ['"raised?"', '"about?"']
 
 
-def test_a_decision_tied_to_no_node_prints_only_unscoped(kit: Kit) -> None:
+def test_a_decision_tied_to_no_node_prints_in_every_scope(kit: Kit) -> None:
     two_specs(kit.claims)
     kit.claims.ops.add_decision("loose?")
 
-    assert decision_lines(kit, ["S1"]) == []
+    assert decision_lines(kit, ["S1"]) == ['"loose?"']
+    assert decision_lines(kit, ["S2"]) == ['"loose?"']
     assert decision_lines(kit, None) == ['"loose?"']
+    assert [line.split(" ")[0] for line in kit.lines(specs=["S1"], session="wave-9")] == [
+        "decision_add"
+    ]
 
 
 def test_a_decision_tied_to_no_node_prints_to_the_session_that_raised_it(kit: Kit) -> None:
@@ -285,7 +289,6 @@ def test_a_decision_tied_to_no_node_prints_to_the_session_that_raised_it(kit: Ki
     assert [line.split(" ")[0] for line in printed] == ["decision_add", "decision_answer"]
     assert printed[0].endswith(' "loose?"')
     assert printed[1].startswith(f"decision_answer {decision} ")
-    assert kit.lines(specs=["S1"], session="wave-2") == []
 
 
 def test_a_decision_a_session_raised_prints_to_it_whatever_node_it_blocks(kit: Kit) -> None:
