@@ -97,6 +97,7 @@ from taskmanager.engine.landing import Landing
 from taskmanager.engine.monitor import Clock, Monitor, SystemClock, ledger_changes
 from taskmanager.engine.operations import GUIDE_NODE, OperationError, Operations
 from taskmanager.engine.search import SearchEngine, SearchError
+from taskmanager.engine.shape import cross_plan_edges, spec_shapes
 from taskmanager.engine.snapshot import (
     DisplayView,
     SnapshotBuilder,
@@ -2755,11 +2756,11 @@ class _RefusingImporter:
         self._importer = importer
         self._source = source
 
-    def import_dict(self, data: Any, *, restoring: bool = False) -> Imported:
+    def import_dict(self, data: Any, *, restoring: bool = False, move: bool = False) -> Imported:
         if not isinstance(data, dict):
             _refuse_import(self._source, "the document is not a mapping")
         try:
-            return self._importer.import_dict(data, restoring=restoring)
+            return self._importer.import_dict(data, restoring=restoring, move=move)
         except ValueError as exc:
             _refuse_import(self._source, str(exc))
         except (KeyError, TypeError, AttributeError) as exc:
@@ -3455,6 +3456,12 @@ def import_cmd(
     file: Annotated[
         Path | None, typer.Option("--file", "-f", help="File to import (defaults to stdin)")
     ] = None,
+    move: Annotated[
+        bool,
+        typer.Option(
+            "--move", help="Re-parent each unclaimed task or plan listed under another parent"
+        ),
+    ] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Create or update specs, plans, tasks and decisions from one document; all or nothing."""
@@ -3471,7 +3478,7 @@ def import_cmd(
         data = _parse_import(content, fmt)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         _refuse_import(source, str(exc))
-    imported = _RefusingImporter(container.get(BulkImporter), source).import_dict(data)
+    imported = _RefusingImporter(container.get(BulkImporter), source).import_dict(data, move=move)
 
     _record_ledger(
         container,
@@ -3481,6 +3488,15 @@ def import_cmd(
     print(f"[green]Imported {escape(source)}[/green]")
     sys.stdout.write(f"created: {', '.join(imported.created) or '-'}\n")
     sys.stdout.write(f"updated: {', '.join(imported.updated) or '-'}\n")
+    snapshot = container.get(SnapshotBuilder).build()
+    touched = [*imported.created, *imported.updated]
+    for shape in spec_shapes(snapshot, touched):
+        levels = ", ".join(str(n) for n in shape.ready_per_level)
+        sys.stdout.write(f"shape {shape.spec}: depth {shape.depth}; ready per level: {levels}\n")
+    for edge in cross_plan_edges(snapshot, touched):
+        sys.stdout.write(
+            f"crosses plans: {edge.owner} waits on all of {edge.plan} through {edge.through}\n"
+        )
 
 
 @audit_app.command("list")

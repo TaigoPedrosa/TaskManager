@@ -69,10 +69,14 @@ Every spec lands on a target branch, and so in the end does every node under it.
 
 One wait never joins two targets. A `depends_on` edge from a node whose spec lands on one branch to a node whose spec lands on another is refused where it is written (an import, `tm task depends`, the web), naming both branches, and so are two open migration writers in one repository landing on different targets. Remove the edge, land one first, or land both on one target.
 
+A plan is a branch. A task uses another plan's code only after that whole plan has landed on the spec's branch, so an edge to a task in another plan waits like an edge on that plan. Tasks that can build side by side share a plan. Cut a second plan only where its work must land or be reviewed on its own.
+
 Two shapes cover most work:
 
 - **One review for the whole spec** (the default). Write no `review`, `fix` or `merge` anywhere; mark a critical task `sensitive:` so it keeps its own review. Every task lands on its plan's branch, each plan on the spec's branch, and the spec lands on its target as one commit per repository, where its one review reads that commit: `LANDED` until an approval completes it. A rejection is fixed on a branch cut from the target, and the fix folds into the spec's one commit while nothing else holds the range (`tm guide merge`).
 - **A plan reviewed on its own.** The plan's document carries `review: true` and `fix: true`, and its landing on the spec's branch is reviewed the same way. A task may keep its own review with `review: true` and `fix: false`: a rejection then lands on its parent's branch unfixed, and the parent's review is where it gets fixed. tm refuses `review` without `fix` anywhere else, because a rejection nobody below fixes must land where a review above will see it.
+
+Map the chain first, landings second. Every task sits in the dependency graph, its edges the code it calls and the files it edits after another task. A task in a chain that crosses plans takes `review`, `fix` and `merge: spec`, so what waits on it waits on it alone. A task with no edge, or whose chain stays inside its plan, lands on its plan. A plan whose work must land as one reviewed unit keeps every task on its branch, and an edge into it waits on the whole plan.
 
 A plan or spec that touched several repositories lands them one at a time, in `land_order` (else the project's `repo_order`). A container whose tasks changed nothing has its code on its target already: it completes, or with `review` on reads `LANDED` and still takes its one review. One whose counted tasks name no `target_repo` has no repository to show that in, so it stays `IMPLEMENTED` rather than complete on a claim nothing proves; once its verification passes, complete it by hand with `tm task reset <id> --to COMPLETED --note "<why nothing lands>"`.
 
@@ -83,6 +87,8 @@ A plan or spec that touched several repositories lands them one at a time, in `l
 ```
 import refused, nothing written: unknown ids ['DOES-NOT-EXIST']
 ```
+
+An edge is code this task calls, or a file it edits after another task. A task whose tests build their inputs by hand depends on the owner of the type, not on everything that produces it.
 
 A question that gates several unrelated nodes at once is a decision (`tm decision add "<question>" --option "a|Do X" --recommend a --blocks t1,t2`) that each of them depends on, never a transcript of its terms in a section: an edge onto a decision lifts the moment it is answered, and every node waiting on it reads `AWAITING_DECISION` meanwhile.
 
@@ -111,7 +117,7 @@ The path checks and `codegraph_query` read a ref of the task's `target_repo` and
 
 A verification that counts tests says that at least N ran and none failed or skipped, read from the class's own report: its test report's per-test records, not a module total. It never says an exact count, which goes stale and fails a landing.
 
-The design's **Test plan** becomes one plan in the spec, `<SPEC>-TESTS`: a task for each seam test (the real producer run into the real consumer), boot test and end-to-end flow it lists, each with `depends_on` naming the implementation it covers. Implementation tasks keep the one small verification above and carry no coverage obligations of their own.
+The design's **Test plan** becomes tasks in the plan of the implementation it covers, never a plan of its own: each seam test (the real producer run into the real consumer), boot test and end-to-end flow it lists depends on the task whose code it runs. Implementation tasks keep the one small verification above and carry no coverage obligations of their own.
 
 A plan with `review: true` carries a verification of its own that runs its children's joined behaviour, the one test that exercises them together, so its review has a check beyond the children's suites.
 

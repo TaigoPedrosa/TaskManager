@@ -9,7 +9,7 @@ Scale: <bounded | architectural> — <why, in one line>
 
 ### Architecture breakdown
 
-<the global view: the components, which service owns what, the data flow across services, and the order the plans build in>
+<the global view: the components, which service owns what, the data flow across services, and the contracts between them with their owners; plans are the plan stage's>
 
 ### Assumptions
 
