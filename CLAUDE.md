@@ -21,6 +21,17 @@ review raised a finding, what the fix answered, and what a re-review reopened.
 - A web test of a new record is driven by the real CLI writing that record
   (`test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_recorded`), never only
   by a hand-written body.
+- A rewrite that replaces a reader lists every field the old one drew (attachments, inline
+  images, harness) and the test that proves the new one draws it. A value the store does not hold
+  shows empty, never a default. A window or field the server sends with no reader is deleted in
+  the same change.
+
+## A live sync names its failures
+
+A live server and client brief names, for each failure (a build error, a read error while
+answering a frame, a client whose hash differs, an op that throws), what the client receives and
+the test that forces it. A subscription key never holds the clock. A fix to one end of the flow
+names what the other end does with the new answer.
 
 ## The live estate is not a test bed
 
