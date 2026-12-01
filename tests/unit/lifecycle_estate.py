@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import yaml
+from fastapi.testclient import TestClient
 
 from taskmanager.core.enums import CONTAINERS, NodeKind, RelationType
 from taskmanager.core.models import Node, NodeRelation
@@ -17,6 +18,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
+from taskmanager.web.app import create_app
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -216,4 +218,16 @@ def attach_landing(claims: Claims, detach: bool = False) -> Landing:
     """detach=False records jobs without spawning, so a test runs each one in-process."""
     return Landing(
         claims.root, claims.config, claims, CacheRepository(claims.nodes.db), claims.jobs, detach
+    )
+
+
+def planned_now(root: Path) -> list[tuple[str, str]]:
+    """The (node, step) pairs the estate document plans in its current wave, sorted."""
+    doc = TestClient(create_app(root)).get("/api/estate").json()
+    wave = doc["meta"]["wave"]
+    return sorted(
+        (node_id, step)
+        for node_id, node in doc["nodes"].items()
+        for at, step, state in node["sched"]
+        if state == "planned" and at == wave
     )

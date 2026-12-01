@@ -23,7 +23,7 @@ ITEMS = {
 _VERDICTS = (Event.APPROVE.value, Event.REJECT.value)
 
 
-def steps_of(events: Sequence[LedgerEvent]) -> list[dict[str, Any]]:
+def steps_of(events: Sequence[LedgerEvent], store: str = "h") -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     rounds = 0
     for e in events:
@@ -35,7 +35,10 @@ def steps_of(events: Sequence[LedgerEvent]) -> list[dict[str, Any]]:
                     "agent": payload["agent"],
                     "route": payload.get("route"),
                     "model": payload.get("model"),
+                    "harness": payload.get("harness"),
                     "started": e.timestamp.isoformat(),
+                    "start_id": f"{store}{e.id}",
+                    "end_id": None,
                     "ended": None,
                     "outcome": None,
                     "to": None,
@@ -58,6 +61,7 @@ def steps_of(events: Sequence[LedgerEvent]) -> list[dict[str, Any]]:
             step["items"].append({**payload, "kind": ITEMS.get(command, command)})
         else:
             step["ended"] = e.timestamp.isoformat()
+            step["end_id"] = f"{store}{e.id}"
             step["outcome"] = payload.get("event")
             step["to"] = payload["to"]
             if step["outcome"] in _VERDICTS:

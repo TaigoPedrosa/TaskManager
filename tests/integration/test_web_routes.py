@@ -16,33 +16,52 @@ def client(tmp_path: Path) -> TestClient:
 
 
 @pytest.mark.parametrize(
-    "path",
-    [
-        "/",
-        "/document",
-        "/graph",
-        "/waves",
-        "/decisions",
-        "/document/S1-P1-T1",
-        "/graph/S1",
-        "/waves/S1-P1",
-        "/decisions/decision-D1",
-    ],
+    "path", ["/", "/now", "/decisions", "/specs", "/map", "/stats", "/timeline"]
 )
 def test_each_view_path_serves_the_page(client: TestClient, path: str) -> None:
     res = client.get(path)
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/html")
-    assert 'id="view-doc-btn"' in res.text
+    assert '<main id="main">' in res.text
+
+
+@pytest.mark.parametrize(
+    ("path", "location"),
+    [
+        ("/now/S1-P1-T1", "/now?item=S1-P1-T1"),
+        ("/decisions/decision-D1", "/decisions?item=decision-D1"),
+        ("/specs/a%20b%3Fc%23d%26e", "/specs?item=a%20b%3Fc%23d%26e"),
+        ("/decisions/team/pick", "/decisions?item=team%2Fpick"),
+    ],
+)
+def test_an_item_path_redirects_to_the_view_with_the_id_encoded(
+    client: TestClient, path: str, location: str
+) -> None:
+    res = client.get(path, follow_redirects=False)
+    assert res.status_code == 307
+    assert res.headers["location"] == location
 
 
 def test_the_api_is_not_shadowed(client: TestClient) -> None:
-    res = client.get("/api/statuses")
+    res = client.get("/api/estate")
     assert res.status_code == 200
     assert res.headers["content-type"] == "application/json"
-    assert isinstance(res.json()["statuses"], list)
+    assert isinstance(res.json()["nodes"], dict)
 
 
-@pytest.mark.parametrize("path", ["/nope", "/nope/X", "/document/a/b", "/api/nope"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/nope",
+        "/nope/X",
+        "/document",
+        "/graph/S1",
+        "/api/nope",
+        "/api/nodes",
+        "/api/statuses",
+        "/api/meta",
+        "/api/waves",
+    ],
+)
 def test_any_other_path_is_404(client: TestClient, path: str) -> None:
-    assert client.get(path).status_code == 404
+    assert client.get(path, follow_redirects=False).status_code == 404

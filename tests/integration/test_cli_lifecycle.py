@@ -23,6 +23,7 @@ from taskmanager.core.status import JobKind, JobState, Status
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
 from taskmanager.engine.discovery import djb2
@@ -874,3 +875,11 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
         [{"kind": "reopened", "number": 1, "answer": None}],
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
+    starts = [
+        f"h{e.id}"
+        for e in LedgerRepository(DatabaseManager(tmp_path / ".taskmanager")).events_of(
+            ["S1-P1-a"]
+        )["S1-P1-a"]
+        if e.command == "task start"
+    ]
+    assert [s["start_id"] for s in steps] == starts

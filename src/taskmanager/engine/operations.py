@@ -1304,6 +1304,7 @@ class Operations:
             LedgerCommand.DECISION_ANSWER,
             target_id=decision_id,
             payload={"option": option, "effect": effect.value, "affected": affected},
+            diff={"answer": {"text": text, "rationale": rationale, "by": by}},
         )
 
     def reopen_decision(self, decision_id: str) -> None:

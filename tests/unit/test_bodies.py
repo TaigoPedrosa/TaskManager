@@ -34,7 +34,9 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
+from taskmanager.web.archived import archive_stores
 from taskmanager.web.bodies import (
     _BODY_PARTS,
     BodyRepos,
@@ -42,7 +44,6 @@ from taskmanager.web.bodies import (
     build_bodies,
     refresh_relations,
 )
-from taskmanager.web.rows import build_rows
 
 
 class Estate:
@@ -120,7 +121,7 @@ def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Est
     assert body["lease"]["agent_id"] == "agent-a"
 
 
-def test_build_bodies_carries_the_rows_display_and_phase_for_a_node_awaiting_a_decision(
+def test_build_bodies_carries_the_display_and_phase_for_a_node_awaiting_a_decision(
     estate: Estate,
 ) -> None:
     estate.add("D1", NodeKind.DECISION)
@@ -129,10 +130,9 @@ def test_build_bodies_carries_the_rows_display_and_phase_for_a_node_awaiting_a_d
     view = estate.view()
 
     body = build_bodies(view, ["T1"], repos=estate.repos())["T1"]
-    row = build_rows(view)["T1"]
 
-    assert body["display"] == row["display"] == "AWAITING_DECISION"
-    assert body["phase"] == row["phase"] == "QUEUED"
+    assert body["display"] == "AWAITING_DECISION"
+    assert body["phase"] == "QUEUED"
 
 
 def test_build_bodies_carries_a_live_leases_acquired_at_and_last_heartbeat(
@@ -478,6 +478,31 @@ def test_build_bodies_carries_each_nodes_own_steps_from_the_ledger(estate: Estat
     assert review["items"] == [{"kind": "raised", "number": 1, "severity": "blocking"}]
     assert [(s["agent"], s["ended"]) for s in bodies["T2"]["steps"]] == [("i2", None)]
     assert ledger.events_of(["T1"]).keys() == {"T1"}
+
+
+def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
+    estate: Estate, tmp_path: Path
+) -> None:
+    estate.add(
+        "S", NodeKind.SPEC, status=Status.COMPLETED, created_at=datetime(2026, 1, 1, tzinfo=UTC)
+    )
+    estate.add("T1", parent="S", status=Status.COMPLETED)
+    ledger = LedgerRepository(estate.node_repo.db)
+    for command, payload in (
+        ("task start", {"action": "implement", "agent": "i1", "from": "READY"}),
+        ("task complete", {"event": "complete", "from": "IMPLEMENTING", "to": "IMPLEMENTED"}),
+    ):
+        ledger._insert(LedgerEvent(actor_id="i1", command=command, target_id="T1", payload=payload))
+    [hot] = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]["steps"]
+    hot_start = ledger.events_of(["T1"])["T1"][0].id
+
+    archive_spec(tmp_path, "S")
+    view, repos = archive_stores(tmp_path, estate.cache, 300, estate.assets_dir)
+    [cold] = build_bodies(view, ["T1"], repos=repos)["T1"]["steps"]
+
+    assert hot["start_id"] == f"h{hot_start}"
+    assert cold["start_id"].startswith("a")
+    assert cold["end_id"].startswith("a")
 
 
 # Every table that holds a node's records, and the body part the web draws them from. A table

@@ -1,0 +1,657 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { seeded } from './seeded.mjs';
+
+// The model reads the page's clock through `store.now()`; here it is the clock of the estate last built.
+let current = null;
+let skew = 0;
+const ctx = vm.createContext({ store: { now: () => Date.parse(current.meta.now) + skew } });
+vm.runInContext(fs.readFileSync(new URL('../../src/taskmanager/web/static/js/model.js', import.meta.url), 'utf8'), ctx);
+const m = (name) => vm.runInContext(name, ctx);
+const VmSet = vm.runInContext('Set', ctx);
+const j = (x) => JSON.parse(JSON.stringify(x, (_, v) => (v instanceof VmSet ? [...v] : v)));
+
+const T0 = Date.parse('2026-03-10T00:00:00.000Z');
+const MIN = 60000;
+const at = (min) => new Date(T0 + min * MIN).toISOString();
+
+function task(id, parent, status, sched, extra = {}) {
+  return { id, kind: 'task', status, parent, children: [], deps: [], review: false, fix: false, land: null, sched, findings_open: 0, verify: null, ...extra };
+}
+function container(id, kind, parent, children, extra = {}) {
+  return { id, kind, status: 'READY', parent, children, deps: [], review: false, fix: false, land: null, sched: [], findings_open: 0, verify: null, ...extra };
+}
+function run(node, step, round, s, e, outcome, extra = {}) {
+  return { node, step, round, start: at(s), end: e === null ? null : at(e), outcome, harness: 'claude', model: 'sonnet', tier: 'standard', wave: 1, ...extra };
+}
+function decision(id, state, holds, raised, answered, spec = 'S') {
+  return { id, state, holds, raised: at(raised), at: answered === null ? null : at(answered), spec };
+}
+function estate(nodes, runs, decisions, meta = {}) {
+  return (current = {
+    meta: { now: at(600), wave: 7, specs: ['S'], ...meta },
+    nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
+    runs,
+    decisions,
+  });
+}
+
+// A spec of one plan of four tasks, each wave, run and decision carrying its own number.
+function work() {
+  return estate(
+    [
+      container('S', 'spec', null, ['P'], { land: 6, sched: [[6, 'merge', 'planned']] }),
+      container('P', 'plan', 'S', ['a', 'b', 'c', 'd'], { land: 5, sched: [[5, 'merge', 'planned']] }),
+      task('a', 'P', 'COMPLETED', [[1, 'implement', 'done'], [2, 'review', 'done'], [3, 'merge', 'done']], { review: true }),
+      task('b', 'P', 'IMPLEMENTING', [[2, 'implement', 'running'], [3, 'merge', 'planned']], { findings_open: 2, verify: { passed: false } }),
+      task('c', 'P', 'READY', [[4, 'implement', 'planned'], [5, 'merge', 'planned']], { deps: ['b'], verify: { passed: false } }),
+      task('d', 'P', 'REVIEWING', [[2, 'implement', 'done'], [3, 'review', 'running'], [4, 'merge', 'planned']], { review: true, findings_open: 1, verify: { passed: false } }),
+    ],
+    [
+      run('a', 'implement', 1, 10, 40, 'complete', { model: 'sonnet' }),
+      run('a', 'review', 1, 50, 70, 'approve', { model: 'sonnet' }),
+      run('a', 'merge', 1, 80, 90, 'landed', { model: 'sonnet' }),
+      run('b', 'implement', 1, 100, null, 'running', { harness: 'codex', model: 'gpt-x', tier: 'strong' }),
+      run('d', 'implement', 1, 15, 45, 'complete', { model: 'haiku', tier: 'light' }),
+      run('d', 'review', 1, 200, null, 'running', { model: 'haiku', tier: 'light' }),
+    ],
+    [
+      decision('q1', 'open', ['c'], 300, null),
+      decision('q2', 'answered', [], 100, 160),
+      decision('q3', 'answered', [], -100, -50),
+    ],
+  );
+}
+
+// Plans that each hold one combination of task states.
+function states() {
+  const done = (id, parent) => task(id, parent, 'COMPLETED', [[1, 'implement', 'done']]);
+  const plan = (id, children, extra) => container(id, 'plan', 'ZS', children, extra);
+  return estate(
+    [
+      container('ZS', 'spec', null, ['PE', 'PD', 'PF', 'PW', 'PH', 'PQ', 'PM', 'PY', 'PB', 'PL', 'PA', 'PS', 'PX']),
+      plan('PE', []),
+      plan('PD', [], { status: 'COMPLETED' }),
+      plan('PF', ['l1', 'zf', 'zw']),
+      plan('PW', ['l2', 'zw2', 'zh']),
+      plan('PH', ['l3', 'zh2']),
+      plan('PQ', ['l4', 'zq']),
+      plan('PM', ['l5', 'zm']),
+      plan('PY', ['l6', 'zr']),
+      plan('PB', ['l7', 'zb']),
+      plan('PL', ['l8']),
+      plan('PA', ['t_nr', 't_r', 't_done', 't_ok']),
+      plan('PS', ['ze', 'zg', 'zg2']),
+      plan('PX', ['x1', 'x2'], { sched: [[3, 'merge', 'planned']] }),
+      done('l1', 'PF'),
+      done('l2', 'PW'),
+      done('l3', 'PH'),
+      done('l4', 'PQ'),
+      done('l5', 'PM'),
+      done('l6', 'PY'),
+      done('l7', 'PB'),
+      task('l8', 'PL', 'LANDED', [[1, 'implement', 'done']]),
+      task('zf', 'PF', 'FAILED', [[1, 'implement', 'done']]),
+      task('zw', 'PF', 'READY', [[2, 'implement', 'planned']]),
+      task('zw2', 'PW', 'READY', [[2, 'implement', 'planned']], { findings_open: 4 }),
+      task('zh', 'PW', 'IMPLEMENTING', [[3, 'implement', 'running']], { findings_open: 3 }),
+      task('zh2', 'PH', 'IMPLEMENTING', [[3, 'implement', 'running']]),
+      task('zq', 'PQ', 'IMPLEMENTED', [[1, 'implement', 'done'], [2, 'review', 'planned']]),
+      task('zm', 'PM', 'IMPLEMENTED', [[1, 'implement', 'done'], [2, 'merge', 'planned']]),
+      task('zr', 'PY', 'READY', [[2, 'implement', 'planned']]),
+      task('zb', 'PB', 'READY', [[2, 'implement', 'planned']], { deps: ['zq'] }),
+      task('t_nr', 'PA', 'READY', [[1, 'implement', 'planned']], { verify: { passed: false } }),
+      task('t_r', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify: { passed: false } }),
+      task('t_done', 'PA', 'COMPLETED', [[1, 'implement', 'done']], { verify: { passed: false } }),
+      task('t_ok', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify: { passed: true } }),
+      task('ze', 'PS', 'FIXING', [[1, 'implement', 'done'], [2, 'review', 'done'], [3, 'fix', 'planned'], [4, 'merge', 'planned']], { review: true, fix: true, findings_open: 5 }),
+      task('zg', 'PS', 'FAILED', [[1, 'implement', 'done'], [2, 'merge', 'done']]),
+      task('zg2', 'PS', 'FAILED', [[1, 'implement', 'done'], [2, 'merge', 'done']]),
+      task('x1', 'PX', 'READY', [[2, 'implement', 'planned']]),
+      task('x2', 'PX', 'READY', []),
+    ],
+    [
+      run('zh', 'implement', 1, 10, null, 'held'),
+      run('zh2', 'implement', 1, 11, null, 'held'),
+      run('t_r', 'implement', 1, 12, 20, 'complete'),
+      run('t_done', 'implement', 1, 13, 21, 'complete'),
+      run('t_ok', 'implement', 1, 14, 22, 'complete'),
+      run('ze', 'implement', 1, 1, 5, 'release'),
+      run('ze', 'implement', 2, 6, 9, 'complete'),
+      run('ze', 'review', 1, 10, 15, 'reject'),
+      run('zg', 'merge', 1, 30, 31, 'own_defect'),
+      run('zg2', 'merge', 1, 32, 33, 'release'),
+    ],
+    [
+      decision('dec-w', 'open', ['zw', 'zw2'], 1, null, 'ZS'),
+    ],
+  );
+}
+
+test('rel drops the parent id prefix and only a whole segment of it', () => {
+  assert.equal(m('rel')('S1-P1-task-a', 'S1-P1'), 'task-a');
+  assert.equal(m('rel')('S1-P1x-a', 'S1-P1'), 'S1-P1x-a');
+  assert.equal(m('rel')('S1-P1', 'S1-P1'), 'S1-P1');
+  assert.equal(m('rel')('S1-P1-a', null), 'S1-P1-a');
+  assert.equal(m('rel')('other-a', 'S1'), 'other-a');
+  assert.equal(m('rel')('null-a', null), 'null-a');
+  assert.equal(m('rel')('undefined-a', undefined), 'undefined-a');
+});
+
+test('taskState reads each state from the task, its runs, its decisions and its dependencies', () => {
+  const W = work();
+  const S = states();
+  const ts = (E, id) => m('taskState')(E.nodes[id], E);
+  assert.equal(ts(W, 'a'), 'landed');
+  assert.equal(ts(S, 'l8'), 'landed');
+  assert.equal(ts(S, 'zf'), 'failed');
+  assert.equal(ts(W, 'c'), 'waiting');
+  assert.equal(ts(S, 'zw2'), 'waiting');
+  assert.equal(ts(W, 'b'), 'implement');
+  assert.equal(ts(W, 'd'), 'review');
+  assert.equal(ts(S, 'zh'), 'held');
+  assert.equal(ts(S, 'zq'), 'queued-review');
+  assert.equal(ts(S, 'zm'), 'wait-merge');
+  assert.equal(ts(S, 'zr'), 'ready');
+  assert.equal(ts(S, 'zb'), 'blocked');
+  assert.equal(ts(S, 'x1'), 'ready');
+});
+
+test('a finished run and a planned fix leave the task queued, not running', () => {
+  const E = states();
+  assert.equal(m('taskState')(E.nodes.t_r, E), 'ready');
+  assert.equal(m('taskState')(E.nodes.ze, E), 'queued-fix');
+});
+
+test('nodeState folds the tasks under a container, failed before waiting before held', () => {
+  const E = states();
+  const ns = (id) => m('nodeState')(E.nodes[id], E);
+  assert.equal(ns('PE'), 'ready');
+  assert.equal(ns('PD'), 'landed');
+  assert.equal(ns('PF'), 'failed');
+  assert.equal(ns('PW'), 'waiting');
+  assert.equal(ns('PH'), 'held');
+  assert.equal(ns('PQ'), 'implement');
+  assert.equal(ns('PM'), 'implement');
+  assert.equal(ns('PY'), 'ready');
+  assert.equal(ns('PB'), 'blocked');
+  assert.equal(ns('PL'), 'landed');
+  assert.equal(ns('l8'), 'landed');
+  assert.equal(ns('zf'), 'failed');
+});
+
+test('attention counts a decision once however many tasks it holds, and a failed check only with a run', () => {
+  const E = states();
+  const at2 = (id) => j(m('attention')(E.nodes[id], E));
+  assert.deepEqual(at2('PW'), { waiting: 1, held: 1, findings: 7, failed: 0 });
+  assert.deepEqual(at2('PA'), { waiting: 0, held: 0, findings: 0, failed: 1 });
+  assert.equal(at2('t_nr').failed, 0);
+  assert.equal(at2('t_r').failed, 1);
+  assert.equal(at2('t_done').failed, 0);
+  assert.equal(at2('t_ok').failed, 0);
+  assert.equal(at2('ZS').waiting, 1);
+  assert.equal(at2('PF').waiting, 1);
+  assert.equal(at2('PY').waiting, 0);
+});
+
+test('span, progress and tasksOf follow the tree and the container land wave', () => {
+  const W = work();
+  const S = states();
+  assert.deepEqual(j(m('span')(S.nodes.PL, S)), [1, 1]);
+  assert.deepEqual(j(m('span')(W.nodes.a, W)), [1, 3]);
+  assert.deepEqual(j(m('span')(W.nodes.c, W)), [4, 5]);
+  assert.deepEqual(j(m('span')(W.nodes.P, W)), [1, 5]);
+  assert.deepEqual(j(m('span')(W.nodes.S, W)), [1, 6]);
+  assert.deepEqual(j(m('span')(S.nodes.PF, S)), [1, 2]);
+  assert.deepEqual(j(m('span')(S.nodes.PE, S)), [7, 7]);
+  assert.deepEqual(j(m('span')(S.nodes.x2, S)), [7, 7]);
+  assert.deepEqual(j(m('progress')(W.nodes.S, W)), [1, 4]);
+  assert.deepEqual(j(m('progress')(S.nodes.PE, S)), [0, 0]);
+  assert.deepEqual(j(m('tasksOf')('P', W).map((t) => t.id)), ['a', 'b', 'c', 'd']);
+  assert.equal(m('specOf')('d', W), 'S');
+  assert.equal(m('specOf')('S', W), 'S');
+});
+
+test('stripCells holds only the steps the task has, each with its own waves', () => {
+  const W = work();
+  const S = states();
+  const cells = (E, id) => j(m('stripCells')(E.nodes[id], E)).map((c) => [c.k, c.s]);
+  assert.deepEqual(cells(W, 'a'), [['implement', 'done'], ['review', 'done'], ['merge', 'landed'], ['land', 'pending']]);
+  assert.deepEqual(cells(W, 'b'), [['implement', 'implement'], ['merge', 'pending'], ['land', 'pending']]);
+  assert.deepEqual(cells(W, 'c'), [['implement', 'blocked'], ['merge', 'blocked'], ['land', 'pending']]);
+  assert.deepEqual(cells(W, 'd'), [['implement', 'done'], ['review', 'review'], ['merge', 'pending'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'ze'), [['implement', 'done'], ['review', 'findings'], ['fix', 'pending'], ['merge', 'pending'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'zh'), [['implement', 'held'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'zg'), [['implement', 'done'], ['merge', 'failed'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'zg2'), [['implement', 'done'], ['merge', 'done'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'zb'), [['implement', 'blocked'], ['land', 'pending']]);
+  assert.deepEqual(cells(S, 'zm'), [['implement', 'done'], ['merge', 'pending'], ['land', 'pending']]);
+});
+
+test('each cell carries its waves, run, rounds, findings and merge target apart from the run chip', () => {
+  const W = work();
+  const S = states();
+  const [a1, a2, a3, land] = j(m('stripCells')(W.nodes.a, W));
+  assert.deepEqual([a1.waves, a2.waves, a3.waves, land.waves], [[1], [2], [3], [6]]);
+  assert.equal(a1.run.model, 'sonnet');
+  assert.equal(a3.into, 'S');
+  assert.equal(a1.into, null);
+  assert.equal(land.run, null);
+  const [, d2] = j(m('stripCells')(W.nodes.d, W));
+  assert.equal(d2.findings, 1);
+  assert.equal(d2.cur, true);
+  const [e1, e2, e3] = j(m('stripCells')(S.nodes.ze, S));
+  assert.equal(e1.rounds, 2);
+  assert.equal(e1.findings, 0);
+  assert.equal(e2.findings, 5);
+  assert.equal(e2.cur, false);
+  assert.equal(e3.run, null);
+  assert.equal(e3.rounds, 0);
+});
+
+test('a landed spec marks the land cell landed and a running merge of it marks it merge', () => {
+  const E = work();
+  E.nodes.S.status = 'LANDED';
+  assert.equal(j(m('stripCells')(E.nodes.a, E)).pop().s, 'landed');
+  const F = work();
+  F.runs.push(run('S', 'merge', 1, 500, null, 'running'));
+  assert.equal(j(m('stripCells')(F.nodes.a, F)).pop().s, 'merge');
+  const G = work();
+  G.nodes.S.status = 'COMPLETED';
+  G.runs.push(run('S', 'merge', 1, 500, 510, 'landed'));
+  assert.equal(j(m('stripCells')(G.nodes.a, G)).pop().s, 'landed');
+  const H = work();
+  H.nodes.S.status = 'COMPLETED';
+  H.runs.push(run('S', 'merge', 1, 500, 510, 'release'));
+  assert.equal(j(m('stripCells')(H.nodes.a, H)).pop().s, 'pending');
+  const I = work();
+  I.nodes.S.status = 'COMPLETED';
+  I.runs.push(run('S', 'merge', 1, 500, 510, 'release'), run('S', 'merge', 2, 520, 530, 'landed'));
+  assert.equal(j(m('stripCells')(I.nodes.a, I)).pop().s, 'landed');
+  const K = work();
+  K.nodes.S.status = 'COMPLETED';
+  K.runs.push(run('S', 'merge', 1, 500, 510, 'landed'), run('S', 'merge', 2, 520, 530, 'release'));
+  assert.equal(j(m('stripCells')(K.nodes.a, K)).pop().s, 'pending');
+  const L = work();
+  L.runs.push(run('S', 'merge', 1, 500, 510, 'landed'));
+  assert.equal(j(m('stripCells')(L.nodes.a, L)).pop().s, 'pending');
+});
+
+test('a task with no parent is its own spec and has no land cell', () => {
+  const E = estate([task('solo', null, 'READY', [[1, 'implement', 'planned']])], [], [], { specs: [] });
+  assert.deepEqual(j(m('stripCells')(E.nodes.solo, E)).map((c) => [c.k, c.s]), [['implement', 'pending']]);
+});
+
+test('a decision held by an ancestor holds every task under it', () => {
+  const E = work();
+  E.decisions.push(decision('qp', 'open', ['P'], 10, null));
+  assert.equal(m('taskState')(E.nodes.b, E), 'waiting');
+  assert.deepEqual(j(m('attention')(E.nodes.P, E)).waiting, 2);
+  E.decisions.push(decision('qa', 'answered', ['b'], 5, 6));
+  E.decisions.find((d) => d.id === 'qp').state = 'answered';
+  assert.equal(m('taskState')(E.nodes.b, E), 'implement');
+});
+
+test('nodeState reads a task with its own state and a container as running while any step runs', () => {
+  const W = work();
+  assert.equal(m('nodeState')(W.nodes.d, W), 'review');
+  const E = states();
+  E.nodes.PE.status = 'LANDED';
+  assert.equal(m('nodeState')(E.nodes.PE, E), 'landed');
+  for (const step of ['implement', 'review', 'fix', 'merge']) {
+    const R = estate(
+      [container('S', 'spec', null, ['P']), container('P', 'plan', 'S', ['t']), task('t', 'P', 'IMPLEMENTING', [[1, step, 'running']])],
+      [run('t', step, 1, 10, null, 'running')],
+      [],
+    );
+    assert.equal(m('taskState')(R.nodes.t, R), step);
+    assert.equal(m('nodeState')(R.nodes.P, R), 'implement', step);
+  }
+});
+
+const ALL = { from: T0, to: T0 + 600 * MIN };
+
+test('figures sums, merges and splits the runs in the window', () => {
+  const E = work();
+  const F = m('figures')(ALL, {}, E);
+  assert.equal(F.agent, 990 * MIN);
+  assert.equal(F.busy, 565 * MIN);
+  assert.equal(F.idle, 35 * MIN);
+  assert.equal(F.par, 990 / 565);
+  assert.deepEqual(j(F.byStep), { implement: [560 * MIN, 3], review: [420 * MIN, 2], merge: [10 * MIN, 1] });
+  assert.deepEqual(j(F.byTier), { standard: [60 * MIN, 3], light: [430 * MIN, 2], strong: [500 * MIN, 1] });
+  assert.deepEqual(j(F.byHarn), {
+    claude: { t: 490 * MIN, n: 5, models: ['sonnet', 'haiku'], tiers: ['standard', 'light'] },
+    codex: { t: 500 * MIN, n: 1, models: ['gpt-x'], tiers: ['strong'] },
+  });
+  assert.deepEqual(j(F.fp), [1, 1]);
+  assert.equal(F.lands.length, 1);
+  assert.deepEqual(j(F.lead), [{ id: 'a', v: 80 * MIN, segs: [['implement', 30 * MIN], ['wait', 10 * MIN], ['review', 20 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN]] }]);
+  assert.equal(F.med, 80 * MIN);
+  assert.deepEqual(j(F.landDay), { [F.days[0]]: 1 });
+  assert.equal(Object.values(j(F.landDay)).reduce((a, b) => a + b, 0), 1);
+  assert.deepEqual(j(F.waits.map((w) => [w.d.id, w.v])), [['q1', 300 * MIN], ['q2', 60 * MIN]]);
+  assert.equal(F.open, 1);
+  assert.equal(F.longest, 300 * MIN);
+  assert.equal(F.end, T0 + 600 * MIN);
+});
+
+test('figures clips each run to the window and ends at now', () => {
+  const E = work();
+  const F = m('figures')({ from: T0 + 60 * MIN, to: T0 + 150 * MIN }, {}, E);
+  assert.equal(F.agent, 70 * MIN);
+  assert.equal(F.busy, 70 * MIN);
+  assert.equal(F.end, T0 + 150 * MIN);
+  assert.equal(F.lands.length, 1);
+  assert.deepEqual(j(F.fp), [1, 1]);
+  assert.deepEqual(j(F.waits.map((w) => w.d.id)), ['q1', 'q2']);
+  const late = m('figures')({ from: T0 + 590 * MIN, to: T0 + 900 * MIN }, {}, E);
+  assert.equal(late.end, T0 + 600 * MIN);
+  assert.equal(late.agent, 20 * MIN);
+  assert.equal(late.lands.length, 0);
+  assert.deepEqual(j(late.fp), [0, 0]);
+  assert.equal(late.med, 0);
+});
+
+test('figures filters by spec, harness and step and never reads a zoom', () => {
+  const E = work();
+  assert.equal(m('figures')(ALL, { h: ['codex'] }, E).agent, 500 * MIN);
+  assert.equal(m('figures')(ALL, { k: ['review'] }, E).agent, 420 * MIN);
+  assert.equal(m('figures')(ALL, { sp: ['S'] }, E).agent, 990 * MIN);
+  const none = m('figures')(ALL, { sp: ['X'] }, E);
+  assert.equal(none.agent, 0);
+  assert.equal(none.par, 0);
+  assert.equal(none.waits.length, 0);
+  assert.equal(m('figures')(ALL, { h: ['codex'], k: ['review'] }, E).agent, 0);
+  assert.deepEqual(j(m('figures')(ALL, {}, E)), j(m('figures')(ALL, {}, E)));
+});
+
+test('lanes lists each node with a run under its parent, in window and filter', () => {
+  const E = work();
+  const L = (win, f) => j(m('lanes')(win, f, E).lanes.map((l) => [l.id, l.depth, l.grp, l.runs.length]));
+  assert.deepEqual(L(ALL, {}), [['S', 0, true, 0], ['P', 1, true, 0], ['a', 2, false, 3], ['b', 2, false, 1], ['d', 2, false, 2]]);
+  assert.deepEqual(L(ALL, { k: ['review'] }), [['S', 0, true, 0], ['P', 1, true, 0], ['a', 2, false, 1], ['d', 2, false, 1]]);
+  assert.deepEqual(L({ from: T0 + 500 * MIN, to: ALL.to }, {}), [['S', 0, true, 0], ['P', 1, true, 0], ['b', 2, false, 1], ['d', 2, false, 1]]);
+  assert.deepEqual(L({ from: T0 + 500 * MIN, to: ALL.to }, { sp: ['X'] }), []);
+  assert.equal(m('lanes')(ALL, {}, E).rs.length, 6);
+  assert.deepEqual(L(ALL, { pl: ['P'] }), L(ALL, {}));
+  assert.deepEqual(L(ALL, { pl: ['X'] }), []);
+  assert.deepEqual(L(ALL, { pl: ['a'] }), [['S', 0, true, 0], ['P', 1, true, 0], ['a', 2, false, 3]]);
+  assert.equal(m('figures')(ALL, { pl: ['X'] }, E).agent, 0);
+  assert.equal(m('figures')(ALL, { pl: ['P'] }, E).agent, m('figures')(ALL, {}, E).agent);
+});
+
+test('hiddenCount counts the items ending below the viewport and is 0 at the bottom', () => {
+  const h = [30, 40, 50, 60, 70];
+  assert.equal(m('hiddenCount')(h, { scrollTop: 0, height: 100 }), 3);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 0, height: 120 }), 2);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 0, height: 119 }), 3);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 35, height: 100 }), 2);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 110, height: 100 }), 1);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 150, height: 100 }), 0);
+  assert.equal(m('hiddenCount')(h, { scrollTop: 190, height: 100 }), 0);
+  assert.equal(m('hiddenCount')([], { scrollTop: 0, height: 100 }), 0);
+});
+
+test('cutAt fits the chips before a +N chip whose own width counts', () => {
+  const w = [40, 50, 60];
+  const cut = (room, more, gap) => m('cutAt')(w, room, more, gap);
+  assert.equal(cut(158, 30, 4), 3);
+  assert.equal(cut(157, 30, 4), 2);
+  assert.equal(cut(128, 30, 4), 2);
+  assert.equal(cut(127, 30, 4), 1);
+  assert.equal(cut(74, 30, 4), 1);
+  assert.equal(cut(73, 30, 4), 0);
+  assert.equal(cut(0, 30, 4), 0);
+  assert.equal(cut(110, 12, 4), 2);
+  assert.equal(cut(110, 13, 4), 1);
+  assert.equal(cut(110, 12, 5), 1);
+  assert.equal(m('cutAt')([], 10), 0);
+  assert.equal(m('cutAt')([20], 20), 1);
+  assert.equal(m('cutAt')([20, 20], 44), 2);
+  assert.equal(m('cutAt')([20, 20, 20], 52), 1);
+  assert.equal(m('cutAt')([20, 20, 20], 51), 0);
+});
+
+test('panelShift scrolls the board until the column clears the panel, never past the left margin', () => {
+  const shift = (col, left) => m('panelShift')(col, left);
+  assert.equal(shift({ left: 300, right: 500 }, 700), 0);
+  assert.equal(shift({ left: 300, right: 684 }, 700), 0);
+  assert.equal(shift({ left: 300, right: 685 }, 700), 1);
+  assert.equal(shift({ left: 300, right: 780 }, 700), 96);
+  assert.equal(shift({ left: 90, right: 780 }, 700), 58);
+  assert.equal(shift({ left: 20, right: 780 }, 700), 0);
+});
+
+const L = (d, h = 0, mi = 0) => new Date(2026, 2, d, h, mi).getTime();
+const runMs = (node, step, round, s, e, outcome, extra = {}) => ({
+  node, step, round, start: new Date(s).toISOString(), end: e === null ? null : new Date(e).toISOString(), outcome, harness: 'claude', model: 'sonnet', tier: 'standard', wave: 1, ...extra,
+});
+const day = (ms) => new Date(ms).toLocaleDateString('en-CA');
+const flat = (ids) => estate([container('S', 'spec', null, ids), ...ids.map((id) => task(id, 'S', 'IMPLEMENTING', [[1, 'implement', 'running']]))], [], []);
+
+test('figures names each day by its local date, groups runs by their start and lands by their end', () => {
+  const E = flat(['t1', 't2']);
+  E.meta.now = new Date(L(14)).toISOString();
+  E.runs = [
+    runMs('t1', 'implement', 1, L(10, 22), L(13, 2), 'complete'),
+    runMs('t1', 'implement', 2, L(11, 9), L(11, 10), 'complete'),
+    runMs('t2', 'implement', 1, L(11, 11), L(11, 11, 30), 'complete'),
+    runMs('t2', 'review', 1, L(11, 12), L(11, 12, 10), 'approve'),
+    runMs('t1', 'merge', 1, L(11, 13), L(12, 2), 'landed'),
+    runMs('t2', 'merge', 1, L(12, 3), L(12, 4), 'landed'),
+  ];
+  const F = m('figures')({ from: L(10, 12), to: L(13) }, {}, E);
+  assert.deepEqual(j(F.days), ['2026-03-10', '2026-03-11', '2026-03-12', '2026-03-13']);
+  assert.equal(day(L(12, 2)), '2026-03-12');
+  assert.deepEqual(j(F.byDayStep), {
+    '2026-03-10': { implement: L(13) - L(10, 22) },
+    '2026-03-11': { implement: 90 * MIN, review: 10 * MIN, merge: 13 * 60 * MIN },
+    '2026-03-12': { merge: 60 * MIN },
+  });
+  assert.deepEqual(j(F.landDay), { '2026-03-12': 2 });
+  const early = m('figures')({ from: L(5, 12), to: L(5, 13) }, {}, E);
+  assert.deepEqual(j(early.days), ['2026-03-05']);
+  const late = m('figures')({ from: L(10, 23), to: L(11, 1) }, undefined, E);
+  assert.deepEqual(j(late.days), ['2026-03-10', '2026-03-11']);
+});
+
+test('figures merges nested and overlapping runs into busy time and drops a run of no length', () => {
+  const E = flat(['x']);
+  E.runs = [
+    run('x', 'implement', 1, 100, 200, 'complete'),
+    run('x', 'implement', 2, 110, 120, 'complete'),
+    run('x', 'implement', 3, 150, 260, 'complete'),
+    run('x', 'review', 1, 300, 300, 'approve'),
+    run('x', 'fix', 1, 400, 410, 'complete'),
+  ];
+  const F = m('figures')(ALL, {}, E);
+  assert.equal(F.busy, 170 * MIN);
+  assert.equal(F.agent, 230 * MIN);
+  assert.deepEqual(j(F.byStep), { implement: [220 * MIN, 3], fix: [10 * MIN, 1] });
+});
+
+test('figures lands each task once at its last landing, in the window, with its lead time and first-pass reviews', () => {
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P']),
+      container('P', 'plan', 'S', ['t1', 't2', 't3', 't4']),
+      ...['t1', 't2', 't3', 't4'].map((id) => task(id, 'P', 'IMPLEMENTING', [[1, 'implement', 'done']])),
+    ],
+    [
+      run('t2', 'implement', 1, 5, 20, 'complete'),
+      run('t1', 'implement', 1, 10, 30, 'complete'),
+      run('t3', 'implement', 1, 15, 25, 'complete'),
+      run('t2', 'review', 1, 21, 24, 'approve'),
+      run('t2', 'merge', 1, 25, 35, 'landed'),
+      run('t3', 'review', 1, 26, 27, 'reject'),
+      run('t3', 'review', 2, 28, 29, 'approve'),
+      run('t1', 'merge', 1, 40, 50, 'landed'),
+      run('t1', 'implement', 2, 60, 70, 'complete'),
+      run('t1', 'merge', 2, 80, 90, 'landed'),
+      run('t1', 'implement', 3, 100, 110, 'complete'),
+      run('t3', 'merge', 1, 500, 510, 'landed'),
+      run('t4', 'merge', 1, 200, 210, 'release'),
+      run('t4', 'review', 1, 220, 230, 'landed'),
+      run('S', 'merge', 1, 300, 310, 'landed'),
+      run('t4', 'review', 2, 1200, 1210, 'approve'),
+    ],
+    [],
+    { now: at(2000) },
+  );
+  E.runs.sort((p, q) => Date.parse(p.start) - Date.parse(q.start));
+  const w = (from, to, f = {}) => m('figures')({ from: T0 + from * MIN, to: T0 + to * MIN }, f, E);
+  const ids = (F) => j(F.lands.map((r) => r.node));
+  const full = w(0, 1000);
+  assert.deepEqual(ids(full), ['t2', 't1', 't3']);
+  assert.deepEqual(j(full.lead.map((x) => [x.id, x.v])), [['t3', 495 * MIN], ['t1', 80 * MIN], ['t2', 30 * MIN]]);
+  assert.deepEqual(j(full.lead[1].segs), [
+    ['implement', 20 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN], ['wait', 10 * MIN], ['implement', 10 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN],
+  ]);
+  assert.equal(full.med, 80 * MIN);
+  assert.deepEqual(j(full.fp), [1, 3]);
+  const head = w(0, 100);
+  assert.deepEqual(ids(head), ['t2', 't1']);
+  assert.deepEqual(j(head.lead.map((x) => x.id)), ['t1', 't2']);
+  assert.equal(head.med, 30 * MIN);
+  assert.deepEqual(ids(w(45, 100)), ['t1']);
+  assert.deepEqual(j(w(45, 100).fp), [0, 0]);
+  assert.ok(w(0, 1000, { sp: ['S'] }).rs.some((x) => x.r.node === 'S'));
+});
+
+test('figures leaves a run without a harness, model or tier out of the groups it has none for', () => {
+  const E = flat(['x']);
+  E.runs = [
+    run('x', 'implement', 1, 10, 20, 'complete', { model: null }),
+    run('x', 'implement', 2, 30, 50, 'complete', { harness: null, model: null, tier: null }),
+    run('x', 'implement', 3, 60, 90, 'complete', { tier: null }),
+  ];
+  const F = m('figures')(ALL, {}, E);
+  assert.deepEqual(j(F.byHarn), { claude: { t: 40 * MIN, n: 2, models: ['sonnet'], tiers: ['standard'] } });
+  assert.deepEqual(j(F.byTier), { standard: [10 * MIN, 1] });
+  assert.deepEqual(j(F.byStep), { implement: [60 * MIN, 3] });
+});
+
+test('figures lists decisions longest first, clamps idle at 0 and reads 0 longest with none open', () => {
+  const E = flat(['x']);
+  E.decisions = [
+    decision('q1', 'open', [], 400, null),
+    decision('q2', 'open', [], 100, null),
+    decision('a1', 'answered', [], 10, 40),
+    decision('a0', 'answered', [], -100, -50),
+  ];
+  const F = m('figures')(ALL, undefined, E);
+  assert.deepEqual(j(F.waits.map((x) => [x.d.id, x.v])), [['q2', 500 * MIN], ['q1', 200 * MIN], ['a1', 30 * MIN]]);
+  assert.equal(F.longest, 500 * MIN);
+  assert.equal(F.open, 2);
+  const after = m('figures')({ from: T0 + 700 * MIN, to: T0 + 800 * MIN }, {}, E);
+  assert.equal(after.idle, 0);
+  E.decisions = [decision('a1', 'answered', [], 10, 40)];
+  assert.equal(m('figures')(ALL, {}, E).longest, 0);
+});
+
+test('lanes keeps a run touching the window edge, drops one past it and shows a container with a run of its own', () => {
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P1', 'P2']),
+      container('P1', 'plan', 'S', ['t1', 't2']),
+      container('P2', 'plan', 'S', []),
+      task('t1', 'P1', 'IMPLEMENTING', []),
+      task('t2', 'P1', 'IMPLEMENTING', []),
+    ],
+    [run('t1', 'implement', 1, 10, 20, 'complete'), run('P2', 'merge', 1, 30, 40, 'landed'), run('t2', 'implement', 1, 100, 110, 'complete')],
+    [],
+  );
+  const L2 = m('lanes')({ from: T0 + 20 * MIN, to: T0 + 30 * MIN }, undefined, E);
+  assert.deepEqual(j(L2.lanes.map((l) => [l.id, l.depth, l.grp, l.runs.length])), [['S', 0, true, 0], ['P1', 1, true, 0], ['t1', 2, false, 1], ['P2', 1, true, 1]]);
+});
+
+test('every function runs over the seeded full estate', () => {
+  const E = seeded('full').estate;
+  current = E;
+  const ts = (id) => m('taskState')(E.nodes[id], E);
+  assert.deepEqual(
+    ['implementing', 'reviewing', 'fixing', 'merging', 'held', 'failing', 'queued', 'blocked', 'waiting', 'landed', 'ready'].map((s) => ts(`S1-P1-${s}`)),
+    ['implement', 'review', 'fix', 'merge', 'held', 'failed', 'wait-merge', 'blocked', 'waiting', 'landed', 'ready'],
+  );
+  assert.equal(m('nodeState')(E.nodes.S1, E), 'failed');
+  assert.equal(m('nodeState')(E.nodes.OLD, E), 'landed');
+  assert.deepEqual(j(m('attention')(E.nodes.S1, E)), { waiting: 2, held: 1, findings: 1, failed: 0 });
+  assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [1, 11]);
+  assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 12]);
+  assert.deepEqual(j(m('stripCells')(E.nodes['S1-P1-fixing'], E).map((c) => [c.k, c.s])), [
+    ['implement', 'done'],
+    ['review', 'findings'],
+    ['fix', 'fix'],
+    ['merge', 'pending'],
+    ['land', 'pending'],
+  ]);
+  const win = { from: Date.parse(E.meta.now) - 86400000, to: Date.parse(E.meta.now) };
+  const F = m('figures')(win, {}, E);
+  assert.equal(F.rs.length, 19);
+  assert.equal(F.lands.length, 1);
+  assert.equal(F.open, 2);
+  assert.ok(F.agent > 0 && F.par >= 1);
+  const L = m('lanes')(win, {}, E);
+  assert.equal(L.lanes[0].id, 'S1');
+  assert.ok(L.lanes.some((l) => l.id === 'S1-P1-landed' && l.runs.length === 4));
+});
+
+test('tasksOf leaves out deferred, abandoned and superseded tasks, so the plan reads ready', () => {
+  const E = estate(
+    [
+      container('P', 'plan', null, ['r', 'x', 'y', 'z']),
+      task('r', 'P', 'READY', [[1, 'implement', 'planned']]),
+      task('x', 'P', 'ABANDONED', [[1, 'implement', 'planned']]),
+      task('y', 'P', 'DEFERRED', [[1, 'implement', 'planned']]),
+      task('z', 'P', 'SUPERSEDED', [[1, 'implement', 'planned']]),
+    ],
+    [],
+    [],
+  );
+  assert.deepEqual(j(m('tasksOf')('P', E).map((t) => t.id)), ['r']);
+  assert.deepEqual(j(m('tasksOf')('x', E).map((t) => t.id)), ['x']);
+  assert.equal(m('nodeState')(E.nodes.P, E), 'ready');
+});
+
+test('a plan whose tasks are all exited keeps its status, and landed plus exited tasks read landed', () => {
+  const E = estate(
+    [
+      { ...container('A', 'plan', null, ['a']), status: 'COMPLETED' },
+      task('a', 'A', 'ABANDONED', [[1, 'implement', 'planned']]),
+      container('B', 'plan', null, ['b1', 'b2']),
+      task('b1', 'B', 'LANDED', []),
+      task('b2', 'B', 'DEFERRED', [[1, 'implement', 'planned']]),
+    ],
+    [],
+    [],
+  );
+  assert.equal(m('nodeState')(E.nodes.A, E), 'landed');
+  assert.equal(m('nodeState')(E.nodes.B, E), 'landed');
+});
+
+test('lanes draws the lane of an abandoned task that ran', () => {
+  const E = estate(
+    [container('S', 'spec', null, ['P']), container('P', 'plan', 'S', ['t']), task('t', 'P', 'ABANDONED', [])],
+    [run('t', 'implement', 1, 10, 20, 'release')],
+    [],
+  );
+  assert.deepEqual(j(m('lanes')(ALL, {}, E).lanes.map((l) => [l.id, l.runs.length])), [['S', 0], ['P', 0], ['t', 1]]);
+});
+
+test('figures and lanes end an open run at the page clock, not at meta.now', () => {
+  const E = work();
+  const open = (win, f = {}) => m('figures')(win, f, E).agent;
+  const win = { from: T0 + 650 * MIN, to: T0 + 900 * MIN };
+  const lanesAt = () => j(m('lanes')(win, {}, E).lanes.map((l) => l.id));
+  const before = { agent: open(win), lanes: lanesAt() };
+  skew = 70 * MIN;
+  try {
+    assert.equal(open(win) - before.agent, 2 * 20 * MIN);
+    assert.notDeepEqual(lanesAt(), before.lanes);
+  } finally {
+    skew = 0;
+  }
+});

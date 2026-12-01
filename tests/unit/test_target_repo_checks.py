@@ -131,9 +131,6 @@ def test_discovery_holds_a_node_whose_repo_has_no_main_gate_naming_the_key(root:
 
     assert data["chosen"] == []
     assert held in data["held"]
-    waves = TestClient(create_app(root)).get("/api/waves", params={"size": 5}).json()["waves"]
-    assert waves[0]["entries"] == []
-    assert held in waves[0]["held"]
 
     assert tm(root, "config", "set", "repos...gates.main.command", "true")[0] == 0
 

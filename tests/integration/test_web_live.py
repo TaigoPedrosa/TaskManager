@@ -1,9 +1,11 @@
-"""`LiveHub` and the `/ws` subscription protocol: one detect-rebuild-broadcast cycle per
-`refresh()`, diffed per session against what that session already holds."""
+"""`LiveHub` and the `/ws` v2 protocol: one detect-build-broadcast cycle per `refresh()`, each
+session diffed against the estate document it was last sent."""
 
 import asyncio
 import functools
 import json
+import logging
+import socket
 import sqlite3
 import sys
 import threading
@@ -13,33 +15,40 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+from websockets.client import ClientProtocol
+from websockets.extensions.permessage_deflate import (
+    ClientPerMessageDeflateFactory,
+    PerMessageDeflate,
+)
+from websockets.uri import parse_uri
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import (
     FileLock,
     Lease,
-    LeaseAction,
     LedgerEvent,
     Node,
     NodeRelation,
     NodeSection,
 )
-from taskmanager.core.status import Action, Merge, Status
+from taskmanager.core.status import Action, DecisionStatus, Merge, Status
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine.config import LEASE_TTL_DEFAULTS
 from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.web import live
 from taskmanager.web.app import create_app
 from taskmanager.web.live import LiveHub, Session
-from taskmanager.web.rows import statuses_hash
 
 # tests/perf/estate.py has no __init__.py alongside it, so it is only importable once its own
 # directory is on sys.path -- true already when a full run collects it first, not when this
-# file's own suite runs alone (as `live-suite`'s verification does).
+# file's own suite runs alone.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "perf"))
 from estate import seed as seed_estate
 
@@ -70,6 +79,7 @@ class Estate:
         self.runtime_repo = RuntimeRepository(db)
         self.job_repo = JobRepository(db)
         self.cache = CacheRepository(db)
+        self.ledger = LedgerRepository(db)
         self.builder = SnapshotBuilder(self.node_repo, self.runtime_repo, self.job_repo)
         self.assets_dir = db.taskmanager_dir / "assets"
 
@@ -96,12 +106,25 @@ class Estate:
                 )
             )
 
+    def update(self, node_id: str, **fields: object) -> None:
+        node = self.node_repo.get_node(node_id)
+        assert node is not None
+        self.node_repo.save_node(node.model_copy(update=fields))
+
     def depend(self, dependent: str, dependency: str) -> None:
         self.node_repo.add_relation(
             NodeRelation(
                 source_id=dependent, target_id=dependency, relation_type=RelationType.DEPENDS_ON
             )
         )
+
+    def log(self, node_id: str, command: str, payload: dict[str, Any]) -> str:
+        event = LedgerEvent(actor_id="t", command=command, target_id=node_id, payload=payload)
+        self.ledger._insert(event)
+        return f"h{event.id}"
+
+    def start(self, node_id: str, action: str = "implement") -> str:
+        return self.log(node_id, "task start", {"action": action, "agent": "a1", "from": "READY"})
 
     def lease(
         self, node_id: str, ttl_seconds: int | None = 300, last_heartbeat: datetime | None = None
@@ -144,364 +167,213 @@ def _socket(session: Session) -> FakeSocket:
     return session.websocket
 
 
+LIVE: dict[str, Any] = {"from": None, "to": None}
+
+
 async def subscribe(
     hub: LiveHub,
     session: Session,
     req_id: int,
     *,
-    open: list[str] | None = None,
     watch: list[str] | None = None,
+    windows: dict[str, dict[str, Any]] | None = None,
     reset: bool = False,
-    filters: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     frame = {
         "type": "subscribe",
         "id": req_id,
-        "filters": filters or {},
-        "open": open or [],
         "watch": watch or [],
+        "windows": windows or {},
         "reset": reset,
     }
     await hub.handle_frame(session, json.dumps(frame))
     return _socket(session).sent[-1]
 
 
-# -- reset snapshot ---------------------------------------------------------------------------
-
-
-@run_async
-async def test_reset_subscribe_with_nothing_open_answers_roots_only(estate: Estate) -> None:
-    estate.add("S1", NodeKind.SPEC)
-    estate.add("P1", NodeKind.PLAN, parent="S1")
-    estate.add("T1", NodeKind.TASK, parent="P1")
-
+async def started(estate: Estate, **kwargs: Any) -> tuple[LiveHub, Session]:
+    """A hub built once, and one session holding its snapshot."""
     hub = estate.hub()
     await hub.refresh()
     session = hub.open_session(FakeSocket())
-    message = await subscribe(hub, session, 1, reset=True)
+    await subscribe(hub, session, 1, reset=True, **kwargs)
+    return hub, session
+
+
+def ops(message: dict[str, Any], op: str) -> list[dict[str, Any]]:
+    return [item for item in message["items"] if item["op"] == op]
+
+
+# -- snapshot and update ----------------------------------------------------------------------
+
+
+@run_async
+async def test_a_reset_subscribe_answers_the_document_its_windows_and_bodies(
+    estate: Estate,
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    estate.add("T1", NodeKind.TASK, parent="S1")
+    estate.start("T1")
+    hub = estate.hub()
+    await hub.refresh()
+    session = hub.open_session(FakeSocket())
+
+    message = await subscribe(hub, session, 1, reset=True, watch=["T1"], windows={"item": LIVE})
 
     assert message["type"] == "snapshot"
     assert message["re"] == 1
-    assert [row["id"] for row in message["rows"]] == ["S1"]
-    assert message["bodies"] == {}
-    assert message["hash"] == statuses_hash(message["statuses"])
-
-
-# -- opening and closing a plan ----------------------------------------------------------------
-
-
-@run_async
-async def test_opening_a_plan_sends_rows_and_edges_closing_sends_drops(estate: Estate) -> None:
-    estate.add("P1", NodeKind.PLAN)
-    estate.add("T1", NodeKind.TASK, parent="P1")
-    estate.add("T2", NodeKind.TASK, parent="P1")
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, reset=True)
-
-    opened = await subscribe(hub, session, 2, open=["P1"])
-    assert opened["type"] == "update"
-    row_ids = {item["row"]["id"] for item in opened["items"] if item["op"] == "row"}
-    assert row_ids == {"T1", "T2"}
-    edges_items = [item for item in opened["items"] if item["op"] == "edges"]
-    assert edges_items
-    contained = {tuple(pair[:2]) for pair in edges_items[0]["add"]}
-    assert ("P1", "T1") in contained
-    assert ("P1", "T2") in contained
-
-    closed = await subscribe(hub, session, 3, open=[])
-    assert {item["id"] for item in closed["items"] if item["op"] == "drop"} == {"T1", "T2"}
-
-
-# -- a status change ---------------------------------------------------------------------------
-
-
-@run_async
-async def test_status_change_in_an_open_plan_sends_row_statuses_and_hash(estate: Estate) -> None:
-    estate.add("S1", NodeKind.SPEC)
-    estate.add("P1", NodeKind.PLAN, parent="S1")
-    estate.add("T1", NodeKind.TASK, parent="P1", status=Status.READY, target_repo="api")
-
-    hub = estate.hub()
-    await hub.refresh()
-
-    watcher = hub.open_session(FakeSocket())
-    await subscribe(hub, watcher, 1, open=["S1", "P1"], reset=True)
-
-    # A different repo, so T1's status change can never touch this session's facet counts:
-    # its own repo filter still applies when computing every dimension but "repo" itself.
-    onlooker = hub.open_session(FakeSocket())
-    await subscribe(hub, onlooker, 1, open=[], filters={"repo": "other"}, reset=True)
-
-    t1 = estate.node_repo.get_node("T1")
-    assert t1 is not None
-    estate.node_repo.save_node(
-        t1.model_copy(update={"status": Status.IMPLEMENTING, "claimed_from": Status.READY})
-    )
-    await hub.refresh()
-
-    watcher_msg = _socket(watcher).sent[-1]
-    assert watcher_msg["re"] is None
-    ops = {item["op"] for item in watcher_msg["items"]}
-    assert {"row", "plan_counts"} <= ops
-    row_ids = {item["row"]["id"] for item in watcher_msg["items"] if item["op"] == "row"}
-    assert "T1" in row_ids
-    assert watcher_msg["hash"] == hub.hash
-
-    # Both sessions hold the same spec's whole entry already, so the count move travels as
-    # its own plan_counts item, never as a re-send of the whole (unchanged, single-plan) entry.
-    onlooker_msg = _socket(onlooker).sent[-1]
-    assert {item["op"] for item in onlooker_msg["items"]} == {"plan_counts"}
-
-
-@run_async
-async def test_a_plans_own_review_fix_merge_cycle_pushes_live_and_matches_the_statuses_endpoint(
-    estate: Estate,
-) -> None:
-    estate.add("S1", NodeKind.SPEC)
-    estate.add("P1", NodeKind.PLAN, parent="S1", status=Status.IMPLEMENTED)
-    estate.add("T1", NodeKind.TASK, parent="P1", status=Status.COMPLETED)
-    estate.add("T2", NodeKind.TASK, parent="P1", status=Status.COMPLETED)
-
-    hub = estate.hub()
-    await hub.refresh()
-    watcher = hub.open_session(FakeSocket())
-    await subscribe(hub, watcher, 1, open=["S1", "P1"], reset=True)
-
-    client = TestClient(create_app(estate.db.taskmanager_dir.parent))
-
-    cycle: tuple[tuple[Status, Status, LeaseAction], ...] = (
-        (Status.REVIEWING, Status.IMPLEMENTED, Action.REVIEW),
-        (Status.FIXING, Status.REVIEWED, Action.FIX),
-        (Status.MERGING, Status.FIXED, Action.MERGE),
-    )
-    for status, claimed_from, action in cycle:
-        plan = estate.node_repo.get_node("P1")
-        assert plan is not None
-        estate.node_repo.save_node(
-            plan.model_copy(update={"status": status, "claimed_from": claimed_from})
-        )
-        estate.runtime_repo.acquire_lease(
-            Lease(
-                task_id="P1",
-                agent_id="agent-1",
-                session_id="s1",
-                branch_name="tm/P1",
-                action=action,
-            ),
-            [],
-        )
-        await hub.refresh()
-
-        pushed = next(
-            item["counts"]
-            for item in _socket(watcher).sent[-1]["items"]
-            if item["op"] == "plan_counts" and item["plan"] == "P1"
-        )
-
-        rest_entries = client.get("/api/statuses").json()["statuses"]
-        spec_entry = next(e for e in rest_entries if e["spec"] == "S1")
-        plan_entry = next(p for p in spec_entry["plans"] if p["plan"] == "P1")
-
-        assert pushed == plan_entry["counts"] == {"COMPLETED": 2, status.value: 1}
-
-
-@run_async
-async def test_claiming_a_plans_review_moves_the_reviewing_facet_from_0_to_1(
-    estate: Estate,
-) -> None:
-    estate.add("S1", NodeKind.SPEC)
-    estate.add("P1", NodeKind.PLAN, parent="S1", status=Status.IMPLEMENTED)
-    estate.add("T1", NodeKind.TASK, parent="P1", status=Status.COMPLETED)
-    estate.add("T2", NodeKind.TASK, parent="P1", status=Status.COMPLETED)
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    snapshot = await subscribe(hub, session, 1, reset=True)
-    tasks_before = {node_id: hub.rows[node_id] for node_id in ("T1", "T2")}
-
-    assert "REVIEWING" not in snapshot["facets"]["status"]
-
-    plan = estate.node_repo.get_node("P1")
-    assert plan is not None
-    estate.node_repo.save_node(
-        plan.model_copy(update={"status": Status.REVIEWING, "claimed_from": Status.IMPLEMENTED})
-    )
-    estate.runtime_repo.acquire_lease(
-        Lease(
-            task_id="P1",
-            agent_id="agent-1",
-            session_id="s1",
-            branch_name="tm/P1",
-            action=Action.REVIEW,
-        ),
-        [],
-    )
-    await hub.refresh()
-
-    [facets_item] = [i for i in _socket(session).sent[-1]["items"] if i["op"] == "facets"]
-    assert facets_item["facets"]["status"]["REVIEWING"] == 1
-    assert {node_id: hub.rows[node_id] for node_id in ("T1", "T2")} == tasks_before
-
-
-# -- a section write ---------------------------------------------------------------------------
-
-
-@run_async
-async def test_section_write_on_a_watched_node_sends_one_section_item(estate: Estate) -> None:
-    # Under a closed plan, so T1's own row is never visible: watching a body and having its
-    # row on screen are independent, and this isolates the section diff from a row diff (its
-    # `rev` bumps on every section write, whether or not anyone is watching).
-    estate.add("P1", NodeKind.PLAN)
-    estate.add("T1", NodeKind.TASK, parent="P1")
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, open=[], watch=["T1"], reset=True)
-
-    estate.node_repo.save_section(
-        NodeSection(node_id="T1", section_key="body", ordinal=0, header="## Body", content="x")
-    )
-    await hub.refresh()
-
-    msg = _socket(session).sent[-1]
-    assert [item["op"] for item in msg["items"]] == ["section"]
-    assert msg["items"][0] == {
-        "op": "section",
-        "id": "T1",
-        "key": "body",
-        "section": {"header": "## Body", "content": "x", "ordinal": 0},
-    }
-
-
-@run_async
-async def test_section_write_on_an_unwatched_invisible_node_sends_nothing(estate: Estate) -> None:
-    estate.add("P1", NodeKind.PLAN)
-    estate.add("T1", NodeKind.TASK, parent="P1")
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, open=[], watch=[], reset=True)
-
-    estate.node_repo.save_section(
-        NodeSection(node_id="T1", section_key="body", ordinal=0, header="## Body", content="x")
-    )
-    await hub.refresh()
-
-    assert len(_socket(session).sent) == 1  # only the initial snapshot
-
-
-# -- watching a body on an otherwise idle estate ----------------------------------------------
-
-
-@run_async
-async def test_a_reset_subscribe_sends_a_newly_watched_body_with_no_write_at_all(
-    estate: Estate,
-) -> None:
-    estate.add("T1", NodeKind.TASK)
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-
-    message = await subscribe(hub, session, 1, watch=["T1"], reset=True)
-
+    assert message["estate"] == hub.document
+    assert set(message["estate"]["nodes"]) == {"S1", "T1"}
+    assert message["hash"] == message["estate"]["meta"]["hash"]
+    assert [e["cmd"] for e in message["windows"]["item"]["events"]] == ["task start"]
+    assert message["windows"]["item"]["total"] == 1
     assert message["bodies"].keys() == {"T1"}
-    assert message["bodies"]["T1"]["node"]["id"] == "T1"
+    assert set(message) == {"type", "re", "hash", "estate", "windows", "bodies"}
 
 
 @run_async
-async def test_watching_a_body_without_reset_sends_it_as_update_items(estate: Estate) -> None:
-    estate.add("T1", NodeKind.TASK)
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, watch=[], reset=True)
-
-    message = await subscribe(hub, session, 2, watch=["T1"])
-
-    assert message["type"] == "update"
-    body_ops = {item["part"] for item in message["items"] if item["op"] == "body"}
-    assert "node" in body_ops
-
-
-@run_async
-async def test_a_step_the_ledger_records_after_the_state_write_reaches_a_watched_body(
+async def test_a_subscribe_without_reset_answers_the_ops_since_what_the_session_was_sent(
     estate: Estate,
 ) -> None:
-    estate.add("T1", NodeKind.TASK)
+    estate.add("S1", NodeKind.SPEC)
+    estate.add("D1", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    run = estate.start("S1")
     hub = estate.hub()
     await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, watch=["T1"], reset=True)
 
-    # The ledger writes after the state commit, so this entry moves no rev of its own.
-    LedgerRepository(estate.db)._insert(
-        LedgerEvent(
-            actor_id="r1",
-            command="task start",
-            target_id="T1",
-            payload={"action": "review", "agent": "r1", "from": "IMPLEMENTED"},
-        )
+    fresh = hub.open_session(FakeSocket())
+    everything = await subscribe(hub, fresh, 1)
+    held = await subscribe(hub, fresh, 2)
+
+    assert everything["type"] == "update"
+    assert everything["re"] == 1
+    assert everything["hash"] == hub.document["meta"]["hash"]
+    assert [i["node"]["id"] for i in ops(everything, "node")] == ["S1"]
+    assert [i["run"]["id"] for i in ops(everything, "run")] == [run]
+    assert [i["decision"]["id"] for i in ops(everything, "decision")] == ["D1"]
+    assert [i["meta"] for i in ops(everything, "meta")] == [hub.document["meta"]]
+    assert held["items"] == []
+
+
+# -- entity ops -------------------------------------------------------------------------------
+
+
+@run_async
+async def test_a_changed_node_travels_as_its_own_node_op(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK, status=Status.READY)
+    estate.add("T2", NodeKind.TASK, status=Status.READY)
+    hub, session = await started(estate)
+    unsubscribed = hub.open_session(FakeSocket())
+
+    estate.update("T1", title="renamed")
+    await hub.refresh()
+
+    assert _socket(unsubscribed).sent == []
+    message = _socket(session).sent[-1]
+    assert (message["type"], message["re"]) == ("update", None)
+    assert message["items"] == [{"op": "node", "node": hub.document["nodes"]["T1"]}]
+    assert message["items"][0]["node"]["title"] == "renamed"
+    assert message["hash"] == hub.document["meta"]["hash"]
+
+
+@run_async
+async def test_a_new_run_travels_as_a_run_op(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK, status=Status.READY)
+    hub, session = await started(estate)
+
+    run = estate.start("T1")
+    await hub.refresh()
+
+    [item] = ops(_socket(session).sent[-1], "run")
+    assert (item["run"]["id"], item["run"]["node"], item["run"]["outcome"]) == (
+        run,
+        "T1",
+        "running",
     )
+
+
+@run_async
+async def test_a_changed_decision_travels_as_a_decision_op(estate: Estate) -> None:
+    estate.add("D1", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    hub, session = await started(estate)
+
+    estate.update("D1", status=DecisionStatus.WITHDRAWN)
+    await hub.refresh()
+
+    [item] = ops(_socket(session).sent[-1], "decision")
+    assert (item["decision"]["id"], item["decision"]["state"]) == ("D1", "withdrawn")
+
+
+@run_async
+async def test_a_new_spec_changes_meta_and_travels_as_a_meta_op(estate: Estate) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    hub, session = await started(estate)
+
+    estate.add("S2", NodeKind.SPEC)
     await hub.refresh()
 
     message = _socket(session).sent[-1]
-    [item] = [i for i in message["items"] if i["op"] == "body"]
-    assert (item["part"], [s["agent"] for s in item["value"]]) == ("steps", ["r1"])
-
-
-# -- leases ---------------------------------------------------------------------------------
+    [item] = ops(message, "meta")
+    assert item["meta"] == hub.document["meta"]
+    assert item["meta"]["specs"] == ["S1", "S2"]
+    assert [i["node"]["id"] for i in ops(message, "node")] == ["S2"]
 
 
 @run_async
-async def test_a_lease_heartbeat_sends_nothing(estate: Estate) -> None:
-    estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.lease("T1", ttl_seconds=300)
+async def test_what_leaves_the_document_travels_as_a_drop_with_its_kind(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK, status=Status.READY)
+    estate.add("D1", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    run = estate.start("T1")
+    hub, session = await started(estate)
 
-    hub = estate.hub()
+    estate.log("T1", "task start undone", {"from": "IMPLEMENTING"})
+    with sqlite3.connect(estate.db.state_db) as conn:
+        conn.execute("DELETE FROM nodes WHERE id = 'D1'")
     await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, open=["T1"], reset=True)
 
+    drops = ops(_socket(session).sent[-1], "drop")
+    assert drops == [
+        {"op": "drop", "kind": "run", "id": run},
+        {"op": "drop", "kind": "decision", "id": "D1"},
+    ]
+
+
+@run_async
+async def test_a_tick_with_no_change_sends_nothing_to_any_session(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
+    estate.lease("T1")
+    estate.start("T1")
+    hub, idle = await started(estate, windows={"timeline": LIVE})
+    watching = hub.open_session(FakeSocket())
+    await subscribe(hub, watching, 1, reset=True, watch=["T1"], windows={"timeline": LIVE})
+
+    await hub.refresh()
+    assert len(_socket(watching).sent) == 1
+    # A heartbeat rebuilds the document and moves only the lease, which no document entity holds.
     estate.runtime_repo.heartbeat("T1")
     await hub.refresh()
 
-    assert len(_socket(session).sent) == 1
+    assert len(_socket(idle).sent) == 1
 
 
 @run_async
-async def test_a_lease_expiring_with_no_write_sends_its_stale_row_once_the_deadline_passes(
-    estate: Estate,
-) -> None:
+async def test_a_lease_going_stale_with_no_write_sends_its_run_as_held(estate: Estate) -> None:
     estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    heartbeat = datetime.now(tz=UTC)
-    estate.lease("T1", ttl_seconds=1, last_heartbeat=heartbeat)
-
-    clock_box = {"now": heartbeat}
-    hub = estate.hub(clock=lambda: clock_box["now"])
+    ttl = LEASE_TTL_DEFAULTS[Action.IMPLEMENT]
+    beat = datetime.now(tz=UTC)
+    estate.lease("T1", ttl_seconds=ttl, last_heartbeat=beat)
+    estate.start("T1")
+    clock = {"now": beat}
+    hub = estate.hub(clock=lambda: clock["now"])
     await hub.refresh()
-    assert hub.rows["T1"]["display"] == "IMPLEMENTING"
     session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, open=["T1"], reset=True)
+    snapshot = await subscribe(hub, session, 1, reset=True)
+    assert [r["outcome"] for r in snapshot["estate"]["runs"]] == ["running"]
 
-    # No write happens; only real time (the lease's own liveness check) and the injected
-    # clock (the hub's deadline check) move past the lease's TTL.
-    await asyncio.sleep(1.2)
-    clock_box["now"] = heartbeat + timedelta(seconds=2)
+    clock["now"] = beat + timedelta(seconds=ttl + 1)
     await hub.refresh()
 
-    msg = _socket(session).sent[-1]
-    stale_rows = [
-        item["row"] for item in msg["items"] if item["op"] == "row" and item["row"]["id"] == "T1"
-    ]
-    assert stale_rows and stale_rows[0]["display"] == "STALE"
+    [item] = ops(_socket(session).sent[-1], "run")
+    assert item["run"]["outcome"] == "held"
 
 
 @run_async
@@ -514,15 +386,15 @@ async def test_an_expired_condition_result_does_not_keep_the_hub_rebuilding(
         conn.execute("UPDATE condition_results SET checked_at = '2000-01-01 00:00:00'")
         conn.commit()
     hub = estate.hub()
-    rebuilds: list[None] = []
-    original = hub._rebuild
-    monkeypatch.setattr(hub, "_rebuild", lambda: (rebuilds.append(None), original())[1])
+    builds: list[None] = []
+    original = hub._build
+    monkeypatch.setattr(hub, "_build", lambda w: (builds.append(None), original(w))[1])
 
     await hub.refresh()
     await hub.refresh()
     await hub.refresh()
 
-    assert len(rebuilds) == 1
+    assert len(builds) == 1
 
 
 @run_async
@@ -532,38 +404,511 @@ async def test_a_stale_lease_does_not_keep_the_hub_rebuilding(
     estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
     estate.lease("T1", ttl_seconds=1, last_heartbeat=datetime.now(tz=UTC) - timedelta(hours=1))
     hub = estate.hub()
-    rebuilds: list[None] = []
-    original = hub._rebuild
-    monkeypatch.setattr(hub, "_rebuild", lambda: (rebuilds.append(None), original())[1])
+    builds: list[None] = []
+    original = hub._build
+    monkeypatch.setattr(hub, "_build", lambda w: (builds.append(None), original(w))[1])
 
     await hub.refresh()
     await hub.refresh()
 
-    assert len(rebuilds) == 1
+    assert len(builds) == 1
+
+
+# -- windows and events -----------------------------------------------------------------------
 
 
 @run_async
-async def test_a_failed_rebuild_is_retried_on_the_next_tick_without_a_new_write(
+async def test_a_subscribe_that_changes_a_window_answers_a_window_op_for_it_alone(
+    estate: Estate,
+) -> None:
+    estate.add("T1", NodeKind.TASK)
+    estate.add("T2", NodeKind.TASK)
+    estate.start("T1")
+    estate.start("T2")
+    hub, session = await started(estate, windows={"timeline": LIVE, "item": LIVE})
+
+    message = await subscribe(
+        hub, session, 2, windows={"timeline": LIVE, "item": {**LIVE, "node": "T2"}}
+    )
+
+    [item] = ops(message, "window")
+    assert item["name"] == "item"
+    assert [e["node"] for e in item["events"]] == ["T2"]
+    assert item["total"] == 1
+
+
+@run_async
+async def test_a_window_holds_only_the_newest_events_and_counts_them_all(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("taskmanager.web.events.MAX_EVENTS", 2)
+    estate.add("T1", NodeKind.TASK)
+    events = [estate.log("T1", "note", {}) for _ in range(3)]
+    hub = estate.hub()
+    await hub.refresh()
+    session = hub.open_session(FakeSocket())
+
+    snapshot = await subscribe(hub, session, 1, reset=True, windows={"item": LIVE})
+
+    window = snapshot["windows"]["item"]
+    assert [e["id"] for e in window["events"]] == events[:0:-1]
+    assert window["total"] == 3
+
+
+@run_async
+async def test_a_new_ledger_row_reaches_each_live_window_it_matches_in_one_event_op(
+    estate: Estate,
+) -> None:
+    estate.add("T1", NodeKind.TASK)
+    estate.add("T2", NodeKind.TASK)
+    # Set, but still ahead: the row falls inside it, and only the null `to` makes a window live.
+    bounded = {"from": None, "to": (datetime.now(tz=UTC) + timedelta(days=1)).isoformat()}
+    hub, session = await started(estate, windows={"timeline": LIVE, "item": {**LIVE, "node": "T1"}})
+    elsewhere = hub.open_session(FakeSocket())
+    await subscribe(
+        hub, elsewhere, 1, reset=True, windows={"timeline": bounded, "item": {**LIVE, "node": "T2"}}
+    )
+
+    first = estate.start("T1")
+    await hub.refresh()
+    second = estate.log("T1", "task update", {"title": "x"})
+    await hub.refresh()
+
+    [one], [two] = (ops(m, "event") for m in _socket(session).sent[1:])
+    assert one["names"] == two["names"] == ["timeline", "item"]
+    assert (one["event"]["id"], one["event"]["node"]) == (first, "T1")
+    assert two["event"]["id"] == second
+    assert [i for m in _socket(elsewhere).sent[1:] for i in ops(m, "event")] == []
+
+
+WINDOWS = {
+    "node": ({"node": "T1"}, {"T1"}),
+    "subtree": ({"node": "S1", "subtree": True}, {"S1", "T1"}),
+    "types": ({"types": ["steps"]}, {"T1"}),
+    "specs": ({"specs": ["S2"]}, {"S2"}),
+    "from": ({"from": "2999-01-01T00:00:00+00:00"}, set()),
+    "to": ({"to": "2000-01-01T00:00:00+00:00"}, set()),
+}
+
+
+@pytest.mark.parametrize(("window", "nodes"), WINDOWS.values(), ids=WINDOWS.keys())
+@run_async
+async def test_a_window_holds_the_events_its_bounds_select(
+    estate: Estate, window: dict[str, Any], nodes: set[str]
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    estate.add("T1", NodeKind.TASK, parent="S1")
+    estate.add("S2", NodeKind.SPEC)
+    estate.log("S1", "task update", {"title": "x"})
+    estate.start("T1")
+    estate.log("S2", "task update", {"title": "x"})
+    hub = estate.hub()
+    await hub.refresh()
+
+    snapshot = await subscribe(
+        hub, hub.open_session(FakeSocket()), 1, reset=True, windows={"item": window}
+    )
+
+    assert {e["node"] for e in snapshot["windows"]["item"]["events"]} == nodes
+
+
+@run_async
+async def test_a_row_a_window_read_already_holds_is_not_appended_again(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate)
+    estate.start("T1")
+
+    window = await subscribe(hub, session, 2, windows={"timeline": LIVE})
+    again = await subscribe(hub, session, 3, windows={"timeline": LIVE})
+    await hub.refresh()
+
+    assert [e["cmd"] for e in ops(window, "window")[0]["events"]] == ["task start"]
+    assert again["items"] == []
+    assert ops(_socket(session).sent[-1], "event") == []
+
+
+@run_async
+async def test_a_reset_subscribe_carries_every_window_it_names_even_one_already_held(
+    estate: Estate,
+) -> None:
+    estate.add("T1", NodeKind.TASK)
+    estate.start("T1")
+    hub, session = await started(estate, windows={"timeline": LIVE})
+
+    snapshot = await subscribe(hub, session, 2, reset=True, windows={"timeline": LIVE})
+
+    assert [e["cmd"] for e in snapshot["windows"]["timeline"]["events"]] == ["task start"]
+
+
+@run_async
+async def test_a_subscribe_that_changes_nothing_reads_no_body_and_no_ledger(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["T1"], windows={"timeline": LIVE})
+    reads: list[str] = []
+    bodies, events = live.bodies_with_archive, live.read_events
+    monkeypatch.setattr(
+        live, "bodies_with_archive", lambda *a: (reads.append("bodies"), bodies(*a))[1]
+    )
+    monkeypatch.setattr(live, "read_events", lambda *a: (reads.append("events"), events(*a))[1])
+
+    await subscribe(hub, session, 2, watch=["T1"], windows={"timeline": LIVE})
+
+    assert reads == []
+
+
+# -- watched bodies ---------------------------------------------------------------------------
+
+
+@run_async
+async def test_a_reset_subscribe_sends_a_newly_watched_body_with_no_write_at_all(
+    estate: Estate,
+) -> None:
+    estate.add("T1", NodeKind.TASK)
+    _, session = await started(estate, watch=["T1"])
+
+    assert _socket(session).sent[-1]["bodies"]["T1"]["node"]["id"] == "T1"
+
+
+@run_async
+async def test_watching_a_body_without_reset_sends_it_as_body_ops(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate)
+
+    message = await subscribe(hub, session, 2, watch=["T1"])
+
+    assert "node" in {item["part"] for item in ops(message, "body")}
+
+
+@run_async
+async def test_a_watched_nodes_rev_change_sends_its_section(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["T1"])
+
+    estate.node_repo.save_section(
+        NodeSection(node_id="T1", section_key="body", ordinal=0, header="## Body", content="x")
+    )
+    await hub.refresh()
+
+    assert ops(_socket(session).sent[-1], "section") == [
+        {
+            "op": "section",
+            "id": "T1",
+            "key": "body",
+            "section": {"header": "## Body", "content": "x", "ordinal": 0},
+        }
+    ]
+
+
+@run_async
+async def test_a_section_write_on_an_unwatched_node_sends_no_body_op(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate)
+
+    estate.node_repo.save_section(
+        NodeSection(node_id="T1", section_key="body", ordinal=0, header="## Body", content="x")
+    )
+    await hub.refresh()
+
+    message = _socket(session).sent[-1]
+    assert {item["op"] for item in message["items"]} == {"node"}
+
+
+@run_async
+async def test_a_watched_nodes_new_run_sends_its_steps(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["T1"])
+
+    # The ledger writes after the state commit, so this row moves no rev of its own.
+    estate.start("T1", "review")
+    await hub.refresh()
+
+    [item] = ops(_socket(session).sent[-1], "body")
+    assert (item["part"], [s["action"] for s in item["value"]]) == ("steps", ["review"])
+
+
+@run_async
+async def test_a_watched_nodes_event_inside_its_step_sends_its_steps(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    estate.start("T1")
+    hub, session = await started(estate, watch=["T1"])
+
+    estate.log("T1", "condition met", {"idx": 0, "needs": "ci green"})
+    await hub.refresh()
+
+    message = _socket(session).sent[-1]
+    assert ops(message, "run") == []
+    [item] = ops(message, "body")
+    assert item["part"] == "steps"
+    assert item["value"][0]["items"] == [{"idx": 0, "needs": "ci green", "kind": "condition met"}]
+
+
+@run_async
+async def test_a_watched_decision_answered_sends_its_body(estate: Estate) -> None:
+    estate.add("D1", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    estate.add("T1", NodeKind.TASK, status=Status.READY)
+    estate.depend("T1", "D1")
+    hub, session = await started(estate, watch=["D1", "T1"])
+
+    estate.update("D1", status=DecisionStatus.ANSWERED, title="Which one, then?")
+    await hub.refresh()
+
+    items = ops(_socket(session).sent[-1], "body")
+    decision = next(i for i in items if i["id"] == "D1" and i["part"] == "node")
+    holder = next(i for i in items if i["id"] == "T1" and i["part"] == "dependency_details")
+    assert (decision["value"]["status"], decision["value"]["title"]) == (
+        "ANSWERED",
+        "Which one, then?",
+    )
+    assert holder["value"][0]["finished"] is True
+
+
+@run_async
+async def test_an_id_the_estate_does_not_hold_is_watched_without_a_body(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["nope"])
+
+    update = await subscribe(hub, session, 2, watch=["nope"])
+    estate.update("T1", title="renamed")
+    await hub.refresh()
+
+    assert _socket(session).sent[0]["bodies"] == {}
+    assert update["items"] == []
+    assert ops(_socket(session).sent[-1], "body") == []
+
+
+@run_async
+async def test_a_body_is_sent_once_its_watched_id_appears(estate: Estate) -> None:
+    hub, session = await started(estate, watch=["T9"])
+
+    estate.add("T9", NodeKind.TASK)
+    await hub.refresh()
+
+    assert ops(_socket(session).sent[-1], "body")[0]["value"]["id"] == "T9"
+
+
+@run_async
+async def test_an_unwatched_ids_body_is_dropped(estate: Estate) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["T1"])
+
+    await subscribe(hub, session, 2, watch=[])
+    estate.node_repo.save_section(
+        NodeSection(node_id="T1", section_key="body", ordinal=0, header="## Body", content="x")
+    )
+    await hub.refresh()
+
+    assert session.sent_bodies == {}
+    assert hub._bodies == {}
+    assert ops(_socket(session).sent[-1], "section") == []
+
+
+@run_async
+async def test_a_landed_dependency_refreshes_a_watched_dependents_body(estate: Estate) -> None:
+    # B's own entry never moves when A lands: its relations are refreshed off the same build's
+    # view instead.
+    estate.add("A", NodeKind.TASK, status=Status.READY)
+    estate.add("B", NodeKind.TASK, status=Status.READY)
+    estate.depend("B", "A")
+    hub, session = await started(estate, watch=["B"])
+    assert _socket(session).sent[-1]["bodies"]["B"]["dependency_details"][0]["status"] == "READY"
+
+    estate.update("A", status=Status.COMPLETED)
+    await hub.refresh()
+
+    dep_item = next(
+        i for i in ops(_socket(session).sent[-1], "body") if i["part"] == "dependency_details"
+    )
+    assert dep_item["value"][0]["status"] == "COMPLETED"
+    assert dep_item["value"][0]["finished"] is True
+
+
+@run_async
+async def test_an_ancestors_merge_change_refreshes_a_watched_nodes_chains(estate: Estate) -> None:
+    estate.add("S", NodeKind.SPEC)
+    estate.add("P", NodeKind.PLAN, parent="S", merge=Merge.SPEC)
+    estate.add("T", NodeKind.TASK, parent="P", merge=Merge.PARENT)
+    hub, session = await started(estate, watch=["T"])
+    assert _socket(session).sent[-1]["bodies"]["T"]["node"]["base_chain"] == ["P", "main"]
+
+    estate.update("P", merge=Merge.PARENT)
+    await hub.refresh()
+
+    node_item = next(
+        i for i in ops(_socket(session).sent[-1], "body") if i["id"] == "T" and i["part"] == "node"
+    )
+    assert node_item["value"]["base_chain"] == ["P", "S", "main"]
+    assert node_item["value"]["landing_chain"] == ["T", "P", "S"]
+
+
+# -- refused frames ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        json.dumps({"type": "ping", "id": 2}),
+        json.dumps({"type": "subscribe", "id": 2, "watch": [f"n{i}" for i in range(201)]}),
+        json.dumps({"type": "subscribe", "id": 2, "windows": {"other": LIVE}}),
+        json.dumps(
+            {
+                "type": "subscribe",
+                "id": 2,
+                "windows": dict.fromkeys(("timeline", "item", "fifth"), LIVE),
+            }
+        ),
+        json.dumps({"type": "subscribe", "id": 2, "windows": {"item": {"types": ["nope"]}}}),
+        json.dumps({"type": "subscribe", "id": 2, "windows": {"item": {"from": "2026-01-01"}}}),
+    ],
+    ids=[
+        "invalid-json",
+        "unknown-type",
+        "201-watch-ids",
+        "unknown-window",
+        "5-windows",
+        "event-type",
+        "time-without-zone",
+    ],
+)
+@run_async
+async def test_a_refused_frame_answers_error_and_changes_nothing(estate: Estate, text: str) -> None:
+    estate.add("T1", NodeKind.TASK)
+    hub, session = await started(estate, watch=["T1"], windows={"item": LIVE})
+    before = (session.sent, set(session.watch), dict(session.windows), dict(session.sent_bodies))
+
+    await hub.handle_frame(session, text)
+
+    assert _socket(session).sent[-1]["type"] == "error"
+    assert (session.sent, session.watch, session.windows, session.sent_bodies) == before
+
+
+@run_async
+async def test_a_subscribe_before_any_document_is_built_answers_error(estate: Estate) -> None:
+    hub = estate.hub()
+    session = hub.open_session(FakeSocket())
+
+    message = await subscribe(hub, session, 1, reset=True)
+
+    assert (message["type"], message["re"]) == ("error", 1)
+    assert session.sent is None
+
+
+# -- the build runs off the session lock -------------------------------------------------------
+
+
+@run_async
+async def test_a_subscribe_is_answered_while_a_build_is_held_open(
     estate: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     estate.add("S1", NodeKind.SPEC)
-    hub = estate.hub()
-    original = hub._rebuild
-    failures = [True]
+    hub, _ = await started(estate)
+    entered, release = threading.Event(), threading.Event()
+    build = live.build_estate
 
-    def flaky() -> None:
-        if failures:
-            failures.pop()
+    def held(*args: Any) -> dict[str, Any]:
+        entered.set()
+        assert release.wait(timeout=10)
+        return build(*args)
+
+    monkeypatch.setattr(live, "build_estate", held)
+    estate.add("S2", NodeKind.SPEC)
+    refresh = asyncio.create_task(hub.refresh())
+    assert await asyncio.to_thread(entered.wait, 10)
+
+    other = hub.open_session(FakeSocket())
+    answer = await subscribe(hub, other, 1, reset=True, watch=["S1"])
+    release.set()
+    await refresh
+
+    assert set(answer["estate"]["nodes"]) == {"S1"}
+    assert answer["bodies"].keys() == {"S1"}
+    assert set(hub.document["nodes"]) == {"S1", "S2"}
+    assert [i["node"]["id"] for i in ops(_socket(other).sent[-1], "node")] == ["S2"]
+    # The build began before the subscribe watched S1, and keeps the body the subscribe built.
+    assert hub._bodies.keys() == {"S1"}
+
+
+@run_async
+async def test_a_build_reads_the_body_of_a_watched_id_no_subscribe_has_stored_yet(
+    estate: Estate,
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    hub, _ = await started(estate)
+
+    built = hub._build({"S1"})
+
+    assert built.bodies.keys() == {"S1"}
+
+
+@run_async
+async def test_a_build_that_raises_is_logged_with_its_traceback_and_retried_after_the_backoff(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    clock = {"now": datetime.now(tz=UTC)}
+    hub = estate.hub(clock=lambda: clock["now"])
+    await hub.refresh()
+    session = hub.open_session(FakeSocket())
+    await subscribe(hub, session, 1, reset=True)
+    build = live.build_estate
+    attempts: list[int] = []
+
+    def flaky(*args: Any) -> dict[str, Any]:
+        attempts.append(1)
+        if len(attempts) < 3:
             raise sqlite3.OperationalError("database is locked")
-        original()
+        return build(*args)
 
-    monkeypatch.setattr(hub, "_rebuild", flaky)
-
-    with pytest.raises(sqlite3.OperationalError):
+    monkeypatch.setattr(live, "build_estate", flaky)
+    estate.add("S2", NodeKind.SPEC)
+    with caplog.at_level(logging.WARNING, logger="taskmanager.web.live"):
         await hub.refresh()
+        await hub.refresh()
+
+    assert len(attempts) == 1
+    [record] = [r for r in caplog.records if r.name == "taskmanager.web.live"]
+    assert "database is locked" in record.getMessage()
+    assert record.exc_info is not None
+    other = hub.open_session(FakeSocket())
+    served = await subscribe(hub, other, 1, reset=True)
+    assert set(served["estate"]["nodes"]) == {"S1"}
+    assert len(_socket(session).sent) == 1
+
+    clock["now"] += live.BUILD_RETRY
+    await hub.refresh()
+    assert len(attempts) == 2
+    await hub.refresh()
+    assert len(attempts) == 2
+
+    clock["now"] += live.BUILD_RETRY
     await hub.refresh()
 
-    assert "S1" in hub.rows
+    assert len(attempts) == 3
+    assert [i["node"]["id"] for i in ops(_socket(session).sent[-1], "node")] == ["S2"]
+
+
+class ClosedSocket(FakeSocket):
+    async def send_json(self, message: dict[str, Any]) -> None:
+        raise RuntimeError("websocket is closed")
+
+
+@run_async
+async def test_a_socket_that_closed_mid_broadcast_leaves_the_others_their_update(
+    estate: Estate,
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    hub = estate.hub()
+    await hub.refresh()
+    closed, open_ = hub.open_session(ClosedSocket()), hub.open_session(FakeSocket())
+    for session in (closed, open_):
+        await hub.handle_frame(session, json.dumps({"type": "subscribe", "id": 1, "reset": True}))
+
+    estate.add("S2", NodeKind.SPEC)
+    await hub.refresh()
+
+    assert [m["type"] for m in _socket(open_).sent] == ["snapshot", "update"]
 
 
 class GatedSocket(FakeSocket):
@@ -626,125 +971,7 @@ async def test_a_subscribe_during_a_broadcast_is_answered_after_the_broadcast(
     assert [m["type"] for m in _socket(second).sent] == ["update", "snapshot"]
 
 
-# -- a landed dependency, watched from its dependent's side ------------------------------------
-
-
-@run_async
-async def test_a_landed_dependency_refreshes_a_watched_dependents_stale_body(
-    estate: Estate,
-) -> None:
-    # B's own rev never moves when A lands: only `_runtime_parts` (lease/jobs/conditions)
-    # used to be re-read for a watched id whose rev stayed put, leaving `dependency_details`
-    # and `display` -- both cheap reads off the same rebuild's view -- stuck at A's old status.
-    estate.add("A", NodeKind.TASK, status=Status.READY)
-    estate.add("B", NodeKind.TASK, status=Status.READY)
-    estate.depend("B", "A")
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    snapshot = await subscribe(hub, session, 1, watch=["B"], reset=True)
-    assert snapshot["bodies"]["B"]["dependency_details"][0]["status"] == "READY"
-
-    a = estate.node_repo.get_node("A")
-    assert a is not None
-    estate.node_repo.save_node(a.model_copy(update={"status": Status.COMPLETED}))
-    await hub.refresh()
-
-    msg = _socket(session).sent[-1]
-    dep_item = next(
-        i
-        for i in msg["items"]
-        if i["op"] == "body" and i["id"] == "B" and i["part"] == "dependency_details"
-    )
-    assert dep_item["value"][0]["status"] == "COMPLETED"
-    assert dep_item["value"][0]["finished"] is True
-
-
-@run_async
-async def test_an_ancestors_merge_change_refreshes_a_watched_nodes_stale_chains(
-    estate: Estate,
-) -> None:
-    # T's own rev never moves when P's merge target changes: base_chain and landing_chain come
-    # from a tree walk over the view, not from T's own row, so a stale-body refresh that only
-    # patched display and the relations left them stuck at the chain computed before P changed.
-    estate.add("S", NodeKind.SPEC)
-    estate.add("P", NodeKind.PLAN, parent="S", merge=Merge.SPEC)
-    estate.add("T", NodeKind.TASK, parent="P", merge=Merge.PARENT)
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    snapshot = await subscribe(hub, session, 1, watch=["T"], reset=True)
-    assert snapshot["bodies"]["T"]["node"]["base_chain"] == ["P", "main"]
-
-    p = estate.node_repo.get_node("P")
-    assert p is not None
-    estate.node_repo.save_node(p.model_copy(update={"merge": Merge.PARENT}))
-    await hub.refresh()
-
-    msg = _socket(session).sent[-1]
-    node_item = next(
-        i for i in msg["items"] if i["op"] == "body" and i["id"] == "T" and i["part"] == "node"
-    )
-    assert node_item["value"]["base_chain"] == ["P", "S", "main"]
-    assert node_item["value"]["landing_chain"] == ["T", "P", "S"]
-
-
-# -- malformed frames -------------------------------------------------------------------------
-
-
-@run_async
-async def test_a_malformed_frame_answers_error_and_leaves_subscription_unchanged(
-    estate: Estate,
-) -> None:
-    estate.add("S1", NodeKind.SPEC)
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, reset=True)
-    before_rows, before_open = dict(session.sent_rows), set(session.open)
-
-    await hub.handle_frame(session, "not json")
-    await hub.handle_frame(session, json.dumps({"type": "ping"}))
-    await hub.handle_frame(session, json.dumps({"type": "subscribe", "id": 2, "open": "S1"}))
-    await hub.handle_frame(
-        session,
-        json.dumps(
-            {"type": "subscribe", "id": 3, "watch": [f"n{i}" for i in range(_MAX_WATCH_PLUS_ONE)]}
-        ),
-    )
-
-    assert all(m["type"] == "error" for m in _socket(session).sent[1:])
-    assert session.sent_rows == before_rows
-    assert session.open == before_open
-
-
-_MAX_WATCH_PLUS_ONE = 201
-
-
-# -- filters -----------------------------------------------------------------------------------
-
-
-@run_async
-async def test_a_filter_change_answers_rows_in_and_out_and_a_facets_item(estate: Estate) -> None:
-    estate.add("P1", NodeKind.PLAN)
-    estate.add("T1", NodeKind.TASK, parent="P1", target_repo="api")
-    estate.add("T2", NodeKind.TASK, parent="P1", target_repo="web")
-
-    hub = estate.hub()
-    await hub.refresh()
-    session = hub.open_session(FakeSocket())
-    await subscribe(hub, session, 1, open=["P1"], reset=True)
-
-    changed = await subscribe(hub, session, 2, open=["P1"], filters={"repo": "api"})
-    ops = {item["op"] for item in changed["items"]}
-    assert "facets" in ops
-    drop_ids = {item["id"] for item in changed["items"] if item["op"] == "drop"}
-    assert "T2" in drop_ids
-
-
-# -- ConnectionManager and friends are gone ----------------------------------------------------
+# -- the app ----------------------------------------------------------------------------------
 
 
 def test_ledger_watcher_last_event_id_and_connection_manager_are_gone_from_app_py() -> None:
@@ -753,6 +980,25 @@ def test_ledger_watcher_last_event_id_and_connection_manager_are_gone_from_app_p
     source = Path(app_module.__file__).read_text()
     for gone in ("ledger_watcher", "last_event_id", "ConnectionManager"):
         assert gone not in source
+
+
+@run_async
+async def test_a_subscribe_whose_answer_raises_gets_an_error_frame_and_keeps_the_socket(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    hub, session = await started(estate)
+
+    def broken(*args: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(hub, "_ensure_bodies", broken)
+    with caplog.at_level(logging.ERROR, logger="taskmanager.web.live"):
+        answer = await subscribe(hub, session, 7, watch=["S1"])
+
+    assert answer["type"] == "error"
+    assert answer["re"] == 7
+    assert any(r.exc_info for r in caplog.records)
 
 
 def test_the_live_loop_survives_a_refresh_that_raises(
@@ -782,44 +1028,125 @@ def test_the_real_app_answers_ws_with_the_protocol(tmp_path: Path) -> None:
     NodeRepository(db).save_node(Node(id="S1", kind=NodeKind.SPEC, title="S1"))
 
     # `with` runs the app's lifespan (uvicorn always does; a client built without it never
-    # sends the ASGI startup message, so the hub would never have rebuilt at all).
+    # sends the ASGI startup message, so the hub would never have built at all).
     with TestClient(create_app(tmp_path)) as client, client.websocket_connect("/ws") as ws:
-        ws.send_json(
-            {"type": "subscribe", "id": 1, "filters": {}, "open": [], "watch": [], "reset": True}
-        )
+        ws.send_json({"type": "subscribe", "id": 1, "watch": [], "windows": {}, "reset": True})
         message = ws.receive_json()
 
     assert message["type"] == "snapshot"
-    assert [row["id"] for row in message["rows"]] == ["S1"]
+    assert list(message["estate"]["nodes"]) == ["S1"]
 
 
-# -- budgets on the 1,000-node estate -----------------------------------------------------------
+# -- budgets on the 1,000-node, 5,000-run estate ------------------------------------------------
+
+
+def _seed_runs(db: DatabaseManager, runs: int) -> None:
+    """`runs` claims, each released, spread round robin over the estate's tasks."""
+    with sqlite3.connect(db.state_db) as conn:
+        tasks = [r[0] for r in conn.execute("SELECT id FROM nodes WHERE kind = 'task'")]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = []
+    for i in range(runs):
+        for offset, command, payload in (
+            (0, "task start", {"action": "implement", "agent": "a1", "from": "READY"}),
+            (1, "task release", {"from": "IMPLEMENTING", "to": "READY", "event": "release"}),
+        ):
+            at = start + timedelta(seconds=2 * i + offset)
+            rows.append(
+                (
+                    at.strftime("%Y-%m-%d %H:%M:%S.%f"),
+                    "a1",
+                    command,
+                    tasks[i % len(tasks)],
+                    json.dumps(payload),
+                    "{}",
+                )
+            )
+    with sqlite3.connect(db.ledger_db) as conn:
+        conn.executemany(
+            "INSERT INTO ledger_events "
+            "(timestamp, actor_id, command, target_id, payload_json, diff_json) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+
+def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
+    """The reset snapshot as `tm web`'s uvicorn sends it to a client that negotiates
+    permessage-deflate, with the bytes that carried it on the wire and the extensions in force."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    try:
+        for _ in range(200):
+            if server.started:
+                break
+            threading.Event().wait(0.05)
+        assert server.started
+
+        client = ClientProtocol(
+            parse_uri(f"ws://127.0.0.1:{port}/ws"),
+            extensions=[ClientPerMessageDeflateFactory()],
+            max_size=None,
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as conn:
+            client.send_request(client.connect())
+            conn.sendall(b"".join(client.data_to_send()))
+            while not client.events_received():
+                client.receive_data(conn.recv(65536))
+
+            client.send_text(
+                json.dumps(
+                    {"type": "subscribe", "id": 1, "watch": [], "windows": {}, "reset": True}
+                ).encode()
+            )
+            conn.sendall(b"".join(client.data_to_send()))
+            wire = 0
+            frames: list[Any] = []
+            while not frames:
+                data = conn.recv(65536)
+                assert data
+                wire += len(data)
+                client.receive_data(data)
+                frames = client.events_received()
+        [frame] = frames
+        return json.loads(frame.data), wire, client.extensions
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
 
 
 def test_budgets_on_the_1000_node_estate(tmp_path: Path) -> None:
-    node_repo = seed_estate(tmp_path, plans=100)
+    node_repo = seed_estate(tmp_path, plans=111)
     estate = Estate(node_repo.db)
+    _seed_runs(estate.db, 5000)
 
-    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+    snapshot, wire, extensions = _wire_snapshot(create_app(tmp_path))
+
+    assert [type(e) for e in extensions] == [PerMessageDeflate]
+    assert snapshot["type"] == "snapshot"
+    assert len(snapshot["estate"]["nodes"]) == 1000
+    assert len(snapshot["estate"]["runs"]) == 5000
+    assert snapshot["windows"] == {}
+    assert wire <= 600_000
+
+    async def run() -> tuple[FakeSocket, list[dict[str, Any]]]:
         hub = estate.hub()
         await hub.refresh()
+        session = hub.open_session(FakeSocket())
+        await subscribe(hub, session, 1, reset=True)
 
-        idle = hub.open_session(FakeSocket())
-        idle_snapshot = await subscribe(hub, idle, 1, reset=True)
-
-        watcher = hub.open_session(FakeSocket())
-        await subscribe(hub, watcher, 1, open=["SPEC", "P0"], reset=True)
-
-        task = estate.node_repo.get_node("P0-T0")
-        assert task is not None
-        estate.node_repo.save_node(
-            task.model_copy(update={"status": Status.IMPLEMENTING, "claimed_from": Status.READY})
-        )
         await hub.refresh()
+        idle = list(_socket(session).sent[1:])
 
-        return idle_snapshot, _socket(watcher).sent[-1]
+        estate.update("P0-T0", title="renamed")
+        await hub.refresh()
+        return _socket(session), idle
 
-    idle_snapshot, status_update = asyncio.run(run())
+    fake, idle = asyncio.run(run())
 
-    assert len(json.dumps(idle_snapshot).encode("utf-8")) <= 20_000
-    assert len(json.dumps(status_update).encode("utf-8")) <= 3_000
+    assert idle == []
+    [write] = fake.sent[1:]
+    assert [(i["op"], i["node"]["id"]) for i in write["items"]] == [("node", "P0-T0")]

@@ -118,23 +118,6 @@ def test_actor_defaults_to_web_and_reads_x_tm_actor_header(
     assert _last_actor(ledger_repo) == "alice"
 
 
-# -- /api/meta --------------------------------------------------------------------------------
-
-
-def test_get_meta_lists_pickers(
-    api: tuple[TestClient, NodeRepository, LedgerRepository],
-) -> None:
-    client, _node_repo, _ledger_repo = api
-    res = client.get("/api/meta")
-    assert res.status_code == 200
-    body = res.json()
-    assert "READY" in body["statuses"]
-    assert "NOT_STARTED" not in body["statuses"]
-    assert VerificationType.FILE_EXISTS.value in body["verification_types"]
-    assert {"id": "SPEC", "title": "Spec"} in body["specs"]
-    assert {"id": "SPEC-P1", "title": "Plan"} in body["plans"]
-
-
 # -- specs / plans / tasks ---------------------------------------------------------------------
 
 
@@ -567,7 +550,7 @@ def _seed_decision(node_repo: NodeRepository, decision_id: str = "decision-D1") 
     )
 
 
-def test_node_detail_carries_the_rows_display_and_phase_for_a_node_awaiting_a_decision(
+def test_node_detail_carries_the_display_and_phase_for_a_node_awaiting_a_decision(
     api: tuple[TestClient, NodeRepository, LedgerRepository],
 ) -> None:
     client, node_repo, _ledger_repo = api
@@ -581,11 +564,9 @@ def test_node_detail_carries_the_rows_display_and_phase_for_a_node_awaiting_a_de
     )
 
     detail = client.get("/api/nodes/SPEC-P1-T1").json()
-    page = client.get("/api/nodes", params={"ids": "SPEC-P1-T1", "include": "body"}).json()
-    row, body = page["items"][0], page["items"][0]["body"]
 
-    assert detail["display"] == body["display"] == row["display"] == "AWAITING_DECISION"
-    assert detail["phase"] == body["phase"] == row["phase"] == "QUEUED"
+    assert detail["display"] == "AWAITING_DECISION"
+    assert detail["phase"] == "QUEUED"
 
 
 def test_answer_decision_unblocks_dependent_task(
@@ -971,7 +952,7 @@ def test_delete_attachment_missing_is_404(
 # -- attachment size_bytes: read from the stored asset, in every place attachments render ---
 
 
-def test_bulk_and_single_node_detail_carry_attachment_size_bytes(
+def test_node_detail_carries_attachment_size_bytes(
     api: tuple[TestClient, NodeRepository, LedgerRepository], tmp_path: Path
 ) -> None:
     client, _node_repo, _ledger_repo = api
@@ -980,10 +961,6 @@ def test_bulk_and_single_node_detail_carry_attachment_size_bytes(
         json={"filename": "shot.png", "content_base64": base64.b64encode(_PNG_1PX).decode()},
     )
     asset = up.json()["asset"]
-
-    page = client.get("/api/nodes", params={"ids": "SPEC-P1-T1", "include": "body"}).json()
-    task = page["items"][0]
-    assert task["body"]["node"]["frontmatter"]["attachments"][0]["size_bytes"] == len(_PNG_1PX)
 
     detail = client.get("/api/nodes/SPEC-P1-T1").json()
     assert detail["node"]["frontmatter"]["attachments"][0]["size_bytes"] == len(_PNG_1PX)
@@ -1225,7 +1202,7 @@ def test_write_guard_accepts_localhost_alias_for_a_loopback_bind(tmp_path: Path)
     assert res.status_code == 201
 
 
-def test_static_export_embeds_the_decision_items_the_api_lists(
+def test_static_export_embeds_each_decision_and_its_body(
     api: tuple[TestClient, NodeRepository, LedgerRepository], tmp_path: Path
 ) -> None:
     from taskmanager.web.static_export import export_static_html
@@ -1243,14 +1220,11 @@ def test_static_export_embeds_the_decision_items_the_api_lists(
     html = export_static_html(tmp_path, tmp_path / "out.html").read_text(encoding="utf-8")
     embedded = json.loads(html.split("window.STATIC_DATA = ", 1)[1].split(";</script>", 1)[0])
 
-    listed = client.get("/api/decisions").json()["items"]
-    assert sorted(embedded["decisions"], key=lambda d: d["id"]) == sorted(
-        listed, key=lambda d: d["id"]
-    )
-    assert {d["id"]: d.get("was_blocking") for d in listed} == {
-        "decision-D1": None,
-        "decision-D2": 1,
+    assert {d["id"]: d["state"] for d in embedded["estate"]["decisions"]} == {
+        "decision-D1": "open",
+        "decision-D2": "answered",
     }
+    assert {"decision-D1", "decision-D2"} <= set(embedded["bodies"])
 
 
 # -- static_export.py: an attacker-writable attachment name cannot escape assets_dir ---------

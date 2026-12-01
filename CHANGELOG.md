@@ -5,6 +5,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `tm web` has six views: Now, Decisions, Specs, Map, Stats and Timeline, with an item panel
+  beside them (Overview, Events and Raw tabs). `GET /api/estate` returns the estate document and
+  `GET /api/events` the merged event ledger. A static export embeds both.
+- `/ws` speaks protocol v2: a `subscribe` frame with `watch` and event `windows`, answered by a
+  `snapshot` or an `update` whose items are `node`, `run`, `decision`, `drop`, `meta`, `window`,
+  `event`, `body` and `section`. See `docs/web-protocol.md`.
+
+### Removed
+
+- The Document, Graph and Waves views, `GET /api/nodes` (the list), `GET /api/statuses`,
+  `GET /api/meta` and `GET /api/waves`. `GET /api/nodes/{id}` stays.
+
 ### Fixed
 
 - `tm spec unarchive` restarts the archive window, so the automatic archive no longer takes the

@@ -2,13 +2,12 @@
 flags and conditions, verbs instead of a status setter, and job state."""
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from taskmanager.core.models import Lease
-from taskmanager.core.status import Action, DecisionStatus, DisplayStatus, Merge, Phase, Status
+from taskmanager.core.status import Action, DecisionStatus, Merge, Status
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
@@ -36,26 +35,21 @@ def repo(root: Path) -> NodeRepository:
     return NodeRepository(DatabaseManager(root / ".taskmanager"))
 
 
-def plan_children(client: TestClient) -> dict[str, dict[str, Any]]:
-    items = client.get("/api/nodes", params={"parent": "S1-P1", "include": "body"}).json()
-    return {t["id"]: t for t in items["items"]}
-
-
 def test_nodes_carry_the_stored_status_display_phase_and_flags(web: Web) -> None:
     client, _root = web
-    tasks = plan_children(client)
-    a, b = tasks["S1-P1-a"], tasks["S1-P1-b"]
-    assert (a["status"], a["display"], a["phase"]) == ("READY", "READY", "QUEUED")
-    assert (b["status"], b["display"], b["phase"]) == ("READY", "BLOCKED_BY_TASK", "QUEUED")
-    assert (a["review"], a["fix"], a["merge"], a["body"]["node"]["branch"]) == (
+    a = client.get("/api/nodes/S1-P1-a").json()
+    b = client.get("/api/nodes/S1-P1-b").json()
+    assert (a["node"]["status"], a["display"], a["phase"]) == ("READY", "READY", "QUEUED")
+    assert (b["node"]["status"], b["display"], b["phase"]) == ("READY", "BLOCKED_BY_TASK", "QUEUED")
+    assert (a["node"]["review"], a["node"]["fix"], a["node"]["merge"], a["node"]["branch"]) == (
         True,
         True,
         "spec",
         "tm/S1-P1-a",
     )
     assert "virtual_status" not in a
-    plan = client.get("/api/nodes", params={"ids": "S1-P1"}).json()["items"][0]
-    assert (plan["review"], plan["fix"], plan["display"]) == (True, True, "READY")
+    plan = client.get("/api/nodes/S1-P1").json()
+    assert (plan["node"]["review"], plan["node"]["fix"], plan["display"]) == (True, True, "READY")
 
 
 def test_node_detail_carries_chains_dependencies_conditions_and_jobs(web: Web) -> None:
@@ -96,33 +90,6 @@ def test_a_prose_condition_is_refused(web: Web) -> None:
         json={"needs": "sign-off", "command": "the design is signed off"},
     )
     assert res.status_code == 400 and "decision" in res.json()["detail"]
-
-
-def test_statuses_counts_each_occurring_display_status(web: Web) -> None:
-    client, _root = web
-    entries = client.get("/api/statuses").json()["statuses"]
-    entry = next(e for e in entries if e["spec"] == "S1")
-    plan = next(p for p in entry["plans"] if p["plan"] == "S1-P1")
-    assert plan["counts"] == {"READY": 1, "BLOCKED_BY_TASK": 1}
-
-
-def test_meta_lists_the_lifecycle_vocabularies(web: Web) -> None:
-    client, _root = web
-    meta = client.get("/api/meta").json()
-    assert meta["statuses"] == [s.value for s in Status]
-    assert meta["display_statuses"] == [d.value for d in DisplayStatus]
-    assert meta["phases"] == [p.value for p in Phase]
-    assert meta["decision_statuses"] == ["OPEN", "ANSWERED", "WITHDRAWN"]
-    assert meta["reset_targets"] == [
-        "READY",
-        "IMPLEMENTED",
-        "REVIEWED",
-        "FIXED",
-        "LANDED",
-        "COMPLETED",
-    ]
-    assert meta["merge_targets"] == ["parent", "spec"]
-    assert "none" in meta["decision_effects"]
 
 
 def test_there_is_no_route_that_sets_a_status(web: Web) -> None:
@@ -279,8 +246,6 @@ def test_a_node_lists_the_edges_it_inherits_from_its_container_as_not_its_own(we
     assert [
         (d["id"], d["finished"], d.get("inherited_from")) for d in detail["dependency_details"]
     ] == [("S1-P1-a", False, "S1-P2")]
-    card = client.get("/api/nodes", params={"ids": "S1-P2-c", "include": "body"}).json()["items"][0]
-    assert [d["id"] for d in card["body"]["dependency_details"]] == ["S1-P1-a"]
 
 
 def test_a_container_card_shows_its_lease(web: Web) -> None:
@@ -298,5 +263,5 @@ def test_a_container_card_shows_its_lease(web: Web) -> None:
         ttl_seconds=3600,
     )
     assert RuntimeRepository(node_repo.db).claim(lease, [], plan, expected=Status.READY)
-    plan_row = client.get("/api/nodes", params={"ids": "S1-P1"}).json()["items"][0]
-    assert plan_row["lease"]["agent_id"] == "reviewer"
+    plan_body = client.get("/api/nodes/S1-P1").json()
+    assert plan_body["lease"]["agent_id"] == "reviewer"

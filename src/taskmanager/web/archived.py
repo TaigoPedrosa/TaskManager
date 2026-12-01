@@ -1,4 +1,4 @@
-"""The archived specs as the web reads them: the same view, rows and bodies as the hot estate,
+"""The archived specs as the web reads them: the same view and bodies as the hot estate,
 built over `archive.db`."""
 
 from collections.abc import Callable, Sequence
@@ -11,7 +11,6 @@ from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web.bodies import BodyRepos, build_bodies
-from taskmanager.web.rows import build_rows
 
 type Stores = tuple[DisplayView, BodyRepos]
 
@@ -24,15 +23,7 @@ def archive_stores(
     view = DisplayView(
         SnapshotBuilder(nodes, RuntimeRepository(nodes.db), jobs), cache, condition_ttl
     )
-    return view, BodyRepos(nodes, jobs, cache, condition_ttl, assets_dir)
-
-
-def archived_rows(cold: DisplayView) -> dict[str, dict[str, Any]]:
-    return build_rows(cold, frozenset(cold.snapshot.graph_data().nodes))
-
-
-def rows_with_archive(view: DisplayView, cold: DisplayView) -> dict[str, dict[str, Any]]:
-    return build_rows(view) | archived_rows(cold)
+    return view, BodyRepos(nodes, jobs, cache, condition_ttl, assets_dir, "a")
 
 
 def bodies_with_archive(

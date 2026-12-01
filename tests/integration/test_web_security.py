@@ -25,7 +25,7 @@ from taskmanager.web.app import VENDOR_DIR, create_app
 from taskmanager.web.static_export import export_static_html
 
 BOUND = "127.0.0.1:6701"
-SUBSCRIBE = {"type": "subscribe", "id": 1, "filters": {}, "open": [], "watch": [], "reset": True}
+SUBSCRIBE = {"type": "subscribe", "id": 1, "watch": [], "windows": {}, "reset": True}
 FOREIGN = pytest.mark.parametrize(
     "headers",
     [{"origin": "https://evil.example"}, {"host": "evil.example:6701"}],
@@ -79,7 +79,7 @@ def test_ws_from_the_same_origin_receives_its_snapshot(client: TestClient) -> No
         message = ws.receive_json()
 
     assert message["type"] == "snapshot"
-    assert [row["id"] for row in message["rows"]] == ["S1"]
+    assert list(message["estate"]["nodes"]) == ["S1"]
 
 
 @FOREIGN
@@ -107,7 +107,7 @@ def test_every_http_route_refuses_a_foreign_origin_or_host_with_403(
         for method, path in _every_http_request(client.app)
     }
 
-    assert {"GET /", "GET /api/statuses", "POST /api/specs", "GET /vendor/marked.min.js"} <= set(
+    assert {"GET /", "GET /api/estate", "POST /api/specs", "GET /vendor/marked.min.js"} <= set(
         answered
     )
     assert answered == dict.fromkeys(answered, 403)
@@ -116,7 +116,7 @@ def test_every_http_route_refuses_a_foreign_origin_or_host_with_403(
 def test_the_same_origin_reads_the_page_its_scripts_and_the_api(client: TestClient) -> None:
     for host in (BOUND, "localhost:6701"):
         headers = {"host": host, "origin": f"http://{host}"}
-        for path in ("/", "/graph/S1", "/api/statuses", "/vendor/marked.min.js"):
+        for path in ("/", "/now", "/api/estate", "/vendor/marked.min.js"):
             assert client.get(path, headers=headers).status_code == 200, (host, path)
 
 
@@ -202,10 +202,11 @@ def test_web_serves_a_client_that_reaches_its_bind_by_an_address(
 
     with TestClient(call["app"]) as client:
         assert client.get("/", headers=same_origin).status_code == 200
-        assert client.get("/api/statuses", headers=same_origin).status_code == 200
+        assert client.get("/api/estate", headers=same_origin).status_code == 200
         with client.websocket_connect("/ws", headers=same_origin) as ws:
             ws.send_json(SUBSCRIBE)
-            assert ws.receive_json()["type"] == "snapshot"
+            message = ws.receive_json()
+            assert (message["type"], "estate" in message) == ("snapshot", True)
 
 
 @pytest.mark.parametrize(
@@ -224,7 +225,7 @@ def test_the_host_pin_admits_an_address_or_the_bound_name_on_the_bound_port(
 ) -> None:
     client = TestClient(create_app(root, host=bind, port=6701))
 
-    assert client.get("/api/statuses", headers={"host": host}).status_code == status
+    assert client.get("/api/estate", headers={"host": host}).status_code == status
 
 
 def test_web_prints_an_ipv6_bind_as_a_bracketed_url(

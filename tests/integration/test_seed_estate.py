@@ -1,0 +1,191 @@
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
+SEEDED = SCRIPT.with_name("seeded.mjs")
+
+
+def load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> dict[str, Any]:
+    root = tmp_path_factory.mktemp(variant)
+    module = load()
+    module.seed(root, variant)
+    document: dict[str, Any] = module.document(root)
+    return document
+
+
+@pytest.fixture(scope="module")
+def full(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return seeded(tmp_path_factory, "full")
+
+
+@pytest.fixture(scope="module")
+def overflow(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    return seeded(tmp_path_factory, "overflow")
+
+
+def runs(doc: dict[str, Any], **match: Any) -> list[dict[str, Any]]:
+    return [r for r in doc["estate"]["runs"] if all(r[k] == v for k, v in match.items())]
+
+
+def test_the_empty_variant_holds_no_nodes(tmp_path_factory: pytest.TempPathFactory) -> None:
+    doc = seeded(tmp_path_factory, "empty")
+
+    assert doc["estate"]["nodes"] == {}
+    assert doc["estate"]["decisions"] == []
+    assert doc["bodies"] == {}
+
+
+def test_the_full_variant_holds_one_run_of_each_outcome(full: dict[str, Any]) -> None:
+    outcomes = {r["outcome"] for r in full["estate"]["runs"]}
+
+    assert {"complete", "reject", "approve", "landed", "release", "held"} <= outcomes
+
+
+def test_the_full_variant_holds_a_decision_in_each_state(full: dict[str, Any]) -> None:
+    states = {d["state"] for d in full["estate"]["decisions"]}
+
+    assert {"open", "answered", "withdrawn"} <= states
+
+
+def test_the_full_variant_holds_the_records_a_node_can_carry(full: dict[str, Any]) -> None:
+    nodes, bodies = full["estate"]["nodes"], full["bodies"]
+
+    assert bodies["S1-P1-landed"]["findings"]
+    assert bodies["S1-P1-landed"]["notes"]
+    assert bodies["S1-P1-blocked"]["conditions"]
+    assert bodies["S1-P1-ready"]["node"]["frontmatter"]["attachments"]
+    assert nodes["S1-P1-ready"]["verify"]["passed"] is True
+    assert nodes["OLD"]["archived"] is True
+    assert runs(full, node="OLD-P-t")
+    assert bodies["OLD"]["node"]["id"] == "OLD"
+
+
+def test_the_full_variant_reads_every_event_from_one_unbounded_window(full: dict[str, Any]) -> None:
+    events = full["events"]
+
+    assert events["total"] == len(events["events"]) > 0
+
+
+def test_the_full_variant_holds_a_node_in_every_state_the_prototype_demo_shows(
+    full: dict[str, Any],
+) -> None:
+    estate = full["estate"]
+    nodes = estate["nodes"]
+    now = datetime.fromisoformat(estate["meta"]["now"])
+
+    def open_run(node: str, step: str, **match: Any) -> bool:
+        return any(r["end"] is None for r in runs(full, node=node, step=step, **match))
+
+    def landed(node: str) -> bool:
+        return nodes[node]["status"] in ("COMPLETED", "LANDED")
+
+    def landed_within_a_day(node: str) -> bool:
+        merges = runs(full, node=node, step="merge")
+        return landed(node) and any(
+            r["end"] and now - datetime.fromisoformat(r["end"]) < timedelta(hours=24)
+            for r in merges
+        )
+
+    holds = {t for d in estate["decisions"] if d["state"] == "open" for t in d["holds"]}
+    checks: dict[str, Callable[[str], bool]] = {
+        "S1-P1-implementing": lambda n: open_run(n, "implement", outcome="running"),
+        "S1-P1-reviewing": lambda n: open_run(n, "review", tier="strong"),
+        "S1-P1-fixing": lambda n: open_run(n, "fix") and nodes[n]["findings_open"] >= 1,
+        "S1-P1-merging": lambda n: open_run(n, "merge", outcome="running"),
+        "S1-P1-held": lambda n: bool(runs(full, node=n, outcome="held")),
+        "S1-P1-failing": lambda n: nodes[n]["status"] == "FAILED",
+        "S1-P1-queued": lambda n: (
+            nodes[n]["status"] == "IMPLEMENTED"
+            and not any(r["end"] is None for r in runs(full, node=n))
+            and ["merge", "planned"] in [s[1:] for s in nodes[n]["sched"]]
+        ),
+        "S1-P1-blocked": lambda n: (
+            nodes[n]["status"] == "READY" and any(not landed(d) for d in nodes[n]["deps"])
+        ),
+        "S1-P1-waiting": lambda n: n in holds,
+        "S1-P1-landed": landed_within_a_day,
+        "S1-P1-ready": lambda n: (
+            nodes[n]["status"] == "READY"
+            and bool(nodes[n]["deps"])
+            and all(landed(d) for d in nodes[n]["deps"])
+        ),
+    }
+
+    assert [n for n, check in checks.items() if not check(n)] == []
+
+
+def test_the_overflow_variant_holds_long_columns_long_dependencies_and_a_long_context(
+    overflow: dict[str, Any],
+) -> None:
+    nodes = overflow["estate"]["nodes"]
+    ready = [n for n in nodes.values() if n["kind"] == "task" and n["status"] == "READY"]
+
+    assert len(ready) >= 40
+    assert max(len(n["deps"]) for n in nodes.values()) >= 15
+    assert max(len(d["context"]) for d in overflow["estate"]["decisions"]) > 2000
+
+
+def test_the_overflow_variant_holds_more_landed_tasks_than_the_lead_list_shows(
+    overflow: dict[str, Any],
+) -> None:
+    landed = {
+        r["node"]
+        for r in overflow["estate"]["runs"]
+        if r["step"] == "merge" and r["outcome"] == "landed"
+    }
+
+    assert len(landed) >= 22
+
+
+def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(tmp_path: Path) -> None:
+    kept, scratch = tmp_path / "kept", tmp_path / "scratch"
+    scratch.mkdir()
+    env = {**os.environ, "TMPDIR": str(scratch)}
+
+    for args in (["--root", str(kept)], []):
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "empty", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert set(json.loads(out.stdout)) == {"estate", "events", "bodies"}
+
+    assert (kept / ".taskmanager").is_dir()
+    assert list(scratch.glob("tm-seed-*")) == []
+
+
+def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
+    script = (
+        f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
+        "const a = seeded('empty'); const b = seeded('empty');"
+        "console.log(JSON.stringify([a === b, Object.keys(a)]));"
+    )
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+
+    assert json.loads(out.stdout) == [True, ["estate", "events", "bodies"]]
