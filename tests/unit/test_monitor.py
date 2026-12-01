@@ -288,6 +288,17 @@ def test_a_decision_tied_to_no_node_prints_to_the_session_that_raised_it(kit: Ki
     assert kit.lines(specs=["S1"], session="wave-2") == []
 
 
+def test_a_decision_a_session_raised_prints_to_it_whatever_node_it_blocks(kit: Kit) -> None:
+    two_specs(kit.claims)
+    kit.claims.ops.actor = "someone-else"
+    decision = kit.claims.ops.add_decision("far?", raised_by="wave-1", blocks=["T2"])
+    kit.claims.ops.answer_decision(decision, text="yes")
+
+    printed = kit.lines(specs=["S1"], session="wave-1")
+    assert [line.split(" ")[0] for line in printed] == ["decision_add", "decision_answer"]
+    assert kit.lines(specs=["S1"], session="wave-2") == []
+
+
 def test_a_config_change_prints_in_every_scope(kit: Kit) -> None:
     two_specs(kit.claims)
     kit.row("config set", "config", {"key": "max_fix_rounds.task"})

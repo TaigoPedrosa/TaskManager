@@ -174,11 +174,13 @@ class Monitor:
         if found.kind != NodeKind.DECISION:
             return _in_scope(snap, found, specs)
         decision = DecisionData.model_validate(found.frontmatter.get("decision", {}))
+        # A session's stored scope outlives the work it was set for; the questions it raised
+        # still reach it, or nothing reads their answers.
+        if session is not None and decision.raised_by == session:
+            return True
         tied = [d for d, dep in snap.edges if dep == found.id]
         tied += [n for n in (decision.raised_by, decision.subject) if n is not None]
         tied = [n for n in tied if n in nodes]
-        if not tied:
-            return decision.raised_by is not None and decision.raised_by == session
         return any(_in_scope(snap, nodes[n], specs) for n in tied)
 
     def _held_results(
