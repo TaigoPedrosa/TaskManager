@@ -59,8 +59,21 @@ function taskState(t, E = store.estate) {
   return mdlDepsMet(t, E) ? 'ready' : 'blocked';
 }
 
+// The step a plan or spec runs itself, or null while it only waits on its tasks. A planned own step
+// counts once every task has landed: before that `sched` plans the landing behind the tasks' work.
+function ownState(n, E = store.estate) {
+  if (n.status === 'FAILED') return 'failed';
+  const live = runsOf(n.id, E).find((r) => r.e === null);
+  if (live) return live.outcome === 'held' ? 'held' : live.step;
+  const next = n.sched.find((x) => x[2] === 'planned');
+  if (!next || !tasksOf(n.id, E).every((t) => taskState(t, E) === 'landed')) return null;
+  return next[1] === 'merge' ? 'wait-merge' : `queued-${next[1]}`;
+}
+
 function nodeState(n, E = store.estate) {
   if (n.kind === 'task') return taskState(n, E);
+  const own = ownState(n, E);
+  if (own) return own;
   const ts = tasksOf(n.id, E).map((t) => taskState(t, E));
   if (!ts.length) return n.archived || n.status === 'COMPLETED' || n.status === 'LANDED' ? 'landed' : 'ready';
   if (ts.every((s) => s === 'landed')) return 'landed';

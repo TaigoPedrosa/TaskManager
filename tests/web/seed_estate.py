@@ -37,7 +37,7 @@ from taskmanager.web.events import Window, events_in
 
 VARIANTS = ("empty", "full", "overflow")
 # The implement lease the held run outlives; the seed takes longer than this after its claim.
-LEASE_SECONDS = 3
+LEASE_SECONDS = 10
 LANDED_OVERFLOW = 22
 
 runner = CliRunner()
@@ -68,8 +68,9 @@ class Seed:
         and a landing both need; `closes` answers that finding with the commit. Two nodes given
         the same `path` conflict when the second lands."""
         worktree = Path(self.claim(node, agent)["worktree"])
-        (worktree / (path or f"{node}-{agent}.txt")).write_text(f"{node} {agent}\n")
-        git(worktree, "add", ".")
+        name = path or f"{node}-{agent}.txt"
+        (worktree / name).write_text(f"{node} {agent}\n")
+        git(worktree, "add", name)
         git(worktree, "commit", "-q", "-m", node)
         if closes is not None:
             self.tm(
@@ -241,6 +242,30 @@ def full(s: Seed) -> None:
     s.tm("task", "abandon", "OLD-P-t", "--note", "Replaced by the seeded estate.")
 
     s.tm("verify", "run", ready, "--ref", f"tm/{landed}")
+    containers(s)
+
+
+def containers(s: Seed) -> None:
+    """A spec landed and under its own review, and a plan whose landing job is still running."""
+    s.tm("spec", "add", "Reviewed spec", "--slug", "S2", "--review", "--fix")
+    s.tm("plan", "add", "Reviewed plan", "--spec", "S2", "--slug", "P", "--no-review", "--no-fix")
+    task = s.add("S2-P", "t", "Lands with its spec", "--no-review", "--no-fix")
+    s.implemented(task)
+    s.land(task)
+    s.land("S2-P")
+    s.land("S2")
+    s.claim("S2", "reviewer")
+
+    s.tm("plan", "add", "Landing", "--spec", "S1", "--slug", "P3", "--no-review", "--no-fix")
+    task = s.add(
+        "S1-P3", "t", "Lands with its plan", "--no-review", "--no-fix", "--merge", "parent"
+    )
+    s.implemented(task)
+    s.land(task)
+    # The landing job waits on a gate that never opens, so the plan is still landing when the
+    # document is built.
+    s.tm("config", "set", "repos.core.gates.parent.command", "sleep 300")
+    s.claim("S1-P3", "merger")
 
 
 def empty(s: Seed) -> None:

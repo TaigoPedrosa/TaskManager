@@ -37,6 +37,8 @@ test('a node blocked by another reads blocked in the page, and every other seede
       'S1-P1-ready': 'ready',
       'S1-P1-reviewing': 'review',
       'S1-P1-waiting': 'waiting',
+      'S1-P3-t': 'landed',
+      'S2-P-t': 'landed',
     });
     assert.equal(await page.eval(`nodeState(store.estate.nodes['S1-P2'])`), 'blocked');
   });

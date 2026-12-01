@@ -11,7 +11,8 @@ function mapPage(variant) {
 }
 
 const tasksOf = (variant, plan) => Object.values(seeded(variant).estate.nodes).filter((n) => n.kind === 'task' && n.parent === plan);
-const openTasks = (variant) => [...tasksOf(variant, 'S1-P1'), ...tasksOf(variant, 'S1-P2')];
+const PLANS = ['S1-P1', 'S1-P2', 'S1-P3', 'S2-P'];
+const openTasks = (variant) => PLANS.flatMap((plan) => tasksOf(variant, plan));
 const ids = (page, sel) => page.$$(sel).map((e) => e.getAttribute('data-id'));
 const px = (el, prop) => parseFloat(new RegExp(`${prop}:([-\\d.]+)px`).exec(el.getAttribute('style'))[1]);
 const route = (page) => JSON.parse(page.run('JSON.stringify(route)'));
@@ -30,7 +31,7 @@ test('at tasks depth each task is a block with one step icon per scheduled wave'
     const blk = page.$(`.blk[data-id="${t.id}"]`);
     assert.equal(blk.querySelectorAll('.mapcell').length, t.sched.length, t.id);
     assert.equal(blk.querySelectorAll('.mapcell .mono').length, 1, t.id);
-    assert.equal(blk.querySelector('.mapcell .mono').textContent, t.id.slice('S1-P1-'.length));
+    assert.equal(blk.querySelector('.mapcell .mono').textContent, t.id.slice(t.parent.length + 1));
     const tops = blk.querySelectorAll('.mapcell').map((c) => px(c, 'top'));
     assert.deepEqual(tops, t.sched.map(([w]) => (w - t.sched[0][0]) * 24), t.id);
   }
@@ -40,12 +41,12 @@ test('at tasks depth each task is a block with one step icon per scheduled wave'
 test('at plans depth each plan is one block with the step icons of its waves', async () => {
   const page = await mapPage('full');
   page.$('[data-act="depth"][data-k="plans"]').click();
-  assert.deepEqual(ids(page, '.blk'), ['S1-P1', 'S1-P2']);
+  assert.deepEqual(ids(page, '.blk'), PLANS);
   assert.equal(page.$('[data-act="depth"][data-k="plans"]').getAttribute('aria-checked'), 'true');
   assert.equal(page.$('[data-act="depth"][data-k="tasks"]').getAttribute('aria-checked'), 'false');
-  const waves = ['S1-P1', 'S1-P2'].map((plan) => new Set(tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w))));
-  assert.equal(page.$$('.mapwave').length, waves[0].size + waves[1].size);
-  assert.equal(page.$$('.mapland').length, 2);
+  const waves = PLANS.map((plan) => new Set(tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w))));
+  assert.equal(page.$$('.mapwave').length, waves.reduce((n, w) => n + w.size, 0));
+  assert.equal(page.$$('.mapland').length, PLANS.length);
   assert.equal(page.$('.mapland .mono').textContent, String(seeded('full').estate.nodes['S1-P1'].land));
   page.$('[data-act="depth"][data-k="tasks"]').click();
   assert.equal(page.$$('.blk').length, openTasks('full').length);
@@ -266,7 +267,7 @@ test('rows alternate their fill and the current wave is selected', async () => {
 
 test('a plan without a landing wave is one row tall and draws no landing line', async () => {
   const page = await mapPage('full');
-  page.run(`delete store.estate.nodes['S1-P1'].land; delete store.estate.nodes['S1-P2'].land; MAP.depth = 'plans'; draw()`);
+  page.run(`${JSON.stringify(PLANS)}.forEach((id) => { delete store.estate.nodes[id].land; }); MAP.depth = 'plans'; draw()`);
   assert.equal(page.$$('.mapland').length, 0);
   assert.equal(px(page.$('.blk[data-id="S1-P1"]'), 'height'), 20);
 });

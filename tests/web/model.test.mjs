@@ -598,7 +598,7 @@ test('every function runs over the seeded full estate', () => {
   assert.equal(m('nodeState')(E.nodes.S1, E), 'failed');
   assert.equal(m('nodeState')(E.nodes.OLD, E), 'landed');
   assert.deepEqual(j(m('attention')(E.nodes.S1, E)), { waiting: 2, held: 1, findings: 1, failed: 0 });
-  assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [1, 13]);
+  assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [2, 14]);
   assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 12]);
   assert.deepEqual(j(m('stripCells')(E.nodes['S1-P1-fixing'], E).map((c) => [c.k, c.s])), [
     ['implement', 'done'],
@@ -609,8 +609,8 @@ test('every function runs over the seeded full estate', () => {
   ]);
   const win = { from: Date.parse(E.meta.now) - 86400000, to: Date.parse(E.meta.now) };
   const F = m('figures')(win, {}, E);
-  assert.equal(F.rs.length, 19);
-  assert.equal(F.lands.length, 1);
+  assert.equal(F.rs.length, 27);
+  assert.equal(F.lands.length, 3);
   assert.equal(F.open, 2);
   assert.ok(F.agent > 0 && F.par >= 1);
   const L = m('lanes')(win, {}, E);

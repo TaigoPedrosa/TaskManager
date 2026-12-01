@@ -37,10 +37,10 @@ test('the full fixture fills every column and Waiting on you holds a decision, a
     assert.deepEqual(waiting.filter((id) => id.startsWith('decision-')), open);
     assert.ok(waiting.includes('S1-P1-held') && waiting.includes('S1-P1-failing'));
     assert.deepEqual(await ids(page, 'implement'), ['S1-P1-implementing']);
-    assert.deepEqual(await ids(page, 'review'), ['S1-P1-reviewing']);
+    assert.deepEqual(await ids(page, 'review'), ['S1-P1-reviewing', 'S2']);
     assert.deepEqual(await ids(page, 'fix'), ['S1-P1-fixing']);
-    assert.deepEqual((await ids(page, 'merge')).sort(), ['S1-P1-merging', 'S1-P1-queued']);
-    assert.deepEqual(await ids(page, 'landed'), ['S1-P1-landed']);
+    assert.deepEqual((await ids(page, 'merge')).sort(), ['S1-P1-merging', 'S1-P1-queued', 'S1-P3']);
+    assert.ok((await ids(page, 'landed')).includes('S1-P1-landed'));
     assert.equal(await page.eval(`${qa('.col:not([data-col="waiting"]) .card .l1 svg')}.length`), 0);
     assert.equal(await page.eval(`${qa('.col[data-col="waiting"] .card .l1 > .ic')}.length`), waiting.length);
     assert.equal(await text(page, '.col[data-col="waiting"] .colhead .n'), String(waiting.length));
@@ -213,8 +213,8 @@ test('the count of a column is hiddenCount over the heights a test sets', () => 
 test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open item as selected', async () => {
   await withPage({ variant: 'full' }, async (page) => {
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['5', ['S1-P1-ready']], ['7', ['S1-P1-blocked', 'S1-P1-overlap']], ['9', ['S1-P1-waiting', 'S1-P2-inherited']]]);
-    assert.equal(await text(page, '#ahead .hd .n'), '5');
+    assert.deepEqual(rows, [['5', ['S1-P1-ready']], ['7', ['S1-P1-blocked', 'S1-P1-overlap']], ['9', ['S1-P1-waiting', 'S1-P2-inherited']], ['11', ['S1-P1', 'S1-P2']], ['12', ['S1']]]);
+    assert.equal(await text(page, '#ahead .hd .n'), '8');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);
     const plain = await page.eval(`getComputedStyle(${q('#ahead .chip[data-id="S1-P1-blocked"]')}).backgroundColor`);
@@ -335,13 +335,16 @@ test('a landed task older than a day leaves the Landed column', async () => {
   run.end = new Date(now - day - 60000).toISOString();
   run.start = new Date(now - day - 120000).toISOString();
   await withOpen(data, async (page) => {
-    assert.deepEqual(await ids(page, 'landed'), []);
+    assert.ok(!(await ids(page, 'landed')).includes('S1-P1-landed'));
   });
 });
 
 test('waves past the sixth fold into one row of containers with their task counts', async () => {
   const data = structuredClone(seeded('overflow'));
   const tasks = Object.values(data.estate.nodes).filter((n) => n.kind === 'task' && n.status === 'READY');
+  Object.values(data.estate.nodes).filter((n) => n.kind !== 'task').forEach((n) => {
+    n.sched = [];
+  });
   tasks.forEach((t, i) => {
     t.sched = [[1 + (i % 9), 'implement', 'planned'], [20, 'merge', 'planned']];
   });
@@ -374,7 +377,7 @@ test('Landed lists the latest landing first', async () => {
   const merge = data.estate.runs.find((r) => r.node === 'S1-P1-landed' && r.step === 'merge');
   data.estate.runs.push({ ...merge, id: 'h99', node: twin.id, start: new Date(Date.parse(merge.end) + 60000).toISOString(), end: new Date(Date.parse(merge.end) + 120000).toISOString() });
   await withOpen(data, async (page) => {
-    assert.deepEqual(await ids(page, 'landed'), ['S1-P1-landed-later', 'S1-P1-landed']);
+    assert.deepEqual(await ids(page, 'landed'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'S2-P-t', 'S1-P1-landed']);
   });
 });
 
