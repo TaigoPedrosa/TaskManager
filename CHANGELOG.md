@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- A scoped `tm monitor` prints every decision tied to no node, whatever its `--spec` scope, so an
+  estate-level question is never hidden.
+
 ## [0.3.26] - 2026-12-01
 
 ### Added
