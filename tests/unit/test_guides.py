@@ -264,9 +264,9 @@ def test_dispatch_guide_says_the_fix_round_caps_bound_only_the_sensitive_path() 
 
 
 DISPATCH_QUESTION = (
-    "A question that holds work is a decision, not a chat message: `tm decision add … --blocks "
-    "<ids>`. It outlives the session and holds exactly the nodes it names. Say in your status "
-    "report that it is open."
+    "Every question to the owner is a decision, whether or not it holds work: `tm decision add … "
+    "--raised-by <session>`, with `--blocks` naming only the nodes whose next step changes with "
+    "the answer."
 )
 DISPATCH_STOP = (
     "It stops when every in-scope spec is `COMPLETED` or `ABANDONED`, or when the owner says so."

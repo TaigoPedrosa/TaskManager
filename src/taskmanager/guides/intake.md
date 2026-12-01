@@ -58,4 +58,4 @@ Every point ends as a node, a decision, or a line in the report. None ends as a 
 - Never act on a request or a report that is not attached to a node.
 - Never fill a gap in the source with a guess; a gap is "not stated" or a decision.
 - Never reset or reopen a `COMPLETED` node to fix what it shipped.
-- Never leave a question that holds work in chat; it is `tm decision add`.
+- Never leave a question in chat; it is `tm decision add`.

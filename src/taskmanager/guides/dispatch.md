@@ -18,7 +18,7 @@ Because one run takes a node exactly one step, carrying it from `implement` thro
 
 The manager does not stop while work only waits (a running step, an open decision, an unmet condition): it reports once what the work waits on and keeps its monitor running. It stops when every in-scope spec is `COMPLETED` or `ABANDONED`, or when the owner says so.
 
-A question that holds work is a decision, not a chat message: `tm decision add … --blocks <ids>`. It outlives the session and holds exactly the nodes it names. Say in your status report that it is open.
+Every question to the owner is a decision, whether or not it holds work: `tm decision add … --raised-by <session>`, with `--blocks` naming only the nodes whose next step changes with the answer. A status report names each open decision by id with its recommendation and asks nothing in prose.
 
 **Typical target** (`tm config` keys `dispatch.wave_size`, `dispatch.tick_budget`, effective here): waves of at most {{wave_size}} nodes, at most {{tick_budget}} nodes dispatched per tick across those staggered waves. A dispatch message's own numbers override these for that session; `tm config set` changes what this line prints.
 

@@ -47,9 +47,9 @@ Because one run takes a node exactly one step, carrying it from `implement` thro
 
 The manager does not stop while work only waits (a running step, an open decision, an unmet condition): it reports once what the work waits on and keeps its monitor running. It stops when every in-scope spec is `COMPLETED` or `ABANDONED`, or when the owner says so. `tm guide dispatch` prints the effective `wave_size` and `tick_budget` as the typical target; a dispatch message's own numbers override them for that session.
 
-A question that holds work is a decision, not a chat message: `tm decision add … --blocks <ids>`. It outlives the session and holds exactly the nodes it names. Say in your status report that it is open.
+Every question to the owner is a decision, whether or not it holds work: `tm decision add … --raised-by <session>`, with `--blocks` naming only the nodes whose next step changes with the answer. A status report names each open decision by id with its recommendation and asks nothing in prose.
 
-If the harness demands a permission for that mechanism which the session cannot grant itself, ask the user for it as a question, with the options and a recommendation, in the same response, and keep doing every part that does not depend on the answer. Falling back to sequential dispatches without saying so is the failure this paragraph exists to name: each dispatch looks correct on its own, so nothing in the transcript shows the mechanism was abandoned.
+If the harness demands a permission for that mechanism which the session cannot grant itself, raise it as a decision with the options and a recommendation (`tm decision add … --option … --recommend …`), and keep doing every part that does not depend on the answer. Falling back to sequential dispatches without saying so is the failure this paragraph exists to name: each dispatch looks correct on its own, so nothing in the transcript shows the mechanism was abandoned.
 
 `session` is required; `worktreeDir` defaults to the estate's `worktree_dir` config, and every other argument is listed in `tm guide dispatch`. A run holds at most `min(16, CPUs - 2)` agents concurrently, so pass `maxBatch` at or under that to keep a large batch from sitting claimed but idle instead of waiting for the next tick.
 
