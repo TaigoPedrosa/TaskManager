@@ -2,7 +2,7 @@ import re
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cache, partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -54,7 +54,14 @@ _ORIGIN_MAIN_REF = re.compile(rf"(?<!\w){ORIGIN_MAIN}(?![\w/-])")
 
 def writes_migration(files: list[str], migrations: Collection[str]) -> bool:
     """Whether any of `files` falls under one of its repository's `migrations` globs."""
-    return any(PurePosixPath(f).full_match(glob) for f in files for glob in migrations)
+    return any(_under(f, glob) for f in files for glob in migrations)
+
+
+# A wave simulation asks this of every node's declared files on every step it plays, about a
+# million times on an estate of a few hundred nodes; the paths and globs are few and fixed.
+@cache
+def _under(path: str, glob: str) -> bool:
+    return PurePosixPath(path).full_match(glob)
 
 
 def names_origin_main(command: str) -> bool:

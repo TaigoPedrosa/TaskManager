@@ -3543,7 +3543,8 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-_WEB_READY_SECONDS = 10.0
+# The server answers only after its first estate build, which a large estate takes seconds over.
+_WEB_READY_SECONDS = 60.0
 _WEB_STOP_SECONDS = 5.0
 _WEB_LOG_TAIL = 20
 
