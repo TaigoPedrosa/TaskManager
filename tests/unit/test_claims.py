@@ -18,7 +18,14 @@ from lifecycle_estate import (
 )
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
-from taskmanager.core.models import Condition, Job, Node, NodeRelation, NodeVerification
+from taskmanager.core.models import (
+    Condition,
+    Finding,
+    Job,
+    Node,
+    NodeRelation,
+    NodeVerification,
+)
 from taskmanager.core.status import (
     Action,
     CheckResult,
@@ -617,14 +624,14 @@ def test_an_approve_with_minor_findings_lands_then_fixes_them_and_completes(
     claims.review("T1", approve=True)
     assert claims.start("T1", "lander", "s1").action == Action.MERGE
 
-    assert claims.landed("T1", "landed") == Status.REVIEWED
+    assert claims.landed("T1", "landed", "c0ffee") == Status.REVIEWED
     fix = claims.start("T1", "fixer", "s1")
     assert fix.action == Action.FIX and fix.worktree is not None
     fixed = commit(Path(fix.worktree), "a.py", "seconds = 1\n", "name the unit")
     claims.answer_finding("T1", 1, FindingState.CLOSED, fixed)
     assert claims.complete("T1") == Status.FIXED
     assert claims.start("T1", "lander", "s1").action == Action.MERGE
-    assert claims.landed("T1", "landed") == Status.COMPLETED
+    assert claims.landed("T1", "landed", "c0ffee") == Status.COMPLETED
 
 
 def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing(
@@ -654,6 +661,32 @@ def test_a_failed_landing_records_a_blocking_landing_finding(tmp_path: Path) -> 
         "the gate fails on a.py",
         FindingState.OPEN,
     )
+
+
+def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_reviews(
+    tmp_path: Path,
+) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
+    claims.landing = FakeLanding()
+    claims.start("T1", "lander", "s1")
+    for source, severity in [
+        (FindingSource.LANDING, Severity.BLOCKING),
+        (FindingSource.REVIEW, Severity.MINOR),
+    ]:
+        claims.nodes.add_finding(
+            Finding(node_id="T1", source=source, severity=severity, at="a.py", breaks="red")
+        )
+
+    claims.landed("T1", "api: landed on main", "c0ffee")
+
+    assert [(f.source, f.state, f.answer) for f in claims.nodes.get_findings("T1")] == [
+        (FindingSource.LANDING, FindingState.CLOSED, "c0ffee"),
+        (FindingSource.REVIEW, FindingState.OPEN, None),
+    ]
+    events = claims.ops.ledger_repo.list_events("T1")
+    [closed] = [e for e in events if e.command == "finding closed"]
+    assert closed.payload == {"number": 1, "answer": "c0ffee"}
 
 
 @pytest.mark.parametrize(

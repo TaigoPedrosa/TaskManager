@@ -597,13 +597,15 @@ class Landing:
             )
         repos = self.claims.repos_of(job.node_id)
         later = repos[repos.index(job.repo) + 1 :] if job.repo in repos else []
+        # Read before the transaction: reading the target may fetch it.
+        landed_at = "" if later else gitops.rev_parse(self._dir(job), self._target_ref(job))
         # The job's SUCCEEDED and the node's result commit together: a reader polling the job
         # never sees it succeeded on a node that has not moved, and a crash leaves neither.
         with self.claims.nodes.transaction():
             if not self._end(job, JobState.SUCCEEDED, verify=report):
                 return self._state(job)
             if not later:
-                self.claims.landed(job.node_id, summary)
+                self.claims.landed(job.node_id, summary, landed_at)
                 return JobState.SUCCEEDED
             # One landing job per repository, in order, under the same lease; a pushed target
             # is never rolled back, so a later repository's failure leaves this one landed.

@@ -39,7 +39,7 @@ def plan_estate(tmp_path: Path) -> Claims:
 
 def landed_plan(tmp_path: Path) -> Claims:
     claims = plan_estate(tmp_path)
-    assert claims.landed("P", "api: landed on main") == Status.LANDED
+    assert claims.landed("P", "api: landed on main", "c0ffee") == Status.LANDED
     return claims
 
 
@@ -234,7 +234,7 @@ def test_a_child_reopened_under_the_landed_plan_moves_it_back_before_landing(
 ) -> None:
     claims = plan_estate(tmp_path)
     add(claims, "D", parent="P", merge=Merge.PARENT, status=Status.DEFERRED)
-    claims.landed("P", "api: landed on main")
+    claims.landed("P", "api: landed on main", "c0ffee")
     rejected(claims)
 
     claims.reopen("D", "back in scope")
@@ -292,7 +292,7 @@ def test_a_plan_the_rollup_lands_with_nothing_to_land_stays_on_its_target_throug
     )
     add(claims, "X", depends=("C",))
 
-    claims.landed("C", "api: landed on tm/P")
+    claims.landed("C", "api: landed on tm/P", "c0ffee")
     assert stored(claims, "P").status == Status.LANDED
     claims.start("P", "reviewer", "s1")
 
@@ -304,7 +304,7 @@ def test_a_write_from_a_copy_read_before_the_landing_leaves_the_plan_on_its_targ
 ) -> None:
     claims = plan_estate(tmp_path)
     before = stored(claims, "P")
-    claims.landed("P", "api: landed on main")
+    claims.landed("P", "api: landed on main", "c0ffee")
 
     claims.nodes.save_node(before.model_copy(update={"title": "renamed"}), keep_cycle=True)
     claims.start("P", "reviewer", "s1")

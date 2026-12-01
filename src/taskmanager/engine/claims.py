@@ -1256,8 +1256,23 @@ class Claims:
         self._escalate_red_targets()
         return swept
 
-    def landed(self, node_id: str, report: str) -> Status:
-        return self._advance(self.node(node_id), Event.LANDED, "job land", note=("merge", report))
+    def landed(self, node_id: str, report: str, commit: str) -> Status:
+        # The gate a failed landing stopped on has now passed on `commit`, which answers its
+        # finding; left open, nothing could close it once the node is past its fix step.
+        with self.nodes.transaction():
+            closed = [
+                f.number
+                for f in self.nodes.get_findings(node_id)
+                if f.source == FindingSource.LANDING and f.state == FindingState.OPEN
+            ]
+            for number in closed:
+                self.nodes.answer_finding(node_id, number, FindingState.CLOSED, commit)
+            status = self._advance(
+                self.node(node_id), Event.LANDED, "job land", note=("merge", report)
+            )
+        for number in closed:
+            self._ledger("finding closed", node_id, {"number": number, "answer": commit})
+        return status
 
     def landing_failed(self, node_id: str, finding: str) -> Status:
         # Recorded as a blocking finding, so its fix answers it like any other.
