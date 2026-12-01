@@ -11,9 +11,8 @@ import mimetypes
 import re
 import subprocess
 import tempfile
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -21,7 +20,7 @@ from urllib.parse import quote, urlsplit
 
 from dishka import make_container
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
@@ -33,46 +32,31 @@ from taskmanager.core.status import (
     ConditionStage,
     DecisionEffect,
     DecisionStatus,
-    DisplayStatus,
-    Merge,
     Outcome,
-    Phase,
     Status,
 )
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.config import ConfigStore, DispatchConfig, project_name
+from taskmanager.engine.config import ConfigStore, project_name
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.operations import OperationError, Operations
-from taskmanager.engine.routing import resolve
-from taskmanager.engine.selection import gated_repos
-from taskmanager.engine.simulate import simulate
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, stored_status
-from taskmanager.engine.verification import RETIRED_VERIFICATIONS
-from taskmanager.web.archived import Stores, archive_stores, rows_with_archive
-from taskmanager.web.bodies import BodyRepos, attachments_with_size, build_bodies, lease_dict
+from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.bodies import BodyRepos, attachments_with_size, build_bodies
+from taskmanager.web.estate import EstateError, build_estate
+from taskmanager.web.events import EventType, Window, event_view, events_in, read_events
 from taskmanager.web.live import LiveHub
-from taskmanager.web.rows import (
-    ArchivedMode,
-    build_rows,
-    canonical,
-    decisions_open,
-    rows_in,
-    statuses,
-    statuses_hash,
-)
 from taskmanager.web.ui import get_web_html
-from taskmanager.web.visibility import parse_archived, parse_filters, visible_ids
 
-# The page's own paths (filters.js's router): /<view> and /<view>/<id>.
-PAGE_VIEWS = frozenset({"document", "graph", "waves", "decisions"})
+# The page's own paths, read by main.js's router: /<view>, with ?item=<id> and ?tab=<tab>.
+# item_page redirects an older /<view>/<id> link to /<view>?item=<id>.
+PAGE_VIEWS = frozenset({"now", "decisions", "specs", "map", "stats", "timeline"})
 
 # The page's third-party scripts, pinned copies served at /vendor and embedded in an export.
 VENDOR_DIR = Path(__file__).with_name("static") / "vendor"
@@ -319,20 +303,8 @@ _logger = logging.getLogger(__name__)
 # backslash cannot sit inside the quoted `filename=` form; `filename*` carries the real name.
 _ASCII_UNSAFE = re.compile(r'[^\x20-\x7e]|["\\]')
 
-_RESET_TARGETS = (
-    Status.READY,
-    Status.IMPLEMENTED,
-    Status.REVIEWED,
-    Status.FIXED,
-    Status.LANDED,
-    Status.COMPLETED,
-)
-
-
-_MAX_NODES_IDS = 200
 _MIN_PAGE_LIMIT = 1
 _MAX_PAGE_LIMIT = 200
-_DEFAULT_NODES_LIMIT = 50
 _DEFAULT_DECISIONS_LIMIT = 50
 
 
@@ -348,41 +320,13 @@ def _parse_page_limit(raw: str | None, default: int) -> int:
     return limit
 
 
-_MIN_WAVE_DEPTH = 1
-_MAX_WAVE_DEPTH = 20
-# Not a config key: a simulated wave never holds a lease, so there is no session to cap.
-_WAVE_MAX_STRONG = 5
-
-
-def _parse_bound(raw: int | None, default: int, lo: int, hi: int, refusal: str) -> int:
-    value = default if raw is None else raw
-    if not (lo <= value <= hi):
-        raise HTTPException(400, refusal)
-    return value
-
-
-def _encode_nodes_cursor(ordinal: int, node_id: str, query_hash: str) -> str:
-    payload = json.dumps({"o": ordinal, "i": node_id, "q": query_hash})
-    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
-
-
-def _decode_nodes_cursor(raw: str) -> tuple[int, str, str]:
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(raw.encode("ascii")).decode("utf-8"))
-        return int(payload["o"]), str(payload["i"]), str(payload["q"])
-    except (ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(400, "invalid cursor") from exc
-
-
 def _node_details(
     ids: list[str],
     view: DisplayView,
     repos: BodyRepos,
     cold: Callable[[], Stores] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """The single place `/api/nodes/{id}` and a bulk page's `include=body` build a node's detail
-    from, so the two are equal by construction rather than by two routes staying in sync. An id
-    the hot estate lacks is read from the archive, which `cold` opens."""
+    """An id the hot estate lacks is read from the archive, which `cold` opens."""
     details = _hot_details(ids, view, repos)
     if cold is not None and (missing := [i for i in ids if i not in details]):
         details |= _hot_details(missing, *cold())
@@ -401,76 +345,6 @@ def _hot_details(ids: list[str], view: DisplayView, repos: BodyRepos) -> dict[st
     }
 
 
-def paginate_nodes(
-    rows: dict[str, dict[str, Any]],
-    *,
-    view: DisplayView | None,
-    repos: BodyRepos | None,
-    parent: str | None,
-    ids: list[str] | None,
-    filters_raw: Mapping[str, str],
-    include_body: bool,
-    cursor: str | None,
-    limit: int,
-    cold: Callable[[], Stores] | None = None,
-) -> dict[str, Any]:
-    """One page of `ids`, or of `parent`'s direct children (`None`/`"root"` for the roots),
-    filtered exactly as `visibility.py` filters the whole tree -- a client walks the tree one
-    call per opened container instead of paging it whole. `view`/`repos` are read only when
-    `include_body` is set, so a filtering-only caller (a test, `include_body=False`) needs
-    neither."""
-    try:
-        filters = parse_filters(filters_raw)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-
-    if ids is not None:
-        candidates = [rows[i] for i in dict.fromkeys(ids) if i in rows]
-        candidates.sort(key=lambda r: (r["ordinal"], r["id"]))
-    else:
-        parent_id = None if parent in (None, "root") else parent
-        in_view = rows_in(rows, filters.archived)
-        visible = visible_ids(in_view, filters, list(in_view.keys()))
-        candidates = [in_view[i] for i in visible if in_view[i]["parent"] == parent_id]
-
-    query_key = {
-        "parent": parent,
-        "ids": sorted(ids) if ids is not None else None,
-        "filters": dict(filters_raw),
-    }
-    query_hash = hashlib.sha256(canonical(query_key).encode("utf-8")).hexdigest()
-
-    start = 0
-    if cursor is not None:
-        c_ordinal, c_id, c_hash = _decode_nodes_cursor(cursor)
-        if c_hash != query_hash:
-            raise HTTPException(400, "cursor is for a different query")
-        start = next(
-            (
-                idx
-                for idx, r in enumerate(candidates)
-                if (r["ordinal"], r["id"]) > (c_ordinal, c_id)
-            ),
-            len(candidates),
-        )
-
-    page = candidates[start : start + limit]
-    items: list[dict[str, Any]]
-    if include_body and page:
-        if view is None or repos is None:
-            raise ValueError("include_body requires view and repos")
-        details = _node_details([r["id"] for r in page], view, repos, cold)
-        items = [{**r, "body": details.get(r["id"])} for r in page]
-    else:
-        items = [dict(r) for r in page]
-
-    next_cursor = None
-    if start + limit < len(candidates):
-        last = page[-1]
-        next_cursor = _encode_nodes_cursor(last["ordinal"], last["id"], query_hash)
-    return {"items": items, "next": next_cursor}
-
-
 def _encode_decisions_cursor(created_at: str, node_id: str, query_hash: str) -> str:
     payload = json.dumps({"c": created_at, "i": node_id, "q": query_hash})
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
@@ -487,10 +361,11 @@ def _decode_decisions_cursor(raw: str) -> tuple[datetime, str, str]:
 def paginate_decisions(
     decisions: list[Node], *, status: str | None, cursor: str | None, limit: int
 ) -> tuple[list[Node], str | None]:
-    """Newest first (`created_at` desc, then `id` desc), keyset-paged the same way as
-    `paginate_nodes`."""
+    """Newest first (`created_at` desc, then `id` desc), keyset-paged by a cursor bound to the query."""
     ordered = sorted(decisions, key=lambda d: (d.created_at, d.id), reverse=True)
-    query_hash = hashlib.sha256(canonical({"status": status}).encode("utf-8")).hexdigest()
+    query_hash = hashlib.sha256(
+        json.dumps({"status": status}, sort_keys=True).encode("utf-8")
+    ).hexdigest()
 
     start = 0
     if cursor is not None:
@@ -563,13 +438,9 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
 
     jobs = container.get(JobRepository)
     cache = container.get(CacheRepository)
-    runtime = container.get(RuntimeRepository)
 
     def _condition_ttl() -> int:
         return ConfigStore(project_root).project().condition_ttl
-
-    def _dispatch_config() -> DispatchConfig:
-        return ConfigStore(project_root).project().dispatch
 
     live_hub = LiveHub(
         snapshots=snapshots,
@@ -618,11 +489,6 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
     def cold_stores() -> Stores:
         return archive_stores(project_root, cache, _condition_ttl(), assets_dir)
 
-    def view_rows(view: DisplayView, mode: ArchivedMode) -> dict[str, dict[str, Any]]:
-        if mode == "exclude":
-            return build_rows(view)
-        return rows_with_archive(view, cold_stores()[0])
-
     def _body_repos() -> BodyRepos:
         return BodyRepos(
             node_repo=node_repo,
@@ -631,6 +497,55 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
             condition_ttl=_condition_ttl(),
             assets_dir=assets_dir,
         )
+
+    def hot_stores() -> Stores:
+        return new_view(), _body_repos()
+
+    def _window_time(raw: str | None, name: str) -> datetime | None:
+        if not raw:
+            return None
+        try:
+            at = datetime.fromisoformat(raw)
+        except ValueError as exc:
+            raise HTTPException(400, f"{name} is not an ISO 8601 time: {raw}") from exc
+        return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+    @app.get("/api/estate")
+    def get_estate() -> dict[str, Any]:
+        try:
+            return build_estate(hot_stores(), cold_stores(), datetime.now(tz=UTC))
+        except EstateError as exc:
+            raise HTTPException(500, str(exc)) from exc
+
+    @app.get("/api/events")
+    def get_events(
+        id: str | None = None,
+        from_: Annotated[str | None, Query(alias="from")] = None,
+        to: str | None = None,
+        node: str | None = None,
+        subtree: bool = False,
+        types: str | None = None,
+        specs: str | None = None,
+    ) -> dict[str, Any]:
+        if id is not None:
+            source = read_events(hot_stores(), cold_stores())
+            row = next((r for r in source.rows if r.id == id), None)
+            if row is None:
+                raise HTTPException(404, "Event not found")
+            return event_view(row, source.records)
+        try:
+            kinds = frozenset(EventType(t) for t in types.split(",") if t) if types else frozenset()
+        except ValueError as exc:
+            raise HTTPException(400, f"types: {exc}") from exc
+        window = Window(
+            _window_time(from_, "from"),
+            _window_time(to, "to"),
+            node or None,
+            subtree,
+            kinds,
+            frozenset(t for t in specs.split(",") if t) if specs else frozenset(),
+        )
+        return events_in(window, hot_stores(), cold_stores())
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -655,160 +570,11 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
             raise HTTPException(status_code=404, detail="Node not found")
         return detail
 
-    @app.get("/api/statuses")
-    def get_statuses(archived: str | None = None) -> dict[str, Any]:
-        try:
-            mode = parse_archived(archived)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        view = new_view()
-        entries = statuses(rows_in(view_rows(view, mode), mode))
-        return {
-            "statuses": entries,
-            "hash": statuses_hash(entries),
-            "decisions_open": decisions_open(view),
-        }
-
-    @app.get("/api/nodes")
-    def get_nodes_page(request: Request) -> dict[str, Any]:
-        query = dict(request.query_params)
-        parent = query.pop("parent", None)
-        ids_raw = query.pop("ids", None)
-        include = query.pop("include", None)
-        cursor = query.pop("cursor", None)
-        limit = _parse_page_limit(query.pop("limit", None), _DEFAULT_NODES_LIMIT)
-        if parent is not None and ids_raw is not None:
-            raise HTTPException(400, "parent and ids are mutually exclusive")
-        id_list: list[str] | None = None
-        if ids_raw is not None:
-            id_list = [i for i in ids_raw.split(",") if i]
-            if len(id_list) > _MAX_NODES_IDS:
-                raise HTTPException(400, f"at most {_MAX_NODES_IDS} ids")
-        view = new_view()
-        try:
-            mode = parse_filters(query).archived
-        except ValueError:
-            # The page refuses the bad filter itself, naming it.
-            mode = "exclude"
-        return paginate_nodes(
-            view_rows(view, mode),
-            view=view,
-            repos=_body_repos(),
-            parent=parent,
-            ids=id_list,
-            filters_raw=query,
-            include_body=include == "body",
-            cursor=cursor,
-            limit=limit,
-            cold=cold_stores,
-        )
-
     _DECISION_TAB_STATUS = {
         "open": DecisionStatus.OPEN,
         "answered": DecisionStatus.ANSWERED,
         "withdrawn": DecisionStatus.WITHDRAWN,
     }
-
-    @app.get("/api/meta")
-    def get_meta() -> dict[str, Any]:
-        all_nodes = node_repo.list_nodes()
-        dispatch = _dispatch_config()
-        return {
-            "dispatch": {"wave_size": dispatch.wave_size, "tick_budget": dispatch.tick_budget},
-            "statuses": [s.value for s in Status],
-            "display_statuses": [d.value for d in DisplayStatus],
-            "phases": [p.value for p in Phase],
-            "decision_statuses": [d.value for d in DecisionStatus],
-            "decision_effects": [e.value for e in DecisionEffect],
-            "reset_targets": [s.value for s in _RESET_TARGETS],
-            "merge_targets": [m.value for m in Merge],
-            "condition_stages": [s.value for s in ConditionStage],
-            "outcomes": [o.value for o in Outcome],
-            "decision_states": list(_DECISION_TAB_STATUS),
-            "verification_types": [
-                t.value for t in VerificationType if t not in RETIRED_VERIFICATIONS
-            ],
-            "models": sorted({m for n in all_nodes for m in n.acceptable_models}),
-            "repos": sorted({n.target_repo for n in all_nodes if n.target_repo}),
-            "specs": [
-                {"id": s.id, "title": s.title} for s in node_repo.list_nodes(kind=NodeKind.SPEC)
-            ],
-            "plans": [
-                {"id": p.id, "title": p.title} for p in node_repo.list_nodes(kind=NodeKind.PLAN)
-            ],
-        }
-
-    @app.get("/api/waves")
-    def get_waves(
-        depth: int = 1,
-        size: int | None = None,
-        spec: Annotated[list[str] | None, Query()] = None,
-        archived: str | None = None,
-    ) -> dict[str, Any]:
-        try:
-            mode = parse_archived(archived)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        dispatch = _dispatch_config()
-        depth = _parse_bound(
-            depth,
-            1,
-            _MIN_WAVE_DEPTH,
-            _MAX_WAVE_DEPTH,
-            f"depth is {_MIN_WAVE_DEPTH}..{_MAX_WAVE_DEPTH}",
-        )
-        size = _parse_bound(
-            size,
-            dispatch.wave_size,
-            1,
-            dispatch.tick_budget,
-            f"wave size must be 1–{dispatch.tick_budget} (this project's dispatch.tick_budget).",
-        )
-        # One bulk read of state.db, however deep: every later wave replays over the snapshot
-        # this built, in memory (see `engine.simulate`). Conditions are read from the cache once
-        # here too, the same read a display uses -- a simulated wave has no real claim to run a
-        # condition's command under.
-        view = new_view()
-        snap = view.snapshot
-        if mode == "only":
-            # An archived spec is finished throughout, so no step of it is left to simulate.
-            spec = []
-        cached_conditions = cache.all_conditions(_condition_ttl())
-        project = ConfigStore(project_root).project()
-        waves = simulate(
-            snap,
-            depth,
-            size,
-            _WAVE_MAX_STRONG,
-            spec,
-            repo_order=project.repo_order,
-            cached_conditions=cached_conditions,
-            gated=gated_repos(project),
-            models=project.models,
-            reserved=list(runtime.live_reservations(datetime.now(tz=UTC))),
-        )
-        # What a wave row draws beyond the simulator's own fields: a held node's status and
-        # title, and the live lease an in-flight step runs under.
-        data = snap.graph_data()
-        named = {entry.id for wave in waves for entry in wave.entries} | {
-            held.split(": ", 1)[0] for wave in waves for held in wave.held
-        }
-        nodes = {
-            node_id: {
-                "kind": node.kind.value,
-                "title": node.title,
-                "display": view.display(node),
-                "lease": lease_dict(data.leases.get(node_id)),
-            }
-            for node_id in sorted(named)
-            if (node := data.nodes.get(node_id)) is not None
-        }
-        waves_out = [asdict(w) for w in waves]
-        for wave in waves_out:
-            for entry in wave["entries"]:
-                entry["route"] = entry["model"]
-                entry["model"] = resolve(entry["route"], project.harness, project)
-        return {"waves": waves_out, "max_depth": _MAX_WAVE_DEPTH, "nodes": nodes}
 
     @app.post("/api/specs", status_code=201)
     def create_spec(body: SpecCreate, actor: Actor) -> dict[str, str]:
@@ -1204,10 +970,15 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
     # Registered last, so a view path never shadows /api, /assets, /vendor or /ws.
     @app.get("/", response_class=HTMLResponse)
     @app.get("/{view}", response_class=HTMLResponse)
-    @app.get("/{view}/{node_id}", response_class=HTMLResponse)
-    async def page(view: str = "document", node_id: str | None = None) -> str:
+    async def page(view: str = "now") -> str:
         if view not in PAGE_VIEWS:
             raise HTTPException(404, "Not Found")
         return get_web_html(project_name(project_root))
+
+    @app.get("/{view}/{node_id:path}")
+    async def item_page(view: str, node_id: str) -> RedirectResponse:
+        if view not in PAGE_VIEWS:
+            raise HTTPException(404, "Not Found")
+        return RedirectResponse(f"/{view}?item={quote(node_id, safe='')}")
 
     return app

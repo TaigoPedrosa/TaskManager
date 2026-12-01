@@ -14,6 +14,7 @@ from taskmanager.core.status import Action, JobKind, Outcome, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import HarnessConfig, ProjectConfig
 from taskmanager.engine.discovery import discover
+from taskmanager.engine.harnesses import HARNESSES
 from taskmanager.engine.operations import OperationError
 
 CODEX_NOTE = "harness default: harnesses.codex.models.standard is unset"
@@ -69,6 +70,7 @@ def test_a_claude_code_claim_prints_the_resolved_model_and_stores_the_tier(tmp_p
         "from": "READY",
         "route": "standard",
         "model": "sonnet",
+        "harness": "claude-code",
     }
 
 
@@ -87,6 +89,7 @@ def test_a_listed_harness_with_no_profile_prints_null_and_the_note(
     assert (out["model"], out["route"], out["model_note"]) == (None, "standard", note)
     assert ledger_start(claims)["model"] is None
     assert ledger_start(claims)["route"] == "standard"
+    assert ledger_start(claims)["harness"] == name
 
 
 def test_a_profile_that_maps_the_tier_prints_its_string_and_no_note(tmp_path: Path) -> None:
@@ -287,3 +290,15 @@ def test_discovery_without_the_flag_resolves_for_the_config_harness(tmp_path: Pa
     entry = batch(claims)["chosen"][0]
 
     assert (entry["model"], entry["route"]) == (None, "standard")
+
+
+def test_every_harness_a_claim_records_has_a_colour_and_a_stats_filter() -> None:
+    static = Path(__file__).parents[2] / "src/taskmanager/web/static"
+    kit = (static / "js/kit.js").read_text()
+    listed = re.search(r"STATS_HARNESSES = \[(.*?)\]", (static / "js/stats.js").read_text())
+    assert listed is not None
+    filters = set(re.findall(r"'([^']+)'", listed.group(1)))
+
+    for name in HARNESSES:
+        assert f".h-{name}{{color:var(--h-{name}-fg)" in kit, name
+        assert name in filters, name

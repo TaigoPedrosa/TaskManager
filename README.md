@@ -4,7 +4,7 @@
 
 A local task tracker for agents: a SQLite graph of specs, plans and tasks that claims each step of a node, lands finished work on its parent's branch or on the branch its spec targets, and verifies it there.
 
-![tm web, the Document view of a new project](docs/tm-web.png)
+![tm web, the Now view of a seeded estate](docs/tm-web.png)
 
 ## Requirements
 
@@ -112,36 +112,29 @@ A node goes `READY`, `IMPLEMENTING`, `IMPLEMENTED`, then through review, fix and
 
 ## Web
 
-`tm web` serves the board on 127.0.0.1 by default: the page, its static assets, a live socket and a handful
-of paginated reads. The socket protocol and the HTTP reads are in
+`tm web` serves the board on 127.0.0.1 by default: the page, its static assets, a live socket, the
+estate document and the event ledger. The socket protocol and the HTTP reads are in
 [docs/web-protocol.md](docs/web-protocol.md).
 
 `tm web --bg` (`--background`) serves from a detached process and returns, printing the URL, the pid and
 the log path (`.taskmanager/web.log`); a second `--bg` prints the running server instead of starting
 another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving pid and URL.
 
-- The toolbar holds four views, in order: Document, one card per spec/plan/task walked from the
-  roots down; Graph, the node graph and inspector; Waves; and Decisions. Document opens first,
-  for `tm web` and for a static export (`tm web export`) alike.
-- The URL is the page's state. `/document`, `/graph`, `/waves` and `/decisions` name the view,
-  and `/` opens Document. `/<view>/<id>` also selects a node, or in Decisions a decision:
-  `/graph/API-AUTH`. Filters ride in the query string — `status`, `phase`, `repo`, `model`
-  and `spec`, each with an `x`-prefixed exclude form (`xstatus`), plus `smin`, `smax`, `q` and
-  `sort=priority` — so `/document?status=REVIEWING,FIXING&xrepo=web` is a link to share. An
-  older link with its filters in the hash, `/#status=REVIEWING`, opens with them moved to the
-  query string.
+- The toolbar holds six views, in order: Now (`/now`), what is running and what is next;
+  Decisions (`/decisions`), open, answered and withdrawn; Specs (`/specs`), each spec with its
+  plans and tasks; Map (`/map`), the node graph; Stats (`/stats`), charts over a window of days;
+  and Timeline (`/timeline`), the event ledger. `/` opens Now, for `tm web` and for a static
+  export (`tm web export`) alike.
+- Selecting a node or a decision opens the item panel beside the view, with Overview, Events and
+  Raw tabs and the rest a kind carries. The URL is the page's state: `?item=<id>` selects the
+  item and `?tab=<tab>` its tab, so `/map?item=API-AUTH&tab=events` is a link to share. On a
+  live server an older `/<view>/<id>` link is redirected to `/<view>?item=<id>`, so the item opens
+  selected, and a path whose view no longer exists (`/graph/X`, `/document`) answers 404.
 - A static export, opened from a file, has no paths of its own, so it carries the same path and
-  query after `#/`: `spec-dashboard.html#/graph/API-AUTH?status=REVIEWING`. It has no server to
-  simulate waves against, so it drops Waves and `#/waves` opens Document.
-- Waves shows what `tm wave discover` would claim next, simulated forward from live state
-  without claiming anything: a wave-size input, the same spec include filter as the graph view,
-  a "Compute next wave" button that adds one wave on top of the last, and "Reset" back to wave
-  1. Each card lists its claimable entries (action, model, repos, status before/after) and a
-  collapsible "Held" list of what the wave skipped and why.
-- Decisions lists open, answered and withdrawn decisions in three tabs; the Open badge tracks the
-  live count. Opening a decision (`/decisions/<id>`) shows its question, context and options
-  beside the list; below 640px the decision is the page and the list opens as a drawer over it.
-  An open decision answers with a picked option or a custom answer, plus an optional rationale;
+  query after `#/`: `spec-dashboard.html#/map?item=API-AUTH`. It embeds the estate document and
+  the latest 5000 events, so every view works from the file. There an older `#/<view>/<id>` opens
+  that view with nothing selected, since only the first path segment is read.
+- Decisions answers with a picked option or a custom answer, plus an optional rationale;
   withdrawing takes a reason, and either can be reopened.
 
 ## Upgrading from 0.2
@@ -199,44 +192,13 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 
 ## Development
 
-Python 3.14 through [uv](https://docs.astral.sh/uv/), Node 22 for the script tests, and the
-Tailwind standalone CLI v3.4.19 for the stylesheet test.
+Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.
 
 ```bash
 uv sync
 uv run pytest
 node --test 'tests/**/*.test.mjs'
 ```
-
-### Rebuilding the web stylesheet
-
-`src/taskmanager/web/static/tailwind.css` is committed, built from `tailwind.config.js` and
-`src/taskmanager/web/static/tailwind.input.css` by Tailwind's standalone CLI (no Node package,
-pinned at v3.4.19). Fetch the binary for your platform from the release page and rebuild after
-touching `tailwind.config.js`, the input stylesheet, or any file its `content` globs cover:
-
-```bash
-curl -sSL -o tailwindcss \
-  https://github.com/tailwindlabs/tailwindcss/releases/download/v3.4.19/tailwindcss-macos-arm64
-chmod +x tailwindcss
-./tailwindcss -i src/taskmanager/web/static/tailwind.input.css -c tailwind.config.js \
-  -o src/taskmanager/web/static/tailwind.css
-```
-
-Swap `tailwindcss-macos-arm64` for `tailwindcss-linux-x64`, `tailwindcss-linux-arm64`,
-`tailwindcss-macos-x64` or a Windows build to match your platform.
-
-`tests/web/stylesheet.test.mjs` rebuilds the sheet and fails when it differs from the committed
-one. Without the CLI it fails too, never skips, so `node --test 'tests/**/*.test.mjs'` needs it.
-The test looks at `TAILWINDCSS_BIN`, then `./tailwindcss` at the repository root, then `PATH`.
-To keep the binary elsewhere, point the variable at it:
-
-```bash
-TAILWINDCSS_BIN=/path/to/tailwindcss node --test 'tests/**/*.test.mjs'
-```
-
-Run the build from the repository root: the `content` globs resolve against the working
-directory, and from anywhere else the CLI finds no classes and writes a sheet without utilities.
 
 ## License
 

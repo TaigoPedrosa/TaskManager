@@ -95,3 +95,17 @@ def test_a_claim_with_a_route_shows_it_and_the_model_it_resolved_to() -> None:
 
     assert (old["route"], old["model"]) == (None, None)
     assert (new["route"], new["model"]) == ("standard", "sonnet")
+
+
+def test_every_step_carries_the_namespaced_ids_of_the_rows_that_started_and_ended_it() -> None:
+    events = _events(
+        _start("implement", "a"),
+        _end("task complete", "complete", "IMPLEMENTED"),
+        _start("review", "b"),
+    )
+
+    hot = steps_of(events)
+    cold = steps_of(events, "a")
+
+    assert [(s["start_id"], s["end_id"]) for s in hot] == [("h1", "h2"), ("h3", None)]
+    assert [(s["start_id"], s["end_id"]) for s in cold] == [("a1", "a2"), ("a3", None)]

@@ -675,6 +675,7 @@ class Claims:
                 "from": node.status,
                 "route": route,
                 "model": model,
+                "harness": harness,
             },
         )
         try:

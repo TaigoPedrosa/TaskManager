@@ -58,6 +58,7 @@ class BodyRepos:
     cache: CacheRepository
     condition_ttl: int
     assets_dir: Path
+    store: str = "h"
 
 
 def lifecycle_fields(n: Node, view: DisplayView) -> dict[str, Any]:
@@ -225,12 +226,14 @@ def _bulk_sections(node_repo: NodeRepository, ids: Sequence[str]) -> dict[str, l
     return sections
 
 
-def bulk_steps(node_repo: NodeRepository, ids: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+def bulk_steps(
+    node_repo: NodeRepository, ids: Sequence[str], store: str = "h"
+) -> dict[str, list[dict[str, Any]]]:
     events = LedgerRepository(node_repo.db).events_of(ids)
-    return {node_id: steps_of(found) for node_id, found in events.items()}
+    return {node_id: steps_of(found, store) for node_id, found in events.items()}
 
 
-def _bulk_jobs(job_repo: JobRepository, ids: Sequence[str]) -> dict[str, list[Job]]:
+def bulk_jobs(job_repo: JobRepository, ids: Sequence[str]) -> dict[str, list[Job]]:
     # `GraphData.jobs` keeps only the live ones (what discovery needs); a body shows every job a
     # node ever ran, so this reads the table itself rather than the snapshot's bulk read.
     if not ids:
@@ -312,8 +315,8 @@ def build_bodies(
         return {}
     deps_by_source, blocked_by_target = dependency_maps(data)
     sections = _bulk_sections(repos.node_repo, wanted)
-    jobs = _bulk_jobs(repos.job_repo, wanted)
-    steps = bulk_steps(repos.node_repo, wanted)
+    jobs = bulk_jobs(repos.job_repo, wanted)
+    steps = bulk_steps(repos.node_repo, wanted, repos.store)
     cached_conditions = repos.cache.all_conditions(repos.condition_ttl)
 
     merge_text = {

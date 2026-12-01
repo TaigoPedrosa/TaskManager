@@ -3,7 +3,7 @@ description: Open or export the interactive TaskManager visualizer DAG and dashb
 argument-hint: "[open | export [output-file]]"
 ---
 
-Show the task graph and dashboard. Neither form changes anything in the database.
+Show the board: Now, Decisions, Specs, Map, Stats and Timeline, with an item panel for the selected node or decision. Neither form changes anything in the database.
 
 - `$ARGUMENTS` starts with `export`: write a standalone HTML file and report its path.
   `tm web export -o <output-file>` — the output path is an option, not a positional argument, and

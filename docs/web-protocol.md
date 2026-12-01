@@ -4,29 +4,79 @@
 `/` and each view path, static assets, the `/ws` subscribe protocol, and a handful of paginated
 HTTP reads. This is the contract a client of that server builds against.
 
+## The estate document
+
+`GET /api/estate` returns the whole estate as one document: `{meta, nodes, runs, decisions}`.
+`meta` holds `estate` (the project name), `now`, `wave` (the next wave), `total`, `specs` (spec
+ids, open ones first) and `hash`. `nodes` is keyed by id; `runs` and `decisions` are lists. Every
+view of the page is drawn from it (`src/taskmanager/web/estate.py`).
+
+## Events
+
+`GET /api/events` returns `{"events": [...], "total": n}`, newest first, at most 5000 events with
+`total` the count before the cap. It reads the audit and archive ledgers merged, and takes
+`from` and `to` (ISO 8601), `node` and `subtree`, `types` (comma-separated: `steps`, `landings`,
+`decisions`, `findings`, `checks`, `notes`, `edits`) and `specs` (comma-separated spec ids).
+`GET /api/events?id=<event id>` returns one event view, or 404. Event ids are `h<n>` for the
+audit ledger and `a<n>` for the archive. The wording of an event comes from
+`src/taskmanager/web/events.py`.
+
 ## The live socket
 
-- `/ws` takes `{"type": "subscribe", "id", "filters", "open", "watch", "reset"}` and answers
-  `snapshot` (full state, on `reset: true` or a hash mismatch) or `update` (a diff since the
-  last message this session saw). A `LiveHub` (`src/taskmanager/web/live.py`) rebuilds its
-  model at most four times a second, on `PRAGMA data_version` moving or a lease/condition
-  deadline passing, and diffs it per session.
-- Every message shape, the visible-set and facet rules, and the row and body fields are
-  implemented in `src/taskmanager/web/live.py`, `rows.py`, `visibility.py` and `bodies.py`.
-  `tests/fixtures/statuses_hash.json` and `tests/fixtures/visibility_cases.json` are their
-  golden vectors.
+`/ws` carries protocol v2 (`src/taskmanager/web/live.py`). The client sends one frame type:
+
+```json
+{"type": "subscribe", "id": 1, "reset": true, "watch": ["API-AUTH"],
+ "windows": {"timeline": {"from": null, "to": null, "node": null, "subtree": false,
+                          "types": [], "specs": []}}}
+```
+
+- `id` is an integer the answer echoes as `re`. `reset: true` asks for a snapshot; without it
+  the server answers with an update holding only what the session has not seen.
+- `watch` lists up to 200 node and decision ids whose bodies the session wants.
+- `windows` names event windows: `timeline` and `item`. A window takes the
+  fields `/api/events` takes, with `types` and `specs` as lists. A window that did not change
+  since the last subscribe is not sent again.
+
+The server answers with one of:
+
+- `{"type": "snapshot", "re", "hash", "estate", "windows", "bodies"}`: the estate document, each
+  requested window as `{events, total}`, and the watched bodies by id.
+- `{"type": "update", "re", "hash", "items": [...]}`: `re` is the subscribe's `id`, or `null`
+  for a broadcast after the estate changed. Applying `items` in order to the last state gives
+  the new one.
+- `{"type": "error", "re", "detail"}`: an invalid frame; `re` is `null` when the frame carried
+  no usable id.
+
+An update's items, each with an `op`:
+
+| op | fields | meaning |
+| --- | --- | --- |
+| `node` | `node` | a node entry that is new or changed |
+| `run` | `run` | a run that is new or changed |
+| `decision` | `decision` | a decision that is new or changed |
+| `drop` | `kind`, `id` | a `node`, `run` or `decision` that is gone |
+| `meta` | `meta` | `meta` changed beyond `now` and `hash` |
+| `window` | `name`, `events`, `total` | a window re-read after its subscription changed |
+| `event` | `names`, `event` | a new event that falls inside the open windows in `names` |
+| `body` | `id`, `part`, `value` | a part of a watched body, or `null` when it is gone |
+| `section` | `id`, `key`, `section` | a watched node's section, or `null` when it is gone |
+
+```json
+{"type": "update", "re": 1, "hash": "9f2c...", "items": [
+  {"op": "window", "name": "timeline", "events": [], "total": 0}]}
+```
+
+The server rebuilds the document at most four times a second, when `PRAGMA data_version` moves or
+a lease or condition deadline passes, and diffs it per session. `hash` is the document's hash.
+A client whose update throws part-way subscribes again with `reset: true`, since only a snapshot
+makes a part-applied estate whole. A subscribe the server cannot answer gets an `error` frame
+and the socket stays open.
 
 ## HTTP reads
 
-- `GET /api/statuses`, `GET /api/nodes` (`parent=` or `ids=`, `include=body`, cursor-paginated)
-  and `GET /api/nodes/{id}` cover what a client reads over plain HTTP instead of the socket.
-- `GET /api/waves?depth=&size=&spec=` runs the Waves simulation server-side over one snapshot of
-  `state.db` and the cached conditions, and returns `{"waves": [...], "max_depth": n}`; `depth`
-  and `size` are bounds-checked server-side regardless of what the client sends, and the page
-  stops "Compute next wave" at `max_depth`.
-- `GET /api/decisions` (`status=open|answered|withdrawn`, cursor-paginated) pages the Decisions
-  view (`web/static/js/decisions.js`); the Open badge tracks the live `decisions_open` count
-  from every snapshot and update.
+- `GET /api/nodes/{id}` returns one node's body: its sections, records and detail.
+- `GET /api/decisions` (`status=open|answered|withdrawn`, cursor-paginated) pages decisions.
 
 ## Writes
 

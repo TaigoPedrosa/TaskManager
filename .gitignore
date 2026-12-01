@@ -12,7 +12,6 @@ spec-dashboard.html
 .coverage
 coverage.xml
 htmlcov/
-/tailwindcss
 .playwright-cli/
 .playwright-mcp/
 .taskmanager-bkp/

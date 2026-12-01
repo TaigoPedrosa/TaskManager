@@ -112,13 +112,6 @@ def test_web_post_with_a_retired_type_is_refused_naming_the_idiom(
     assert _node_repo(estate).get_verifications("P-1") == []
 
 
-def test_web_meta_offers_no_retired_type(estate: Path) -> None:
-    types = TestClient(create_app(estate)).get("/api/meta").json()["verification_types"]
-
-    assert VerificationType.TEST_COMMAND in types
-    assert not set(RETIRED) & set(types)
-
-
 @pytest.mark.parametrize("v_type", RETIRED)
 def test_a_stored_retired_row_fails_naming_the_idiom(
     estate: Path, v_type: VerificationType

@@ -1,6 +1,7 @@
-"""`LiveHub`: one published model per app, one `Session` per `/ws` socket, diffed against what
-that socket already holds. `refresh()` is the whole detect-rebuild-broadcast cycle, called on a
-timer in `app.py` and directly by tests."""
+"""`LiveHub`: one estate document per app, one `Session` per `/ws` socket, diffed against what
+that socket was last sent. `refresh()` is the whole detect-build-broadcast cycle, called on a timer
+in `app.py` and directly by tests: the document is built off the session lock, which is held only
+to swap it in, diff and send."""
 
 import asyncio
 import json
@@ -11,17 +12,16 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from fastapi import WebSocketDisconnect
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.models import Job, Lease, Node
+from taskmanager.core.models import Lease, Node
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.graph_reader import GraphData
-from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
-from taskmanager.db.job_repo import JobRepository, _row_to_job
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.utils import parse_db_datetime
@@ -34,45 +34,38 @@ from taskmanager.engine.archive import (
 )
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores, archived_rows, bodies_with_archive
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
 from taskmanager.web.bodies import (
     BodyRepos,
     _condition_result,
     body_items,
+    bulk_jobs,
     bulk_steps,
     lease_dict,
     refresh_relations,
 )
-from taskmanager.web.rows import (
-    ARCHIVED_MODES,
-    ArchivedMode,
-    build_rows,
-    decisions_open,
-    row_digest,
-    rows_in,
-    statuses,
-    statuses_hash,
+from taskmanager.web.estate import build_estate
+from taskmanager.web.events import (
+    EventSource,
+    EventType,
+    Row,
+    Window,
+    event_view,
+    in_window,
+    read_events,
+    window_events,
 )
-from taskmanager.web.visibility import Filters, facets, parse_filters, project_edges, visible_ids
 
-_MAX_WATCH = 200
+_MAX_WATCH: Final = 200
+type WindowName = Literal["timeline", "item"]
+_KINDS: Final = ("node", "run", "decision")
+# Meta fields every build moves, so a build that changed nothing else sends no `meta` op.
+_MOVING: Final = frozenset({"now", "hash"})
 
+_logger = logging.getLogger(__name__)
 
-def _bulk_jobs(job_repo: JobRepository, ids: Sequence[str]) -> dict[str, list[Job]]:
-    # Mirrors `bodies._bulk_jobs`: every job a node ever ran, one query for the whole set.
-    if not ids:
-        return {}
-    placeholders = ",".join("?" for _ in ids)
-    with job_repo.db.get_state_connection() as conn:
-        rows = conn.execute(
-            f"SELECT {_JOB_COLUMNS} FROM jobs WHERE node_id IN ({placeholders}) ORDER BY rowid ASC",
-            tuple(ids),
-        ).fetchall()
-    jobs: dict[str, list[Job]] = {}
-    for r in rows:
-        job = _row_to_job(r)
-        jobs.setdefault(job.node_id, []).append(job)
-    return jobs
+ARCHIVE_RETRY = timedelta(minutes=1)
+BUILD_RETRY = timedelta(seconds=5)
 
 
 def _runtime_parts(
@@ -82,7 +75,7 @@ def _runtime_parts(
     does not cover, since none of them live in the node's own row or in a table a rev trigger
     watches: the ledger records a step's end after the state write that bumped the rev. One
     bulk query each, regardless of how many ids are asked for."""
-    jobs = _bulk_jobs(repos.job_repo, ids)
+    jobs = bulk_jobs(repos.job_repo, ids)
     steps = bulk_steps(repos.node_repo, ids)
     cached_conditions = repos.cache.all_conditions(repos.condition_ttl)
     parts: dict[str, dict[str, Any]] = {}
@@ -103,12 +96,6 @@ def _runtime_parts(
             ],
         }
     return parts
-
-
-_logger = logging.getLogger(__name__)
-
-
-ARCHIVE_RETRY = timedelta(minutes=1)
 
 
 def _next_deadline(
@@ -136,12 +123,74 @@ def _next_deadline(
     return min((d for d in deadlines if d > now), default=None)
 
 
+@dataclass(frozen=True)
+class _Index:
+    """A document's entities by id, the form a session's diff reads. Documents are never
+    mutated once built, so a session holds the index it was last sent by reference."""
+
+    node: Mapping[str, Any]
+    run: Mapping[str, Any]
+    decision: Mapping[str, Any]
+    meta: Mapping[str, Any]
+
+    def entry(self, node_id: str) -> Any:
+        return self.node.get(node_id) or self.decision.get(node_id)
+
+
+_NOTHING: Final = _Index({}, {}, {}, {})
+
+
+def _index(document: Mapping[str, Any]) -> _Index:
+    return _Index(
+        document["nodes"],
+        {r["id"]: r for r in document["runs"]},
+        {d["id"]: d for d in document["decisions"]},
+        {k: v for k, v in document["meta"].items() if k not in _MOVING},
+    )
+
+
+def _diff(sent: _Index, index: _Index, meta: Mapping[str, Any]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for kind in _KINDS:
+        old, new = getattr(sent, kind), getattr(index, kind)
+        items += [{"op": kind, kind: v} for i, v in new.items() if old.get(i) != v]
+        items += [{"op": "drop", "kind": kind, "id": i} for i in old if i not in new]
+    if sent.meta != index.meta:
+        items.append({"op": "meta", "meta": meta})
+    return items
+
+
+def _newest(source: EventSource) -> int:
+    """The newest ledger id `source` holds. An archive id never reaches the hot ledger's own
+    sequence, since every archived row was a hot row first, so every hot row written after this
+    read has a larger id."""
+    return max((int(r.event.id or 0) for r in source.rows), default=0)
+
+
+class WindowFrame(BaseModel):
+    from_: AwareDatetime | None = Field(default=None, alias="from")
+    to: AwareDatetime | None = None
+    node: str | None = None
+    subtree: bool = False
+    types: list[EventType] = Field(default_factory=list)
+    specs: list[str] = Field(default_factory=list)
+
+    def window(self) -> Window:
+        return Window(
+            self.from_,
+            self.to,
+            self.node,
+            self.subtree,
+            frozenset(self.types),
+            frozenset(self.specs),
+        )
+
+
 class SubscribeFrame(BaseModel):
     id: int
-    filters: dict[str, str] = Field(default_factory=dict)
-    open: list[str] = Field(default_factory=list)
-    watch: list[str] = Field(default_factory=list)
     reset: bool = False
+    watch: list[str] = Field(default_factory=list, max_length=_MAX_WATCH)
+    windows: dict[WindowName, WindowFrame] = Field(default_factory=dict)
 
 
 class Socket(Protocol):
@@ -151,25 +200,33 @@ class Socket(Protocol):
     async def send_json(self, data: Any) -> None: ...
 
 
+@dataclass(frozen=True)
+class _Held:
+    window: Window
+    # The newest ledger id the window's read saw: a broadcast appends only rows past it.
+    after: int
+
+
 @dataclass
 class Session:
     websocket: Socket
-    filters: Filters = field(default_factory=Filters)
-    open: set[str] = field(default_factory=set)
     watch: set[str] = field(default_factory=set)
+    windows: dict[str, _Held] = field(default_factory=dict)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # What this socket already holds, so the next diff starts from what it was actually sent
-    # rather than from the hub's own last-published state.
-    sent_rows: dict[str, str] = field(default_factory=dict)
-    sent_edges: set[tuple[str, ...]] = field(default_factory=set)
-    # Which spec entries this socket holds (statuses items travel only on entry add/remove);
-    # per-(spec, plan) counts digest is tracked separately, since a count change travels as
-    # its own item instead.
-    sent_statuses: set[str | None] = field(default_factory=set)
-    sent_plan_counts: dict[tuple[str | None, str | None], str] = field(default_factory=dict)
-    sent_facets: str | None = None
-    sent_decisions_open: int | None = None
+    # None until the first subscribe: a broadcast reaches only a socket that asked for the estate.
+    sent: _Index | None = None
     sent_bodies: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _Built:
+    document: dict[str, Any]
+    index: _Index
+    bodies: dict[str, dict[str, Any]]
+    source: EventSource
+    fresh: list[tuple[Row, dict[str, Any]]]
+    newest: int
+    archive: int
 
 
 class LiveHub:
@@ -208,28 +265,25 @@ class LiveHub:
         # ponytail: a spec due but blocked is tried again once a minute rather than on every
         # rebuild; reading its blockers' clearing from the change itself would make it immediate.
         self._archive_retry: datetime | None = None
-        # The archive's rows are rebuilt only when archive.db changes.
+        # A build that raised is tried again after BUILD_RETRY, not on every tick: a failure that
+        # persists would otherwise rebuild the whole estate four times a second.
+        self._build_retry: datetime | None = None
+        # The archive's stores are opened again only when archive.db changes.
         self._archive_conn: sqlite3.Connection | None = None
-        self._cold_version: int | None = None
-        self._cold_rows: dict[str, dict[str, Any]] = {}
-        # Guards a rebuild's diff step against a subscribe answered mid-cycle: both touch a
-        # session's `sent_*` fields, and a subscribe must always start from what was last
-        # actually sent.
+        self._cold_stores: tuple[int, Stores] | None = None
+        # Guards the swap, the diff and the send against a subscribe answered meanwhile: both
+        # read and write a session's `sent*` fields, and a subscribe must always start from
+        # what was last actually sent.
         self._lock = asyncio.Lock()
-        # `self.sessions` is read (as a list, for the rebuild's diff pass) from the thread
-        # `asyncio.to_thread` runs it on, while a socket connecting or closing mutates it from
-        # the event loop thread -- a plain dict is not safe for that on its own.
+        # `self.sessions` is read from the threads `asyncio.to_thread` runs builds on, while a
+        # socket connecting or closing mutates it from the event loop thread.
         self._sessions_lock = threading.Lock()
         self.sessions: dict[int, Session] = {}
-        self.rows: dict[str, dict[str, Any]] = {}
-        self.statuses_by_mode: dict[ArchivedMode, list[dict[str, Any]]] = {
-            mode: [] for mode in ARCHIVED_MODES
-        }
-        self.hash_by_mode: dict[ArchivedMode, str] = dict.fromkeys(
-            ARCHIVED_MODES, statuses_hash([])
-        )
-        self.decisions_open: int = 0
-        self._raw_edges: list[tuple[str, str, str]] = []
+        self.document: dict[str, Any] | None = None
+        self._index = _NOTHING
+        # The newest ledger id the swapped-in document's build saw.
+        self._newest: int | None = None
+        self._archive_seen: int | None = None
         self._bodies: dict[str, dict[str, Any]] = {}
 
     def _body_repos(self) -> BodyRepos:
@@ -246,17 +300,17 @@ class LiveHub:
         _logger.warning("spec %s was not archived: %s", spec_id, type(exc).__name__)
 
     def _cold(self) -> Stores:
-        return archive_stores(self._root, self._cache, self._condition_ttl(), self._assets_dir)
+        version = self._archive_version()
+        if self._cold_stores is None or self._cold_stores[0] != version:
+            stores = archive_stores(
+                self._root, self._cache, self._condition_ttl(), self._assets_dir
+            )
+            self._cold_stores = (version, stores)
+        return self._cold_stores[1]
 
-    @property
-    def statuses(self) -> list[dict[str, Any]]:
-        return self.statuses_by_mode["exclude"]
-
-    @property
-    def hash(self) -> str:
-        return self.hash_by_mode["exclude"]
-
-    # -- sessions -----------------------------------------------------------------------------
+    def _hash(self) -> str:
+        assert self.document is not None
+        return str(self.document["meta"]["hash"])
 
     def open_session(self, websocket: Socket) -> Session:
         session = Session(websocket=websocket)
@@ -268,6 +322,10 @@ class LiveHub:
         with self._sessions_lock:
             self.sessions.pop(id(session), None)
 
+    def _watched(self) -> set[str]:
+        with self._sessions_lock:
+            return {i for session in self.sessions.values() for i in session.watch}
+
     async def _send(self, session: Session, message: dict[str, Any]) -> None:
         async with session.send_lock:
             try:
@@ -275,21 +333,19 @@ class LiveHub:
             except WebSocketDisconnect, RuntimeError, OSError:
                 pass
 
-    # -- incoming frames ------------------------------------------------------------------------
-
     async def handle_frame(self, session: Session, text: str) -> None:
-        # Off the event loop, same as a rebuild: building a newly-watched id's body below
-        # reads the state and cache dbs, and a subscribe frame must never block other sockets
-        # on that any more than `refresh()` blocks them on its own rebuild.
+        # Off the event loop, as a build is: a newly watched body and a changed window read the
+        # databases. Under the lock, so the reads land between two swaps and the next
+        # broadcast diffs from exactly what this answer carried.
         async with self._lock:
             message = await asyncio.to_thread(self._process_frame, session, text)
-        await self._send(session, message)
+            await self._send(session, message)
 
     def _ensure_bodies(self, ids: Iterable[str]) -> None:
         """A session that starts watching an id must see its body right away, not once some
         unrelated write next triggers a rebuild -- on an idle estate that rebuild may never
-        come. `wanted` is filtered to known rows so a bogus or stale id builds nothing."""
-        wanted = [i for i in dict.fromkeys(ids) if i not in self._bodies and i in self.rows]
+        come."""
+        wanted = [i for i in dict.fromkeys(ids) if i not in self._bodies]
         if not wanted:
             return
         view = DisplayView(self._snapshots, self._cache, self._condition_ttl())
@@ -308,185 +364,144 @@ class LiveHub:
             frame = SubscribeFrame.model_validate(raw)
         except ValidationError as exc:
             return {"type": "error", "re": req_id, "detail": str(exc)}
-        if len(frame.watch) > _MAX_WATCH:
-            return {"type": "error", "re": frame.id, "detail": "watch holds at most 200 ids"}
+        if self.document is None:
+            return {"type": "error", "re": frame.id, "detail": "the estate is not built yet"}
         try:
-            new_filters = parse_filters(frame.filters)
-        except ValueError as exc:
-            return {"type": "error", "re": frame.id, "detail": str(exc)}
+            return self._answer(session, frame)
+        except Exception:
+            # An uncaught error drops the socket, and the client reconnects with the same frame.
+            _logger.exception("subscribe %s could not be answered", frame.id)
+            return {
+                "type": "error",
+                "re": frame.id,
+                "detail": "the server failed to answer the subscribe",
+            }
 
-        session.filters = new_filters
-        session.open = set(frame.open)
+    def _answer(self, session: Session, frame: SubscribeFrame) -> dict[str, Any]:
         session.watch = set(frame.watch)
         self._ensure_bodies(session.watch)
+        wanted = {name: w.window() for name, w in frame.windows.items()}
+        held = session.windows
+        read = {
+            name: w
+            for name, w in wanted.items()
+            if frame.reset or name not in held or held[name].window != w
+        }
+        windows: dict[str, dict[str, Any]] = {}
+        newest = 0
+        if read:
+            source = read_events((self._hot_view(), self._body_repos()), self._cold())
+            newest = _newest(source)
+            windows = {name: window_events(w, source) for name, w in read.items()}
+        session.windows = {
+            name: _Held(w, newest) if name in read else held[name] for name, w in wanted.items()
+        }
 
         if frame.reset:
-            session.sent_rows = {}
-            session.sent_edges = set()
-            session.sent_statuses = set()
-            session.sent_plan_counts = {}
-            session.sent_facets = None
-            session.sent_decisions_open = None
-            session.sent_bodies = {}
-            return self._snapshot_message(session, frame.id)
-        return self._update_message(session, frame.id)
+            bodies = {i: self._bodies[i] for i in session.watch if i in self._bodies}
+            session.sent = self._index
+            session.sent_bodies = dict(bodies)
+            return {
+                "type": "snapshot",
+                "re": frame.id,
+                "hash": self._hash(),
+                "estate": self.document,
+                "windows": windows,
+                "bodies": bodies,
+            }
+        items = self._entity_items(session)
+        items += [{"op": "window", "name": name, **found} for name, found in windows.items()]
+        items += self._body_items(session)
+        return {"type": "update", "re": frame.id, "hash": self._hash(), "items": items}
 
-    # -- per-session views ----------------------------------------------------------------------
+    def _entity_items(self, session: Session) -> list[dict[str, Any]]:
+        assert self.document is not None
+        items = _diff(session.sent or _NOTHING, self._index, self.document["meta"])
+        session.sent = self._index
+        return items
 
-    def _visible(self, session: Session) -> tuple[list[str], list[list[str]], dict[str, Any]]:
-        rows = rows_in(self.rows, session.filters.archived)
-        visible = visible_ids(rows, session.filters, list(session.open))
-        edges = project_edges(self._raw_edges, rows, visible)
-        facet_data = facets(rows, session.filters)
-        return visible, edges, facet_data
-
-    def _snapshot_message(self, session: Session, req_id: int) -> dict[str, Any]:
-        visible, edges, facet_data = self._visible(session)
-        bodies = {i: self._bodies[i] for i in session.watch if i in self._bodies}
-        entries = self.statuses_by_mode[session.filters.archived]
-        session.sent_rows = {i: row_digest(self.rows[i]) for i in visible}
-        session.sent_edges = {tuple(e) for e in edges}
-        session.sent_statuses = {e["spec"] for e in entries}
-        session.sent_plan_counts = {
-            (e["spec"], p["plan"]): row_digest(p["counts"]) for e in entries for p in e["plans"]
-        }
-        session.sent_facets = row_digest(facet_data)
-        session.sent_decisions_open = self.decisions_open
-        session.sent_bodies = dict(bodies)
-        return {
-            "type": "snapshot",
-            "re": req_id,
-            "hash": self.hash_by_mode[session.filters.archived],
-            "statuses": entries,
-            "facets": facet_data,
-            "decisions_open": self.decisions_open,
-            "rows": [self.rows[i] for i in visible],
-            "edges": edges,
-            "bodies": bodies,
-        }
-
-    def _update_message(self, session: Session, req_id: int | None) -> dict[str, Any]:
-        return {
-            "type": "update",
-            "re": req_id,
-            "hash": self.hash_by_mode[session.filters.archived],
-            "items": self._update_items(session),
-        }
-
-    def _update_items(self, session: Session) -> list[dict[str, Any]]:
+    @staticmethod
+    def _event_items(session: Session, built: _Built) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        visible, edges, facet_data = self._visible(session)
-        visible_set = set(visible)
+        for row, view in built.fresh:
+            names = [
+                name
+                for name, held in session.windows.items()
+                if held.window.to is None
+                and int(row.event.id or 0) > held.after
+                and in_window(row, held.window, built.source)
+            ]
+            if names:
+                items.append({"op": "event", "names": names, "event": view})
+        return items
 
-        new_row_digests = {i: row_digest(self.rows[i]) for i in visible}
-        for node_id, digest in new_row_digests.items():
-            if session.sent_rows.get(node_id) != digest:
-                items.append({"op": "row", "row": self.rows[node_id]})
-        for node_id in session.sent_rows:
-            if node_id not in visible_set:
-                items.append({"op": "drop", "id": node_id})
-        session.sent_rows = new_row_digests
-
-        new_edge_set = {tuple(e) for e in edges}
-        if new_edge_set != session.sent_edges:
-            add = [list(e) for e in new_edge_set - session.sent_edges]
-            remove = [list(e) for e in session.sent_edges - new_edge_set]
-            items.append({"op": "edges", "add": add, "remove": remove})
-        session.sent_edges = new_edge_set
-
-        # A `statuses` item only ever carries a spec entry appearing or disappearing whole
-        # (a spec created or deleted, or the first/last plan under spec `null`); a count
-        # change inside an entry that stays travels as its own `plan_counts` item instead, so
-        # one plan's count moving never resends every other plan in the same spec.
-        entry_by_spec = {e["spec"]: e for e in self.statuses_by_mode[session.filters.archived]}
-        new_spec_keys = set(entry_by_spec)
-        added_specs = new_spec_keys - session.sent_statuses
-        removed_specs = session.sent_statuses - new_spec_keys
-        for spec_id in added_specs:
-            items.append({"op": "statuses", "spec": spec_id, "entry": entry_by_spec[spec_id]})
-        for spec_id in removed_specs:
-            items.append({"op": "statuses", "spec": spec_id, "entry": None})
-        session.sent_statuses = new_spec_keys
-
-        new_plan_counts = {
-            (spec_id, p["plan"]): row_digest(p["counts"])
-            for spec_id, entry in entry_by_spec.items()
-            for p in entry["plans"]
-        }
-        for spec_id, entry in entry_by_spec.items():
-            if spec_id in added_specs:
-                continue  # already carried whole, inside the entry just sent above
-            for p in entry["plans"]:
-                key = (spec_id, p["plan"])
-                if session.sent_plan_counts.get(key) != new_plan_counts[key]:
-                    items.append(
-                        {
-                            "op": "plan_counts",
-                            "spec": spec_id,
-                            "plan": p["plan"],
-                            "counts": p["counts"],
-                        }
-                    )
-        for spec_id, plan_id in session.sent_plan_counts:
-            if spec_id in removed_specs:
-                continue  # already dropped whole, by the entry: None just sent above
-            if (spec_id, plan_id) not in new_plan_counts:
-                items.append(
-                    {"op": "plan_counts", "spec": spec_id, "plan": plan_id, "counts": None}
-                )
-        session.sent_plan_counts = new_plan_counts
-
-        facets_digest = row_digest(facet_data)
-        if facets_digest != session.sent_facets:
-            items.append({"op": "facets", "facets": facet_data})
-        session.sent_facets = facets_digest
-
-        if session.sent_decisions_open != self.decisions_open:
-            items.append({"op": "decisions_open", "count": self.decisions_open})
-        session.sent_decisions_open = self.decisions_open
-
+    def _body_items(self, session: Session) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
         for node_id in session.watch:
             new_body = self._bodies.get(node_id)
             if new_body is None:
                 continue
-            old_body = session.sent_bodies.get(node_id)
-            if old_body == new_body:
-                continue
-            items.extend(body_items(node_id, old_body, new_body))
+            items.extend(body_items(node_id, session.sent_bodies.get(node_id), new_body))
             session.sent_bodies[node_id] = new_body
         for node_id in list(session.sent_bodies):
             if node_id not in session.watch:
                 del session.sent_bodies[node_id]
-
         return items
-
-    # -- detect, rebuild, broadcast -------------------------------------------------------------
 
     async def refresh(self) -> None:
         if not self._should_rebuild():
             return
-        # Sent under the lock: a subscribe answered after the diff step must not reach a client
+        try:
+            built = await asyncio.to_thread(self._build, self._watched())
+        except Exception as exc:
+            # The change that failed must still read as unseen once the retry is due.
+            self._last_versions = None
+            if self.document is None:
+                # Nothing to serve: the app's startup refuses, as on a schema it cannot read.
+                raise
+            self._build_retry = self._clock() + BUILD_RETRY
+            _logger.warning("estate build failed: %r", exc, exc_info=exc)
+            return
+        # Sent under the lock: a subscribe answered after this diff must not reach a client
         # before the broadcast whose diff it was computed against.
         async with self._lock:
-            try:
-                broadcasts = await asyncio.to_thread(self._rebuild_and_diff)
-            except Exception:
-                # The change that failed must still read as unseen on the next tick.
-                self._last_versions = None
-                raise
-            for session, items in broadcasts:
+            rekeyed = self._archive_seen != built.archive
+            self._swap(built)
+            with self._sessions_lock:
+                sessions = [s for s in self.sessions.values() if s.sent is not None]
+            for session in sessions:
+                items = self._entity_items(session)
+                items += self._event_items(session, built)
+                items += self._rekeyed_items(session, built) if rekeyed else []
+                items += self._body_items(session)
                 if items:
                     await self._send(
                         session,
-                        {
-                            "type": "update",
-                            "re": None,
-                            "hash": self.hash_by_mode[session.filters.archived],
-                            "items": items,
-                        },
+                        {"type": "update", "re": None, "hash": self._hash(), "items": items},
                     )
 
+    def _rekeyed_items(self, session: Session, built: _Built) -> list[dict[str, Any]]:
+        """An archive write re-keys events from `h` to `a` ids and appends no hot row, so every
+        window is read again."""
+        session.windows = {n: _Held(h.window, built.newest) for n, h in session.windows.items()}
+        return [
+            {"op": "window", "name": name, **window_events(held.window, built.source)}
+            for name, held in session.windows.items()
+        ]
+
+    def _swap(self, built: _Built) -> None:
+        self.document = built.document
+        self._index = built.index
+        self._newest = built.newest
+        self._archive_seen = built.archive
+        # A subscribe answered while the build ran may watch ids the build never saw.
+        watched = self._watched()
+        bodies = {**self._bodies, **built.bodies}
+        self._bodies = {i: b for i, b in bodies.items() if i in watched}
+
     def _should_rebuild(self) -> bool:
+        if self._build_retry is not None and self._clock() < self._build_retry:
+            return False
         versions = tuple(
             conn.execute("PRAGMA data_version").fetchone()[0]
             for conn in (self._state_conn, self._cache_conn, self._ledger_conn)
@@ -497,12 +512,6 @@ class LiveHub:
             return False
         self._last_versions = versions
         return True
-
-    def _rebuild_and_diff(self) -> list[tuple[Session, list[dict[str, Any]]]]:
-        self._rebuild()
-        with self._sessions_lock:
-            sessions = list(self.sessions.values())
-        return [(session, self._update_items(session)) for session in sessions]
 
     def _archive_version(self) -> int:
         """Moves when another connection commits to archive.db, as the other databases' versions
@@ -524,7 +533,7 @@ class LiveHub:
         hours = self._config.project().archive.automatically_after_hours
         return archive_schedule(specs, self._ledger, now, hours)
 
-    def _rebuild(self) -> None:
+    def _build(self, watched: set[str]) -> _Built:
         now = self._clock()
         view = self._hot_view()
         schedule = self._schedule(view, now)
@@ -537,50 +546,38 @@ class LiveHub:
         next_boundary = schedule.next_boundary
         if schedule.due and self._archive_retry is not None:
             next_boundary = min(filter(None, (next_boundary, self._archive_retry)))
-        version = self._archive_version()
-        if version != self._cold_version:
-            self._cold_rows = archived_rows(self._cold()[0])
-            self._cold_version = version
-        new_rows = build_rows(view) | self._cold_rows
-        raw_edges = [(source, target, "depends_on") for source, target in view.snapshot.edges]
-
-        with self._sessions_lock:
-            watched = {i for session in self.sessions.values() for i in session.watch}
-
-        changed_ids = [
-            node_id
-            for node_id in watched
-            if node_id not in self._bodies
-            or self.rows.get(node_id, {}).get("rev") != new_rows.get(node_id, {}).get("rev")
-        ]
         repos = self._body_repos()
-        if changed_ids:
-            self._bodies.update(bodies_with_archive(view, repos, changed_ids, self._cold))
-        # An archived body never moves, so only the hot ones are refreshed.
-        stale = {
-            i: self._bodies[i]
-            for i in watched
-            if i not in changed_ids and i in self._bodies and i in data.nodes
-        }
-        if stale:
-            relations = refresh_relations(view, data, stale)
-            for node_id, parts in _runtime_parts(repos, data, list(stale)).items():
-                self._bodies[node_id] = {
-                    **self._bodies[node_id],
-                    **parts,
-                    **relations.get(node_id, {}),
-                }
-        for node_id in list(self._bodies):
-            if node_id not in watched:
-                del self._bodies[node_id]
+        stores, cold = (view, repos), self._cold()
+        assert self._cold_stores is not None
+        archive = self._cold_stores[0]
+        document = build_estate(stores, cold, now)
+        index = _index(document)
+        source = read_events(stores, cold)
+        newest = _newest(source)
+        fresh = (
+            []
+            if self._newest is None
+            else [
+                (row, event_view(row, source.records))
+                for row in source.rows
+                if row.store == "h" and int(row.event.id or 0) > self._newest
+            ]
+        )
 
-        self.rows = new_rows
-        self.statuses_by_mode = {mode: statuses(rows_in(new_rows, mode)) for mode in ARCHIVED_MODES}
-        self.hash_by_mode = {
-            mode: statuses_hash(entries) for mode, entries in self.statuses_by_mode.items()
-        }
-        self.decisions_open = decisions_open(view)
-        self._raw_edges = raw_edges
+        prior = dict(self._bodies)
+        bodies = dict(prior)
+        # A watched id with no body yet was set by a subscribe answering while this build ran.
+        changed = [i for i in watched if i not in prior or self._index.entry(i) != index.entry(i)]
+        bodies.update(bodies_with_archive(view, repos, changed, self._cold))
+        # What no entry of the node's own holds -- a neighbour's status, its lease, the steps the
+        # ledger records after the state write -- is read again for every hot body. An archived
+        # body never moves.
+        hot = {i: bodies[i] for i in watched if i in data.nodes}
+        relations = refresh_relations(view, data, hot)
+        for node_id, parts in _runtime_parts(repos, data, list(hot)).items():
+            bodies[node_id] = {**bodies[node_id], **parts, **relations.get(node_id, {})}
+
         self._deadline = _next_deadline(
             data.leases, self._cache_conn, self._condition_ttl(), next_boundary, now
         )
+        return _Built(document, index, bodies, source, fresh, newest, archive)

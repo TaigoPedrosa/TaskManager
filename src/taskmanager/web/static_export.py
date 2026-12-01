@@ -1,17 +1,17 @@
 """Static standalone HTML generator for TaskManager offline visualizer.
 
-Builds `STATIC_DATA` from `rows.py`, `visibility.py` and `bodies.py` directly -- the same
-read path the live view and `/ws` share -- rather than driving the HTTP app through a
+Builds `STATIC_DATA` -- `{estate, events, bodies}` -- from `estate.py`, `events.py` and
+`bodies.py` directly, the read path `/ws` shares, rather than driving the HTTP app through a
 `TestClient`.
 """
 
 import base64
 import mimetypes
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from taskmanager.core.enums import NodeKind
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
@@ -19,10 +19,11 @@ from taskmanager.di.container import create_container
 from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.config import ConfigStore, project_name
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.app import VENDOR_DIR, _decision_item
-from taskmanager.web.archived import archive_stores, rows_with_archive
-from taskmanager.web.bodies import BodyRepos, build_bodies
-from taskmanager.web.rows import rows_in, statuses, statuses_hash
+from taskmanager.web.app import VENDOR_DIR
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web.bodies import BodyRepos
+from taskmanager.web.estate import build_estate
+from taskmanager.web.events import Window, events_in
 from taskmanager.web.ui import get_web_html
 
 # Above this, an attachment ships as a name-only link in the static export rather than
@@ -45,25 +46,23 @@ def _embed_vendor_script(match: re.Match[str]) -> str:
     return f'<script src="data:text/javascript;base64,{data}"></script>'
 
 
-def _embed_attachments(bodies: dict[str, Any], project_root: Path) -> None:
+def _embed_attachments(attachments: list[dict[str, Any]], project_root: Path) -> None:
     assets_dir = project_root / ".taskmanager" / "assets"
-    for body in bodies.values():
-        attachments = (body.get("node") or {}).get("frontmatter", {}).get("attachments") or []
-        for entry in attachments:
-            # Same pattern `/assets/{name}` enforces: a node's `attachments` frontmatter is
-            # attacker-writable through `PATCH /api/nodes/{id}`, so an unvalidated name here
-            # would let the export join `../../elsewhere` onto `assets_dir` and embed a file
-            # from outside the project as a `data:` URI.
-            if not ASSET_NAME_RE.fullmatch(entry.get("asset") or ""):
-                continue
-            asset_path = assets_dir / entry["asset"]
-            mime = entry.get("mime") or mimetypes.guess_type(entry["asset"])[0] or ""
-            if not mime.startswith("image/") or not asset_path.is_file():
-                continue
-            if asset_path.stat().st_size > _MAX_INLINE_ASSET_BYTES:
-                continue
-            data = base64.b64encode(asset_path.read_bytes()).decode("ascii")
-            entry["data_uri"] = f"data:{mime};base64,{data}"
+    for entry in attachments:
+        # Same pattern `/assets/{name}` enforces: a node's `attachments` frontmatter is
+        # attacker-writable through `PATCH /api/nodes/{id}`, so an unvalidated name here
+        # would let the export join `../../elsewhere` onto `assets_dir` and embed a file
+        # from outside the project as a `data:` URI.
+        if not ASSET_NAME_RE.fullmatch(entry.get("asset") or ""):
+            continue
+        asset_path = assets_dir / entry["asset"]
+        mime = entry.get("mime") or mimetypes.guess_type(entry["asset"])[0] or ""
+        if not mime.startswith("image/") or not asset_path.is_file():
+            continue
+        if asset_path.stat().st_size > _MAX_INLINE_ASSET_BYTES:
+            continue
+        data = base64.b64encode(asset_path.read_bytes()).decode("ascii")
+        entry["data_uri"] = f"data:{mime};base64,{data}"
 
 
 def _embed_one_image(match: re.Match[str], root: Path) -> str:
@@ -101,11 +100,6 @@ def export_static_html(project_root: Path, output_file: Path) -> Path:
     condition_ttl = config.condition_ttl
 
     view = DisplayView(snapshots, cache, condition_ttl)
-    cold_view, cold_repos = archive_stores(project_root, cache, condition_ttl, assets_dir)
-    rows = rows_with_archive(view, cold_view)
-    entries = statuses(rows_in(rows, "exclude"))
-    edges = [[source, target, "depends_on"] for source, target in view.snapshot.edges]
-
     repos = BodyRepos(
         node_repo=node_repo,
         job_repo=job_repo,
@@ -113,26 +107,29 @@ def export_static_html(project_root: Path, output_file: Path) -> Path:
         condition_ttl=condition_ttl,
         assets_dir=assets_dir,
     )
-    decision_nodes = node_repo.list_nodes(kind=NodeKind.DECISION)
-    # `rows` excludes decisions (rows.py skips them), but the Decisions view opens one by id
-    # through the same `bodies` map every other node detail comes from.
-    bodies = build_bodies(view, [*rows.keys(), *(d.id for d in decision_nodes)], repos=repos)
-    bodies |= build_bodies(cold_view, list(rows), repos=cold_repos)
-    decisions = [_decision_item(d, node_repo, assets_dir) for d in decision_nodes]
+    hot: Stores = (view, repos)
+    cold = archive_stores(project_root, cache, condition_ttl, assets_dir)
+    estate = build_estate(hot, cold, datetime.now(tz=UTC))
+    # Decisions are nodes of the graph too, so one id list reaches every body the page opens.
+    ids = [*view.snapshot.graph_data().nodes, *cold[0].snapshot.graph_data().nodes]
+    bodies = bodies_with_archive(view, repos, ids, lambda: cold)
 
-    _embed_attachments(bodies, project_root)
+    for body in bodies.values():
+        _embed_attachments(
+            (body.get("node") or {}).get("frontmatter", {}).get("attachments") or [], project_root
+        )
+    for decision in estate["decisions"]:
+        _embed_attachments(decision["attachments"], project_root)
     root = project_root.resolve()
     for body in bodies.values():
         _embed_section_images(body.get("sections") or [], root)
 
+    # Uncapped: the page filters this list itself, so an older range and an older event's panel
+    # need the events the live server would read for them.
     initial_data = {
-        "statuses": entries,
-        "hash": statuses_hash(entries),
-        "archived_statuses": statuses(rows_in(rows, "only")),
-        "rows": rows,
-        "edges": edges,
+        "estate": estate,
+        "events": events_in(Window(), hot, cold, uncapped=True),
         "bodies": bodies,
-        "decisions": decisions,
     }
 
     html_content = _VENDOR_SCRIPT_RE.sub(

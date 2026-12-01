@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -27,12 +26,11 @@ from taskmanager.engine.claims import ClaimResult, Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 from taskmanager.renderers.importers import BulkImporter
-from taskmanager.web.app import create_app
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, git, make_estate, stored
+from lifecycle_estate import attach_landing, commit, git, make_estate, planned_now, stored
 
 MAIN_GATE = ProjectConfig(
     repos={
@@ -227,8 +225,6 @@ def test_wave_discover_and_the_waves_view_agree_on_a_landed_plan_s_review_and_a_
     )
     assert res.exit_code == 0, res.output
     chosen = [(c["id"], c["action"]) for c in json.loads(res.stdout.splitlines()[0])["chosen"]]
-    wave = TestClient(create_app(root)).get("/api/waves", params={"size": 5}).json()["waves"][0]
-    simulated = [(e["id"], e["action"]) for e in wave["entries"]]
 
     assert sorted(chosen) == [("S-MIG", "review"), ("S-NEXT", "implement"), ("S-P", "review")]
-    assert simulated == chosen
+    assert planned_now(root) == sorted(chosen)

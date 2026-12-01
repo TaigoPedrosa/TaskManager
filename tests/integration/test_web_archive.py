@@ -25,7 +25,6 @@ from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web import live
 from taskmanager.web.app import create_app
 from taskmanager.web.live import LiveHub
-from taskmanager.web.rows import statuses_hash
 from taskmanager.web.static_export import export_static_html
 
 runner = CliRunner()
@@ -105,21 +104,13 @@ def estate(tmp_path: Path) -> Estate:
     return built
 
 
-def _specs(entries: list[dict[str, Any]]) -> set[str | None]:
-    return {entry["spec"] for entry in entries}
+def _spec_flags(estate_root: Path) -> dict[str, bool]:
+    nodes = TestClient(create_app(estate_root)).get("/api/estate").json()["nodes"]
+    return {i: n["archived"] for i, n in nodes.items() if n["kind"] == "spec"}
 
 
-@pytest.mark.parametrize(
-    ("query", "specs"),
-    [("", {"LIVE"}), ("?archived=include", {"LIVE", "OLD"}), ("?archived=only", {"OLD"})],
-)
-def test_api_statuses_archived_mode_selects_specs(
-    estate: Estate, query: str, specs: set[str]
-) -> None:
-    body = TestClient(create_app(estate.root)).get(f"/api/statuses{query}").json()
-
-    assert _specs(body["statuses"]) == specs
-    assert body["hash"] == statuses_hash(body["statuses"])
+def test_api_estate_holds_the_live_and_the_archived_specs(estate: Estate) -> None:
+    assert _spec_flags(estate.root) == {"LIVE": False, "OLD": True}
 
 
 def test_the_web_leaves_a_finished_spec_hot_with_automatic_archival_off(tmp_path: Path) -> None:
@@ -129,9 +120,9 @@ def test_the_web_leaves_a_finished_spec_hot_with_automatic_archival_off(tmp_path
     ConfigStore(tmp_path).set("archive.automatically_after_hours", "0")
 
     with TestClient(create_app(tmp_path)) as client:
-        body = client.get("/api/statuses").json()
+        nodes = client.get("/api/estate").json()["nodes"]
 
-    assert _specs(body["statuses"]) == {"OLD"}
+    assert not nodes["OLD"]["archived"]
     assert hot.nodes.get_node("OLD") is not None
 
 
@@ -140,52 +131,28 @@ def test_config_refuses_a_negative_archive_window(tmp_path: Path) -> None:
         ConfigStore(tmp_path).set("archive.automatically_after_hours", "-1")
 
 
-def test_api_statuses_unknown_archived_mode_is_refused(estate: Estate) -> None:
-    response = TestClient(create_app(estate.root)).get("/api/statuses?archived=all")
-
-    assert response.status_code == 400
-    assert "archived must be one of exclude, include, only" in response.json()["detail"]
+@pytest.mark.parametrize("path", ["/api/nodes", "/api/statuses", "/api/meta", "/api/waves"])
+def test_the_v1_read_endpoints_are_gone(estate: Estate, path: str) -> None:
+    assert TestClient(create_app(estate.root)).get(path).status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("query", "roots"),
-    [("", ["LIVE"]), ("&archived=include", ["LIVE", "OLD"]), ("&archived=only", ["OLD"])],
-)
-def test_api_nodes_archived_mode_selects_roots(
-    estate: Estate, query: str, roots: list[str]
-) -> None:
-    body = TestClient(create_app(estate.root)).get(f"/api/nodes?parent=root{query}").json()
-
-    assert sorted(item["id"] for item in body["items"]) == roots
-
-
-@pytest.mark.parametrize(
-    ("filters", "specs", "facet_status"),
-    [
-        ({}, {"LIVE"}, {"READY": 1}),
-        ({"archived": "include"}, {"LIVE", "OLD"}, {"READY": 1, "COMPLETED": 3}),
-        ({"archived": "only"}, {"OLD"}, {"COMPLETED": 3}),
-    ],
-)
-def test_ws_snapshot_archived_mode_selects_rows_statuses_and_facets(
-    estate: Estate, filters: dict[str, str], specs: set[str], facet_status: dict[str, int]
-) -> None:
+def test_ws_snapshot_carries_each_nodes_archived_flag(estate: Estate) -> None:
     with (
         TestClient(create_app(estate.root)) as client,
         client.websocket_connect("/ws") as ws,
     ):
-        ws.send_text(
-            json.dumps(
-                {"type": "subscribe", "id": 1, "filters": filters, "open": [], "reset": True}
-            )
-        )
+        ws.send_text(json.dumps({"type": "subscribe", "id": 1, "reset": True}))
         message = ws.receive_json()
 
-    assert message["type"] == "snapshot"
-    assert {row["id"] for row in message["rows"]} == specs
-    assert _specs(message["statuses"]) == specs
-    assert message["hash"] == statuses_hash(message["statuses"])
-    assert message["facets"]["status"] == facet_status
+    nodes = message["estate"]["nodes"]
+    assert {i: n["archived"] for i, n in nodes.items()} == {
+        "LIVE": False,
+        "LIVE-plan": False,
+        "LIVE-task": False,
+        "OLD": True,
+        "OLD-plan": True,
+        "OLD-task": True,
+    }
 
 
 def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
@@ -198,13 +165,11 @@ def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
     estate.completed("SOON", now[0] - timedelta(days=3) + timedelta(hours=1))
     hub = estate.hub(clock=lambda: now[0])
     socket = FakeSocket()
-    archive_socket = FakeSocket()
 
     async def scenario() -> None:
         await hub.refresh()
-        for sock, filters in ((socket, {}), (archive_socket, {"archived": "only"})):
-            frame = {"type": "subscribe", "id": 1, "filters": filters, "open": [], "reset": True}
-            await hub.handle_frame(hub.open_session(sock), json.dumps(frame))
+        frame = {"type": "subscribe", "id": 1, "reset": True}
+        await hub.handle_frame(hub.open_session(socket), json.dumps(frame))
         now[0] += timedelta(minutes=59)
         await hub.refresh()
         now[0] += timedelta(minutes=2)
@@ -213,16 +178,15 @@ def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
     asyncio.run(scenario())
 
     snapshot, *updates = socket.sent
-    assert {row["id"] for row in snapshot["rows"]} == {"LIVE", "SOON"}
+    assert snapshot["estate"]["nodes"]["SOON"]["archived"] is False
     [update] = updates
-    assert {"op": "drop", "id": "SOON"} in update["items"]
-    assert {"op": "statuses", "spec": "SOON", "entry": None} in update["items"]
-    assert update["hash"] == statuses_hash(hub.statuses)
-    archive_snapshot, archive_update = archive_socket.sent
-    assert archive_snapshot["rows"] == []
-    assert {"op": "row", "row": hub.rows["SOON"]} in archive_update["items"]
-    assert archive_update["hash"] == statuses_hash(hub.statuses_by_mode["only"])
-    assert _specs(hub.statuses_by_mode["only"]) == {"SOON"}
+    moved = [i["node"] for i in update["items"] if i["op"] == "node"]
+    assert {n["id"]: n["archived"] for n in moved} == {
+        "SOON": True,
+        "SOON-plan": True,
+        "SOON-task": True,
+    }
+    assert update["hash"] == hub.document["meta"]["hash"]
 
 
 def test_hub_rebuilds_when_only_the_ledger_records_a_completion(tmp_path: Path) -> None:
@@ -238,23 +202,23 @@ def test_hub_rebuilds_when_only_the_ledger_records_a_completion(tmp_path: Path) 
 
     asyncio.run(scenario())
 
-    assert hub.rows["DONE"]["archived"] is True
-    assert _specs(hub.statuses) == set()
+    assert hub.document["nodes"]["DONE"]["archived"] is True
 
 
-def test_static_export_carries_the_archive_flag_and_its_own_statuses(
+def test_static_export_carries_the_archive_flag_and_a_body_for_each_node(
     estate: Estate, tmp_path: Path
 ) -> None:
     html = export_static_html(estate.root, tmp_path / "out.html").read_text()
     data = json.loads(html.split("window.STATIC_DATA = ", 1)[1].split(";</script>", 1)[0])
 
-    assert {node_id for node_id, row in data["rows"].items() if row["archived"]} == {
+    nodes = data["estate"]["nodes"]
+    assert {node_id for node_id, node in nodes.items() if node["archived"]} == {
         "OLD",
         "OLD-plan",
         "OLD-task",
     }
-    assert _specs(data["statuses"]) == {"LIVE"}
-    assert _specs(data["archived_statuses"]) == {"OLD"}
+    assert {i for i, n in nodes.items() if n["kind"] == "spec" and not n["archived"]} == {"LIVE"}
+    assert set(data["bodies"]) == set(nodes)
 
 
 def test_the_web_archive_reads_the_archive_store(tmp_path: Path) -> None:
@@ -268,14 +232,10 @@ def test_the_web_archive_reads_the_archive_store(tmp_path: Path) -> None:
     tm(tmp_path, "spec", "archive", spec)
     client = TestClient(create_app(tmp_path))
 
-    def ids(parent: str, mode: str) -> list[str]:
-        body = client.get(f"/api/nodes?parent={parent}&archived={mode}").json()
-        return sorted(item["id"] for item in body["items"])
+    nodes = client.get("/api/estate").json()["nodes"]
 
-    assert ids("root", "only") == [spec]
-    assert ids(spec, "only") == [plan]
-    assert ids("root", "exclude") == ["LIVE"]
-    assert ids("root", "include") == sorted(["LIVE", spec])
+    assert {i for i, n in nodes.items() if n["archived"]} == {spec, plan, task}
+    assert nodes[spec]["children"] == [plan]
     detail = client.get(f"/api/nodes/{task}").json()
     assert detail["node"]["id"] == task
     assert detail["sections"][0]["key"] == "abandonment"
@@ -290,31 +250,32 @@ def test_a_rebuild_with_no_boundary_passed_and_no_archive_change_skips_the_archi
     now = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
     estate.completed("OLD", now - timedelta(days=4))
     hub = estate.hub(clock=lambda: now)
-    calls = {"archive_due": 0, "cold_rows": 0}
-    due, cold_rows = live.archive_due, live.archived_rows
+    calls = {"archive_due": 0, "archive_stores": 0}
+    due, stores = live.archive_due, live.archive_stores
 
     def counting_due(*args: Any) -> list[str]:
         calls["archive_due"] += 1
         return due(*args)
 
-    def counting_rows(cold: Any) -> dict[str, dict[str, Any]]:
-        calls["cold_rows"] += 1
-        return cold_rows(cold)
+    def counting_stores(*args: Any) -> Any:
+        calls["archive_stores"] += 1
+        return stores(*args)
 
     monkeypatch.setattr(live, "archive_due", counting_due)
-    monkeypatch.setattr(live, "archived_rows", counting_rows)
+    monkeypatch.setattr(live, "archive_stores", counting_stores)
 
     async def scenario() -> None:
         await hub.refresh()
-        assert calls == {"archive_due": 1, "cold_rows": 1}
+        assert calls == {"archive_due": 1, "archive_stores": 1}
         tm(tmp_path, "spec", "add", "Another")
         await hub.refresh()
 
     asyncio.run(scenario())
 
-    assert calls == {"archive_due": 1, "cold_rows": 1}
-    assert hub.rows["OLD"]["archived"] is True
-    assert "S1" in hub.rows
+    assert calls == {"archive_due": 1, "archive_stores": 1}
+    assert hub.document is not None
+    assert hub.document["nodes"]["OLD"]["archived"] is True
+    assert "S1" in hub.document["nodes"]
 
 
 def test_a_spec_due_but_not_archived_is_tried_again_once_a_minute_not_on_every_rebuild(
@@ -346,7 +307,7 @@ def test_a_spec_due_but_not_archived_is_tried_again_once_a_minute_not_on_every_r
     asyncio.run(scenario())
 
     assert len(tries) == 2
-    assert hub.rows["STUCK"]["archived"] is False
+    assert hub.document["nodes"]["STUCK"]["archived"] is False
 
 
 def test_a_rebuild_reads_the_archive_again_once_it_changes(tmp_path: Path) -> None:
@@ -359,10 +320,73 @@ def test_a_rebuild_reads_the_archive_again_once_it_changes(tmp_path: Path) -> No
 
     async def scenario() -> None:
         await hub.refresh()
-        assert "LATER" in hub.rows
+        assert hub.document["nodes"]["LATER"]["archived"] is False
         tm(tmp_path, "spec", "archive", "LATER")
         await hub.refresh()
 
     asyncio.run(scenario())
 
-    assert hub.rows["LATER"]["archived"] is True
+    assert hub.document["nodes"]["LATER"]["archived"] is True
+
+
+def test_rows_the_archive_takes_in_never_travel_as_new_events(tmp_path: Path) -> None:
+    estate = Estate(tmp_path)
+    estate.spec("SOON", Status.COMPLETED)
+    estate.spec("LIVE", Status.READY)
+    now = [datetime(2026, 10, 8, 12, 0, tzinfo=UTC)]
+    estate.completed("SOON", now[0] - timedelta(days=3) + timedelta(hours=1))
+    hub = estate.hub(clock=lambda: now[0])
+    socket = FakeSocket()
+
+    async def scenario() -> None:
+        await hub.refresh()
+        frame = {"type": "subscribe", "id": 1, "reset": True, "windows": {"timeline": {}}}
+        await hub.handle_frame(hub.open_session(socket), json.dumps(frame))
+        # Written after the hub's last read and archived by the next build: its archive ids
+        # pass the hot ids that read saw.
+        for _ in range(3):
+            estate.ledger.append(
+                LedgerEvent(actor_id="tm", command="note", target_id="SOON-task", payload={})
+            )
+        now[0] += timedelta(hours=2)
+        await hub.refresh()
+        estate.ledger.append(
+            LedgerEvent(actor_id="tm", command="note", target_id="LIVE-task", payload={})
+        )
+        await hub.refresh()
+
+    asyncio.run(scenario())
+
+    assert hub.document is not None
+    assert hub.document["nodes"]["SOON-task"]["archived"] is True
+    events = [i["event"] for m in socket.sent[1:] for i in m["items"] if i["op"] == "event"]
+    assert [(e["id"][0], e["node"]) for e in events] == [("h", "LIVE-task")]
+
+
+def test_a_watched_archived_body_keeps_its_steps_across_builds(tmp_path: Path) -> None:
+    estate = Estate(tmp_path)
+    estate.spec("OLD", Status.COMPLETED)
+    for command, payload in (
+        ("task start", {"action": "implement", "agent": "a1", "from": "READY"}),
+        ("task complete", {"from": "IMPLEMENTING", "to": "COMPLETED", "event": "complete"}),
+    ):
+        estate.ledger.append(
+            LedgerEvent(actor_id="a1", command=command, target_id="OLD-task", payload=payload)
+        )
+    tm(tmp_path, "spec", "archive", "OLD")
+    estate.spec("LIVE", Status.READY)
+    hub = estate.hub(clock=lambda: datetime.now(tz=UTC))
+    socket = FakeSocket()
+
+    async def scenario() -> None:
+        await hub.refresh()
+        frame = {"type": "subscribe", "id": 1, "reset": True, "watch": ["OLD-task"]}
+        await hub.handle_frame(hub.open_session(socket), json.dumps(frame))
+        tm(tmp_path, "spec", "add", "Another")
+        await hub.refresh()
+
+    asyncio.run(scenario())
+
+    snapshot, update = socket.sent
+    assert [s["agent"] for s in snapshot["bodies"]["OLD-task"]["steps"]] == ["a1"]
+    assert [i for i in update["items"] if i["op"] in ("body", "section")] == []

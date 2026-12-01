@@ -76,22 +76,11 @@ def test_web_api_endpoints_and_ui(tmp_path: Path) -> None:
     # 1. Index HTML
     res_index = client.get("/")
     assert res_index.status_code == 200
-    assert f"<title>{tmp_path.name} · TaskManager</title>" in res_index.text
+    assert f"<title>{tmp_path.name}</title>" in res_index.text
 
-    # 2. /api/statuses
-    res_statuses = client.get("/api/statuses")
-    assert res_statuses.status_code == 200
-    statuses_data = res_statuses.json()
-    assert isinstance(statuses_data["hash"], str)
-    root_entry = next(e for e in statuses_data["statuses"] if e["spec"] is None)
-    root_plan = next(p for p in root_entry["plans"] if p["plan"] is None)
-    assert root_plan["counts"]["READY"] >= 1
-
-    # 3. /api/nodes
-    res_nodes = client.get("/api/nodes", params={"ids": "AUTH,AUTH-T1"})
-    assert res_nodes.status_code == 200
-    node_ids = {n["id"] for n in res_nodes.json()["items"]}
-    assert node_ids == {"AUTH", "AUTH-T1"}
+    # 2. /api/estate
+    estate = client.get("/api/estate").json()
+    assert {"AUTH", "AUTH-T1"} <= set(estate["nodes"])
 
     # 4. /api/nodes/{id}
     res_node = client.get("/api/nodes/AUTH-T1")
@@ -308,18 +297,12 @@ def every_display_project(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_statuses_counts_each_seeded_display_status_and_the_containers_roll_up(
+def test_a_plan_reads_the_display_of_its_started_descendant(
     every_display_project: Path,
 ) -> None:
-    client = TestClient(create_app(every_display_project))
-    entries = client.get("/api/statuses").json()["statuses"]
-    entry = next(e for e in entries if e["spec"] == "SPEC")
-    plan = next(p for p in entry["plans"] if p["plan"] == "PLAN")
-    assert plan["counts"] == {code: 1 for code in SEEDED_DISPLAY.values()}
-
-    plan_row = client.get("/api/nodes", params={"ids": "PLAN"}).json()["items"][0]
+    plan = TestClient(create_app(every_display_project)).get("/api/nodes/PLAN").json()
     # Nothing re-derived the stored rollup, so the display reads the started descendant.
-    assert (plan_row["status"], plan_row["display"]) == ("READY", "IMPLEMENTING")
+    assert (plan["node"]["status"], plan["display"]) == ("READY", "IMPLEMENTING")
 
 
 @pytest.mark.parametrize(("task_id", "display"), sorted(SEEDED_DISPLAY.items()))
@@ -348,10 +331,9 @@ def test_a_container_shows_its_stored_status_beside_its_display(
         NodeRelation(source_id="S-P1", target_id="S-P1-T1", relation_type=RelationType.CONTAINS)
     )
 
-    nodes = TestClient(create_app(tmp_path)).get("/api/nodes", params={"ids": "S"}).json()
-    spec = nodes["items"][0]
+    spec = TestClient(create_app(tmp_path)).get("/api/nodes/S").json()
     # Nothing re-derived the stored rollup, so the display reads the started descendant.
-    assert (spec["status"], spec["display"]) == ("READY", "IMPLEMENTING")
+    assert (spec["node"]["status"], spec["display"]) == ("READY", "IMPLEMENTING")
 
 
 def test_standalone_plans_and_a_specs_children_all_reach_the_root(tmp_path: Path) -> None:
@@ -376,44 +358,25 @@ def test_standalone_plans_and_a_specs_children_all_reach_the_root(tmp_path: Path
         )
     )
 
-    client = TestClient(create_app(tmp_path))
-    root_ids = {n["id"] for n in client.get("/api/nodes").json()["items"]}
-    assert "STANDALONE-PLAN" in root_ids
-    assert "SPEC" in root_ids
-
-    standalone_children = client.get("/api/nodes", params={"parent": "STANDALONE-PLAN"}).json()
-    assert [c["id"] for c in standalone_children["items"]] == ["STANDALONE-TASK"]
-    spec_children = client.get("/api/nodes", params={"parent": "SPEC"}).json()
-    assert [c["id"] for c in spec_children["items"]] == ["SPEC-PLAN"]
+    nodes = TestClient(create_app(tmp_path)).get("/api/estate").json()["nodes"]
+    assert {i for i, n in nodes.items() if n["parent"] is None} >= {"STANDALONE-PLAN", "SPEC"}
+    assert nodes["STANDALONE-PLAN"]["children"] == ["STANDALONE-TASK"]
+    assert nodes["SPEC"]["children"] == ["SPEC-PLAN"]
 
 
-def test_nodes_carry_task_score_and_dependents(every_display_project: Path) -> None:
+def test_a_task_body_carries_its_dependents(every_display_project: Path) -> None:
     client = TestClient(create_app(every_display_project))
-    plan_children = client.get("/api/nodes", params={"parent": "PLAN", "include": "body"}).json()[
-        "items"
-    ]
-    tasks_by_id = {t["id"]: t for t in plan_children}
 
-    assert isinstance(tasks_by_id["T-BLOCKED"]["score"], float)
-    assert tasks_by_id["T-BLOCKED"]["body"]["dependent_details"] == []
-    assert [d["id"] for d in tasks_by_id["T-IMPLEMENTING"]["body"]["dependent_details"]] == [
-        "T-BLOCKED"
-    ]
-
-    plan_row = client.get("/api/nodes", params={"ids": "PLAN"}).json()["items"][0]
-    assert plan_row["score"] is None
+    assert client.get("/api/nodes/T-BLOCKED").json()["dependent_details"] == []
+    implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
+    assert [d["id"] for d in implementing["dependent_details"]] == ["T-BLOCKED"]
 
 
 def test_a_task_lists_its_dependencies_with_their_own_status(every_display_project: Path) -> None:
-    plan_children = (
-        TestClient(create_app(every_display_project))
-        .get("/api/nodes", params={"parent": "PLAN", "include": "body"})
-        .json()["items"]
-    )
-    blocked = next(t for t in plan_children if t["id"] == "T-BLOCKED")
+    blocked = TestClient(create_app(every_display_project)).get("/api/nodes/T-BLOCKED").json()
 
     assert blocked["display"] == "BLOCKED_BY_TASK"
-    assert blocked["body"]["dependency_details"] == [
+    assert blocked["dependency_details"] == [
         {
             "id": "T-IMPLEMENTING",
             "title": "Task T-IMPLEMENTING",
@@ -475,22 +438,19 @@ def test_node_detail_lists_dependencies_and_every_section(every_display_project:
     assert deferred["sections"][0]["content"] == "line one\nline two"
 
 
-def test_nodes_carry_repo_and_models_for_filtering(every_display_project: Path) -> None:
-    nodes = (
-        TestClient(create_app(every_display_project))
-        .get("/api/nodes", params={"parent": "PLAN"})
-        .json()["items"]
-    )
-    by_id = {n["id"]: n for n in nodes}
+def test_node_bodies_carry_repo_and_models_for_filtering(every_display_project: Path) -> None:
+    client = TestClient(create_app(every_display_project))
+    completed = client.get("/api/nodes/T-COMPLETED").json()
+    implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
 
-    assert by_id["T-COMPLETED"]["target_repo"] == "core"
-    assert by_id["T-COMPLETED"]["acceptable_models"] == ["claude-opus-5"]
-    assert by_id["T-IMPLEMENTING"]["target_repo"] == "web"
-    assert by_id["T-IMPLEMENTING"]["acceptable_models"] == ["gemini-flash"]
-    assert by_id["T-IMPLEMENTING"]["display"] == "IMPLEMENTING"
+    assert completed["node"]["target_repo"] == "core"
+    assert completed["node"]["acceptable_models"] == ["claude-opus-5"]
+    assert implementing["node"]["target_repo"] == "web"
+    assert implementing["node"]["acceptable_models"] == ["gemini-flash"]
+    assert implementing["display"] == "IMPLEMENTING"
 
 
-def test_static_export_embeds_every_status_and_the_filter_ui(
+def test_static_export_embeds_every_seeded_node_and_the_shell(
     every_display_project: Path, tmp_path: Path
 ) -> None:
     out = export_static_html(every_display_project, tmp_path / "out" / "all.html")
@@ -499,23 +459,9 @@ def test_static_export_embeds_every_status_and_the_filter_ui(
     static_match = re.search(r"window.STATIC_DATA = (\{.*?\});</script>", html)
     assert static_match
     static = json.loads(static_match.group(1))
-    entry = next(e for e in static["statuses"] if e["spec"] == "SPEC")
-    plan = next(p for p in entry["plans"] if p["plan"] == "PLAN")
-    assert plan["counts"] == {code: 1 for code in SEEDED_DISPLAY.values()}
-    for element_id in (
-        "stats-digest",
-        "repo-filter",
-        "model-filter",
-        "spec-filter",
-        "phase-filter",
-        "score-filter",
-        "clear-filters-btn",
-        "legend-panel",
-        "sidebar-resize-handle",
-    ):
-        assert f'id="{element_id}"' in html
-    assert html.count('id="search-box"') == 1
-    assert '<aside id="sidebar-pane" class="hidden' in html
+    assert set(SEEDED_DISPLAY) <= set(static["estate"]["nodes"])
+    assert set(SEEDED_DISPLAY) <= set(static["bodies"])
+    assert '<main id="main">' in html
 
 
 def test_index_names_the_project_from_config(tmp_path: Path) -> None:
@@ -524,5 +470,4 @@ def test_index_names_the_project_from_config(tmp_path: Path) -> None:
 
     res = TestClient(create_app(tmp_path)).get("/")
 
-    assert "<title>Billing · TaskManager</title>" in res.text
-    assert '<span id="project-name"' in res.text and ">Billing</span>" in res.text
+    assert "<title>Billing</title>" in res.text

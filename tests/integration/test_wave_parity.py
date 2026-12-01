@@ -1,12 +1,17 @@
-"""`/api/waves`' wave 1 and `tm wave discover` read the same graph rules, so their `chosen`
-must agree exactly -- including under a live condition and a container's repository order."""
+"""The estate document's current wave and `tm wave discover` read the same graph rules, so their
+`chosen` must agree exactly -- including under a live condition and a container's repository order."""
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+
+# The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
+# directory is on sys.path, which a run of this file alone does not otherwise do.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
+from lifecycle_estate import planned_now
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -16,16 +21,14 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import Operations
-from taskmanager.web.app import create_app
 
 runner = CliRunner()
-Web = tuple[TestClient, Path]
 
 
 @pytest.fixture
-def web(tmp_path: Path) -> Web:
+def root(tmp_path: Path) -> Path:
     DatabaseManager(tmp_path / ".taskmanager").init_all()
-    return TestClient(create_app(tmp_path)), tmp_path
+    return tmp_path
 
 
 def _set_status(root: Path, node_id: str, status: Status) -> None:
@@ -36,8 +39,7 @@ def _set_status(root: Path, node_id: str, status: Status) -> None:
     node_repo.save_node(node)
 
 
-def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(web: Web) -> None:
-    client, root = web
+def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(root: Path) -> None:
     ops = create_container(root).get(Operations)
     for repo in ("api", "alpha", "zeta"):
         subprocess.run(["git", "init", "-q", str(root / repo)], check=True)
@@ -79,13 +81,9 @@ def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(web:
     assert res.exit_code == 0, res.stdout
     chosen = json.loads(res.stdout.splitlines()[0])["chosen"]
 
-    api_entries = client.get("/api/waves", params={"size": 5}).json()["waves"][0]["entries"]
-
     assert [c["id"] for c in chosen] == [container]
     assert [c["repos"] for c in chosen] == [["zeta", "alpha"]]
-    assert [e["id"] for e in api_entries] == [c["id"] for c in chosen]
-    assert [e["action"] for e in api_entries] == [c["action"] for c in chosen]
-    assert [e["repos"] for e in api_entries] == [c["repos"] for c in chosen]
+    assert planned_now(root) == sorted((c["id"], c["action"]) for c in chosen)
 
 
 def _discover(root: Path, session: str, *args: str) -> list[str]:
@@ -97,8 +95,7 @@ def _discover(root: Path, session: str, *args: str) -> list[str]:
     return [c["id"] for c in json.loads(res.stdout.splitlines()[0])["chosen"]]
 
 
-def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(web: Web) -> None:
-    client, root = web
+def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(root: Path) -> None:
     ops = create_container(root).get(Operations)
     subprocess.run(["git", "init", "-q", str(root / "api")], check=True)
     ConfigStore(root).set("repos.api.gates.main.command", "true")
@@ -112,7 +109,5 @@ def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(web: Web) ->
     assert _discover(root, "other", "--slots", "1", "--reserve", "r1") == [first]
     chosen = _discover(root, "sess", "--slots", "5")
 
-    api_entries = client.get("/api/waves", params={"size": 5}).json()["waves"][0]["entries"]
-
     assert chosen == [second]
-    assert [e["id"] for e in api_entries] == chosen
+    assert [node for node, _ in planned_now(root)] == chosen

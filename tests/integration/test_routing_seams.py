@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.web.app import create_app
 
 runner = CliRunner()
@@ -101,6 +103,14 @@ def test_a_claude_code_claim_records_its_route_and_model_and_the_web_steps_show_
     assert [(s["action"], s["route"], s["model"]) for s in steps] == [
         ("implement", "standard", "sonnet")
     ]
+    [start] = [
+        e
+        for e in LedgerRepository(DatabaseManager(tmp_path / ".taskmanager")).events_of(
+            ["S1-P1-a"]
+        )["S1-P1-a"]
+        if e.command == "task start"
+    ]
+    assert steps[0]["start_id"] == f"h{start.id}"
     events = json.loads(ok(tmp_path, "task", "get", "S1-P1-a", "--json").stdout)
     assert events["lease"]["route"] == "standard"
     assert "model" not in events["lease"]

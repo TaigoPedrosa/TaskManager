@@ -137,7 +137,3 @@ def test_patch_refuses_land_on_on_a_node_that_lands_on_its_parent(web: TestClien
     assert res.status_code == 400
     assert "land_on is set on a spec only" in res.json()["detail"]
     assert detail(web, "S-P-T")["frontmatter"] == {}
-
-
-def test_meta_offers_parent_and_spec_as_merge_targets(web: TestClient) -> None:
-    assert web.get("/api/meta").json()["merge_targets"] == ["parent", "spec"]

@@ -1,0 +1,331 @@
+"""A seeded estate for the web client's tests and design reviews.
+
+    uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
+
+Everything is written through the real CLI; the only other writer is `archive_due`. The estate
+document, every event and every body print as the `STATIC_DATA` shape.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import yaml
+from dishka import make_container
+from typer.testing import CliRunner, Result
+
+from taskmanager.cli.main import app
+from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.node_repo import NodeRepository
+from taskmanager.di.container import TaskManagerProvider
+from taskmanager.engine.archive import archive_due
+from taskmanager.engine.config import ConfigStore
+from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web.bodies import BodyRepos
+from taskmanager.web.estate import build_estate
+from taskmanager.web.events import Window, events_in
+
+VARIANTS = ("empty", "full", "overflow")
+# The implement lease the held run outlives; the seed takes longer than this after its claim.
+LEASE_SECONDS = 3
+LANDED_OVERFLOW = 22
+
+runner = CliRunner()
+
+
+class Seed:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def tm(self, *args: str, code: int = 0) -> Result:
+        res = runner.invoke(app, [*args, "-C", str(self.root)])
+        assert res.exit_code == code, f"tm {' '.join(args)}: {res.output} {res.exception!r}"
+        return res
+
+    def claim(self, node: str, agent: str = "agent") -> dict[str, Any]:
+        res = self.tm("task", "start", node, "--agent", agent, "--session", "seed")
+        step: dict[str, Any] = yaml.safe_load(res.stdout)
+        return step
+
+    def add(self, plan: str, slug: str, title: str, *extra: str) -> str:
+        self.tm("task", "add", title, "--plan", plan, "--slug", slug, "--repo", "core", *extra)
+        return f"{plan}-{slug}"
+
+    def implement(
+        self, node: str, agent: str = "agent", *, path: str = "", closes: int | None = None
+    ) -> None:
+        """Claims the step and commits a file on the node's branch, which a review's tree index
+        and a landing both need; `closes` answers that finding with the commit. Two nodes given
+        the same `path` conflict when the second lands."""
+        worktree = Path(self.claim(node, agent)["worktree"])
+        (worktree / (path or f"{node}-{agent}.txt")).write_text(f"{node} {agent}\n")
+        git(worktree, "add", ".")
+        git(worktree, "commit", "-q", "-m", node)
+        if closes is not None:
+            self.tm(
+                "finding",
+                "close",
+                node,
+                str(closes),
+                "--commit",
+                git(worktree, "rev-parse", "HEAD"),
+            )
+
+    def implemented(self, node: str, agent: str = "agent", *, path: str = "") -> None:
+        self.implement(node, agent, path=path)
+        self.tm("task", "complete", node)
+
+    def rejected(self, node: str, breaks: str) -> None:
+        self.claim(node, "reviewer")
+        self.tm(
+            "finding", "add", node, "--at", "src/report.py:build", "--breaks", breaks, "--blocking"
+        )
+        self.tm("task", "review", node, "--reject")
+
+    def land(self, node: str) -> dict[str, Any]:
+        merge = self.claim(node, "merger")
+        assert merge["action"] == "merge", merge
+        self.tm("job", "status", merge["job"], "--wait", "120")
+        return merge
+
+
+def git(cwd: Path, *args: str) -> str:
+    run = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    return run.stdout.strip()
+
+
+def repository(root: Path) -> Path:
+    """`core`, a clone of a bare origin, with a commit on `main`."""
+    git(root, "init", "-q", "--bare", "-b", "main", str(root / "core.git"))
+    git(root, "clone", "-q", str(root / "core.git"), str(root / "core"))
+    core = root / "core"
+    git(core, "commit", "-q", "--allow-empty", "-m", "init")
+    git(core, "push", "-q", "origin", "HEAD:main")
+    git(core, "fetch", "-q", "origin")
+    return core
+
+
+def base(s: Seed, *, review: bool = True) -> Path:
+    core = repository(s.root)
+    s.tm("init")
+    s.tm("config", "set", "repos.core.gates.main.command", "true")
+    s.tm("config", "set", "worktree_dir", str(s.root / "worktrees"))
+    flags = ("--review", "--fix") if review else ("--no-review", "--no-fix")
+    s.tm("spec", "add", "Seeded estate", "--slug", "S1", *flags)
+    s.tm("plan", "add", "Reports", "--spec", "S1", "--slug", "P1")
+    return core
+
+
+def full(s: Seed) -> None:
+    base(s)
+    plan = "S1-P1"
+    s.tm("config", "set", "archive.automatically_after_hours", "1")
+
+    held = s.add(plan, "held", "Held by a lapsed lease")
+    landed = s.add(plan, "landed", "Landed report totals", "--review", "--fix")
+    implementing = s.add(plan, "implementing", "Implementing now")
+    reviewing = s.add(plan, "reviewing", "Reviewing on the strong tier", "--review", "--fix")
+    s.tm("task", "update", reviewing, "--set", 'review_models=["strong"]')
+    fixing = s.add(plan, "fixing", "Fixing an open finding", "--review", "--fix")
+    merging = s.add(plan, "merging", "Merging", "--review", "--fix")
+    failing = s.add(plan, "failing", "Failing its step")
+    queued = s.add(plan, "queued", "Queued for merge", "--no-review", "--no-fix")
+    blocked = s.add(plan, "blocked", "Blocked by a task", "--depends-on", implementing)
+    waiting = s.add(plan, "waiting", "Waiting on a decision")
+    ready = s.add(plan, "ready", "Ready", "--depends-on", landed)
+
+    s.tm("verify", "add", ready, "--type", "file_exists", "--target", "shared.txt")
+    s.tm(
+        "task",
+        "condition",
+        "add",
+        blocked,
+        "--needs",
+        "the release freeze lifts",
+        "--command",
+        "false",
+    )
+    figures = s.root / "figures.txt"
+    figures.write_text("totals by source\n")
+    s.tm("attach", ready, str(figures), "--caption", "Figures")
+
+    # The run a lapsed lease leaves held: claimed first, so the rest of the seed outlasts it.
+    s.claim(held, "agent-held")
+    s.claim(implementing, "agent-i")
+
+    # Both branches add `shared.txt`, so the second to land conflicts and its job parks.
+    s.implemented(merging, "agent-m", path="shared.txt")
+    s.claim(merging, "reviewer")
+    s.tm("task", "review", merging, "--approve", "--clean")
+
+    s.implement(landed, "agent-a", path="shared.txt")
+    s.tm("note", "add", landed, "Totals sum the rows the sources report.")
+    s.tm("task", "complete", landed)
+    s.rejected(landed, "The total drops the sources whose date did not change.")
+    s.implement(landed, "agent-b", path="shared.txt", closes=1)
+    s.tm("task", "complete", landed)
+    s.land(landed)
+    s.land(merging)
+
+    s.implemented(reviewing)
+    s.claim(reviewing, "reviewer")
+
+    s.implemented(fixing)
+    s.rejected(fixing, "The report omits the sources whose date did not change.")
+    s.claim(fixing, "agent-f")
+
+    for _ in range(3):
+        s.claim(failing, "agent-x")
+        s.tm("task", "release", failing)
+    s.implemented(queued)
+
+    s.tm(
+        "decision",
+        "add",
+        "Which sources does the report keep?",
+        "--slug",
+        "keep",
+        "--option",
+        "all|All|Every source",
+        "--option",
+        "changed|Changed|Only changed sources",
+        "--recommend",
+        "changed",
+        "--blocks",
+        waiting,
+    )
+    s.tm(
+        "decision",
+        "add",
+        "Which date does the report show?",
+        "--slug",
+        "date",
+        "--option",
+        "start|Start|The first day",
+        "--option",
+        "end|End|The last day",
+    )
+    s.tm(
+        "decision",
+        "answer",
+        "decision-date",
+        "--option",
+        "end",
+        "--rationale",
+        "Readers look for the close.",
+    )
+    s.tm("decision", "add", "Should totals round?", "--slug", "round")
+    s.tm("decision", "withdraw", "decision-round", "--reason", "Settled by the data format.")
+
+    s.tm("spec", "add", "Old spec", "--slug", "OLD", "--no-review", "--no-fix")
+    s.tm("plan", "add", "Old plan", "--spec", "OLD", "--slug", "P")
+    s.add("OLD-P", "t", "Old task", "--no-review", "--no-fix")
+    s.claim("OLD-P-t", "agent-old")
+    s.tm("task", "release", "OLD-P-t")
+    s.tm("task", "abandon", "OLD-P-t", "--note", "Replaced by the seeded estate.")
+
+    s.tm("verify", "run", ready, "--ref", f"tm/{landed}")
+
+
+def empty(s: Seed) -> None:
+    s.tm("init")
+
+
+def overflow(s: Seed) -> None:
+    base(s)
+    plan = "S1-P1"
+    long = "-".join(["a-very-long-task-identifier"] * 4)
+    dependencies = [s.add(plan, f"dep-{i:02d}", f"Dependency {i:02d}") for i in range(15)]
+    s.add(plan, "many", "Depends on fifteen tasks", "--depends-on", ",".join(dependencies))
+    s.add(plan, long, " ".join(["A title long enough to wrap across several lines"] * 4))
+    for i in range(40):
+        s.add(plan, f"ready-{i:02d}", f"Ready task {i:02d}")
+    # More landed tasks than the Stats lead list shows at its 480px height.
+    for i in range(LANDED_OVERFLOW):
+        landed = s.add(plan, f"landed-{i:02d}", f"Landed task {i:02d}", "--no-review", "--no-fix")
+        s.implemented(landed)
+        s.land(landed)
+    context = "\n\n".join(f"Paragraph {i}: " + "context " * 40 for i in range(8))
+    assert len(context) > 2000
+    s.tm(
+        "decision",
+        "add",
+        "A decision with a long context",
+        "--slug",
+        "long",
+        "--context",
+        context,
+        "--option",
+        "a|A|First",
+        "--option",
+        "b|B|Second",
+    )
+
+
+BUILDERS: dict[str, Callable[[Seed], None]] = {
+    "empty": empty,
+    "full": full,
+    "overflow": overflow,
+}
+
+
+def seed(root: Path, variant: str) -> None:
+    for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
+        os.environ.setdefault(f"GIT_AUTHOR_{key}", value)
+        os.environ.setdefault(f"GIT_COMMITTER_{key}", value)
+    s = Seed(root)
+    BUILDERS[variant](s)
+    if variant == "full":
+        archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
+        # Only the claim made first outlives the lease; the one still implementing renews it.
+        s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
+        s.tm("task", "heartbeat", "S1-P1-implementing")
+
+
+def document(root: Path) -> dict[str, Any]:
+    """The estate, every event and the body of every node in both stores, as `STATIC_DATA`."""
+    container = make_container(TaskManagerProvider(root))
+    nodes = container.get(NodeRepository)
+    jobs = container.get(JobRepository)
+    cache = container.get(CacheRepository)
+    ttl = ConfigStore(root).project().condition_ttl
+    assets = root / ".taskmanager" / "assets"
+    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+    hot: Stores = (view, BodyRepos(nodes, jobs, cache, ttl, assets))
+    cold = archive_stores(root, cache, ttl, assets)
+    estate = build_estate(hot, cold, datetime.now(tz=UTC))
+    ids = list(estate["nodes"])
+    return {
+        "estate": estate,
+        "events": events_in(Window(), hot, cold),
+        "bodies": bodies_with_archive(view, hot[1], ids, lambda: cold),
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("variant", choices=VARIANTS)
+    parser.add_argument("--root", type=Path)
+    args = parser.parse_args()
+    root = args.root or Path(tempfile.mkdtemp(prefix="tm-seed-"))
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        seed(root, args.variant)
+        json.dump(document(root), sys.stdout)
+    finally:
+        if args.root is None:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

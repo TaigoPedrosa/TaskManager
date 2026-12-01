@@ -1,6 +1,7 @@
 // A small DOM for running the page's own scripts under node:vm: an HTML parser, the element
 // API those scripts call, a selector engine for the selectors they use, and events that bubble.
-// Layout is not modelled: getBoundingClientRect reports zeros and nothing scrolls on its own.
+// Layout is not modelled: an element is zero-sized and scrolls nowhere until a test gives it
+// `rect`, `scrollHeight`, `clientHeight` or `scrollTop`.
 import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,8 +149,13 @@ class Element extends Node {
     this.localName = tagName.toLowerCase();
     this.attrs = new Map(Object.entries(attrs));
     this.style = {};
-    this.scrollTop = 0;
+    this._scrollTop = 0;
     this.scrollLeft = 0;
+    this.scrollHeight = 0;
+    this.clientHeight = 0;
+    this.scrollWidth = 0;
+    this.clientWidth = 0;
+    this.rect = null;
     this._value = null;
     this._checked = null;
     const el = this;
@@ -168,6 +174,20 @@ class Element extends Node {
       set: (_, prop, value) => { el.setAttribute(camelToData(prop), value); return true; },
     });
   }
+
+  get scrollTop() { return this._scrollTop; }
+
+  // Moving the offset fires `scroll`, which does not bubble, as in a browser.
+  set scrollTop(v) {
+    const next = Math.max(0, Math.min(Number(v), Math.max(0, this.scrollHeight - this.clientHeight)));
+    if (next === this._scrollTop) return;
+    this._scrollTop = next;
+    this.dispatchEvent(new Event('scroll', { bubbles: false }));
+  }
+
+  get offsetWidth() { return this.getBoundingClientRect().width; }
+
+  get offsetHeight() { return this.getBoundingClientRect().height; }
 
   _classes() { return (this.getAttribute('class') || '').split(/\s+/).filter(Boolean); }
 
@@ -233,7 +253,7 @@ class Element extends Node {
     this.textContent = '';
     // Replacing an element's content drops its scroll offset, as a browser does when the new
     // content is shorter than the old offset.
-    this.scrollTop = 0;
+    this._scrollTop = 0;
     parseInto(this, String(html));
     this.ownerDocument.onMutate(this);
   }
@@ -266,7 +286,14 @@ class Element extends Node {
     return null;
   }
 
-  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
+  // `rect` is the `{left, top, width, height}` a test set, else what the document's `measure(el)`
+  // answers for elements the test cannot reach (ones a script creates); without either the size is the inline
+  // style's `width` and `height` in px, and the position the inline `left` and `top`.
+  getBoundingClientRect() {
+    const px = (v) => parseFloat(v) || 0;
+    const { left = px(this.style.left), top = px(this.style.top), width = px(this.style.width), height = px(this.style.height) } = this.rect || this.ownerDocument.measure?.(this) || {};
+    return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+  }
 
   getClientRects() { return []; }
 
@@ -422,6 +449,7 @@ class Document extends Node {
     super(null);
     this.ownerDocument = this;
     this.mutations = [];
+    this.measure = null;
     this.documentElement = new Element(this, 'html');
     this.appendChild(this.documentElement);
     this.head = new Element(this, 'head');
@@ -492,8 +520,6 @@ export function jsonResponse(status, body) {
 }
 
 function defaultResponse(url) {
-  if (url.startsWith('/api/meta')) return jsonResponse(200, { dispatch: { wave_size: 5, tick_budget: 20 } });
-  if (url.startsWith('/api/waves')) return jsonResponse(200, { waves: [{ entries: [], held: [] }] });
   if (url.startsWith('/api/decisions')) return jsonResponse(200, { items: [], next: null, counts: { open: 0, answered: 0, withdrawn: 0 } });
   return jsonResponse(404, { detail: 'Not Found' });
 }
@@ -556,7 +582,9 @@ export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() 
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     navigator: { clipboard: { writeText: async () => {} } },
     requestAnimationFrame: (fn) => rafQueue.push(fn),
-    setTimeout, clearTimeout, setInterval, clearInterval,
+    setTimeout, clearTimeout, clearInterval,
+    // The page's redraw timers must not keep the test process alive.
+    setInterval: (fn, ms) => setInterval(fn, ms).unref(),
     URLSearchParams, TextEncoder, crypto: globalThis.crypto,
     CSS: { escape: (s) => String(s) },
     innerWidth: 1440, innerHeight: 900,
