@@ -1,6 +1,6 @@
 {
   "name": "taskmanager",
-  "version": "0.3.25",
+  "version": "0.3.26",
   "description": "Local agentic task tracker system powered by SQLite, DAG heuristics, worktrees and live visualizer",
   "author": {
     "name": "Taígo Pedrosa"

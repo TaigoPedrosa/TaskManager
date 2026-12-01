@@ -190,6 +190,12 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 - A completed spec or plan reopens with `tm task reopen <id> --note "<why>"` to take new plans or
   tasks, and `tm plan move <plan> --spec <spec>` moves a plan with its tasks.
 
+## Upgrading to 0.3.26
+
+- `tm web` opens on Now, beside Decisions, Specs, Map, Stats and Timeline; the Document, Graph and
+  Waves views are gone. A script reading `GET /api/nodes`, `/api/statuses`, `/api/meta` or
+  `/api/waves` reads `GET /api/estate` instead, and a `/ws` client speaks protocol v2.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.
