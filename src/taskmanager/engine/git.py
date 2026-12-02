@@ -239,15 +239,42 @@ def move_worktree(repo: Path, old: Path, new: Path) -> None:
     _run(repo, "worktree", "move", str(old), str(new))
 
 
-def merge_no_ff(worktree: Path, ref: str, subject: str) -> bool:
+def merge_no_ff(worktree: Path, ref: str, subject: str, base: str | None = None) -> bool:
     """False on a conflict, leaving the merge in progress for an agent to resolve; any other
-    refusal (a hook, a lock, unrelated histories) raises, since there is no merge to resolve."""
+    refusal (a hook, a lock, unrelated histories) raises, since there is no merge to resolve.
+
+    With `base`, the three-way merge uses that commit as the common ancestor instead of the
+    merge base the history gives, which a squash landing leaves far behind."""
+    if base is not None:
+        return _merge_on(worktree, ref, subject, base)
     res = _git(worktree, "merge", "--no-ff", "--no-edit", "-m", subject, ref)
     if res.returncode == 0:
         return True
     if rev_parse(worktree, "MERGE_HEAD"):
         return False
     raise subprocess.CalledProcessError(res.returncode, res.args, res.stdout, res.stderr)
+
+
+def _merge_on(worktree: Path, ref: str, subject: str, base: str) -> bool:
+    res = _git(worktree, "merge-tree", "--write-tree", "--merge-base", base, "HEAD", ref)
+    if res.returncode == 0:
+        sha = _run(
+            worktree, "commit-tree", res.stdout.split("\n", 1)[0], "-p", "HEAD", "-p", ref,
+            "-m", subject,
+        )  # fmt: skip
+        _run(worktree, "reset", "--hard", "-q", sha)
+        return True
+    if res.returncode != 1:
+        raise subprocess.CalledProcessError(res.returncode, res.args, res.stdout, res.stderr)
+    # merge-tree only writes a tree; the conflict an agent resolves needs the index, the markers
+    # and MERGE_HEAD, which a merge in progress is made of.
+    _run(worktree, "read-tree", "-m", "-u", base, "HEAD", ref)
+    _git(worktree, "merge-index", "git-merge-one-file", "-a")
+    head = rev_parse(worktree, ref)
+    for name, text in (("MERGE_HEAD", head), ("MERGE_MSG", subject)):
+        path = Path(_run(worktree, "rev-parse", "--git-path", name))
+        (path if path.is_absolute() else worktree / path).write_text(text + "\n")
+    return False
 
 
 def holds_nothing_past(repo: Path, squash: str, branch: str) -> bool:

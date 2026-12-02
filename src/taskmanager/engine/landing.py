@@ -285,7 +285,8 @@ class Landing:
         # An earlier build's merge is not in this worktree: putting HEAD back on it would squash
         # that build's tree and leave this one's staged.
         job.result.pop("merged", None)
-        if not gitops.merge_no_ff(worktree, branch, self._subject(job)):
+        since = self._squash_tip(job, self.jobs.for_node(job.node_id), branch, target)
+        if not gitops.merge_no_ff(worktree, branch, self._subject(job), since):
             return self._needs_agent(job, "conflict")
         return "gate"
 
@@ -536,6 +537,26 @@ class Landing:
         if (merged := job.result.pop("merged", None)) is not None:
             gitops.reset_soft(worktree, str(merged))
 
+    def _squash_tip(self, job: Job, jobs: list[Job], carries: str, landed_on: str) -> str | None:
+        """The branch tip the latest landing squash on `landed_on` was cut from, while `carries`
+        still holds it: the merge base that leaves only the range after the squash to conflict,
+        where the history's own base is the ancestor before the whole squashed range."""
+        repo_dir = self._dir(job)
+        return next(
+            (
+                str(j.result["tip"])
+                for j in reversed(jobs)
+                if j.kind == JobKind.LAND
+                and j.state == JobState.SUCCEEDED
+                and j.repo == job.repo
+                and j.result.get("squash")
+                and j.result.get("tip")
+                and gitops.is_ancestor(repo_dir, str(j.result["squash"]), landed_on)
+                and gitops.is_ancestor(repo_dir, str(j.result["tip"]), carries)
+            ),
+            None,
+        )
+
     def _squashed(self, job: Job, branch: str, target: str) -> str | None:
         """A container's branch is never an ancestor of its target once squashed: an earlier
         landing job of this branch's current tip that put its squash on the target proves it,
@@ -659,7 +680,11 @@ class Landing:
                 job.worktree = str(worktree)
                 job.result["base_sha"] = base
                 subject = f"merge({job.node_id}): sync {source} into {job.target}"
-                if not gitops.merge_no_ff(worktree, source, subject):
+                # The squash that carried the branch's work onto the source is its own landing's,
+                # not this node's.
+                landed = self.jobs.list_jobs(None, {JobState.SUCCEEDED})
+                since = self._squash_tip(job, landed, job.target, source)
+                if not gitops.merge_no_ff(worktree, source, subject, since):
                     return self._needs_agent(job, "conflict")
                 job.step = "gate"
             elif job.step == "gate":
