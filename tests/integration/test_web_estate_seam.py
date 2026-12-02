@@ -262,7 +262,7 @@ def test_an_archived_spec_comes_back_flagged_with_its_nodes_and_its_run(built: B
     assert run["start_ev"] == run["id"]
     assert run["end_ev"][0] == "a"
     assert run["outcome"] == "complete"
-    assert built.estate["meta"]["specs"] == ["S1", "OLD", "ARC"]
+    assert built.estate["meta"]["specs"] == ["S1", "S2", "OLD", "ARC"]
 
 
 def test_the_api_answers_what_build_estate_builds_at_the_same_instant(

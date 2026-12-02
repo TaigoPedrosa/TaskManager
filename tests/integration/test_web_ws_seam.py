@@ -145,10 +145,12 @@ def test_a_claim_reaches_the_session_as_its_node_and_its_run(live: Live) -> None
     claim(live.root, "S1-P1-a")
     items = live.build()
 
-    assert kinds(items) == [("node",), ("run",)]
-    assert items[0]["node"]["id"] == "S1-P1-a"
-    assert items[1]["run"]["node"] == "S1-P1-a"
-    assert items[1]["run"]["outcome"] == "running"
+    assert kinds(items) == [("node",), ("node",), ("node",), ("run",)]
+    assert [i["node"]["id"] for i in items[:3]] == ["S1", "S1-P1", "S1-P1-a"]
+    # The containers' own status stays READY; their displayed state follows the claimed child.
+    assert [i["node"]["state"] for i in items[:3]] == ["IMPLEMENTING"] * 3
+    assert items[3]["run"]["node"] == "S1-P1-a"
+    assert items[3]["run"]["outcome"] == "running"
 
 
 def test_a_complete_reaches_the_session_as_its_node_and_its_run(live: Live) -> None:
@@ -351,7 +353,7 @@ def test_a_watched_id_no_store_holds_does_not_stop_the_build(live: Live) -> None
 
     items = live.build()
 
-    assert [i["op"] for i in items[:2]] == ["node", "run"]
+    assert [i["op"] for i in items[:4]] == ["node", "node", "node", "run"]
     assert {i["id"] for i in items if i["op"] == "body"} == {"S1-P1-a"}
 
 
