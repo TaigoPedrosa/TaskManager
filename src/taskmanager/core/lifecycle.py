@@ -261,6 +261,7 @@ def reopen(c: Cycle, children_all_completed: bool, new_branch: bool = False) -> 
             fix=c.fix,
             sensitive=c.sensitive,
             outcome=c.outcome,
+            investigations=c.investigations,
         )
     ready = (
         Status.IMPLEMENTED

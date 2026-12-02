@@ -7,8 +7,10 @@ from taskmanager.cli.main import app
 
 
 @pytest.fixture(scope="module")
-def guide() -> str:
-    result = CliRunner().invoke(app, ["guide", "review"])
+def guide(tmp_path_factory: pytest.TempPathFactory) -> str:
+    # An empty root: without one, tm finds the estate of the checkout the suite runs in.
+    root = tmp_path_factory.mktemp("no-estate")
+    result = CliRunner().invoke(app, ["guide", "review", "-C", str(root)])
     assert result.exit_code == 0, result.output
     return " ".join(result.output.split())
 
