@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from dishka import make_container
-from seed_estate import LEASE_SECONDS, Seed, full
+from seed_estate import LEASE_SECONDS, Seed, full, lapse
 from typer.testing import Result
 
 from taskmanager.db.cache_repo import CacheRepository
@@ -114,6 +114,10 @@ class Recorder(Seed):
         self.loop.run_until_complete(self.hub.refresh())
 
 
+# Seconds after the last refresh that the held lease lapses.
+LAPSE_IN = 10
+
+
 def subscribe(req_id: int) -> str:
     frame = {"type": "subscribe", "id": req_id, "reset": True, "watch": WATCH, "windows": WINDOWS}
     return json.dumps(frame)
@@ -126,8 +130,10 @@ def record(root: Path) -> dict[str, Any]:
     s.refresh()
     s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
     s.tm("task", "heartbeat", f"{PLAN}-implementing")
-    # The lapsed lease changes no database: the hub's own deadline rebuilds the estate.
-    time.sleep(LEASE_SECONDS + 1)
+    lapse(s.root, f"{PLAN}-held", LEASE_SECONDS - LAPSE_IN)
+    s.refresh()
+    # The lease lapses with no database write: the hub's own deadline rebuilds the estate.
+    time.sleep(LAPSE_IN + 1)
     s.refresh()
     assert s.hub is not None
     fresh = Socket()
