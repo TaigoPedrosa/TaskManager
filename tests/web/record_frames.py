@@ -14,13 +14,12 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dishka import make_container
-from seed_estate import LEASE_SECONDS, Seed, full, lapse
+from seed_estate import LEASE_SECONDS, Seed, full
 from typer.testing import Result
 
 from taskmanager.db.cache_repo import CacheRepository
@@ -83,6 +82,8 @@ class Recorder(Seed):
         self.socket = Socket()
         self.hub: LiveHub | None = None
         self.session: Session | None = None
+        # How far the hub's clock runs ahead of the wall clock the CLI writes with.
+        self.ahead = timedelta()
 
     def tm(self, *args: str, code: int = 0) -> Result:
         res = super().tm(*args, code=code)
@@ -104,6 +105,7 @@ class Recorder(Seed):
             condition_ttl=lambda: 300,
             state_db=node_repo.db.state_db,
             cache_db=node_repo.db.cache_db,
+            clock=lambda: datetime.now(tz=UTC) + self.ahead,
         )
         self.refresh()
         self.session = self.hub.open_session(self.socket)
@@ -112,10 +114,6 @@ class Recorder(Seed):
     def refresh(self) -> None:
         assert self.hub is not None
         self.loop.run_until_complete(self.hub.refresh())
-
-
-# Seconds after the last refresh that the held lease lapses.
-LAPSE_IN = 10
 
 
 def subscribe(req_id: int) -> str:
@@ -130,10 +128,8 @@ def record(root: Path) -> dict[str, Any]:
     s.refresh()
     s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
     s.tm("task", "heartbeat", f"{PLAN}-implementing")
-    lapse(s.root, f"{PLAN}-held", LEASE_SECONDS - LAPSE_IN)
-    s.refresh()
     # The lease lapses with no database write: the hub's own deadline rebuilds the estate.
-    time.sleep(LAPSE_IN + 1)
+    s.ahead = timedelta(seconds=LEASE_SECONDS + 1)
     s.refresh()
     assert s.hub is not None
     fresh = Socket()
