@@ -2,7 +2,7 @@
 
     uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
 
-Everything is written through the real CLI; the only other writer is `archive_due`. The estate
+Everything is written through the real CLI; the only other writers are `archive_due` and `lapse`. The estate
 document, every event and every body print as the `STATIC_DATA` shape.
 """
 
@@ -24,8 +24,10 @@ from typer.testing import CliRunner, Result
 
 from taskmanager.cli.main import app
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.utils import to_db_timestamp
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_due
 from taskmanager.engine.config import ConfigStore
@@ -36,8 +38,9 @@ from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
 
 VARIANTS = ("empty", "full", "overflow")
-# The implement lease the held run outlives; the seed takes longer than this after its claim.
-LEASE_SECONDS = 10
+# The implement lease the held run's backdated heartbeat outlives; long enough that the one
+# still implementing outlasts any seed and read.
+LEASE_SECONDS = 600
 LANDED_OVERFLOW = 22
 
 runner = CliRunner()
@@ -192,7 +195,7 @@ def full(s: Seed) -> None:
     figures.write_text("totals by source\n")
     s.tm("attach", ready, str(figures), "--caption", "Figures")
 
-    # The run a lapsed lease leaves held: claimed first, so the rest of the seed outlasts it.
+    # The run a lapsed lease leaves held; `seed` backdates its heartbeat.
     s.claim(held, "agent-held")
     s.claim(implementing, "agent-i")
 
@@ -352,9 +355,19 @@ def seed(root: Path, variant: str) -> None:
     BUILDERS[variant](s)
     if variant == "full":
         archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
-        # Only the claim made first outlives the lease; the one still implementing renews it.
         s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
         s.tm("task", "heartbeat", "S1-P1-implementing")
+        lapse(root, "S1-P1-held", 2 * LEASE_SECONDS)
+
+
+def lapse(root: Path, node: str, seconds: int) -> None:
+    """Backdate a lease's heartbeat, so its run reads held however fast the seed ran. The age
+    stays under the lease row's own TTL, so no sweep deletes it."""
+    db = make_container(TaskManagerProvider(root)).get(DatabaseManager)
+    beat = to_db_timestamp(datetime.now(tz=UTC) - timedelta(seconds=seconds))
+    with db.get_state_connection() as conn:
+        conn.execute("UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (beat, node))
+        db.spec_commit(conn)
 
 
 def document(root: Path) -> dict[str, Any]:
