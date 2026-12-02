@@ -3302,7 +3302,7 @@ _SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # Rows written in the same moment as the first printable one belong in its batch.
 _ONCE_SETTLE_SECONDS = 2.0
 _ONCE_POLL_SECONDS = 3600.0
-_REARM = "re-arm: after acting on this batch, run next: in the background"
+_REARM = "re-arm: act on every line above, then run next: in the background"
 
 
 def _monitor_usage(message: str) -> NoReturn:
