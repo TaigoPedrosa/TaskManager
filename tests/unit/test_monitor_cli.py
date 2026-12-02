@@ -12,7 +12,7 @@ from taskmanager.core.models import LedgerEvent
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.monitor import Monitor
 
-REARM = "re-arm: after acting on this batch, run next: in the background\n"
+REARM = f"{cli_main._REARM}\n"
 
 NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
 runner = CliRunner()

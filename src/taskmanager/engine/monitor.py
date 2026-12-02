@@ -82,6 +82,9 @@ def ledger_changes(claims: Claims) -> Callable[[], int]:
     return version
 
 
+_DECISION_EVENTS = frozenset({"decision_add", "decision_answer", "decision_withdraw"})
+
+
 class Monitor:
     def __init__(
         self,
@@ -106,6 +109,7 @@ class Monitor:
         events = ledger.after(after)
         newest = ledger.newest_at(after)
         lines: list[str] = []
+        own: list[str] = []
         watched: set[str] | None = None
         for event in events:
             if event.command in DENIED or event.actor_id == session:
@@ -119,7 +123,9 @@ class Monitor:
                     watched = _watched(snap, specs)
                 if event.target_id not in watched:
                     continue
-            lines.append(_line(event))
+            mine = session is not None and self._own_decision(snap, event, session)
+            (own if mine else lines).append(_line(event))
+        lines = [*own, *lines]
         due = self._due(snap, specs)
         # A due line is a state, not a row: it prints once and again only after it cleared.
         lines += [line for line in due if line not in self.announced]
@@ -161,6 +167,17 @@ class Monitor:
     def _scoped(self, snap: Snapshot, node_id: str, specs: list[str] | None) -> bool:
         node = snap.graph_data().nodes.get(node_id)
         return node is not None and _in_scope(snap, node, specs)
+
+    @staticmethod
+    def _own_decision(snap: Snapshot, event: LedgerEvent, session: str) -> bool:
+        if event.command not in _DECISION_EVENTS:
+            return False
+        found = snap.graph_data().nodes.get(event.target_id or "")
+        if found is None or found.kind != NodeKind.DECISION:
+            return False
+        return (
+            DecisionData.model_validate(found.frontmatter.get("decision", {})).raised_by == session
+        )
 
     def _in_scope(
         self, snap: Snapshot, event: LedgerEvent, specs: list[str], session: str | None
