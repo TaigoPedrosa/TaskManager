@@ -244,7 +244,8 @@ def merge_no_ff(worktree: Path, ref: str, subject: str, base: str | None = None)
     refusal (a hook, a lock, unrelated histories) raises, since there is no merge to resolve.
 
     With `base`, the three-way merge uses that commit as the common ancestor instead of the
-    merge base the history gives, which a squash landing leaves far behind."""
+    merge base the history gives, which a squash landing leaves far behind. That path writes the
+    commit with plumbing, so pre-merge-commit and commit-msg hooks do not run and never refuse."""
     if base is not None:
         return _merge_on(worktree, ref, subject, base)
     res = _git(worktree, "merge", "--no-ff", "--no-edit", "-m", subject, ref)
