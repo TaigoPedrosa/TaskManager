@@ -132,6 +132,13 @@ function pnHeld(t) {
   return chips.length ? `<div class="facts"><span class="k">Held by</span><span class="v">${chips.join('')}</span></div>` : '';
 }
 
+function pnInvestigation(n) {
+  if (!n.investigations && !n.resume_at) return '';
+  const rows = [['Investigations', `<span class="mono">${n.investigations}</span>`]];
+  if (n.resume_at) rows.push(['Resumes at', `<span class="mono">${esc(n.resume_at)}</span>`]);
+  return `<div class="facts">${rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join('')}</div>`;
+}
+
 function pnFindings(b) {
   const steps = b.steps || [];
   const done = steps.filter((s) => s.action === 'review' && s.round != null).length;
@@ -216,7 +223,7 @@ function pnTaskItem(t) {
   else if (cur === 'checks') c = pnChecks(t, b);
   else if (cur === 'findings') c = pnFindings(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${tabs}${c}`;
 }
 
 function pnContainerItem(n) {
@@ -238,7 +245,7 @@ function pnContainerItem(n) {
     c = (pnSections(b.sections || []) + pnConditions(b.conditions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
   } else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${tabs}${c}`;
 }
 
 function pnEventItem(e) {

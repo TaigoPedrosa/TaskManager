@@ -103,6 +103,8 @@ class BulkImporter:
             "merge_attempts",
             "step_failures",
             "on_target",
+            "investigations",
+            "resume_at",
         }
     )
     DOCUMENT_KEYS = frozenset({"spec", "plans", "tasks", "decisions"})
@@ -511,6 +513,11 @@ class BulkImporter:
                 on_target=data.get("on_target", False)
                 if "status" in data
                 else pick("on_target", False),
+                investigations=int(pick("investigations", 0)),
+                resume_at=_optional(
+                    Status,
+                    data.get("resume_at") if "status" in data else pick("resume_at", None),
+                ),
             )
         except ValidationError as exc:
             reasons = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())

@@ -22,7 +22,7 @@ Each names its number, severity, where it is (`at`) and what breaks. A failed la
 
 Read the brief again only where a finding disputes it: `tm render <node-id> --view subagent`.
 
-A fix lands without a re-review unless the node is sensitive: its `sensitive:` frontmatter key names an area, or it writes a migration (`tm guide plan`, §2). A sensitive node's fix of blocking findings gets one re-review, scoped to the findings it answers, and a rejection there makes the node `FAILED` with a decision for the owner, never a second fix. A fix of minor findings is never re-reviewed. Either way this is the one pass: answer every open finding now, minor ones included.
+A fix lands without a re-review unless the node is sensitive: its `sensitive:` frontmatter key names an area, or it writes a migration (`tm guide plan`, §2). A sensitive node's fix of blocking findings gets one re-review, scoped to the findings it answers, and a rejection there makes the node `FAILED`: tm investigates that first failure, and the failed decision after it is the owner's, never a second fix. A fix of minor findings is never re-reviewed. Either way this is the one pass: answer every open finding now, minor ones included.
 
 ## 2. Fix exactly the findings
 

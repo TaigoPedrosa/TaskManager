@@ -33,6 +33,8 @@ def model_for(action: Action, node: Node, fix_round: int, models: ModelsConfig) 
         return cheapest
     if action in (Action.MERGE, Action.SYNC):
         return models.merge
+    if action == Action.INVESTIGATE:
+        return models.strong[0]
     raise ValueError(f"no model runs a {action} step")
 
 

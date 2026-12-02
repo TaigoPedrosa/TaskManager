@@ -59,7 +59,7 @@ NOW = T0 + timedelta(days=30)
 
 NODE_FIELDS = {
     "id", "kind", "title", "status", "rev", "created", "archived", "parent", "children", "deps",
-    "dependents", "review", "fix", "repo", "target", "branch", "land", "sched", "files",
+    "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "land", "sched", "files",
     "findings_open", "verify",
 }  # fmt: skip
 RUN_FIELDS = {

@@ -19,25 +19,37 @@ SCHEMA_VERSION = 1
 
 # state.db: bumped and migrated separately, since it changes far more often than the ledger
 # or the cache.
-STATE_SCHEMA_VERSION = 10
-
-# Built from the enums so the vocabulary SQLite enforces and the one the code writes cannot drift.
-_CYCLE_STATUSES = ", ".join(f"'{s.value}'" for s in Status)
-_DECISION_STATUSES = ", ".join(f"'{s.value}'" for s in DecisionStatus)
+STATE_SCHEMA_VERSION = 11
 
 
 def _values(enum: type[StrEnum]) -> str:
     return ", ".join(f"'{member.value}'" for member in enum)
 
 
-NODE_STATUS_CHECK = (
-    f"CHECK ((kind = 'decision' AND status IN ({_DECISION_STATUSES})) "
-    f"OR (kind <> 'decision' AND status IN ({_CYCLE_STATUSES})))"
+def _status_check(cycle_statuses: str) -> str:
+    return (
+        f"CHECK ((kind = 'decision' AND status IN ({_values(DecisionStatus)})) "
+        f"OR (kind <> 'decision' AND status IN ({cycle_statuses})))"
+    )
+
+
+# Built from the enums so the vocabulary SQLite enforces and the one the code writes cannot drift.
+NODE_STATUS_CHECK = _status_check(_values(Status))
+# Schemas 3 to 10 stored the statuses before INVESTIGATING.
+_NODE_STATUS_CHECK_V10 = _status_check(
+    ", ".join(f"'{s.value}'" for s in Status if s is not Status.INVESTIGATING)
 )
 
 # `ALTER TABLE ... ADD COLUMN` writes a new column's text straight after the last column's, so
 # the fresh `nodes` below carries it there too and both store the same `sqlite_master.sql`.
 _ON_TARGET_COLUMN = "on_target INTEGER NOT NULL DEFAULT 0 CHECK (on_target IN (0, 1))"
+
+# A failed node is claimed from FAILED into an investigation, which resumes it at a stable status.
+_INVESTIGATION_COLUMNS = """\
+    investigations INTEGER NOT NULL DEFAULT 0 CHECK (investigations >= 0),
+    resume_at TEXT CHECK (resume_at IN ('READY', 'IMPLEMENTED', 'REVIEWED', 'FIXED', 'LANDED')),
+    CHECK ((status = 'INVESTIGATING') = (claimed_from IS 'FAILED')),"""
+_CLAIMED_FROM_CHECK = "claimed_from IN ('READY', 'IMPLEMENTED', 'REVIEWED', 'FIXED', 'LANDED'"
 
 _NODES_BODY_SQL = (
     """
@@ -51,7 +63,9 @@ _NODES_BODY_SQL = (
     acceptable_models TEXT NOT NULL DEFAULT '[]',
     frontmatter_json TEXT NOT NULL DEFAULT '{}',
     claimed_from TEXT CHECK (
-        claimed_from IN ('READY', 'IMPLEMENTED', 'REVIEWED', 'FIXED', 'LANDED')
+        """
+    + _CLAIMED_FROM_CHECK
+    + """, 'FAILED')
     ),
     review INTEGER NOT NULL DEFAULT 1 CHECK (review IN (0, 1)),
     fix INTEGER NOT NULL DEFAULT 1 CHECK (fix IN (0, 1)),
@@ -69,11 +83,30 @@ _NODES_BODY_SQL = (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, rev INTEGER NOT NULL DEFAULT 0, """
     + _ON_TARGET_COLUMN
     + """,
+"""
+    + _INVESTIGATION_COLUMNS
+    + """
     CHECK (fix <= review),
     """
     + NODE_STATUS_CHECK
     + "\n)"
 )
+
+_LEASES_BODY_SQL = """
+    task_id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    account_id TEXT,
+    worktree_path TEXT,
+    branch_name TEXT NOT NULL,
+    acquired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_heartbeat TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    ttl_seconds INTEGER DEFAULT 300 CHECK (ttl_seconds IS NULL OR ttl_seconds > 0),
+    action TEXT CHECK (action IN ('implement', 'review', 'fix', 'merge', 'sync', 'investigate')),
+    review_hash TEXT,
+    model TEXT,
+    token TEXT NOT NULL
+)"""
 
 # Shared by the fresh schema and the migration that adds it, so both store the same text. Its
 # `rev` triggers live here, not with the others: those are replayed by migrations older than it.
@@ -262,21 +295,9 @@ CREATE TABLE IF NOT EXISTS index_state (
 );
 
 -- Leases live beside the nodes so a claim checks and writes both in one transaction.
-CREATE TABLE IF NOT EXISTS leases (
-    task_id TEXT PRIMARY KEY,
-    agent_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    account_id TEXT,
-    worktree_path TEXT,
-    branch_name TEXT NOT NULL,
-    acquired_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    last_heartbeat TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    ttl_seconds INTEGER DEFAULT 300 CHECK (ttl_seconds IS NULL OR ttl_seconds > 0),
-    action TEXT CHECK (action IN ('implement', 'review', 'fix', 'merge', 'sync')),
-    review_hash TEXT,
-    model TEXT,
-    token TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS "leases" ("""
+    + _LEASES_BODY_SQL
+    + """;
 
 CREATE TABLE IF NOT EXISTS file_locks (
     file_path TEXT PRIMARY KEY,
@@ -435,6 +456,41 @@ def _rebuild_nodes(body: str, select: str) -> str:
     )
 
 
+# Schema 11 takes INVESTIGATING, a claim from FAILED and the investigation's two columns; schema
+# 10 stored none of them.
+_NODES_BODY_SQL_V10 = (
+    _NODES_BODY_SQL.replace(_INVESTIGATION_COLUMNS + "\n", "")
+    .replace(_CLAIMED_FROM_CHECK + ", 'FAILED')", _CLAIMED_FROM_CHECK + ")")
+    .replace(NODE_STATUS_CHECK, _NODE_STATUS_CHECK_V10)
+)
+_NODE_COLUMNS_V10 = _NODE_COLUMNS_V2 + ", on_target"
+_LEASE_COLUMNS = (
+    "task_id, agent_id, session_id, account_id, worktree_path, branch_name, acquired_at, "
+    "last_heartbeat, ttl_seconds, action, review_hash, model, token"
+)
+# Each failure of a node the owner already answered counts as one investigation spent, so a node
+# reopened as often as `max_investigations` allows goes to the owner on its next failure. Set in
+# the copy, not by an UPDATE after it, so no row's `rev` moves.
+_ANSWERED_FAILURES = (
+    "(SELECT COUNT(*) FROM nodes AS d WHERE d.status = 'ANSWERED' "
+    "AND json_extract(d.frontmatter_json, '$.decision.subject') = nodes.id "
+    "AND d.title = nodes.id || ' failed: abandon, or investigate?')"
+)
+_MIGRATION_11 = (
+    "PRAGMA legacy_alter_table = ON;\n"
+    + f"CREATE TABLE nodes_new ({_NODES_BODY_SQL};\n"
+    + f"INSERT INTO nodes_new ({_NODE_COLUMNS_V10}, investigations) "
+    + f"SELECT {_NODE_COLUMNS_V10}, {_ANSWERED_FAILURES} FROM nodes;\n"
+    + "DROP TABLE nodes;\n"
+    + "ALTER TABLE nodes_new RENAME TO nodes;\n"
+    + f"CREATE TABLE leases_new ({_LEASES_BODY_SQL};\n"
+    + f"INSERT INTO leases_new ({_LEASE_COLUMNS}) SELECT {_LEASE_COLUMNS} FROM leases;\n"
+    + "DROP TABLE leases;\n"
+    + "ALTER TABLE leases_new RENAME TO leases;\n"
+    + "PRAGMA legacy_alter_table = OFF;\n"
+    + NODE_REV_TRIGGERS_SQL
+)
+
 # Schema 3 takes the current `Status` with the merge column it stored then, `parent` or `main`.
 # Schema 4 takes the current merge column, so every row schema 3 held on `main` reads `spec`.
 # Schema 5 adds `on_target`, set for a node landed or completed, or one whose review was claimed
@@ -444,7 +500,7 @@ def _rebuild_nodes(body: str, select: str) -> str:
 # a container back keeps its outcome and fix_for, so a merge_failed outcome or a merge claimed
 # from IMPLEMENTED can come before a landing as well as after one: those start unset, and the
 # node's next landing sets it.
-_NODES_BODY_SQL_V4 = _NODES_BODY_SQL.replace(f" {_ON_TARGET_COLUMN},", "")
+_NODES_BODY_SQL_V4 = _NODES_BODY_SQL_V10.replace(f" {_ON_TARGET_COLUMN},", "")
 _NODES_BODY_SQL_V3 = _NODES_BODY_SQL_V4.replace(
     "DEFAULT 'spec' CHECK (merge IN ('parent', 'spec'))",
     "DEFAULT 'main' CHECK (merge IN ('parent', 'main'))",
@@ -532,6 +588,7 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     + _CHECKS_TRIGGERS_SQL,
     9: _RESERVATIONS_SQL,
     10: claude_ids_as_tiers_in_nodes,
+    11: _MIGRATION_11,
 }
 
 # Derived results only: dropping this database loses time, never state.

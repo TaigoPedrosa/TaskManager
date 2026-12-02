@@ -173,7 +173,7 @@ test('the view holds no text but node data and the prototype labels', async () =
   Object.values(ns).forEach((n) => known.add(n.id).add(n.title).add(n.parent ? n.id.slice(n.parent.length + 1) : n.id));
   const words = page.$$('.trow .nm span, .trow .att, .trow .prog .mono, .trow .chip, .trow .wv, .toolbar button').map((e) => e.textContent.trim()).filter(Boolean);
   assert.ok(words.length > 20);
-  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Landed', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge']);
+  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Landed', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge', 'Investigate']);
   for (const w of words) assert.ok(known.has(w) || labels.has(w) || /^[\d/–,\s]+$/.test(w), w);
 });
 

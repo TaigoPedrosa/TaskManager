@@ -12,10 +12,11 @@ function nwBoard(E) {
   const now = store.now();
   const c = { waiting: E.decisions.filter((d) => d.state === 'open').map((d) => ({ dec: d })), implement: [], review: [], fix: [], merge: [], landed: [] };
   for (const t of Object.values(E.nodes)) {
-    if (t.kind !== 'task') continue;
     const s = taskState(t, E);
+    if (t.kind !== 'task' && !(s.endsWith('investigate') && (t.status === 'FAILED' || t.status === 'INVESTIGATING'))) continue;
     if (s === 'held' || s === 'failed') c.waiting.push({ t, st: s });
     else if (s === 'implement' || s === 'review' || s === 'fix') c[s].push({ t, st: s });
+    else if (s.endsWith('investigate')) c.fix.push({ t, st: s });
     else if (s.startsWith('queued-')) c[s.slice(7)]?.push({ t, st: s });
     else if (s === 'merge' || s === 'wait-merge') c.merge.push({ t, st: s });
     else if (s === 'landed') {

@@ -357,6 +357,7 @@ const STEPS = {
   implement: { before: node('READY', 'implement'), during: 'IMPLEMENTING', after: 'IMPLEMENTED' },
   fix: { before: node('REVIEWED', 'fix', { outcome: 'reject' }), during: 'FIXING', after: 'FIXED' },
   review: { before: node('IMPLEMENTED', 'review'), during: 'REVIEWING', after: 'REVIEWED' },
+  investigate: { before: node('FAILED', 'investigate'), during: 'INVESTIGATING', after: 'FAILED' },
 }
 for (const [action, { before, during, after }] of Object.entries(STEPS)) {
   test(`the ${action} brief carries the claim's codegraph lines verbatim under its Brief line, and a claim without them changes nothing`, async () => {
@@ -607,6 +608,34 @@ test('a node at FAILED is not claimed', async () => {
   const { ops, result } = await runWave({ args: ARGS, tm })
   assert.deepEqual(starts(ops), [])
   assert.equal(result.results[0].status, 'FAILED')
+})
+
+const investigating = () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'investigate' }],
+    nodes: { T1: node('FAILED', 'investigate') },
+    start: { T1: [() => (tm.set('T1', { status: 'INVESTIGATING', next_action: null }), claim('investigate'))] },
+  })
+  return tm
+}
+
+test('a FAILED node owing an investigation is claimed and its agent is told to read the investigate guide and close with tm task complete', async () => {
+  const tm = investigating()
+  const agents = () => (tm.set('T1', { status: 'FAILED', next_action: null }), 'done')
+  const { ops, work, errors } = await runWave({ args: ARGS, tm, agents })
+  assert.deepEqual(errors, [])
+  assert.equal(starts(ops).length, 1)
+  assert.deepEqual(work.map(w => [w.opts.label, w.opts.phase]), [['investigate:T1', 'Investigate']])
+  for (const text of ['tm guide investigate', 'tm task complete T1 --agent wf-s1-T1 --token k1', 'tm task release T1 --agent wf-s1-T1 --token k1 --blocked']) {
+    assert.ok(work[0].prompt.includes(text), text)
+  }
+})
+
+test('an investigate agent is given no worktree line', async () => {
+  const tm = investigating()
+  const agents = () => (tm.set('T1', { status: 'FAILED', next_action: null }), 'done')
+  const { work } = await runWave({ args: ARGS, tm, agents })
+  assert.ok(!/Worktree/i.test(work[0].prompt), work[0].prompt)
 })
 
 test('a landing its own claim started is handed to an agent only by a later claim', async () => {

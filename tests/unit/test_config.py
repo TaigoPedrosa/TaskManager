@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.status import Action
+from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import (
     KEYS,
     LEASE_TTL_DEFAULTS,
@@ -112,6 +113,18 @@ def test_config_list_says_where_every_value_came_from(
     assert "source: config" in tm(root, "config", "list", "--yaml")[1]
 
 
+@pytest.mark.parametrize("count", [0, 2])
+def test_max_investigations_sets_how_many_investigations_claims_allow_a_node(
+    root: Path, count: int
+) -> None:
+    assert Claims.open(root).caps.investigations == 1
+
+    assert tm(root, "config", "set", "max_investigations", str(count))[0] == 0
+
+    assert tm(root, "config", "get", "max_investigations") == (0, f"{count}\n")
+    assert Claims.open(root).caps.investigations == count
+
+
 def test_get_prints_the_effective_value(root: Path) -> None:
     assert tm(root, "config", "get", "condition_ttl") == (0, "300\n")
     tm(root, "config", "set", "condition_ttl", "45")
@@ -135,6 +148,7 @@ def test_get_prints_the_effective_value(root: Path) -> None:
         ("set", "max_fix_rounds.task", "-1"),
         ("set", "max_merge_attempts", "0"),
         ("set", "max_step_failures", "0"),
+        ("set", "max_investigations", "-1"),
         ("set", "condition_ttl", "-5"),
         ("set", "condition_timeout", "0"),
         ("set", "verify_timeout", "0"),
@@ -201,6 +215,7 @@ def test_the_lifecycle_settings_default_to_the_documented_values() -> None:
     config = ProjectConfig()
     assert config.max_fix_rounds == FixRounds(task=2, container=3)
     assert (config.max_merge_attempts, config.max_step_failures) == (3, 3)
+    assert config.max_investigations == 1
     assert (config.condition_ttl, config.condition_timeout) == (300, 60)
     assert config.red_target_decision_after == 3600
     assert config.lease_ttl == {
@@ -209,6 +224,7 @@ def test_the_lifecycle_settings_default_to_the_documented_values() -> None:
         "fix": 7200,
         "merge": 3600,
         "sync": 3600,
+        "investigate": 3600,
     }
     assert (config.repo_order, config.repos) == ([], {})
 
@@ -221,7 +237,9 @@ def test_the_lifecycle_settings_default_to_the_documented_values() -> None:
         (None, Action.FIX, 7200),
         (None, Action.MERGE, 3600),
         (None, Action.SYNC, 3600),
+        (None, Action.INVESTIGATE, 3600),
         (500, Action.IMPLEMENT, 500),
+        (500, Action.INVESTIGATE, 3600),
         (500, Action.REVIEW, 3600),
         ({"review": 1800}, Action.REVIEW, 1800),
         ({"review": 1800}, Action.IMPLEMENT, 10800),
@@ -239,6 +257,13 @@ def test_a_lease_ttl_flag_beats_every_stored_value(root: Path) -> None:
     store.set("lease_ttl", "{implement: 100, review: 200}")
     assert store.lease_ttl(Action.REVIEW) == 200
     assert store.lease_ttl(Action.REVIEW, 50) == 50
+
+
+def test_an_investigation_takes_its_own_stored_lease_ttl(root: Path) -> None:
+    store = ConfigStore(root)
+    store.set("lease_ttl", "{investigate: 900}")
+    assert store.lease_ttl(Action.INVESTIGATE) == 900
+    assert store.lease_ttl(Action.REVIEW) == 3600
 
 
 def test_whole_valued_keys_are_set_as_yaml_and_stored_nested(root: Path) -> None:

@@ -25,7 +25,7 @@ from taskmanager.core.models import (
     NodeSection,
     NodeVerification,
 )
-from taskmanager.core.status import DecisionStatus, Outcome, Status
+from taskmanager.core.status import Action, DecisionStatus, Outcome, Status
 
 
 def test_enums_values() -> None:
@@ -90,6 +90,8 @@ def test_node_instantiation_defaults() -> None:
     assert node.target_repo is None
     assert node.acceptable_models == []
     assert node.frontmatter == {}
+    assert node.investigations == 0
+    assert node.resume_at is None
     assert isinstance(node.created_at, datetime)
     assert isinstance(node.updated_at, datetime)
 
@@ -213,6 +215,13 @@ def test_lease() -> None:
     assert lease.ttl_seconds == 300
 
 
+def test_a_lease_holds_an_investigation_and_never_a_blocked_claim() -> None:
+    lease = Lease(task_id="T", agent_id="a", session_id="s", branch_name="b", action="investigate")
+    assert lease.action == Action.INVESTIGATE
+    with pytest.raises(ValidationError, match="action"):
+        Lease(task_id="T", agent_id="a", session_id="s", branch_name="b", action="blocked")
+
+
 def test_file_lock() -> None:
     lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
     assert lock.file_path == "src/auth/jwt.py"
@@ -254,6 +263,26 @@ UNREADABLE_CYCLES = [
     pytest.param(
         {"status": Status.FIXED, "outcome": Outcome.REJECT}, "fix_for", id="fixed-without-fix-for"
     ),
+    pytest.param(
+        {"status": Status.FAILED, "resume_at": Status.MERGING},
+        "resume_at MERGING",
+        id="resume-at-a-step",
+    ),
+    pytest.param(
+        {"status": Status.FAILED, "resume_at": Status.COMPLETED},
+        "resume_at COMPLETED",
+        id="resume-at-completed",
+    ),
+    pytest.param(
+        {"status": Status.INVESTIGATING, "claimed_from": Status.READY},
+        "INVESTIGATING is claimed from READY",
+        id="investigation-claimed-from-outside-a-failure",
+    ),
+    pytest.param(
+        {"status": Status.IMPLEMENTING, "claimed_from": Status.FAILED},
+        "IMPLEMENTING is claimed from FAILED",
+        id="failure-claimed-into-a-step-but-investigation",
+    ),
 ]
 
 
@@ -284,6 +313,41 @@ def test_every_readable_cycle_shape_is_accepted() -> None:
         outcome=Outcome.MERGE_FAILED,
         fix_for=Outcome.MERGE_FAILED,
     )
+    for resume in (Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.LANDED):
+        Node(id="T", kind=NodeKind.TASK, title="T", status=Status.FAILED, resume_at=resume)
+    Node(
+        id="T",
+        kind=NodeKind.TASK,
+        title="T",
+        status=Status.INVESTIGATING,
+        claimed_from=Status.FAILED,
+        investigations=2,
+        resume_at=Status.REVIEWED,
+    )
+
+
+def test_a_node_refuses_a_negative_investigation_count() -> None:
+    with pytest.raises(ValidationError, match="greater than or equal to 0"):
+        Node(id="T", kind=NodeKind.TASK, title="T", investigations=-1)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": Status.REVIEWED, "outcome": Outcome.REJECT},
+        {"status": Status.SUPERSEDED},
+        {"status": Status.READY},
+    ],
+    ids=["reviewed", "superseded", "ready"],
+)
+def test_a_node_off_failed_drops_where_it_would_resume(fields: dict[str, object]) -> None:
+    built = Node(id="T", kind=NodeKind.TASK, title="T", resume_at=Status.REVIEWED, **fields)  # type: ignore[arg-type]
+    failed = Node(
+        id="T", kind=NodeKind.TASK, title="T", status=Status.FAILED, resume_at=Status.REVIEWED
+    )
+    copied = failed.model_copy(update=fields).checked()
+
+    assert (built.resume_at, copied.resume_at) == (None, None)
 
 
 def test_a_spec_reviews_and_fixes_by_default_and_a_plan_does_not() -> None:

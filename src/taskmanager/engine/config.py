@@ -99,6 +99,7 @@ KEYS: Final = (
     "max_fix_rounds.container",
     "max_merge_attempts",
     "max_step_failures",
+    "max_investigations",
     "condition_ttl",
     "condition_timeout",
     "verify_timeout",
@@ -169,6 +170,7 @@ LEASE_TTL_DEFAULTS: Final = {
     "fix": 7200,
     "merge": 3600,
     "sync": 3600,
+    "investigate": 3600,
 }
 
 ENV_VARS: Final = {
@@ -331,6 +333,8 @@ class ProjectConfig(BaseModel):
     max_fix_rounds: FixRounds = Field(default_factory=FixRounds)
     max_merge_attempts: int = Field(default=3, ge=1)
     max_step_failures: int = Field(default=3, ge=1)
+    # 0 turns investigation off: every failure goes to the owner.
+    max_investigations: int = Field(default=1, ge=0)
     condition_ttl: int = Field(default=300, ge=0)
     condition_timeout: int = Field(default=60, gt=0)
     verify_timeout: int = Field(default=VERIFY_TIMEOUT, gt=0)

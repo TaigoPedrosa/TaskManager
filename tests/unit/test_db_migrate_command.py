@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 import yaml
 from test_state_migration import (
-    _as_schema_5,
+    _as_migrated,
     _build_v1_estate,
     _build_v2_estate,
     _raw_rows,
@@ -78,7 +78,7 @@ def test_migrate_schema_2_estate_backs_it_up_then_keeps_every_row(
     assert _dump(backup) == before_dump
     assert _raw_rows(backup) == before_rows
     assert _user_version(state_db) == STATE_SCHEMA_VERSION
-    assert _raw_rows(state_db) == _as_schema_5(before_rows)
+    assert _raw_rows(state_db) == _as_migrated(before_rows)
     assert all(before_rows.values())
 
 
@@ -228,7 +228,8 @@ def test_migrate_across_schema_10_rewrites_config_models_into_tiers_and_says_so(
     assert code == 0
     backup = tmp_path / ".taskmanager" / "state.db.schema9.bak"
     assert out == (
-        f"Migrated state.db from schema 9 to 10; the schema-9 copy is {backup} "
+        f"Migrated state.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is "
+        f"{backup} "
         "Rewrote models.default, models.merge, models.strong in config.yaml from Claude ids "
         "into tiers"
     )
@@ -272,13 +273,13 @@ def test_migrate_past_schema_10_keeps_a_claude_id_config_set_since_as_a_pin(
     assert _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)[0] == 0
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 11)
-    monkeypatch.setitem(STATE_MIGRATIONS, 11, "")
+    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
+    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, "")
 
     code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
 
     assert code == 0
-    assert out.startswith("Migrated state.db from schema 10 to")
+    assert out.startswith(f"Migrated state.db from schema {STATE_SCHEMA_VERSION} to")
     assert "config.yaml" not in out
     assert config.read_text(encoding="utf-8") == _CLAUDE_CONFIG
 

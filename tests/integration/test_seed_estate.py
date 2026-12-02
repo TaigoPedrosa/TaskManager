@@ -112,6 +112,8 @@ def test_the_full_variant_holds_a_node_in_every_state_the_prototype_demo_shows(
         "S1-P1-merging": lambda n: open_run(n, "merge", outcome="running"),
         "S1-P1-held": lambda n: bool(runs(full, node=n, outcome="held")),
         "S1-P1-failing": lambda n: nodes[n]["status"] == "FAILED",
+        "S1-P1-owed": lambda n: nodes[n]["status"] == "FAILED" and nodes[n]["resume_at"],
+        "S1-P1-investigating": lambda n: open_run(n, "investigate"),
         "S1-P1-queued": lambda n: (
             nodes[n]["status"] == "IMPLEMENTED"
             and not any(r["end"] is None for r in runs(full, node=n))

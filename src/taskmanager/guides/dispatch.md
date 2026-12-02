@@ -85,7 +85,7 @@ Within a batch no two nodes declare the same file. A node is not cut while anoth
 
 A list you disagree with is a plan defect: fix it with `tm task update <id> --models a,b` and say so, never dispatch around it.
 
-A rejection buys one fix, which lands without a re-review unless the node is sensitive; a sensitive fix whose re-review rejects is `FAILED` with a decision, never a second fix. So `max_fix_rounds.task` and `max_fix_rounds.container` bound only the sensitive path, and a fix past round 1 follows only a `tm task reset` that kept an earlier count. The lever on a node that keeps failing is widening `acceptable_models`, tried before anyone answers `investigate`.
+A rejection buys one fix, which lands without a re-review unless the node is sensitive; a sensitive fix whose re-review rejects is `FAILED`, investigated once and then the owner's, never a second fix. So `max_fix_rounds.task` and `max_fix_rounds.container` bound only the sensitive path, and a fix past round 1 follows only a `tm task reset` that kept an earlier count. The lever on a node that keeps failing is widening `acceptable_models`, which the investigation tries first.
 
 ## 4. Holds are edges, decisions and conditions
 
@@ -104,9 +104,9 @@ tm job status <job> --wait 540
 
 ## 6. When something fails
 
-A node that spends its fix rounds, its landing attempts or its failed steps, or whose sensitive fix is rejected on its re-review, is `FAILED`, and tm opens a decision on it; a target branch that stays red under parked landings for an hour opens one too; and a node deferred, abandoned or failed while others depend on it opens one on those dependents. `tm decision list --status open` is the owner's queue, not yours: do not answer a decision on the owner's behalf, and do not chase an agent to withdraw one.
+A node that spends its fix rounds, its landing attempts or its failed steps, or whose sensitive fix is rejected on its re-review, is `FAILED`: tm investigates its first failure (`max_investigations`, 1 by default, 0 turns it off), and a later failure opens a decision on it, the failed decision, which is the owner's and a dispatcher never answers; a target branch that stays red under parked landings for an hour opens one too; and a node deferred, abandoned or failed while others depend on it opens one on those dependents. `tm decision list --status open` is the owner's queue, not yours: do not answer a decision on the owner's behalf, and do not chase an agent to withdraw one.
 
-Re-running a failed step unchanged is not a fix. Before anyone answers `investigate`, change what made it fail: correct the brief with `tm section set`, widen `acceptable_models`, or split the node. A rejection whose findings are rulings — "which of these is correct", a question the code cannot answer — is answered by a decision, not another fix round: the reviewer raises it instead of rejecting on it.
+Re-running a failed step unchanged is not a fix. Tm's investigation of a first failure changes what made it fail: correct the brief with `tm section set`, widen `acceptable_models`, or split the node. A rejection whose findings are rulings — "which of these is correct", a question the code cannot answer — is answered by a decision, not another fix round: the reviewer raises it instead of rejecting on it.
 
 - A finding only about the record's wording or accuracy, on work whose ruling is already made, is minor: it never holds the landing, and the fix after the landing answers it.
 

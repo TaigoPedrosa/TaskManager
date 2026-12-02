@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from taskmanager.core import lifecycle
 from taskmanager.core.display import Facts
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.lifecycle import Cycle
@@ -266,6 +267,20 @@ def test_a_cycle_carries_the_stored_lifecycle_fields() -> None:
     )
 
 
+def test_a_cycle_carries_where_a_failed_node_resumes_and_its_investigation_count() -> None:
+    node = Node(
+        id="T",
+        kind=NodeKind.TASK,
+        title="t",
+        status=Status.FAILED,
+        outcome=Outcome.MERGE_FAILED,
+        investigations=2,
+        resume_at=Status.REVIEWED,
+    )
+    cycle = cycle_of(node, False, [])
+    assert (cycle.investigations, cycle.resume_at) == (2, Status.REVIEWED)
+
+
 @pytest.mark.parametrize(
     ("severity", "state", "minors"),
     [
@@ -305,6 +320,125 @@ def test_applying_a_cycle_round_trips_through_storage(estate: Estate) -> None:
     estate.nodes.save_node(apply_cycle(node, moved))
     stored = estate.nodes.get_node("T")
     assert stored is not None and cycle_of(stored, False, []) == moved
+
+
+@pytest.mark.parametrize(
+    "moved",
+    [
+        Cycle(status=Status.FAILED, outcome=Outcome.REJECT, resume_at=Status.REVIEWED),
+        Cycle(
+            status=Status.INVESTIGATING,
+            claimed_from=Status.FAILED,
+            outcome=Outcome.MERGE_FAILED,
+            investigations=2,
+            resume_at=Status.LANDED,
+        ),
+        Cycle(status=Status.FAILED, investigations=3),
+    ],
+)
+def test_an_investigation_round_trips_through_storage(estate: Estate, moved: Cycle) -> None:
+    estate.add("T", status=Status.READY)
+    node = estate.nodes.get_node("T")
+    assert node is not None
+    estate.nodes.save_node(apply_cycle(node, moved))
+    stored = estate.nodes.get_node("T")
+    assert stored is not None and cycle_of(stored, False, []) == moved
+    bulk = estate.builder.build().graph_data().nodes["T"]
+    assert cycle_of(bulk, False, []) == moved
+
+
+def test_a_stale_read_saved_with_keep_cycle_never_writes_the_investigation_back(
+    estate: Estate,
+) -> None:
+    estate.add("T", status=Status.READY)
+    stale = estate.nodes.get_node("T")
+    assert stale is not None
+    estate.nodes.save_node(
+        apply_cycle(stale, Cycle(status=Status.FAILED, investigations=2, resume_at=Status.FIXED))
+    )
+
+    estate.nodes.save_node(stale.model_copy(update={"title": "renamed"}), keep_cycle=True)
+
+    stored = estate.nodes.get_node("T")
+    assert stored is not None
+    assert (stored.title, stored.investigations, stored.resume_at) == ("renamed", 2, Status.FIXED)
+
+
+_RESUMABLE_FAILURE = Cycle(
+    status=Status.FAILED, outcome=Outcome.REJECT, investigations=2, resume_at=Status.REVIEWED
+)
+
+
+@pytest.mark.parametrize(
+    "leave",
+    [
+        lifecycle.defer,
+        lifecycle.abandon,
+        lambda c: lifecycle.reset(c, Status.READY, None),
+        lambda c: lifecycle.reopen(c, False),
+    ],
+    ids=["defer", "abandon", "reset", "reopen"],
+)
+def test_a_move_out_of_failed_stores_a_node_with_no_resume_at(
+    leave: Callable[[Cycle], Cycle],
+) -> None:
+    failed = Node(id="T", kind=NodeKind.TASK, title="t", status=Status.FAILED)
+    stored = apply_cycle(failed, leave(_RESUMABLE_FAILURE)).checked()
+    assert stored.resume_at is None
+
+
+def test_a_reopened_failure_keeps_its_investigation_count() -> None:
+    assert lifecycle.reopen(_RESUMABLE_FAILURE, False).investigations == 2
+
+
+def test_a_claim_writes_the_investigation_with_the_status_it_claims(estate: Estate) -> None:
+    # Stored apart from what the claim carries, so a claim that skips either column shows.
+    estate.add("T", status=Status.FAILED, outcome=Outcome.REJECT, resume_at=Status.FIXED)
+    failed = estate.nodes.get_node("T")
+    assert failed is not None
+    claimed = apply_cycle(
+        failed,
+        Cycle(
+            status=Status.INVESTIGATING,
+            claimed_from=Status.FAILED,
+            outcome=Outcome.REJECT,
+            investigations=2,
+            resume_at=Status.REVIEWED,
+        ),
+    )
+    lease = Lease(
+        task_id="T", agent_id="a", session_id="s", branch_name="tm/T", action="investigate"
+    )
+
+    assert estate.runtime.claim(lease, [], claimed)
+
+    stored = estate.nodes.get_node("T")
+    assert stored is not None
+    assert (stored.status, stored.claimed_from) == (Status.INVESTIGATING, Status.FAILED)
+    assert (stored.investigations, stored.resume_at) == (2, Status.REVIEWED)
+    held = estate.runtime.get_lease("T")
+    assert held is not None and held.action == "investigate"
+
+
+def test_a_claim_stores_no_resume_at_on_a_step_but_an_investigation(estate: Estate) -> None:
+    estate.add("T", status=Status.READY)
+    ready = estate.nodes.get_node("T")
+    assert ready is not None
+    # model_copy skips the validators, as apply_cycle does.
+    claimed = ready.model_copy(
+        update={
+            "status": Status.IMPLEMENTING,
+            "claimed_from": Status.READY,
+            "resume_at": Status.REVIEWED,
+        }
+    )
+    lease = Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T", action="implement")
+
+    assert estate.runtime.claim(lease, [], claimed)
+
+    with estate.nodes.db.get_state_connection() as conn:
+        row = conn.execute("SELECT resume_at FROM nodes WHERE id = 'T'").fetchone()
+    assert row == (None,)
 
 
 def test_facts_of_an_idle_ready_task_are_all_clear(estate: Estate) -> None:

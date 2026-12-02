@@ -99,6 +99,9 @@ SyncPair = tuple[str, str, str]
 _log = logging.getLogger(__name__)
 
 _STALLED = "max_step_failures steps in a row ended without progress"
+_UNFINISHED_INVESTIGATION = "its investigation ended without closing"
+# Prefixes the notes an investigation writes, so a later failed decision can quote them.
+_INVESTIGATION_NOTE = "investigation: "
 _FAILED_BECAUSE: dict[Event, str] = {
     Event.REJECT: "its review rejected it with no fix round left",
     Event.OWN_DEFECT: "its landing failed on its own defect with no merge fix left",
@@ -403,6 +406,7 @@ class Claims:
             fix_rounds_container=config.max_fix_rounds.container,
             merge_attempts=config.max_merge_attempts,
             step_failures=config.max_step_failures,
+            investigations=config.max_investigations,
         )
 
     @classmethod
@@ -582,7 +586,8 @@ class Claims:
             )
             if reason is not None or action is None:
                 return ClaimResult(Action.BLOCKED, reason)
-            pairs = self._sync_pairs(node.id, snap)
+            # A FAILED node has no branch to sync, and a sync job there could never end.
+            pairs = [] if action == Action.INVESTIGATE else self._sync_pairs(node.id, snap)
             units = self.sync_units(pairs) if pairs else []
             if units:
                 # A dependency landed below a branch this node builds on: that branch catches up
@@ -759,6 +764,8 @@ class Claims:
         return action == Action.FIX and node.fix_for in (Outcome.REJECT, Outcome.APPROVE)
 
     def _begin(self, node: Node, action: Action, worktree_dir: Path | None) -> ClaimResult:
+        if action == Action.INVESTIGATE:
+            return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
         repos = self.repos_of(node.id)
         branch = self._step_branch(node, action)
         if self.is_container(node) and not self._past_landing(node, action):
@@ -963,8 +970,20 @@ class Claims:
                 409,
             )
 
-    def complete(self, node_id: str, agent: str | None = None, token: str | None = None) -> Status:
-        node, lease = self._held(node_id, (Status.IMPLEMENTING, Status.FIXING), agent, token)
+    def complete(
+        self,
+        node_id: str,
+        agent: str | None = None,
+        token: str | None = None,
+        superseded_by: list[str] | None = None,
+    ) -> Status:
+        node, lease = self._held(
+            node_id, (Status.IMPLEMENTING, Status.FIXING, Status.INVESTIGATING), agent, token
+        )
+        if node.status == Status.INVESTIGATING:
+            return self._end_investigation(node, lease, agent, token, superseded_by or [])
+        if superseded_by:
+            raise OperationError("--superseded-by closes an investigation only", 400)
         unanswered = [
             f.number for f in self.nodes.get_findings(node_id) if f.state == FindingState.OPEN
         ]
@@ -980,6 +999,25 @@ class Claims:
             "task complete",
             holding=(lease, agent, token),
         )
+
+    def _end_investigation(
+        self,
+        node: Node,
+        lease: Lease,
+        agent: str | None,
+        token: str | None,
+        superseded_by: list[str],
+    ) -> Status:
+        # The findings are the step it returns to; the investigation neither answers them nor
+        # writes code, so no migration scan runs.
+        with self.nodes.transaction():
+            status = self._advance(
+                node, Event.COMPLETE, "task complete", holding=(lease, agent, token)
+            )
+            # The lease is gone by now: `validation._busy` refuses a status change under one.
+            for new_id in superseded_by:
+                self.ops.supersede(node.id, new_id)
+        return Status.SUPERSEDED if superseded_by else status
 
     def _step_diff_base(self, node: Node, repo: str) -> str:
         base = self.target_ref(node.id, repo)
@@ -1127,10 +1165,15 @@ class Claims:
     ) -> Note:
         if not text.strip() or "\n" in text.strip():
             raise OperationError("a note is one line of text")
-        _, lease = self._held(node_id, (Status.IMPLEMENTING, Status.FIXING), agent, token)
+        held, lease = self._held(
+            node_id, (Status.IMPLEMENTING, Status.FIXING, Status.INVESTIGATING), agent, token
+        )
+        text = text.strip()
+        if held.status == Status.INVESTIGATING:
+            text = _INVESTIGATION_NOTE + text
         with self.nodes.transaction():
             self._still_held(node_id, lease, agent, token)
-            added = self.nodes.add_note(Note(node_id=node_id, text=text.strip()))
+            added = self.nodes.add_note(Note(node_id=node_id, text=text))
         self._ledger("note add", node_id, {"number": added.number})
         return added
 
@@ -1468,14 +1511,37 @@ class Claims:
                 self.note(node.id, *note)
             if blocker is not None:
                 self._write_blocker(node.id, blocker)
-            if nxt.status == Status.FAILED and node.status != Status.FAILED:
-                reason = _FAILED_BECAUSE.get(event, "its step failed")
-                open_failed_decision(self.ops, node.id, reason, evidence)
+            # A node owing an investigation is not the owner's yet; an investigation that hands
+            # back wrote its own question.
+            asked = blocker is not None and blocker.decision is not None
+            if (
+                nxt.status == Status.FAILED
+                and node.status != Status.FAILED
+                and lifecycle.next_action(nxt) is None
+                and not asked
+            ):
+                if node.status == Status.INVESTIGATING:
+                    reason = _UNFINISHED_INVESTIGATION
+                else:
+                    reason = _FAILED_BECAUSE.get(event, "its step failed")
+                open_failed_decision(
+                    self.ops, node.id, reason, self._with_investigation(node.id, evidence)
+                )
             roll_up_ancestors(self.ops, node.id)
         self._ledger(
             command, node.id, {"event": event.value, "from": node.status, "to": nxt.status}
         )
         return nxt.status
+
+    def _with_investigation(self, node_id: str, evidence: str) -> str:
+        found = [
+            f"{n.text.removeprefix(_INVESTIGATION_NOTE)}"
+            for n in self.nodes.get_notes(node_id)
+            if n.text.startswith(_INVESTIGATION_NOTE)
+        ]
+        if not found:
+            return evidence
+        return "\n\n".join([evidence, "Already investigated:", *found]).strip()
 
     def _still_held(self, node_id: str, held: Lease, agent: str | None, token: str | None) -> None:
         """The claim `_held` saw is still the node's lease: it was read before the write lock, and

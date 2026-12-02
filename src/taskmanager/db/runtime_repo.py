@@ -106,7 +106,7 @@ class RuntimeRepository:
         expected = expected or node.claimed_from
         if expected is None:
             raise ValueError(f"a claim of '{node.id}' names the status it is claimed from")
-        node.checked()
+        node = node.checked()
         with self.db.get_state_connection() as conn:
             if self.db.in_transaction or conn.in_transaction:
                 raise RuntimeError("a claim is its own transaction and cannot join an open one")
@@ -124,7 +124,8 @@ class RuntimeRepository:
                 conn.execute(
                     """
                     UPDATE nodes SET status = ?, claimed_from = ?, outcome = ?, fix_for = ?,
-                        review_cycles = ?, merge_attempts = ?, step_failures = ?, updated_at = ?
+                        review_cycles = ?, merge_attempts = ?, step_failures = ?,
+                        investigations = ?, resume_at = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -135,6 +136,8 @@ class RuntimeRepository:
                         node.review_cycles,
                         node.merge_attempts,
                         node.step_failures,
+                        node.investigations,
+                        node.resume_at.value if node.resume_at else None,
                         to_db_timestamp(None),
                         node.id,
                     ),

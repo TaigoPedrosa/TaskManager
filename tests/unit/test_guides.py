@@ -996,6 +996,16 @@ def test_overview_lands_a_fix_without_a_re_review_unless_the_node_is_sensitive(
     assert "`FIXED` for a sensitive node" in text
 
 
+def test_overview_names_max_investigations_beside_the_other_caps(
+    rendered: Callable[[str], str],
+) -> None:
+    text = rendered("overview")
+    assert (
+        "- **Investigations**, `max_investigations` (1): investigate steps a node gets in its "
+        "life; 0 turns investigation off."
+    ) in text
+
+
 PLAN_REVIEW = "## 8. Write the review into the node"
 BRIEF_RULES = [
     pytest.param(

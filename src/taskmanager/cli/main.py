@@ -216,8 +216,10 @@ def _emit(data: Any, as_yaml: bool = False) -> None:
 # store `merge: main`, which restore reads as `spec`. Versions 1 to 3 carry no `on_target`, so a
 # restored node is on its target only at the LANDED or COMPLETED it states. Versions 1 to 4 carry
 # no `completed_at`, so a restored COMPLETED node counts as completed at its restore. Versions 1 to
-# 5 predate tiers, so a Claude id in their model lists or `models.*` is read as its tier.
-EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 6}
+# 5 predate tiers, so a Claude id in their model lists or `models.*` is read as its tier. Versions
+# 1 to 6 carry no `investigations` or `resume_at`, so a restored node has had no investigation
+# and has none due.
+EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 7}
 EXPORT_FORMATS_MERGE_MAIN = (
     {"format": "tm-lifecycle", "version": 1},
     {"format": "tm-lifecycle", "version": 2},
@@ -228,7 +230,11 @@ EXPORT_FORMATS_CLAUDE_IDS = (
     {"format": "tm-lifecycle", "version": 4},
     {"format": "tm-lifecycle", "version": 5},
 )
-READABLE_EXPORT_FORMATS = (*EXPORT_FORMATS_CLAUDE_IDS, EXPORT_FORMAT)
+READABLE_EXPORT_FORMATS = (
+    *EXPORT_FORMATS_CLAUDE_IDS,
+    {"format": "tm-lifecycle", "version": 6},
+    EXPORT_FORMAT,
+)
 # Config keys whose value holds only on the machine that set it: an export leaves them out, and
 # a restore keeps the restoring machine's own.
 MACHINE_LOCAL_KEYS = frozenset({"worktree_dir"})
@@ -1212,6 +1218,8 @@ def task_get(
                 "review_cycles": task.review_cycles,
                 "merge_attempts": task.merge_attempts,
                 "step_failures": task.step_failures,
+                "investigations": task.investigations,
+                "resume_at": task.resume_at.value if task.resume_at else None,
                 "branch": task.branch or f"tm/{task_id}",
                 "backup": backup_of(task, merge.content if merge else ""),
                 "requires": task.requires,
@@ -1342,11 +1350,20 @@ def task_complete(
         str | None,
         typer.Option("--token", help="Refused unless the node's live lease is this claim's"),
     ] = None,
+    superseded_by: Annotated[
+        str | None,
+        typer.Option(
+            "--superseded-by",
+            help="Ends an investigation by splitting the node: comma-separated replacement IDs",
+        ),
+    ] = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Close an implement or a fix step."""
+    """Close an implement, a fix or an investigate step."""
     with _refusing():
-        status = _claims(_get_root(path), agent).complete(node_id, agent=agent, token=token)
+        status = _claims(_get_root(path), agent).complete(
+            node_id, agent=agent, token=token, superseded_by=_csv(superseded_by)
+        )
     print(f"[green]{node_id} is {status.value}[/green]")
 
 
@@ -1453,7 +1470,7 @@ def note_add(
     token: _TokenOption = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Leave one line on the node from the implement or fix step holding it."""
+    """Leave one line on the node from the implement, fix or investigate step holding it."""
     with _refusing():
         added = _claims(_get_root(path), agent).add_note(node_id, text, agent=agent, token=token)
     print(added.number)
@@ -2885,6 +2902,8 @@ def _export_node(node_repo: NodeRepository, node: Node, supersedes: list[str]) -
         "merge_attempts": node.merge_attempts,
         "step_failures": node.step_failures,
         "on_target": node.on_target,
+        "investigations": node.investigations,
+        "resume_at": node.resume_at.value if node.resume_at else None,
         "depends_on": sorted(node_repo.get_dependencies(node.id)),
         "supersedes": supersedes,
         "conditions": [

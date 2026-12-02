@@ -50,6 +50,7 @@ _OPEN: Final = ("running", "held")
 _SUCCESS: Final = {
     Action.IMPLEMENT: Event.COMPLETE,
     Action.FIX: Event.COMPLETE,
+    Action.INVESTIGATE: Event.COMPLETE,
     Action.REVIEW: Event.APPROVE,
     Action.MERGE: Event.LANDED,
 }
@@ -57,6 +58,7 @@ _IN_STEP_ACTION: Final = {
     Status.IMPLEMENTING: Action.IMPLEMENT,
     Status.REVIEWING: Action.REVIEW,
     Status.FIXING: Action.FIX,
+    Status.INVESTIGATING: Action.INVESTIGATE,
     Status.MERGING: Action.MERGE,
 }
 # Simulation starts this many waves deep and doubles until it settles.
@@ -449,6 +451,8 @@ def _node(
         "dependents": dependents.get(node.id, []),
         "review": node.review,
         "fix": node.fix,
+        "investigations": node.investigations,
+        "resume_at": node.resume_at.value if node.resume_at else None,
         "repo": node.target_repo,
         "target": snap.top(node.id),
         "branch": node.branch or f"tm/{node.id}",

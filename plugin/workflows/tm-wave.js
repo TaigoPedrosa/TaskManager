@@ -64,11 +64,11 @@ const literal = s => q(s).replaceAll('.', '[.]')
 // after MAX_POLLS waits keeps running on its own and a later tick picks it up.
 const WAIT_SECONDS = 540
 const MAX_POLLS = 8
-const TERMINAL = new Set(['COMPLETED', 'FAILED', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'])
-const CLAIMED = { implement: 'IMPLEMENTING', review: 'REVIEWING', fix: 'FIXING' }
-const ACTIONS = ['implement', 'review', 'fix', 'merge', 'sync']
+const TERMINAL = new Set(['COMPLETED', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'])
+const CLAIMED = { implement: 'IMPLEMENTING', review: 'REVIEWING', fix: 'FIXING', investigate: 'INVESTIGATING' }
+const ACTIONS = ['implement', 'review', 'fix', 'investigate', 'merge', 'sync']
 const PHASE = { run: 'Discover', discover: 'Discover', unreserve: 'Claim', read: 'Claim', start: 'Claim', release: 'Claim', job: 'Land' }
-const WORK_PHASE = { implement: 'Implement', review: 'Review', fix: 'Fix' }
+const WORK_PHASE = { implement: 'Implement', review: 'Review', fix: 'Fix', investigate: 'Investigate' }
 
 // The plugin registers the runner as taskmanager:tm-op, and a copy under a project's or user's own
 // agents as tm-op. A type the session does not know fails, so the first failure of each hands
@@ -288,6 +288,7 @@ async function job(n, id, wait) {
 const close = (n, c) => ({
   implement: `${TM} task complete ${n.id} ${owner(n, c.token)}`,
   fix: `${TM} task complete ${n.id} ${owner(n, c.token)}`,
+  investigate: `${TM} task complete ${n.id} ${owner(n, c.token)}`,
   review: `${TM} task review ${n.id} ${owner(n, c.token)} --approve or --reject (tm refuses either until each finding is recorded with ${TM} finding add, or --clean when there is none)`,
   merge: `${TM} job resume ${c.job} ${owner(n, c.token)}`,
   sync: `${TM} job resume ${c.job} ${owner(n, c.token)}`,
@@ -397,9 +398,10 @@ async function work(n, c, s, trail) {
       body = `Scope: ${range(repos)}${container ? ' This is a container review: read what is true only between its parts, as it stands on its target.' : ''}\n${cut(repos)}\n${method}\n${record('with none, close with --clean.')}`
     }
   } else {
+    // An investigation reads the estate, so tm cuts it no worktree.
     // A container's step spans repositories, and tm cuts one worktree of its branch in each.
     const trees = Object.entries(c.worktrees || {})
-    const where = trees.length > 1 || (trees.length === 1 && n.kind !== 'task')
+    const where = c.action === 'investigate' ? '' : trees.length > 1 || (trees.length === 1 && n.kind !== 'task')
       ? `Worktrees, one per repository, each on branch ${c.branch}: ${trees.map(([r, p]) => `${r} at ${p}, based on ${refOf(r)}`).join('; ')}. Work only there, and never cd in a Bash command.`
       : `Worktree: ${c.worktree} — branch ${c.branch}, based on ${refOf(repos[0])}. Work only there, and never cd in a Bash command.`
     body = c.action === 'fix'

@@ -58,7 +58,7 @@ const store = (() => {
     node({ node }) {
       const prev = s.estate.nodes[node.id];
       s.estate.nodes[node.id] = node;
-      if (node.kind === 'task' && node.status === 'FAILED' && prev?.status !== 'FAILED') raise(`${node.id} failed`, node.title);
+      if (node.kind === 'task' && node.status === 'FAILED' && prev?.status !== 'FAILED' && !node.sched?.some((x) => x[1] === 'investigate' && x[2] !== 'done')) raise(`${node.id} failed`, node.title);
     },
     run({ run }) {
       const prev = upsert('runs', run, byStart);

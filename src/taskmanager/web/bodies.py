@@ -80,6 +80,8 @@ def lifecycle_fields(n: Node, view: DisplayView) -> dict[str, Any]:
         "review_cycles": n.review_cycles,
         "merge_attempts": n.merge_attempts,
         "step_failures": n.step_failures,
+        "investigations": n.investigations,
+        "resume_at": n.resume_at.value if n.resume_at else None,
         "branch": n.branch or f"tm/{n.id}",
         "requires": n.requires,
         "land_order": n.land_order,

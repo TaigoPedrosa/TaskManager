@@ -43,7 +43,7 @@ FIXED ──claim, not sensitive, or a fix of minor findings──▶ MERGING
 FIXED ──claim, sensitive──▶ REVIEWING
 MERGING ──landed and verified──▶ COMPLETED, or REVIEWED with minor findings open and fix on
 MERGING ──own defect, attempts left, fix on──▶ REVIEWED, outcome merge_failed
-a cap reached, a rejected re-review, or a rejection at LANDED with fix off ──▶ FAILED ──the owner answers investigate──▶ reopened
+a cap reached, a rejected re-review, or a rejection at LANDED with fix off ──▶ FAILED ──tm investigates the first failure; a later one is the owner's decision──▶ resumed or reopened
 set by a verb, from any stable status but COMPLETED: DEFERRED, ABANDONED, SUPERSEDED
 ```
 
@@ -103,13 +103,14 @@ A spec's fix landing folds into that commit. When `push` is off and the range ab
 
 ## Counters and FAILED
 
-Nothing loops. Three counters end every repeated failure at `FAILED`:
+Nothing loops. Three counters end every repeated failure at `FAILED`, and a fourth caps the investigations after it:
 
 - **Fix rounds**, `max_fix_rounds` (2 for a task, 3 for a container). A rejection buys one fix, which lands without a re-review unless the node is sensitive. A sensitive fix whose re-review rejects fails the node, never a second fix, and so does a rejection at `LANDED` with `fix` off, since that code is already on its target. The cap bounds only the sensitive path: a fix past round 1 follows only a `tm task reset` that kept an earlier count.
 - **Own-defect landing failures**, `max_merge_attempts` (3): a red on the node's own verifications, failures the merged tip adds, a red verification after landing, or a defect an agent recorded. A conflict, a race or a red target never counts here.
 - **Failed steps**, `max_step_failures` (3): a plain release, an expired lease, a landing job an agent left unresolved.
+- **Investigations**, `max_investigations` (1): investigate steps a node gets in its life; 0 turns investigation off.
 
-Entering `FAILED` opens a decision on the node, "abandon, or investigate?", carrying the reason and the open findings or the `:merge` excerpt. `investigate` reopens the node with the answer as its note. When a node that others depend on is deferred, abandoned or failed, one decision asks what to do with those dependents: drop the edge, defer them, or abandon them.
+tm investigates a node's first failure: the node owes an `investigate` step (`tm guide investigate`), and on completing it resumes where its cap stopped it. A node that fails again, or whose investigation ends without closing, opens a decision on the node, "abandon, or investigate?", carrying the reason and the open findings or the `:merge` excerpt. The failed decision is the owner's, never a dispatcher's to answer; `investigate` reopens the node with the answer as its note. When a node that others depend on is deferred, abandoned or failed, one decision asks what to do with those dependents: drop the edge, defer them, or abandon them.
 
 ## Repairs
 

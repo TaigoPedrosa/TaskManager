@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -5,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import (
     Check,
@@ -542,3 +545,26 @@ def test_every_table_holding_a_nodes_records_has_a_body_part(estate: Estate) -> 
 
     assert found - _NOT_RECORDS == set(_PART_OF_TABLE)
     assert set(_PART_OF_TABLE.values()) <= {*_BODY_PARTS, "sections"}
+
+
+def test_build_bodies_carries_a_nodes_investigation_count_and_where_it_resumes(
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+    for args in (
+        ["init"],
+        ["spec", "add", "Spec", "--slug", "S1"],
+        ["plan", "add", "Plan", "--spec", "S1", "--slug", "P1"],
+        ["task", "add", "Task", "--plan", "S1-P1", "--slug", "T1"],
+    ):
+        assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
+    task = {"id": "S1-P1-T1", "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
+    document = tmp_path / "doc.json"
+    document.write_text(json.dumps({"plans": [{"id": "S1-P1", "tasks": [task]}]}))
+    res = runner.invoke(app, ["import", "-f", str(document), "-C", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+    estate = Estate(tmp_path)
+
+    body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
+
+    assert (body["node"]["investigations"], body["node"]["resume_at"]) == (2, "REVIEWED")

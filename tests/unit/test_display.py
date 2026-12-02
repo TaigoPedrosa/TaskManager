@@ -55,6 +55,13 @@ ROWS = [
     ("live review", Cycle(S.REVIEWING), LIVE, D.REVIEWING),
     ("live fix", Cycle(S.FIXING), LIVE, D.FIXING),
     ("live landing", Cycle(S.MERGING), LIVE, D.MERGING),
+    ("live investigation", Cycle(S.INVESTIGATING), LIVE, D.INVESTIGATING),
+    (
+        "failed owing its investigation",
+        Cycle(S.FAILED, resume_at=S.REVIEWED),
+        Facts(),
+        D.WAITING_INVESTIGATE,
+    ),
     (
         "a live step outranks every blocker",
         Cycle(S.IMPLEMENTING),
@@ -171,3 +178,18 @@ def test_the_first_matching_display_row_wins(
 
 def test_every_display_status_is_reachable() -> None:
     assert {row[3] for row in ROWS} == set(DisplayStatus)
+
+
+@pytest.mark.parametrize(
+    ("cycle", "facts", "shown"),
+    [
+        (Cycle(S.FAILED, resume_at=S.REVIEWED), Facts(), D.WAITING_INVESTIGATE),
+        (Cycle(S.FAILED), Facts(), D.FAILED),
+        (Cycle(S.INVESTIGATING, resume_at=S.REVIEWED), LIVE, D.INVESTIGATING),
+        (Cycle(S.INVESTIGATING, resume_at=S.REVIEWED), Facts(lease="expired"), D.STALE),
+    ],
+)
+def test_an_investigation_shows_as_owed_running_or_stale(
+    cycle: Cycle, facts: Facts, shown: DisplayStatus
+) -> None:
+    assert display_status(cycle, facts) == shown

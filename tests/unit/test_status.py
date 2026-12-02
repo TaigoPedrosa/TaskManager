@@ -36,6 +36,7 @@ from taskmanager.core.status import (
                 "FIXING",
                 "FIXED",
                 "MERGING",
+                "INVESTIGATING",
                 "LANDED",
                 "COMPLETED",
                 "FAILED",
@@ -59,6 +60,7 @@ from taskmanager.core.status import (
                 "REVIEWING",
                 "FIXING",
                 "MERGING",
+                "INVESTIGATING",
                 "COMPLETED",
                 "LANDED",
                 "FAILED",
@@ -69,6 +71,7 @@ from taskmanager.core.status import (
                 "WAITING_FIX",
                 "WAITING_MERGE",
                 "WAITING_MERGE_AGENT",
+                "WAITING_INVESTIGATE",
                 "STALE",
                 "AWAITING_DECISION",
                 "BLOCKED_BY_TASK",
@@ -77,7 +80,7 @@ from taskmanager.core.status import (
                 "BLOCKED_BY_LEASE",
             ],
         ),
-        (Action, ["implement", "review", "fix", "merge", "sync", "blocked"]),
+        (Action, ["implement", "review", "fix", "merge", "sync", "investigate", "blocked"]),
         (
             Event,
             [
@@ -120,6 +123,7 @@ def test_every_stored_status_is_exactly_one_of_in_step_stable_or_exit() -> None:
 
 def test_in_step_statuses_are_the_ing_statuses() -> None:
     assert IN_STEP == {s for s in Status if s.value.endswith("ING")}
+    assert Status.INVESTIGATING in IN_STEP
 
 
 def test_a_rollup_sets_aside_exactly_the_exits() -> None:

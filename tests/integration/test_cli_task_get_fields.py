@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import yaml
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -107,3 +108,20 @@ def test_task_get_fields_transcript_stays_small_next_to_a_pytest_studded_job_log
     )
     assert res.exit_code == 0
     assert len(res.stdout) < 500
+
+
+def test_task_get_prints_a_nodes_investigation_count_and_where_it_resumes(
+    tmp_path: Path,
+) -> None:
+    task_id = _make_task(tmp_path)
+    document = tmp_path / "doc.json"
+    task = {"id": task_id, "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
+    document.write_text(json.dumps({"plans": [{"id": "SPEC-PLAN", "tasks": [task]}]}))
+    res = runner.invoke(app, ["import", "-f", str(document), "--path", str(tmp_path)])
+    assert res.exit_code == 0, res.output
+
+    for flag in ("--json", "--yaml"):
+        res = runner.invoke(app, ["task", "get", task_id, flag, "--path", str(tmp_path)])
+        assert res.exit_code == 0, res.output
+        doc = json.loads(res.stdout) if flag == "--json" else yaml.safe_load(res.stdout)
+        assert (doc["investigations"], doc["resume_at"]) == (2, "REVIEWED")
