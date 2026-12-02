@@ -1,8 +1,10 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, commit, gated, make_estate, stored
+from lifecycle_estate import add, commit, declare, gated, make_estate, stored
 
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models import NodeVerification
 from taskmanager.core.status import FindingState, Severity, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ProjectConfig
@@ -40,12 +42,20 @@ def test_declaring_the_path_closes_the_step(tmp_path: Path) -> None:
     claims, worktree = started(tmp_path)
     commit(worktree, "src/a.py", "a = 1\n", "a")
     commit(worktree, "build/out.bin", "x\n", "out")
-    node = stored(claims, "T1")
-    claims.nodes.save_node(
-        node.model_copy(
-            update={
-                "frontmatter": {**node.frontmatter, "declared_files": ["src/a.py", "build/out.bin"]}
-            }
+    declare(claims, "T1", "build/out.bin")
+
+    assert claims.complete("T1") == Status.IMPLEMENTED
+
+
+def test_a_path_locked_by_a_verification_target_counts_as_declared(tmp_path: Path) -> None:
+    claims, worktree = started(tmp_path)
+    commit(worktree, "src/a.py", "a = 1\n", "a")
+    commit(worktree, "build/out.bin", "x\n", "out")
+    claims.nodes.add_verification(
+        NodeVerification(
+            node_id="T1",
+            verification_type=VerificationType.FILE_EXISTS,
+            target_path="build/out.bin",
         )
     )
 
