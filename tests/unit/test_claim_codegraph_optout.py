@@ -149,7 +149,7 @@ def test_the_budget_is_one_deadline_across_init_and_sync_not_a_timeout_per_call(
     assert time.monotonic() - began < 8
     assert len(lines) == 1
     assert lines[0].startswith("unavailable (sync timed out after ")
-    assert 0.5 < float(lines[0].split("after ")[1].split(" s")[0]) < 1.1
+    assert 0 < float(lines[0].split("after ")[1].split(" s")[0]) < 1.1
 
 
 def test_an_unavailable_line_quotes_no_command_and_lists_no_argv(

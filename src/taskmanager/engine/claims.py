@@ -713,6 +713,11 @@ class Claims:
             self._unclaim(node)
             detail = getattr(exc, "stderr", None) or str(exc)
             raise OperationError(f"claim of {node.id} undone: {detail}".strip(), 409) from exc
+        held = self.runtime.get_lease(node.id)
+        if held is None or held.token != lease.token:
+            # The checkout outlived its claim: a release or a sweep took the step back, so the
+            # node belongs to whoever holds it now and this late start hands out nothing.
+            return ClaimResult(Action.BLOCKED, "the claim was released while its worktree was cut")
         if begun.worktree is not None:
             self.runtime.set_worktree(node.id, lease.token, begun.worktree)
         own = [lock.file_path for lock in locks]
@@ -873,6 +878,7 @@ class Claims:
                 retired, _ = self._retire(repo, branch)
                 if self.is_container(node):
                     self._note_retired(node.id, retired)
+            self._clear_unregistered(self.root / repo, path)
             return str(GitManager(self.root / repo).create_worktree(branch, path, base))
 
         if not self.is_container(node):
@@ -888,6 +894,29 @@ class Claims:
         bases = {repo: self._base_ref(node.id, repo) for repo in repos}
         worktrees = {repo: cut(repo, base_dir / node.id / repo, bases[repo]) for repo in repos}
         return str(base_dir / node.id), worktrees
+
+    @staticmethod
+    def _clear_unregistered(repo_dir: Path, path: Path) -> None:
+        """A claim whose runner died mid-checkout leaves a directory git never registered, or a
+        registration whose directory is gone; either would refuse the next claim at this path.
+        A registered worktree is never touched, whatever it holds."""
+        gitops.prune_worktrees(repo_dir)
+        if not path.exists():
+            return
+        listed = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=repo_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        registered = {
+            Path(line[len("worktree ") :]).resolve()
+            for line in listed.splitlines()
+            if line.startswith("worktree ")
+        }
+        if path.resolve() not in registered:
+            shutil.rmtree(path)
 
     @staticmethod
     def _spent(repo_dir: Path, branch: str, base: str) -> bool:
