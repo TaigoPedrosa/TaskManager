@@ -4,10 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from estate import built, copy_of
-
-# One spec + `plans` plans + `plans * 8` tasks: 11 plans seed 100 nodes, 111 seed 1,000.
-ESTATE_PLANS = {100: 11, 1000: 111}
+from estate import ESTATE_PLANS, built, copy_of
 
 
 @pytest.fixture(scope="session")

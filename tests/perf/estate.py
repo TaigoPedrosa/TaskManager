@@ -13,6 +13,8 @@ from taskmanager.core.models import Node, NodeRelation, NodeSection
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
 
+# One spec + `plans` plans + `plans * 8` tasks: 11 plans seed 100 nodes, 111 seed 1,000.
+ESTATE_PLANS = {100: 11, 1000: 111}
 _SECTION_KEYS = ("objective", "acceptance", "body", "context")
 
 

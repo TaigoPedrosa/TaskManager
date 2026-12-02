@@ -35,8 +35,8 @@ def seeded_in(root: Path, variant: str) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def full_root(seeded_full_root: Path, copy_of: Callable[[Path], Path]) -> Path:
-    return copy_of(seeded_full_root)
+def full_root(fresh_full_root: Callable[[], Path]) -> Path:
+    return fresh_full_root()
 
 
 @pytest.fixture(scope="module")

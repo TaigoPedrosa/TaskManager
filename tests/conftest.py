@@ -78,21 +78,12 @@ def _seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> Path:
 
 
 @pytest.fixture(scope="session")
-def seeded_full_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The `full` seeded estate, built once per worker. A test that writes copies it first."""
-    return _seeded(tmp_path_factory, "full")
-
-
-@pytest.fixture(scope="session")
 def seeded_overflow_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _seeded(tmp_path_factory, "overflow")
 
 
 @pytest.fixture(scope="session")
-def copy_of(tmp_path_factory: pytest.TempPathFactory) -> Callable[[Path], Path]:
-    def copy(root: Path) -> Path:
-        target = tmp_path_factory.mktemp("copy") / "root"
-        shutil.copytree(root, target, symlinks=True)
-        return target
-
-    return copy
+def fresh_full_root(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Path]:
+    """Seeds a `full` estate of the caller's own: a copy of one keeps the absolute paths
+    (worktree_dir, origin, worktree gitdirs) of the root it came from, so writes would reach it."""
+    return lambda: _seeded(tmp_path_factory, "full")

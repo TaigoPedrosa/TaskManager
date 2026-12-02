@@ -509,9 +509,9 @@ ARCHIVED = {"OLD", "OLD-P", "OLD-P-t"}
 
 @pytest.fixture(scope="module")
 def seeded(
-    seeded_full_root: Path, copy_of: Callable[[Path], Path]
+    fresh_full_root: Callable[[], Path],
 ) -> tuple[dict[str, Any], TestClient]:
-    root = copy_of(seeded_full_root)
+    root = fresh_full_root()
     spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)

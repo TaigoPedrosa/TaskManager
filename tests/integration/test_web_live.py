@@ -1119,11 +1119,11 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
 
 
 @pytest.fixture(scope="session")
-def estate_1000() -> Path:
+def built_1000() -> Path:
     return built(111)
 
 
-def test_budgets_on_the_1000_node_estate(tmp_path: Path, estate_1000: Path) -> None:
+def test_budgets_on_the_1000_node_estate(tmp_path: Path, built_1000: Path) -> None:
     node_repo = open_repo(copy_of(111, tmp_path))
     estate = Estate(node_repo.db)
     _seed_runs(estate.db, 5000)

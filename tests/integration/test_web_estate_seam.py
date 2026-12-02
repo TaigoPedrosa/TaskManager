@@ -79,8 +79,8 @@ def build(root: Path, now: datetime) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def built(seeded_full_root: Path, copy_of: Callable[[Path], Path]) -> Built:
-    root = copy_of(seeded_full_root)
+def built(fresh_full_root: Callable[[], Path]) -> Built:
+    root = fresh_full_root()
     module = load_seed()
     s = module.Seed(root)
     landed = f"{PLAN}-landed"
