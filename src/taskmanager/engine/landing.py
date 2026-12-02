@@ -6,6 +6,7 @@ only when it stops at `needs_agent`.
 """
 
 import argparse
+import fcntl
 import logging
 import os
 import shlex
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import quote
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Condition, Job, LedgerEvent
@@ -367,13 +369,49 @@ class Landing:
                 if (stopped := self._squash(job, worktree, fold)) is not None:
                     return stopped
                 lease = self._keep_backup(job) if fold else None
-                run = gitops.push(worktree, remote, job.target, lease)
+                run = self._publish(job, worktree, remote, lease)
                 if run.returncode == 0:
                     self._after_land(job, worktree)
                     return "verify"
             job.result["push_tries"] = tries + 1
             job.result.setdefault("push_errors", []).append(_git_failure(run))
         return self._needs_agent(job, "push_failed")
+
+    def _publish(
+        self, job: Job, worktree: Path, remote: str | None, lease: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        """A push to a remote as it is. The repository's own push moves a checked-out target's
+        index and files before the ref compare-and-swap, so two of them at once leave a push that
+        lost with the winner's tree half-applied: they run one at a time per target, and a loser
+        puts the checkout back."""
+        if remote is not None:
+            return gitops.push(worktree, remote, job.target, lease)
+        lock = (
+            self.root
+            / ".taskmanager"
+            / "locks"
+            / f"push-{quote(job.repo, safe='')}-{quote(job.target, safe='')}"
+        )
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            run = gitops.push(worktree, None, job.target, lease)
+            if run.returncode != 0:
+                self._restore_checkout(job, worktree)
+            return run
+
+    def _restore_checkout(self, job: Job, worktree: Path) -> None:
+        checkout = GitManager(self._dir(job)).find_worktree(job.target)
+        if checkout is None:
+            return
+        state = gitops.restore_if_half_applied(checkout, gitops.tree_of(worktree, "HEAD"))
+        if state == "left":
+            self.claims.note(
+                job.node_id,
+                "merge",
+                f"{job.repo}: the push to {job.target} was refused and its checkout holds "
+                "changes of its own, left as they are",
+            )
 
     def _after_land(self, job: Job, worktree: Path) -> None:
         """The repository's `after_land` hook, for a container's push only: the push already
@@ -414,7 +452,7 @@ class Landing:
             if (stopped := self._squash(job, worktree)) is not None:
                 return stopped
             base = str(job.result["base_sha"])
-            run = gitops.push(worktree, None, job.target, f"{ref}:{base}")
+            run = self._publish(job, worktree, None, f"{ref}:{base}")
             if run.returncode == 0:
                 return done
             moved = gitops.rev_parse(repo_dir, ref)

@@ -337,6 +337,19 @@ def push(
     )
 
 
+def restore_if_half_applied(checkout: Path, pushed_tree: str) -> str:
+    """Resets `checkout` to its HEAD when its index holds exactly `pushed_tree`, the state a
+    push that lost the ref leaves behind. "clean" when the index already is HEAD's, "restored"
+    after the reset, "left" for any other change, which is not ours to discard."""
+    index = _git(checkout, "write-tree").stdout.strip()
+    if index == tree_of(checkout, "HEAD"):
+        return "clean"
+    if index != pushed_tree:
+        return "left"
+    _git(checkout, "reset", "--hard", "-q", "HEAD")
+    return "restored"
+
+
 def holds_only_its_index(worktree: Path) -> bool:
     """Nothing in `worktree` differs from its HEAD but the `.codegraph/` index a claim seeds,
     which git counts as untracked unless the repository ignores it."""
