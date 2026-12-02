@@ -1580,7 +1580,7 @@ class Claims:
         counted = [s for s in self._child_statuses(node_id) if s not in EXITS]
         all_done = bool(counted) and all(s == Status.COMPLETED for s in counted)
         try:
-            nxt = lifecycle.reopen(self.snapshots.cycle(node), all_done)
+            nxt = lifecycle.reopen(self.snapshots.cycle(node), all_done, new_branch)
         except LifecycleError as exc:
             raise OperationError(str(exc), 409) from exc
         # A completed container's branch is on its target already; its new children are cut

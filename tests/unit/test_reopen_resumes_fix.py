@@ -85,3 +85,23 @@ def test_a_failed_node_already_on_its_target_reopens_to_land_again() -> None:
     )
 
     assert lifecycle.reopen(c, children_all_completed=True).status == Status.IMPLEMENTED
+
+
+@pytest.mark.parametrize("outcome", [Outcome.REJECT, Outcome.MERGE_FAILED])
+def test_a_new_branch_reopen_starts_over_instead_of_resuming_the_fix(outcome: Outcome) -> None:
+    c = Cycle(Status.FAILED, review=True, fix=True, outcome=outcome)
+
+    assert lifecycle.reopen(c, False).status == Status.REVIEWED
+    got = lifecycle.reopen(c, False, new_branch=True)
+
+    assert (got.status, got.outcome) == (Status.READY, None)
+
+
+def test_claims_reopen_with_a_new_branch_starts_a_failed_fix_over(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path)
+    add(claims, "N", NodeKind.TASK, status=Status.FAILED, outcome=Outcome.REJECT, fix=True)
+
+    claims.reopen("N", "again", new_branch=True)
+
+    node = stored(claims, "N")
+    assert (node.status, node.outcome) == (Status.READY, None)

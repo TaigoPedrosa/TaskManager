@@ -220,7 +220,7 @@ def fix_round(c: Cycle) -> int:
     return c.review_cycles if answers == Outcome.REJECT else 0
 
 
-def reopen(c: Cycle, children_all_completed: bool) -> Cycle:
+def reopen(c: Cycle, children_all_completed: bool, new_branch: bool = False) -> Cycle:
     """A COMPLETED container reopens to READY to take new children: its landed ones stay
     COMPLETED, and it lands again once the new ones have."""
     completed_container = c.container and c.status == Status.COMPLETED
@@ -230,9 +230,10 @@ def reopen(c: Cycle, children_all_completed: bool) -> Cycle:
             f"this node is {c.status}"
         )
     # A fix owed on a rejection or a failed landing is still owed: starting over would land the
-    # rejected code. A node already landed on its target reopens to land again, as before.
+    # rejected code, unless the owner asked for a fresh branch. A node already landed on its
+    # target reopens to land again, as before.
     owes_fix = c.fix and c.outcome in (Outcome.REJECT, Outcome.MERGE_FAILED)
-    if c.status == Status.FAILED and owes_fix and not c.on_target:
+    if c.status == Status.FAILED and owes_fix and not c.on_target and not new_branch:
         return Cycle(
             status=Status.REVIEWED,
             container=c.container,
