@@ -493,7 +493,8 @@ def test_a_decision_tied_to_no_node_prints_in_every_scope_and_one_tied_elsewhere
     assert scoped(estate, before, "--spec", "S2", "--session", "wave-2") == [loose, raised, theirs]
     assert scoped(estate, before) == [loose, raised, mine, theirs]
     assert scoped(estate, before, "--spec", "S1") == [loose, raised, mine]
-    assert scoped(estate, before, "--spec", "S1", "--session", "wave-1") == [loose, raised, mine]
+    # A session's own decisions lead its batch.
+    assert scoped(estate, before, "--spec", "S1", "--session", "wave-1") == [raised, loose, mine]
     answer = "decision_answer decision-loose option=a effect=none affected=[]"
     estate.tm("decision", "answer", "decision-loose", "--option", "a")
     assert scoped(estate, before, "--spec", "S2")[-1] == answer

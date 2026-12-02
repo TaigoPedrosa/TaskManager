@@ -10,7 +10,7 @@ import pytest
 from taskmanager.cli.main import _claims
 from taskmanager.core.models import LedgerEvent
 
-REARM = "re-arm: after acting on this batch, run next: in the background\n"
+REARM = "re-arm: act on every line above, then run next: in the background\n"
 
 TM = [sys.executable, "-m", "taskmanager.cli.main"]
 HANG_GUARD_SECONDS = 60
