@@ -28,6 +28,7 @@ const discoverCmd = ops => ops.find(c => / wave discover /.test(c)).match(/^out=
 const RELEASE_T1 = 'tm task release T1 --agent wf-s1-T1 >/dev/null 2>&1'
 const releaseOf = token => `tm task release T1 --agent wf-s1-T1 --token ${token} >/dev/null 2>&1`
 const REVIEWERS = { task: 'task-reviewer', rereview: 'scoped-re-reviewer', container: 'branch-reviewer' }
+const METHOD = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
 const scopeOf = work => work.prompt.split('\n').find(line => line.startsWith('Scope: '))
 
 test('session is required', async () => {
@@ -838,7 +839,7 @@ test('a spec review from LANDED fans out per repo and the seam reviewer closes',
     assert.ok(!prompt.includes('tm task review'), prompt)
     assert.ok(!prompt.includes('tm task release'), prompt)
     assert.ok(prompt.includes('You do not close the step'), prompt)
-    assert.ok(prompt.includes('code-review skill at high effort'), prompt)
+    assert.ok(prompt.includes(METHOD), prompt)
     assert.ok(prompt.includes('tm finding add S1 --agent wf-s1-S1 --token k1'), prompt)
   }
   assert.ok(a.includes('/wt/a-S1-review-k1') && !a.includes('/wt/b-S1-review'), a)
@@ -898,8 +899,9 @@ test('no review prompt sends the reviewer to the brief', async () => {
   const container = landedSpec(['a', 'b'])
   prompts.push(...(await runWave({ args: ARGS, tm: container, agents: closesOn(container) })).work)
   assert.equal(prompts.length, 5)
+  assert.equal(prompts.filter(({ prompt }) => prompt.includes(METHOD)).length, 4)
+  assert.ok(prompts.every(({ prompt }) => !prompt.includes('code-review')))
   for (const { prompt } of prompts) {
-    assert.ok(prompt.includes('code-review'), prompt)
     assert.doesNotMatch(prompt, BRIEF_READERS)
     assert.ok(!prompt.includes('Sections:'), prompt)
   }
@@ -1081,7 +1083,7 @@ for (const [kind, id] of [['task', 'T1'], ['plan', 'P1']]) {
     assert.equal(work[0].opts.agentType, 'scoped-re-reviewer')
     assert.equal(
       scopeOf(work[0]),
-      `Scope: judge only the findings tm finding list ${id} shows with their answers, a failed landing's included. You read the whole diff of tm/${id} from its base (${repos.map(r => `git -C /wt/${r}-${id}-review-k1 diff origin/main...HEAD`).join('; ')}). Establish each closure by reading the fix, and open one that still holds again with tm finding reopen ${id} <n> --agent wf-s1-${id} --token k1. Run the code-review skill at high effort over that diff, and record nothing outside those findings.`,
+      `Scope: judge only the findings tm finding list ${id} shows with their answers, a failed landing's included. You read the whole diff of tm/${id} from its base (${repos.map(r => `git -C /wt/${r}-${id}-review-k1 diff origin/main...HEAD`).join('; ')}). Establish each closure by reading the fix, and open one that still holds again with tm finding reopen ${id} <n> --agent wf-s1-${id} --token k1. Record nothing outside those findings.`,
     )
     assert.doesNotMatch(work[0].prompt, BRIEF_READERS)
     assert.ok(!work[0].prompt.includes('container review'))

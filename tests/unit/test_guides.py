@@ -1479,7 +1479,6 @@ def test_no_guide_or_brief_asks_for_red_checks() -> None:
 def test_the_review_guide_never_sends_a_reviewer_to_the_brief() -> None:
     text = files("taskmanager").joinpath("guides/review.md").read_text(encoding="utf-8")
     assert "tm render" not in text and "tm note list" not in text
-    assert "code-review" in text
 
 
 def test_no_guide_states_an_exact_test_count() -> None:

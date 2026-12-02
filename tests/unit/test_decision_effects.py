@@ -187,7 +187,7 @@ def test_an_option_with_no_effect_changes_nothing(kit: Kit) -> None:
     assert kit.node("T").status == Status.READY
 
 
-def test_reopen_returns_a_failed_task_to_ready_with_a_clean_cycle(kit: Kit) -> None:
+def test_reopen_returns_a_rejected_task_to_its_fix_with_a_clean_cycle(kit: Kit) -> None:
     kit.add(
         "T",
         status=Status.FAILED,
@@ -202,8 +202,8 @@ def test_reopen_returns_a_failed_task_to_ready_with_a_clean_cycle(kit: Kit) -> N
     decision_id = open_failed_decision(kit.ops, "T", "review rejected 3 times", "leaks")
     kit.ops.answer_decision(decision_id, option="investigate", text="split the session fix out")
     node = kit.node("T")
-    assert node.status == Status.READY
-    assert (node.outcome, node.fix_for, node.verdict) == (None, None, None)
+    assert node.status == Status.REVIEWED
+    assert (node.outcome, node.fix_for, node.verdict) == (Outcome.REJECT, None, None)
     assert (node.review_cycles, node.merge_attempts, node.step_failures) == (0, 0, 0)
     assert node.branch == "tm/T"
     assert kit.section("T", "reopen") == (

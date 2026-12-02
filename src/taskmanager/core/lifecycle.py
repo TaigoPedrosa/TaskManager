@@ -229,6 +229,18 @@ def reopen(c: Cycle, children_all_completed: bool) -> Cycle:
             "only FAILED, DEFERRED or ABANDONED reopen, and a COMPLETED spec or plan; "
             f"this node is {c.status}"
         )
+    # A fix owed on a rejection or a failed landing is still owed: starting over would land the
+    # rejected code. A node already landed on its target reopens to land again, as before.
+    owes_fix = c.fix and c.outcome in (Outcome.REJECT, Outcome.MERGE_FAILED)
+    if c.status == Status.FAILED and owes_fix and not c.on_target:
+        return Cycle(
+            status=Status.REVIEWED,
+            container=c.container,
+            review=c.review,
+            fix=c.fix,
+            sensitive=c.sensitive,
+            outcome=c.outcome,
+        )
     ready = (
         Status.IMPLEMENTED
         if c.container and children_all_completed and not completed_container

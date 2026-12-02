@@ -131,6 +131,8 @@ Two small changes to one file from one finding are one task, not two tasks seria
 
 One agent, one sitting, one branch: an objective of a sentence, acceptance of a handful of lines, and a `declared_files` list short enough that no sibling wants any of it. Two objectives joined by "and" are two tasks.
 
+A task's range passes the whole suite on its own: a value one task adds and the code that first reaches or reads it (an enum member and its paths, a stored field and its readers) land in the same task.
+
 ## 8. Write the review into the node
 
 - **`acceptance` is the implementer's contract.** One line per fact that must hold, each about *this* node's deliverable and each proved by a verification or by the test plan. "The suite is green" is not a line. A reviewer reads code only, never the brief, so a line is proved by a check, never by the reviewer.

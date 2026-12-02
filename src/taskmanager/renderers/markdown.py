@@ -8,6 +8,10 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.snapshot import display_view, stored_status
 
+_SUBAGENT_LEAD = ("objective", "acceptance", "body", "context")
+# `merge` is the landing log: the brief omits it, a fixer reads it with `tm section get <id>:merge`.
+_SUBAGENT_LOGS = ("reset", "reopen", "deferral", "merge")
+
 
 class MarkdownRenderer:
     def __init__(self, node_repo: NodeRepository) -> None:
@@ -76,7 +80,13 @@ class MarkdownRenderer:
 
             out.append(f"# Task Brief: {node.title}")
             out.extend(superseded)
-            for sec in sections:
+            authored = [s for s in sections if s.section_key not in _SUBAGENT_LOGS]
+            logs = [
+                s for s in sections if s.section_key in _SUBAGENT_LOGS and s.section_key != "merge"
+            ]
+            lead = [s for k in _SUBAGENT_LEAD for s in authored if s.section_key == k]
+            rest = [s for s in authored if s.section_key not in _SUBAGENT_LEAD]
+            for sec in [*lead, *rest, *logs]:
                 if sec.header:
                     out.append(f"{sec.header}\n\n{sec.content}")
                 else:

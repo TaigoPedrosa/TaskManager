@@ -43,15 +43,19 @@ A spec review across several repositories is split under its one claim. One revi
 
 ## 3. Review the range
 
-Run the `code-review` skill at `high` effort over the range, then record every defect it confirms (§4). Where the harness has no `code-review` skill, this recipe applies. Read the whole range once, then for each change ask:
+Read every hunk line by line, then the function around it, and for every line ask what input, state, timing or ordering makes it wrong. Then for each change ask:
 
 - **Behaviour**: what does it do on an empty, null, repeated, out-of-order or boundary input, and on the failure of each call it makes?
 - **Trust**: does an id, key or text that arrives from outside get checked against the caller's tenant before it reads or writes? Can secrets or personal data reach a log or an error?
 - **Seams**: who calls each changed signature (grep them), what consumes each changed output, what else writes the same state? A producer nobody calls, a column only ever written as null and two halves that do not join are each a finding.
 - **Limits**: does every call that waits have a timeout, every pool a bound and every shutdown a drain?
 - **Tests**: does each run the code it names, or only search its source text?
+- **Removed**: what did each deleted or replaced line enforce (a guard, an error path, a validation, a test case), and where does the new code enforce it?
+- **Pitfalls**: the known traps of this language, framework and datastore: a paged query sorted on a non-unique key, falsy zero, a mutable default, timezone drift, float equality.
 
 Anything the diff left without a reader (a file, symbol, field, or a computation or load whose only consumer it removed) is a finding. So is a defect in code the diff leaves unchanged but makes reachable; mark it as reached through the diff. A UI test that reaches a control another file owns by its implementation rather than by what it shows the user is a finding.
+
+With the list made, read the range once more for what is not on it.
 
 A claim that something is absent (no caller, no other reader, no test) is made only after the search that would have found it. Run the code only to establish a finding you cannot settle by reading, in your worktree. A test that fails on the range is a blocking finding, whichever task owned its file.
 

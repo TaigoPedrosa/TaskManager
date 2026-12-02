@@ -379,10 +379,10 @@ async function work(n, c, s, trail) {
     const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --detach ${treeOf(r, role)} ${stateOf(r)}`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
     const cmds = (rs, role = '') => rs.map(r => `git -C ${treeOf(r, role)} ${rangeOf(r)}`).join('; ')
     const range = (rs, role = '') => `${landed ? `what ${n.id} landed on ${[...new Set(rs.map(refOf))].join(' and ')}` : `the whole diff of ${c.branch} from its base`}, in ${rs.length > 1 ? 'each repository it touched' : rs[0]}: ${cmds(rs, role)}.`
-    const method = 'Method: run the code-review skill at high effort over that range, and record each defect it confirms as a finding; where the harness has no such skill, follow the defect recipe in tm guide review.'
+    const method = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
     const record = end => `Findings: record each one with ${TM} finding add ${n.id} ${owner(n, c.token)} --blocking or --minor --at "<file>:<symbol>" --breaks "<what breaks>"; ${end}`
     if (again) {
-      body = `Scope: judge only the findings ${TM} finding list ${n.id} shows with their answers, a failed landing's included. You read the whole diff of ${c.branch} from its base (${cmds(repos)}). Establish each closure by reading the fix, and open one that still holds again with ${TM} finding reopen ${n.id} <n> ${owner(n, c.token)}. Run the code-review skill at high effort over that diff, and record nothing outside those findings.`
+      body = `Scope: judge only the findings ${TM} finding list ${n.id} shows with their answers, a failed landing's included. You read the whole diff of ${c.branch} from its base (${cmds(repos)}). Establish each closure by reading the fix, and open one that still holds again with ${TM} finding reopen ${n.id} <n> ${owner(n, c.token)}. Record nothing outside those findings.`
       body += `\n${cut(repos)}\n${record('with none, close with --clean.')}`
     } else if (landed && container && repos.length > 1) {
       // One reviewer per repository records findings and never closes; the seam reviewer sees them all and closes.
