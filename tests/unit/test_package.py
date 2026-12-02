@@ -9,7 +9,7 @@ from pathlib import Path
 
 import taskmanager
 
-RELEASE = "0.3.26"
+RELEASE = "0.3.27"
 HOMEPAGE = "https://github.com/TaigoPedrosa/TaskManager"
 REPO = Path(__file__).resolve().parents[2]
 

@@ -5,10 +5,42 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.27] - 2026-12-02
+
+### Added
+
+- A node's first failure is investigated before its owner is asked: an `investigate` step on the
+  strong tier reads why it failed, changes what made it fail and sends the node back to its fix or
+  implement. `max_investigations` (default 1) caps them per node; the next failure opens the owner's
+  decision as before. `tm task get --json`, export, restore and `tm web` show the count.
+- `tm task complete` refuses a step whose commits touch a path `declared_files` does not list,
+  counting the paths its verifications target as declared.
+- `repos.<repo>.codegraph: false` turns codegraph off for a repository, and a claim survives a slow
+  codegraph.
+- `tm import` prints a spec's depth and width, and the plan guide cuts plans as branches so their
+  work runs in parallel.
+- `tm web` shows what blocks each node, its waves wait for those blockers, a plan's or spec's own
+  review, fix and landing show on the board like a task's, and every decision write shows that it
+  is under way until the live update arrives.
+
+### Changed
+
+- Every question to the owner, from any guide or skill, is a `tm decision add`; reports list the
+  open decisions instead of asking in prose.
+- A monitor batch leads with the session's own decisions and tells its reader to read all of it.
+- The landing gate and CI run the suite across workers with pytest-xdist.
+
 ### Fixed
 
 - A scoped `tm monitor` prints every decision tied to no node, whatever its `--spec` scope, so an
   estate-level question is never hidden.
+- Landings into one checked-out target push one at a time.
+- A landing after a squash merges only what the squash did not carry.
+- The sweep expires a running job whose process is gone, and claims survive a slow checkout.
+- An import merges frontmatter key by key, so `land_on` and the other keys its document omits
+  survive.
+- Reviewers run the full defect recipe on any harness, and an owner's reopen of a rejected node
+  resumes at its fix.
 
 ## [0.3.26] - 2026-12-01
 
@@ -892,7 +924,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.26...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...HEAD
+[0.3.27]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.26...v0.3.27
 [0.3.26]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.25...v0.3.26
 [0.3.25]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.24...v0.3.25
 [0.3.24]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.23...v0.3.24

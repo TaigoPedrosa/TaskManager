@@ -196,6 +196,14 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   Waves views are gone. A script reading `GET /api/nodes`, `/api/statuses`, `/api/meta` or
   `/api/waves` reads `GET /api/estate` instead, and a `/ws` client speaks protocol v2.
 
+## Upgrading to 0.3.27
+
+- `state.db` and `archive.db` move to schema 11, which counts each node's investigations. Run
+  `tm db migrate` once in each existing project, with no lease live; until then every command that
+  opens the estate refuses, naming `tm db migrate`.
+- `tm task complete` refuses a step whose commits touch a path outside `declared_files`: declare
+  the path with `tm task update <task> --set declared_files=[...]`, or take it off the branch.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.

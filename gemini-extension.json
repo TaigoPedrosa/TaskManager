@@ -1,6 +1,6 @@
 {
   "name": "taskmanager",
   "description": "Local agentic task tracker system powered by SQLite, DAG heuristics, worktrees and live visualizer",
-  "version": "0.3.26",
+  "version": "0.3.27",
   "contextFileName": "GEMINI.md"
 }
