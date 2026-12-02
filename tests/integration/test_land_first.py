@@ -30,7 +30,7 @@ from taskmanager.renderers.importers import BulkImporter
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, git, make_estate, planned_now, stored
+from lifecycle_estate import attach_landing, commit, declare, git, make_estate, planned_now, stored
 
 MAIN_GATE = ProjectConfig(
     repos={
@@ -79,6 +79,7 @@ def implement(claims: Claims, node_id: str, path: str, content: str) -> None:
     assert result.action == Action.IMPLEMENT, result
     assert result.worktree is not None
     commit(Path(result.worktree), path, content, f"{node_id}: {path}")
+    declare(claims, node_id, path)
     assert claims.complete(node_id) == Status.IMPLEMENTED
 
 

@@ -129,7 +129,7 @@ def test_an_implement_claim_resumes_an_existing_branch_and_a_fix_reuses_its_work
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     earlier = on_branch(api, "tm/T1", "a.py", "a = 1\n")
-    add(claims, "T1")
+    add(claims, "T1", files=["a.py"])
 
     first = claims.start("T1", "implementer", "s1")
 
@@ -484,7 +484,7 @@ def test_a_re_review_refiling_an_answered_finding_is_sent_to_reopen_it(tmp_path:
 
 def _rejected_and_fixing(claims: Claims) -> Path:
     """The fix worktree of T1, rejected on one blocking and one minor finding."""
-    add(claims, "T1", status=Status.IMPLEMENTED)
+    add(claims, "T1", status=Status.IMPLEMENTED, files=["a.py"])
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
     claims.add_finding("T1", Severity.MINOR, "a.py:2", "the name hides the unit")
@@ -618,7 +618,7 @@ def test_an_approve_with_minor_findings_lands_then_fixes_them_and_completes(
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     claims.landing = FakeLanding()
-    add(claims, "T1", status=Status.IMPLEMENTED)
+    add(claims, "T1", status=Status.IMPLEMENTED, files=["a.py"])
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.MINOR, "a.py:2", "the name hides the unit")
     claims.review("T1", approve=True)
@@ -1563,7 +1563,7 @@ def test_two_counts_racing_below_the_cap_fail_the_node_that_reaches_it(
 
 def test_complete_closes_a_step_whose_diff_adds_guards_with_no_checks(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1")
+    add(claims, "T1", files=["src/a.py"])
     worktree = claims.start("T1", "implementer", "s1").worktree
     assert worktree is not None
     commit(Path(worktree), "src/a.py", "def f(x):\n    if x:\n        return 1\n", "f")

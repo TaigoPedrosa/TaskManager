@@ -195,16 +195,21 @@ def test_complete_of_a_fix_that_adds_a_migration_owes_a_re_review(
 ) -> None:
     claims = estate(tmp_path)
     claims.landing = FakeLanding()
-    add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.REJECT, review_cycles=1)
+    add(
+        claims,
+        "T1",
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+        review_cycles=1,
+        files=["a.rb", *([] if action == Action.REVIEW else [path])],
+    )
     on_branch(claims.root / "api", "tm/T1", "a.rb", "a = 1\n")
     worktree = claims.start("T1", "fixer", "s1").worktree
     assert worktree is not None
     commit(Path(worktree), path, "x = 1\n", "add a file")
 
     assert claims.complete("T1", agent="fixer") == Status.FIXED
-    assert (path in stored(claims, "T1").frontmatter.get("declared_files", [])) is (
-        action == Action.REVIEW
-    )
+    assert path in stored(claims, "T1").frontmatter["declared_files"]
     assert claims.start("T1", "next", "s2").action == action
 
 
@@ -215,7 +220,15 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
     claims.nodes.save_node(
         Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"land_on": "release"})
     )
-    add(claims, "T1", parent="S", status=Status.REVIEWED, outcome=Outcome.REJECT, review_cycles=1)
+    add(
+        claims,
+        "T1",
+        parent="S",
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+        review_cycles=1,
+        files=["a.rb"],
+    )
     on_branch(claims.root / "api", "tm/T1", "a.rb", "a = 1\n")
     worktree = claims.start("T1", "fixer", "s1").worktree
     assert worktree is not None
@@ -223,7 +236,7 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
 
     claims.complete("T1", agent="fixer")
 
-    assert stored(claims, "T1").frontmatter["declared_files"] == [RAILS]
+    assert stored(claims, "T1").frontmatter["declared_files"] == ["a.rb", RAILS]
 
 
 @pytest.mark.parametrize(

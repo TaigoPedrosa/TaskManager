@@ -41,6 +41,8 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
     ):
         assert tm(tmp_path, *args).exit_code == 0
     assert tm(tmp_path, "task", "update", "S1-P1-t", "--repo", "core").exit_code == 0
+    declared = tm(tmp_path, "task", "update", "S1-P1-t", "--set", 'declared_files=["a.py"]')
+    assert declared.exit_code == 0, declared.output
     git(core, "checkout", "-q", "-b", "tm/S1-P1-t")
     (core / "a.py").write_text("branch\n")
     git(core, "add", "a.py")

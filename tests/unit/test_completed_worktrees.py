@@ -51,7 +51,7 @@ def import_completed(claims: Claims, node_id: str, repo: str = "api") -> None:
 
 
 def landing(claims: Claims) -> Completion:
-    add(claims, "T1", review=False)
+    add(claims, "T1", review=False, files=["feature.py"])
     claimed = claims.start("T1", "builder", "s1")
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None
     worktree = Path(claimed.worktree)
