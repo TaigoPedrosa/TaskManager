@@ -35,10 +35,8 @@ def seeded_in(root: Path, variant: str) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def full_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    root = tmp_path_factory.mktemp("full")
-    seeded_in(root, "full")
-    return root
+def full_root(seeded_full_root: Path, copy_of: Callable[[Path], Path]) -> Path:
+    return copy_of(seeded_full_root)
 
 
 @pytest.fixture(scope="module")
@@ -48,8 +46,9 @@ def full(full_root: Path) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def overflow(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    return seeded(tmp_path_factory, "overflow")
+def overflow(seeded_overflow_root: Path) -> dict[str, Any]:
+    document: dict[str, Any] = load().document(seeded_overflow_root)
+    return document
 
 
 def runs(doc: dict[str, Any], **match: Any) -> list[dict[str, Any]]:

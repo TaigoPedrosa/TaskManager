@@ -2,7 +2,10 @@
 a 1,000-node estate seeds in seconds. Every test that needs scale builds one here.
 """
 
+import atexit
 import random
+import shutil
+import tempfile
 from pathlib import Path
 
 from taskmanager.core.enums import NodeKind, RelationType
@@ -73,3 +76,29 @@ def seed(
                 )
             earlier.append(task_id)
     return node_repo
+
+
+_built: dict[int, Path] = {}
+
+
+def built(plans: int) -> Path:
+    """The root of an estate of `plans` plans, seeded once per process and never written to:
+    take `copy_of` to read or write it."""
+    if plans not in _built:
+        root = Path(tempfile.mkdtemp(prefix="perf-estate-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        seed(root, plans)
+        _built[plans] = root
+    return _built[plans]
+
+
+def copy_of(plans: int, root: Path) -> Path:
+    """`root` holding a private copy of the built estate, free to read and write."""
+    shutil.copytree(built(plans) / ".taskmanager", root / ".taskmanager")
+    return root
+
+
+def open_repo(root: Path) -> NodeRepository:
+    db = DatabaseManager(root / ".taskmanager")
+    db.init_all()
+    return NodeRepository(db)

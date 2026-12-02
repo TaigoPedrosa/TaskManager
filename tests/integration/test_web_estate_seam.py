@@ -2,6 +2,7 @@
 back field for field."""
 
 import importlib.util
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -78,10 +79,9 @@ def build(root: Path, now: datetime) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def built(tmp_path_factory: pytest.TempPathFactory) -> Built:
-    root = tmp_path_factory.mktemp("estate")
+def built(seeded_full_root: Path, copy_of: Callable[[Path], Path]) -> Built:
+    root = copy_of(seeded_full_root)
     module = load_seed()
-    module.seed(root, "full")
     s = module.Seed(root)
     landed = f"{PLAN}-landed"
     # A dependent implemented after its dependency's merge, with one declared file the target
