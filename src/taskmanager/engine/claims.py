@@ -998,7 +998,7 @@ class Claims:
             return node
         repo_dir = self.root / repo
         base = self._step_diff_base(node, repo)
-        declared = declared_files_of(node, [])
+        declared = declared_files_of(node, self.nodes.get_verifications(node.id))
         repo_config = self.config.repo(repo)
         written = []
         undeclared = []
