@@ -9,7 +9,8 @@ GROUP_OF_FIXTURE = {
     "estate_100": "perf-estate",
     "estate_1000": "perf-estate",
     "estate_copy": "perf-estate",
-    "seeded_full_root": "seeded-estate",
+    "built_1000": "perf-estate",
+    "fresh_full_root": "seeded-estate",
     "seeded_overflow_root": "seeded-estate",
 }
 
