@@ -19,7 +19,7 @@ Run `tm root` and `tm doctor`. When `tm root` finds no estate, or `tm doctor` ex
 
 Read `tm guide intake` first: it says how to read a source and how to split its open questions. Then take the source in the form the user gave it.
 
-- **A reference to an item in a tracker.** Read it through a connector the session has for that tracker: the body, every comment, every resolved thread, and every item and page it links, followed. On a defect, the rule being broken usually lives in a linked page. Count what you read against what the item says it holds. With no connector, stop and ask the user to paste the item and what it links. Never scrape a page behind a login, and never guess at what you could not read.
+- **A reference to an item in a tracker.** Read it through a connector the session has for that tracker: the body, every comment, every resolved thread, and every item and page it links, followed. On a defect, the rule being broken usually lives in a linked page. Count what you read against what the item says it holds. With no connector, raise a `tm decision add` asking for the item and what it links pasted, and stop. Never scrape a page behind a login, and never guess at what you could not read.
 - **A file or document.** Read the whole of it, and every document it links that governs the work.
 - **The user's own description, given with the call.** Take it as written. Ask only what `tm guide intake` says must be known before design, all in one message, and record the answers as part of the source.
 
