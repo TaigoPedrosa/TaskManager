@@ -38,7 +38,7 @@ test('the full fixture fills every column and Waiting on you holds a decision, a
     assert.ok(waiting.includes('S1-P1-held') && waiting.includes('S1-P1-failing'));
     assert.deepEqual(await ids(page, 'implement'), ['S1-P1-implementing']);
     assert.deepEqual(await ids(page, 'review'), ['S1-P1-reviewing', 'S2']);
-    assert.deepEqual(await ids(page, 'fix'), ['S1-P1-fixing']);
+    assert.deepEqual(await ids(page, 'fix'), ['S1-P1-fixing', 'S1-P1-investigating', 'S1-P1-owed']);
     assert.deepEqual((await ids(page, 'merge')).sort(), ['S1-P1-merging', 'S1-P1-queued', 'S1-P3']);
     assert.ok((await ids(page, 'landed')).includes('S1-P1-landed'));
     assert.equal(await page.eval(`${qa('.col:not([data-col="waiting"]) .card .l1 svg')}.length`), 0);

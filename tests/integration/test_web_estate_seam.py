@@ -172,7 +172,12 @@ def test_a_dependents_past_implement_follows_its_dependencys_merge(built: Built)
 
 def test_a_step_in_flight_runs_in_the_wave_now(built: Built) -> None:
     now = built.estate["meta"]["wave"]
-    past = max(r["wave"] for r in built.estate["runs"] if r["outcome"] not in ("running", "held"))
+    # A released run sits in the wave of the retry it waits for, not in the past.
+    past = max(
+        r["wave"]
+        for r in built.estate["runs"]
+        if r["outcome"] not in ("running", "held", "release")
+    )
 
     assert now == past + 1
     for node, step in [

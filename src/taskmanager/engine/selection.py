@@ -33,7 +33,14 @@ from taskmanager.engine.snapshot import SnapshotBuilder, apply_cycle, cycle_in, 
 from taskmanager.engine.stepgraph import Snapshot, migration_holders
 
 # Later steps first, so a wave drains work already under way before it starts more.
-_STAGE = {Action.MERGE: 0, Action.SYNC: 0, Action.FIX: 1, Action.REVIEW: 2, Action.IMPLEMENT: 3}
+_STAGE = {
+    Action.MERGE: 0,
+    Action.SYNC: 0,
+    Action.FIX: 1,
+    Action.INVESTIGATE: 1,
+    Action.REVIEW: 2,
+    Action.IMPLEMENT: 3,
+}
 _LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 
 

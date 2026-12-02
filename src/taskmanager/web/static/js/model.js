@@ -1,7 +1,7 @@
 // Pure derivations over the estate document. Every function takes the document last and reads
 // `store.estate` only when it is left out, so a test needs no store.
 const MDL_STEPS = ['implement', 'review', 'fix', 'merge'];
-const MDL_RUNNING = ['implement', 'review', 'fix', 'merge', 'wait-merge'];
+const MDL_RUNNING = ['implement', 'review', 'fix', 'merge', 'investigate', 'wait-merge'];
 
 // The store patches the document in place, so nothing here caches on it. `E.runs` arrives ordered
 // by start, and a node's runs never overlap: a new claim closes the one before it.
@@ -49,7 +49,11 @@ const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every(isDone));
 
 function taskState(t, E = store.estate) {
   if (isDone(t)) return 'landed';
-  if (t.status === 'FAILED') return 'failed';
+  if (t.status === 'FAILED') {
+    const step = t.sched.find((x) => x[1] === 'investigate' && x[2] !== 'done');
+    if (!step) return 'failed';
+    return step[2] === 'running' ? 'investigate' : 'queued-investigate';
+  }
   if (openDecsFor(t.id, E).length) return 'waiting';
   const live = runsOf(t.id, E).find((r) => r.e === null);
   if (live) return live.outcome === 'held' ? 'held' : live.step;
@@ -62,7 +66,7 @@ function taskState(t, E = store.estate) {
 // The step a plan or spec runs itself, or null while it only waits on its tasks. A planned own step
 // counts once every task has landed: before that `sched` plans the landing behind the tasks' work.
 function ownState(n, E = store.estate) {
-  if (n.status === 'FAILED') return 'failed';
+  if (n.status === 'FAILED') return taskState(n, E);
   const live = runsOf(n.id, E).find((r) => r.e === null);
   if (live) return live.outcome === 'held' ? 'held' : live.step;
   const next = n.sched.find((x) => x[2] === 'planned');

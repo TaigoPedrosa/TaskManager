@@ -827,6 +827,14 @@ def test_transient_releases_count_step_failures_until_the_cap_fails_the_node(
 
     claims.start("T1", "agent-1", "s1")
     assert claims.release("T1") == Status.FAILED
+    assert decisions_blocking(claims, "T1") == []
+
+    assert claims.start("T1", "investigator", "s1").action == Action.INVESTIGATE
+    assert claims.complete("T1") == Status.READY
+    for _ in range(3):
+        claims.start("T1", "agent-1", "s1")
+        claims.release("T1")
+    assert stored(claims, "T1").status == Status.FAILED
     assert len(decisions_blocking(claims, "T1")) == 1
 
 

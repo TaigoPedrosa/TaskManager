@@ -214,7 +214,14 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.REVIEWING, claimed_from=S.FIXED, fix_for=REJECT, review_cycles=2, **SENSITIVE),
             E.REJECT,
-            Cycle(S.FAILED, outcome=REJECT, fix_for=REJECT, review_cycles=2, **SENSITIVE),
+            Cycle(
+                S.FAILED,
+                resume_at=S.REVIEWED,
+                outcome=REJECT,
+                fix_for=REJECT,
+                review_cycles=2,
+                **SENSITIVE,
+            ),
         ),
         (
             Cycle(
@@ -228,6 +235,7 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
             E.REJECT,
             Cycle(
                 S.FAILED,
+                resume_at=S.REVIEWED,
                 container=True,
                 outcome=REJECT,
                 fix_for=REJECT,
@@ -243,7 +251,7 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=3, **SENSITIVE),
             E.REJECT,
-            Cycle(S.FAILED, outcome=REJECT, review_cycles=3, **SENSITIVE),
+            Cycle(S.FAILED, resume_at=S.REVIEWED, outcome=REJECT, review_cycles=3, **SENSITIVE),
         ),
         (
             Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=2, **SENSITIVE),
@@ -258,7 +266,14 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=4, **SENSITIVE),
             E.REJECT,
-            Cycle(S.FAILED, container=True, outcome=REJECT, review_cycles=4, **SENSITIVE),
+            Cycle(
+                S.FAILED,
+                resume_at=S.REVIEWED,
+                container=True,
+                outcome=REJECT,
+                review_cycles=4,
+                **SENSITIVE,
+            ),
         ),
         (
             Cycle(
@@ -357,12 +372,18 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.MERGING, outcome=APPROVE, claimed_from=S.REVIEWED, merge_attempts=3),
             E.OWN_DEFECT,
-            Cycle(S.FAILED, outcome=MERGE_FAILED, merge_attempts=4),
+            Cycle(S.FAILED, resume_at=S.REVIEWED, outcome=MERGE_FAILED, merge_attempts=4),
         ),
         (
             Cycle(S.MERGING, claimed_from=S.IMPLEMENTED, **UNREVIEWED),
             E.OWN_DEFECT,
-            Cycle(S.FAILED, outcome=MERGE_FAILED, merge_attempts=1, **UNREVIEWED),
+            Cycle(
+                S.FAILED,
+                resume_at=S.REVIEWED,
+                outcome=MERGE_FAILED,
+                merge_attempts=1,
+                **UNREVIEWED,
+            ),
         ),
         (
             Cycle(S.IMPLEMENTING, claimed_from=S.READY),
@@ -412,12 +433,12 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.IMPLEMENTING, claimed_from=S.READY, step_failures=2),
             E.RELEASE,
-            Cycle(S.FAILED, step_failures=3),
+            Cycle(S.FAILED, resume_at=S.READY, step_failures=3),
         ),
         (
             Cycle(S.MERGING, outcome=APPROVE, claimed_from=S.REVIEWED, step_failures=2),
             E.EXPIRED,
-            Cycle(S.FAILED, outcome=APPROVE, step_failures=3),
+            Cycle(S.FAILED, resume_at=S.REVIEWED, outcome=APPROVE, step_failures=3),
         ),
         (Cycle(S.READY), E.RELEASE, Cycle(S.READY, step_failures=1)),
         (
@@ -428,7 +449,7 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         (
             Cycle(S.REVIEWED, outcome=APPROVE, step_failures=2),
             E.EXPIRED,
-            Cycle(S.FAILED, outcome=APPROVE, step_failures=3),
+            Cycle(S.FAILED, resume_at=S.REVIEWED, outcome=APPROVE, step_failures=3),
         ),
         (
             Cycle(S.IMPLEMENTED, step_failures=1),
@@ -448,6 +469,7 @@ _ACCEPTED = {
     (S.REVIEWING, E.REJECT),
     (S.MERGING, E.LANDED),
     (S.MERGING, E.OWN_DEFECT),
+    (S.INVESTIGATING, E.COMPLETE),
     *itertools.product(
         IN_STEP | {S.READY, S.IMPLEMENTED, S.REVIEWED, S.FIXED},
         (E.RELEASE, E.RELEASE_BLOCKED, E.EXPIRED),

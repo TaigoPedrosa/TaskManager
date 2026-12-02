@@ -164,6 +164,8 @@ def full(s: Seed) -> None:
     fixing = s.add(plan, "fixing", "Fixing an open finding", "--review", "--fix")
     merging = s.add(plan, "merging", "Merging", "--review", "--fix")
     failing = s.add(plan, "failing", "Failing its step")
+    owed = s.add(plan, "owed", "Owing an investigation")
+    investigating = s.add(plan, "investigating", "Under investigation")
     queued = s.add(plan, "queued", "Queued for merge", "--no-review", "--no-fix")
     blocked = s.add(plan, "blocked", "Blocked by a task", "--depends-on", implementing)
     waiting = s.add(plan, "waiting", "Waiting on a decision")
@@ -218,6 +220,14 @@ def full(s: Seed) -> None:
     for _ in range(3):
         s.claim(failing, "agent-x")
         s.tm("task", "release", failing)
+    # The investigation its failure owes is spent, so the owner's decision follows.
+    s.claim(failing, "agent-y")
+    s.tm("task", "release", failing)
+    for node in (owed, investigating):
+        for _ in range(3):
+            s.claim(node, "agent-x")
+            s.tm("task", "release", node)
+    s.claim(investigating, "agent-y")
     s.implemented(queued)
 
     s.tm(

@@ -15,6 +15,7 @@ function nwBoard(E) {
     const s = t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'landed' ? 'landed' : '');
     if (s === 'held' || s === 'failed') c.waiting.push({ t, st: s });
     else if (s === 'implement' || s === 'review' || s === 'fix') c[s].push({ t, st: s });
+    else if (s.endsWith('investigate')) c.fix.push({ t, st: s });
     else if (s.startsWith('queued-')) c[s.slice(7)]?.push({ t, st: s });
     else if (s === 'merge' || s === 'wait-merge') c.merge.push({ t, st: s });
     else if (s === 'landed') {

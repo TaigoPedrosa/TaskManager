@@ -8,7 +8,7 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.models import FileLock, Lease, Node
+from taskmanager.core.models import FileLock, Lease
 from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.node_repo import NodeRepository
@@ -88,18 +88,31 @@ def _schema_9(db_file: Path, extra: str = "") -> None:
         conn.close()
 
 
-def _save(db: DatabaseManager, nodes: dict[str, tuple[list[str], dict[str, object]]]) -> None:
-    repo = NodeRepository(db)
-    for node_id, (models, frontmatter) in nodes.items():
-        repo.save_node(
-            Node(
-                id=node_id,
-                kind=NodeKind.TASK,
-                title=node_id,
-                acceptable_models=models,
-                frontmatter=frontmatter,
+def _save(db_file: Path, nodes: dict[str, tuple[list[str], dict[str, object]]]) -> None:
+    """Each node as the schema-9 node writer stored it, its search row included: today's writer
+    stores columns schema 9 does not have."""
+    conn = sqlite3.connect(db_file)
+    try:
+        for node_id, (models, frontmatter) in nodes.items():
+            conn.execute(
+                "INSERT INTO nodes (id, kind, title, acceptable_models, frontmatter_json) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    node_id,
+                    NodeKind.TASK.value,
+                    node_id,
+                    json.dumps(models),
+                    json.dumps(frontmatter),
+                ),
             )
-        )
+            conn.execute(
+                "INSERT INTO nodes_fts (rowid, node_id, title, frontmatter_text, content_text) "
+                "SELECT rowid, id, title, frontmatter_json, '' FROM nodes WHERE id = ?",
+                (node_id,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def schema_9_estate(
@@ -111,10 +124,12 @@ def schema_9_estate(
     if archive:
         _schema_9(archive_path(root), LEDGER_SCHEMA_SQL)
     before = {node_id: row[:2] for node_id, row in NODES.items()}
+    _save(tm_dir / "state.db", before)
+    if archive:
+        _save(archive_path(root), {f"OLD-{node_id}": row for node_id, row in before.items()})
     with monkeypatch.context() as at_9:
         at_9.setattr(connection, "STATE_SCHEMA_VERSION", 9)
         live = DatabaseManager(tm_dir)
-        _save(live, before)
         if live_lease:
             now = datetime.now(tz=UTC)
             RuntimeRepository(live).acquire_lease(
@@ -130,11 +145,6 @@ def schema_9_estate(
                 [FileLock(file_path="api:a.py", task_id="ONE")],
             )
         live.close()
-        if archive:
-            cold = DatabaseManager(tm_dir)
-            cold.state_db = cold.ledger_db = archive_path(root)
-            _save(cold, {f"OLD-{node_id}": row for node_id, row in before.items()})
-            cold.close()
 
 
 def _rows(db_file: Path) -> dict[str, tuple[str, str, str, int]]:
@@ -188,7 +198,7 @@ def test_migration_10_rewrites_each_claude_id_into_its_tier_as_the_node_writer_s
             )
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 10
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
     finally:
         conn.close()
 
@@ -208,7 +218,10 @@ def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrat
     assert result.exit_code == 0, result.output
     backup = tm_dir / "state.db.schema9.bak"
     said = " ".join(result.output.split())
-    assert f"Migrated state.db from schema 9 to 10; the schema-9 copy is {backup}" in said
+    assert (
+        f"Migrated state.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is {backup}"
+        in said
+    )
     assert _dump(backup) == before
     assert NodeRepository(DatabaseManager(tm_dir)).get_node("EVERY").acceptable_models == [
         "light",
@@ -228,7 +241,10 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(
     assert result.exit_code == 0, result.output
     backup = tmp_path / ".taskmanager" / "archive.db.schema9.bak"
     said = " ".join(result.output.split())
-    assert f"Migrated archive.db from schema 9 to 10; the schema-9 copy is {backup}" in said
+    assert (
+        f"Migrated archive.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is "
+        f"{backup}" in said
+    )
     archived = {n.id: n for n in archived_repo(tmp_path).list_nodes()}
     assert {
         node_id: (
@@ -265,17 +281,34 @@ def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(
     state_db = tmp_path / ".taskmanager" / "state.db"
     before = _dump(state_db)
 
-    def schema_11(conn: sqlite3.Connection) -> None:
-        raise RuntimeError("schema 11 failed")
+    def schema_12(conn: sqlite3.Connection) -> None:
+        raise RuntimeError("schema 12 failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 11)
-    monkeypatch.setitem(STATE_MIGRATIONS, 11, schema_11)
-    with pytest.raises(RuntimeError, match="schema 11 failed"):
+    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 12)
+    monkeypatch.setitem(STATE_MIGRATIONS, 12, schema_12)
+    with pytest.raises(RuntimeError, match="schema 12 failed"):
         DatabaseManager(tmp_path / ".taskmanager").migrate_state()
 
     assert _dump(state_db) == before
     conn = sqlite3.connect(state_db)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"), [("status", "INVESTIGATING"), ("claimed_from", "FAILED")]
+)
+def test_schemas_before_11_refuse_what_only_an_investigation_writes(
+    tmp_path: Path, column: str, value: str
+) -> None:
+    db_file = tmp_path / "state.db"
+    _schema_9(db_file)
+    _save(db_file, {"T": ([], {})})
+    conn = sqlite3.connect(db_file)
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match=f"{column} IN"):
+            conn.execute(f"UPDATE nodes SET {column} = ? WHERE id = 'T'", (value,))
     finally:
         conn.close()

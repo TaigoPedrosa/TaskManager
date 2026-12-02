@@ -10,6 +10,7 @@ class Status(StrEnum):
     FIXING = "FIXING"
     FIXED = "FIXED"
     MERGING = "MERGING"
+    INVESTIGATING = "INVESTIGATING"
     LANDED = "LANDED"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
@@ -19,7 +20,7 @@ class Status(StrEnum):
 
 
 IN_STEP: frozenset[Status] = frozenset(
-    {Status.IMPLEMENTING, Status.REVIEWING, Status.FIXING, Status.MERGING}
+    {Status.IMPLEMENTING, Status.REVIEWING, Status.FIXING, Status.MERGING, Status.INVESTIGATING}
 )
 EXITS: frozenset[Status] = frozenset({Status.DEFERRED, Status.ABANDONED, Status.SUPERSEDED})
 STABLE: frozenset[Status] = frozenset(
@@ -77,6 +78,7 @@ class DisplayStatus(StrEnum):
     REVIEWING = "REVIEWING"
     FIXING = "FIXING"
     MERGING = "MERGING"
+    INVESTIGATING = "INVESTIGATING"
     COMPLETED = "COMPLETED"
     LANDED = "LANDED"
     FAILED = "FAILED"
@@ -87,6 +89,7 @@ class DisplayStatus(StrEnum):
     WAITING_FIX = "WAITING_FIX"
     WAITING_MERGE = "WAITING_MERGE"
     WAITING_MERGE_AGENT = "WAITING_MERGE_AGENT"
+    WAITING_INVESTIGATE = "WAITING_INVESTIGATE"
     STALE = "STALE"
     AWAITING_DECISION = "AWAITING_DECISION"
     BLOCKED_BY_TASK = "BLOCKED_BY_TASK"
@@ -101,6 +104,7 @@ class Action(StrEnum):
     FIX = "fix"
     MERGE = "merge"
     SYNC = "sync"
+    INVESTIGATE = "investigate"
     BLOCKED = "blocked"
 
 

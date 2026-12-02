@@ -19,6 +19,8 @@ class Cycle:
     # Read from the node's findings, never stored on it.
     minors: bool = False
     on_target: bool = False
+    investigations: int = 0
+    resume_at: Status | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,7 @@ class Caps:
     fix_rounds_container: int = 3
     merge_attempts: int = 3
     step_failures: int = 3
+    investigations: int = 1
 
 
 class LifecycleError(ValueError):
@@ -38,6 +41,7 @@ _STEP_OF = {
     Action.REVIEW: Status.REVIEWING,
     Action.FIX: Status.FIXING,
     Action.MERGE: Status.MERGING,
+    Action.INVESTIGATE: Status.INVESTIGATING,
 }
 REOPENABLE = frozenset({Status.FAILED, Status.DEFERRED, Status.ABANDONED})
 # Stable statuses a job's agent can still hold a lease over without a claim: a sync job runs
@@ -75,6 +79,8 @@ def next_action(c: Cycle) -> Action | None:
         case Status.LANDED:
             # A landing completes a node with review off; nothing reviews one stored at LANDED.
             return Action.REVIEW if c.review else None
+        case Status.FAILED:
+            return Action.INVESTIGATE if c.resume_at is not None else None
         case _:
             return None
 
@@ -116,6 +122,8 @@ def claim(c: Cycle) -> Cycle:
     if action is None:
         raise LifecycleError(f"a node at {c.status} has no step to claim")
     claimed = replace(c, status=_STEP_OF[action], claimed_from=c.status)
+    if action == Action.INVESTIGATE:
+        return replace(claimed, investigations=c.investigations + 1)
     if action == Action.FIX:
         return replace(claimed, fix_for=c.outcome)
     if action == Action.REVIEW and _counted(claimed):
@@ -134,40 +142,45 @@ def _progress(
         status=status,
         claimed_from=None,
         step_failures=0,
+        resume_at=None,
         outcome=c.outcome if outcome is None else outcome,
         merge_attempts=c.merge_attempts if merge_attempts is None else merge_attempts,
     )
 
 
+def _fail(c: Cycle, resume: Status | None, caps: Caps) -> Cycle:
+    """The one way a cycle becomes FAILED. `resume` is where the node stood had its cap not
+    tripped; it is stored only while the node has an investigation left to spend."""
+    owed = resume is not None and c.investigations < caps.investigations
+    return replace(c, status=Status.FAILED, claimed_from=None, resume_at=resume if owed else None)
+
+
 def _rejected(c: Cycle, caps: Caps) -> Cycle:
+    rejected = _progress(c, Status.REVIEWED, Outcome.REJECT)
     # A review of a fix rejects to the owner, never into a second fix; and landed code nobody
-    # fixes has no parent review left to catch it.
-    if c.claimed_from == Status.FIXED or (c.claimed_from == Status.LANDED and not c.fix):
-        return _progress(c, Status.FAILED, Outcome.REJECT)
+    # fixes has no parent review left to catch it, nor a step after an investigation to fix it.
+    if c.claimed_from == Status.LANDED and not c.fix:
+        return _fail(rejected, None, caps)
+    if c.claimed_from == Status.FIXED:
+        return _fail(rejected, Status.REVIEWED, caps)
     cap = caps.fix_rounds_container if c.container else caps.fix_rounds_task
     # Every other node spends at most one fix, so the fix-round caps bound only a sensitive one.
     out_of_rounds = c.sensitive and c.fix and c.review_cycles - 1 >= cap
-    return _progress(c, Status.FAILED if out_of_rounds else Status.REVIEWED, Outcome.REJECT)
+    return _fail(rejected, Status.REVIEWED, caps) if out_of_rounds else rejected
 
 
 def _landing_failed(c: Cycle, caps: Caps) -> Cycle:
     failed = not c.fix or c.merge_attempts >= caps.merge_attempts
-    return _progress(
-        c,
-        Status.FAILED if failed else Status.REVIEWED,
-        Outcome.MERGE_FAILED,
-        c.merge_attempts + 1,
-    )
+    landing = _progress(c, Status.REVIEWED, Outcome.MERGE_FAILED, c.merge_attempts + 1)
+    return _fail(landing, Status.REVIEWED, caps) if failed else landing
 
 
 def _without_progress(c: Cycle, caps: Caps, back_to: Status, counts_as_failure: bool) -> Cycle:
     step_failures = c.step_failures + (1 if counts_as_failure else 0)
-    return replace(
-        c,
-        status=Status.FAILED if step_failures >= caps.step_failures else back_to,
-        claimed_from=None,
-        step_failures=step_failures,
-    )
+    stalled = replace(c, claimed_from=None, step_failures=step_failures)
+    if step_failures >= caps.step_failures:
+        return _fail(stalled, back_to, caps)
+    return replace(stalled, status=back_to)
 
 
 def _back(c: Cycle, caps: Caps, counts_as_failure: bool) -> Cycle:
@@ -184,6 +197,13 @@ def _back(c: Cycle, caps: Caps, counts_as_failure: bool) -> Cycle:
 
 def advance(c: Cycle, event: Event, caps: Caps) -> Cycle:
     match (c.status, event):
+        case (Status.INVESTIGATING, Event.COMPLETE):
+            if c.resume_at is None:
+                raise LifecycleError("INVESTIGATING with no resume_at: re-import the node")
+            return _progress(c, c.resume_at, merge_attempts=0)
+        case (Status.INVESTIGATING, Event.RELEASE | Event.EXPIRED | Event.RELEASE_BLOCKED):
+            # The investigation stays spent: with no resume point the node is the owner's.
+            return replace(c, status=Status.FAILED, claimed_from=None, resume_at=None)
         case (Status.IMPLEMENTING, Event.COMPLETE):
             return _progress(c, Status.IMPLEMENTED)
         case (Status.FIXING, Event.COMPLETE):
@@ -248,7 +268,12 @@ def reopen(c: Cycle, children_all_completed: bool, new_branch: bool = False) -> 
         else Status.READY
     )
     return Cycle(
-        status=ready, container=c.container, review=c.review, fix=c.fix, sensitive=c.sensitive
+        status=ready,
+        container=c.container,
+        review=c.review,
+        fix=c.fix,
+        sensitive=c.sensitive,
+        investigations=c.investigations,
     )
 
 
@@ -263,7 +288,7 @@ def _set_aside(c: Cycle, to: Status) -> Cycle:
         raise LifecycleError(
             f"a node at {c.status} cannot become {to}: wait for its step to end, or stop it"
         )
-    return replace(c, status=to, claimed_from=None)
+    return replace(c, status=to, claimed_from=None, resume_at=None)
 
 
 def defer(c: Cycle) -> Cycle:
@@ -301,6 +326,7 @@ def reset(c: Cycle, to: Status, outcome: Outcome | None) -> Cycle:
         status=to,
         claimed_from=None,
         step_failures=0,
+        resume_at=None,
         outcome=outcome,
         fix_for=outcome if to == Status.FIXED else None,
     )

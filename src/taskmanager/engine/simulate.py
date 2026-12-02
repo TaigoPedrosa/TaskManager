@@ -28,6 +28,7 @@ from taskmanager.engine.stepgraph import SnapNode, Snapshot
 _EVENT_OF: dict[Action, Event] = {
     Action.IMPLEMENT: Event.COMPLETE,
     Action.FIX: Event.COMPLETE,
+    Action.INVESTIGATE: Event.COMPLETE,
     Action.REVIEW: Event.APPROVE,
     Action.MERGE: Event.LANDED,
 }
@@ -35,6 +36,7 @@ _ACTION_OF_STATUS: dict[Status, Action] = {
     Status.IMPLEMENTING: Action.IMPLEMENT,
     Status.REVIEWING: Action.REVIEW,
     Status.FIXING: Action.FIX,
+    Status.INVESTIGATING: Action.INVESTIGATE,
     Status.MERGING: Action.MERGE,
 }
 

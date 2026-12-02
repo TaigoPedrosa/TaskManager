@@ -34,6 +34,8 @@ def phase(status: Status) -> Phase:
 
 def display_status(c: Cycle, f: Facts) -> DisplayStatus:
     """The one status a reader sees; the first matching condition wins."""
+    if c.status == Status.FAILED and next_action(c) == Action.INVESTIGATE:
+        return DisplayStatus.WAITING_INVESTIGATE
     if c.status in EXITS or c.status in (Status.COMPLETED, Status.FAILED):
         return DisplayStatus(c.status.value)
     if c.status == Status.MERGING and f.job_needs_agent:

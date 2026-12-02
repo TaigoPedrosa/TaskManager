@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind, RelationType, VerificationType
+from taskmanager.core.enums import RelationType, VerificationType
 from taskmanager.core.models import (
     Check,
     Condition,
@@ -14,7 +14,6 @@ from taskmanager.core.models import (
     Finding,
     Job,
     Lease,
-    Node,
     NodeRelation,
     NodeSection,
     NodeVerification,
@@ -51,9 +50,15 @@ def _schema_8(db_file: Path, extra: str = "") -> None:
 
 def _seed(db: DatabaseManager) -> None:
     """A row in each table through the repositories that write it in use."""
+    with db.get_state_connection() as conn:
+        # Today's node writer stores columns schema 8 does not have.
+        for node_id in ("T1", "T2"):
+            conn.execute(
+                "INSERT INTO nodes (id, kind, title) VALUES (?, 'task', ?)",
+                (node_id, f"task {node_id}"),
+            )
+        conn.commit()
     nodes = NodeRepository(db)
-    for node_id in ("T1", "T2"):
-        nodes.save_node(Node(id=node_id, kind=NodeKind.TASK, title=f"task {node_id}"))
     nodes.save_section(
         NodeSection(node_id="T1", section_key="body", ordinal=1, header="## B", content="x")
     )
@@ -119,7 +124,9 @@ def _schema_8_estate(root: Path, monkeypatch: pytest.MonkeyPatch, *, archive: bo
         if archive:
             cold = DatabaseManager(tm_dir)
             cold.state_db = cold.ledger_db = archive_path(root)
-            NodeRepository(cold).save_node(Node(id="OLD", kind=NodeKind.SPEC, title="old"))
+            with cold.get_state_connection() as conn:
+                conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('OLD', 'spec', 'old')")
+                conn.commit()
             cold.close()
 
 
@@ -132,6 +139,7 @@ def test_migration_9_adds_reservations_and_leaves_every_existing_row_unchanged(
     assert any(line.startswith('INSERT INTO "file_locks"') for line in before)
     assert _reservations_sql(state_db) is None
 
+    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 9)
     db = DatabaseManager(tmp_path / ".taskmanager")
     assert db.migrate_state() == 8
     db.close()
@@ -141,7 +149,7 @@ def test_migration_9_adds_reservations_and_leaves_every_existing_row_unchanged(
     assert _dump(state_db) == sorted([*before, f"{created};"])
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         conn.close()
 

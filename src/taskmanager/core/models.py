@@ -36,7 +36,13 @@ from taskmanager.core.status import (
 _FIX_ANSWERS = frozenset({Outcome.REJECT, Outcome.MERGE_FAILED, Outcome.APPROVE})
 
 # `blocked` exits `tm task start` with nothing written: a lease never holds it.
-LeaseAction = Literal[Action.IMPLEMENT, Action.REVIEW, Action.FIX, Action.MERGE, Action.SYNC]
+LeaseAction = Literal[
+    Action.IMPLEMENT, Action.REVIEW, Action.FIX, Action.MERGE, Action.SYNC, Action.INVESTIGATE
+]
+# The stable statuses a failed node can be investigated back to, as `nodes.resume_at` accepts.
+_RESUMABLE = frozenset(
+    {Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.LANDED}
+)
 
 
 class Node(BaseModel):
@@ -63,6 +69,10 @@ class Node(BaseModel):
     step_failures: int = Field(default=0, ge=0)
     # Its code reached its landing target and nothing has moved it back before landing since.
     on_target: bool = False
+    # Investigations claimed on it, for its life; `max_investigations` caps them.
+    investigations: int = Field(default=0, ge=0)
+    # Where a failed node goes once its investigation completes.
+    resume_at: Status | None = None
     branch: str | None = None
     requires: list[str] = Field(default_factory=list)
     land_order: list[str] = Field(default_factory=list)
@@ -102,12 +112,25 @@ class Node(BaseModel):
             raise ValueError(
                 f"{self.id}: claimed_from is set on {self.status.value}, which is in no step"
             )
+        if (self.status == Status.INVESTIGATING) != (self.claimed_from == Status.FAILED):
+            raise ValueError(
+                f"{self.id}: {self.status.value} is claimed from {self.claimed_from}; only "
+                "an investigation is claimed from FAILED, and always from it"
+            )
         if self.status == Status.REVIEWED and self.outcome is None:
             raise ValueError(
                 f"{self.id}: REVIEWED needs an outcome: approve, reject or merge_failed"
             )
         if self.status == Status.FIXED and self.fix_for not in _FIX_ANSWERS:
             raise ValueError(f"{self.id}: FIXED needs fix_for approve, reject or merge_failed")
+        if self.resume_at is not None and self.resume_at not in _RESUMABLE:
+            raise ValueError(
+                f"{self.id}: resume_at {self.resume_at.value} is not a status a step ends on"
+            )
+        # Only a failed node, or one under investigation, resumes: every other write drops it
+        # here, so no writer that moves a node off FAILED has to remember to.
+        if self.status not in (Status.FAILED, Status.INVESTIGATING):
+            self.resume_at = None
         return self
 
     @model_validator(mode="after")

@@ -114,6 +114,8 @@ def cycle_of(node: Node, sensitive: bool, findings: Sequence[Finding]) -> Cycle:
         step_failures=node.step_failures,
         minors=any(f.severity == Severity.MINOR and f.state == FindingState.OPEN for f in findings),
         on_target=node.on_target,
+        investigations=node.investigations,
+        resume_at=node.resume_at,
     )
 
 
@@ -141,6 +143,8 @@ def apply_cycle(node: Node, c: Cycle) -> Node:
             "merge_attempts": c.merge_attempts,
             "step_failures": c.step_failures,
             "on_target": c.on_target,
+            "investigations": c.investigations,
+            "resume_at": c.resume_at,
             "updated_at": datetime.now(tz=UTC),
         }
     )

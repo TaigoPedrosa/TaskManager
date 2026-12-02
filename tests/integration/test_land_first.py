@@ -178,6 +178,20 @@ def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decisi
 
     assert claim.branch == "tm/S-MIG"
     assert status == Status.FAILED
+    assert claims.start("S-MIG", "investigator", "s1").action == Action.INVESTIGATE
+    assert claims.complete("S-MIG") == Status.REVIEWED
+    fix = claims.start("S-MIG", "fixer", "s1")
+    fixed = commit(
+        Path(fix.worktree or ""),
+        MIGRATION,
+        "create table tenants(id int, a int);\n",
+        "S-MIG: fix 2",
+    )
+    claims.answer_finding("S-MIG", 1, FindingState.CLOSED, fixed)
+    assert claims.complete("S-MIG") == Status.FIXED
+    claims.start("S-MIG", "reviewer", "s1")
+    claims.reopen_finding("S-MIG", 1)
+    assert claims.review("S-MIG", approve=False) == Status.FAILED
     decisions = [
         dep
         for dep in claims.nodes.get_dependencies("S-MIG")
