@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 from urllib.parse import quote
 
 from taskmanager.core.enums import NodeKind
@@ -38,6 +38,8 @@ from taskmanager.engine.operations import OperationError
 
 HEARTBEAT_SECONDS = 30
 PUSH_TRIES = 3
+PUSH_LOCK_WAIT_SECONDS = 300
+PUSH_LOCK_POLL_SECONDS = 0.2
 PUSH_PAUSE_SECONDS = 5
 PUSH_ERROR_LINES = 5
 LOCK_WAIT_SECONDS = 120
@@ -394,14 +396,40 @@ class Landing:
         )
         lock.parent.mkdir(parents=True, exist_ok=True)
         with lock.open("a") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
+            if not self._acquire(held):
+                return subprocess.CompletedProcess(
+                    ["git", "push", job.target],
+                    1,
+                    "",
+                    f"timed out after {PUSH_LOCK_WAIT_SECONDS}s waiting for another push into "
+                    f"{job.target}",
+                )
             run = gitops.push(worktree, None, job.target, lease)
             if run.returncode != 0:
                 self._restore_checkout(job, worktree)
             return run
 
+    @staticmethod
+    def _acquire(held: IO[str]) -> bool:
+        # A push runs the repository's receive-pack hooks; one that hangs must not stall every
+        # later landing into the target, so a waiter gives up and the push counts as a failed try.
+        deadline = time.monotonic() + PUSH_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    return False
+                time.sleep(PUSH_LOCK_POLL_SECONDS)
+
     def _restore_checkout(self, job: Job, worktree: Path) -> None:
-        checkout = GitManager(self._dir(job)).find_worktree(job.target)
+        try:
+            checkout = GitManager(self._dir(job)).find_worktree(job.target)
+        except subprocess.CalledProcessError:
+            # The push's own failure is what the landing reports; a checkout that cannot be
+            # listed is left as it is.
+            return
         if checkout is None:
             return
         state = gitops.restore_if_half_applied(checkout, gitops.tree_of(worktree, "HEAD"))

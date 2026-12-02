@@ -5,11 +5,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import attach_landing, commit, git, make_estate
+from lifecycle_estate import add, attach_landing, commit, git, make_estate
 
 from taskmanager.core.models import Job
-from taskmanager.core.status import JobKind
+from taskmanager.core.status import JobKind, Status
 from taskmanager.engine import git as gitops
+from taskmanager.engine import landing as landing_module
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
@@ -212,3 +213,89 @@ def test_a_refused_push_into_a_target_nobody_has_checked_out_restores_nothing(
     monkeypatch.setattr(gitops, "restore_if_half_applied", restore)
 
     assert landing._publish(job(), tree, None, None).returncode == 1
+
+
+def test_a_waiter_gives_up_on_a_lock_a_hung_push_holds_and_reports_a_failed_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, landing, repo = setup(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    monkeypatch.setattr(landing_module, "PUSH_LOCK_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(landing_module, "PUSH_LOCK_POLL_SECONDS", 0.01)
+    pushed: list[object] = []
+    monkeypatch.setattr(gitops, "push", lambda *a, **_k: pushed.append(a))
+    lock = claims.root / ".taskmanager" / "locks" / "push-api-main"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        run = landing._publish(job(), tree, None, None)
+
+    assert run.returncode == 1
+    assert "waiting for another push into main" in run.stderr
+    assert pushed == []
+
+
+def test_a_failed_worktree_listing_leaves_the_push_result_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claims, landing, repo = setup(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    monkeypatch.setattr(
+        gitops, "push", lambda *_a, **_k: subprocess.CompletedProcess([], 1, "", "refused")
+    )
+
+    def listing(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.CalledProcessError(128, ["git", "worktree", "list"])
+
+    real_run = subprocess.run
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, *a, **k: (
+            listing() if cmd[:3] == ["git", "worktree", "list"] else real_run(cmd, *a, **k)
+        ),
+    )
+
+    run = landing._publish(job(), tree, None, None)
+
+    assert (run.returncode, run.stderr) == (1, "refused")
+
+
+def landing_job(claims: Claims, tree: Path, step: str) -> Job:
+    add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED)
+    return claims.jobs.create(
+        Job(
+            kind=JobKind.LAND,
+            node_id="T1",
+            repo="api",
+            target="main",
+            step=step,
+            worktree=str(tree),
+            result={"base_sha": gitops.rev_parse(claims.root / "api", "main")},
+        )
+    )
+
+
+@pytest.mark.parametrize("path", ["_push", "_move_branch"])
+def test_a_landing_pushes_into_a_local_target_with_the_lock_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    claims, landing, repo = setup(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    job_ = landing_job(claims, tree, "push")
+    held: list[bool] = []
+
+    def push(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+        held.append(lock_is_held(claims))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(gitops, "push", push)
+    monkeypatch.setattr(landing, "_at_top", lambda _job: path == "_push")
+
+    if path == "_push":
+        landing._push(job_)
+    else:
+        landing._move_branch(job_, tree, "verify")
+
+    assert held == [True]
