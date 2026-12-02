@@ -8,6 +8,7 @@ line with escape codes and turn every plain-text assertion on rich output red.
 
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -61,3 +62,37 @@ def _no_codegraph_but_the_tests_own(
         return found if Path(found).resolve().is_relative_to(own) else None
 
     monkeypatch.setattr(shutil, "which", tests_own_codegraph)
+
+
+def _seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> Path:
+    import importlib.util
+
+    script = Path(__file__).parent / "web" / "seed_estate.py"
+    spec = importlib.util.spec_from_file_location("seed_estate", script)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    root = tmp_path_factory.mktemp(f"seeded-{variant}")
+    module.seed(root, variant)
+    return root
+
+
+@pytest.fixture(scope="session")
+def seeded_full_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The `full` seeded estate, built once per worker. A test that writes copies it first."""
+    return _seeded(tmp_path_factory, "full")
+
+
+@pytest.fixture(scope="session")
+def seeded_overflow_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _seeded(tmp_path_factory, "overflow")
+
+
+@pytest.fixture(scope="session")
+def copy_of(tmp_path_factory: pytest.TempPathFactory) -> Callable[[Path], Path]:
+    def copy(root: Path) -> Path:
+        target = tmp_path_factory.mktemp("copy") / "root"
+        shutil.copytree(root, target, symlinks=True)
+        return target
+
+    return copy

@@ -50,7 +50,7 @@ from taskmanager.web.live import LiveHub, Session
 # directory is on sys.path -- true already when a full run collects it first, not when this
 # file's own suite runs alone.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "perf"))
-from estate import seed as seed_estate
+from estate import built, copy_of, open_repo
 
 
 def run_async[**P](fn: Callable[P, Awaitable[None]]) -> Callable[P, None]:
@@ -1118,8 +1118,13 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
         thread.join(timeout=10)
 
 
-def test_budgets_on_the_1000_node_estate(tmp_path: Path) -> None:
-    node_repo = seed_estate(tmp_path, plans=111)
+@pytest.fixture(scope="session")
+def estate_1000() -> Path:
+    return built(111)
+
+
+def test_budgets_on_the_1000_node_estate(tmp_path: Path, estate_1000: Path) -> None:
+    node_repo = open_repo(copy_of(111, tmp_path))
     estate = Estate(node_repo.db)
     _seed_runs(estate.db, 5000)
 

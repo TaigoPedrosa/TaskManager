@@ -2,6 +2,7 @@
 
 import importlib.util
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -507,13 +508,14 @@ ARCHIVED = {"OLD", "OLD-P", "OLD-P-t"}
 
 
 @pytest.fixture(scope="module")
-def seeded(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict[str, Any], TestClient]:
-    root = tmp_path_factory.mktemp("events-seam")
+def seeded(
+    seeded_full_root: Path, copy_of: Callable[[Path], Path]
+) -> tuple[dict[str, Any], TestClient]:
+    root = copy_of(seeded_full_root)
     spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.seed(root, "full")
     tip = subprocess.run(
         ["git", "-C", str(root / "core"), "rev-parse", "tm/S1-P1-landed"],
         capture_output=True,
