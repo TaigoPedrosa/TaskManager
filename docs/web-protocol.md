@@ -16,7 +16,7 @@ Each node carries `state`, the string `tm task get <id> --json` prints as `state
 also carries `blocked_by`, a list of `[id, kind]` in the order `tm task get --json` prints its
 `blocked_by`. `kind` is `edge` (the node's own dependency; a dependency naming a node that is gone
 too), `inherited` (an edge of a plan or spec above it), `chain` (its repository's migration chain
-holder) or `overlap` (a declared file another unlanded node holds). A step's wave is placed after
+holder), `children` (outside work holding every unfinished child of a plan or spec) or `overlap` (a declared file another unlanded node holds). A step's wave is placed after
 the merge of each blocker, unless that wait would close a cycle.
 
 ## Events
