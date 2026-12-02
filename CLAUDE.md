@@ -43,5 +43,7 @@ does not know stops every `tm` call until it is removed.
 
 ## Releasing
 
-Tag a release only on a commit whose CI run on `main` passed: push `main`, `gh run watch` that
-run, then tag and push the tag. The local gate passes things CI does not.
+CI tags a release: once every job passes on a push to `main`, its `release` job tags
+`v<version>` from `pyproject.toml` on that commit, unless the tag exists. Push `main` with the
+version bump and `gh run watch` that run; never push a release tag by hand. A tag push starts no
+CI run. The local gate passes things CI does not.

@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Branches only: the release job below tags the commit this run proved, so a tag push would
+  # only repeat it.
   push:
+    branches: ["**"]
   pull_request:
     branches: [main]
 
@@ -74,3 +77,23 @@ jobs:
             echo "status exited 0 after uninstall" >&2
             exit 1
           fi
+
+  release:
+    needs: [gates, install]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag the packaged version once main passes, unless it is already tagged
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is already tagged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$version" -m "tm $version" "$GITHUB_SHA"
+          git push origin "v$version"
