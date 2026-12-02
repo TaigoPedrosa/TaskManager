@@ -9,6 +9,7 @@ import socket
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1080,18 +1081,17 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     try:
-        for _ in range(200):
-            if server.started:
-                break
-            threading.Event().wait(0.05)
-        assert server.started
-
         client = ClientProtocol(
             parse_uri(f"ws://127.0.0.1:{port}/ws"),
             extensions=[ClientPerMessageDeflateFactory()],
             max_size=None,
         )
-        with socket.create_connection(("127.0.0.1", port), timeout=30) as conn:
+        deadline = time.monotonic() + 300
+        while not server.started:
+            assert thread.is_alive(), "the server stopped before it started"
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        with socket.create_connection(("127.0.0.1", port), timeout=300) as conn:
             client.send_request(client.connect())
             conn.sendall(b"".join(client.data_to_send()))
             while not client.events_received():

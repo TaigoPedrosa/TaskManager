@@ -334,10 +334,18 @@ class Landing:
         if verdict == "own_defect":
             added = sorted((tip.failing or frozenset()) - (base.failing or frozenset()))
             why = f"adding {', '.join(added)}" if added else f"green on {job.target}"
-            return self._own_defect(job, f"gate red at the tip, {why}:\n{tip.tail}")
+            return self._own_defect(
+                job, f"gate red at the tip, {why} (full output: {self._log(job)}):\n{tip.tail}"
+            )
         if verdict == "red_target":
             return self._park_red_target(job, gate, base)
-        return self._needs_agent(job, "unattributed", tip=tip.tail, base=base.tail)
+        return self._needs_agent(
+            job,
+            "unattributed",
+            detail=f"full gate output of both runs: {self._log(job)}",
+            tip=tip.tail,
+            base=base.tail,
+        )
 
     def _push(self, job: Job) -> str | JobState:
         worktree = Path(self._require_worktree(job))
@@ -761,7 +769,12 @@ class Landing:
                     if run.no_tests:
                         return self._no_tests(job, run)
                     if run.exit_code != 0:
-                        return self._needs_agent(job, "red", tip=run.tail)
+                        return self._needs_agent(
+                            job,
+                            "red",
+                            detail=f"full gate output: {self._log(job)}",
+                            tip=run.tail,
+                        )
                 job.step = "push"
             else:
                 moved = self._move_branch(job, Path(self._require_worktree(job)), "done")
@@ -883,7 +896,7 @@ class Landing:
     def _launch(self, job: Job) -> None:
         if not self.detach:
             return
-        log = self.root / ".taskmanager" / "jobs" / f"{job.id}.log"
+        log = self._log(job)
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("ab") as out:
             # The child records its own pid: a write from here could overwrite its first step.
@@ -951,19 +964,19 @@ class Landing:
         while not self.jobs.acquire_branch(job.repo, lock, job.id):
             cached = self.cache.get_baseline(job.repo, sha, key)
             if cached is not None:
-                return cached
+                return self._served(job, sha, cached)
             if time.monotonic() > deadline:
                 break
             time.sleep(1)
         try:
             cached = self.cache.get_baseline(job.repo, sha, key)
             if cached is not None:
-                return cached
+                return self._served(job, sha, cached)
             worktree = self._worktree_path(job, "base")
             self._discard(job, worktree)
             gitops.add_detached_worktree(self._dir(job), worktree, sha)
             try:
-                run = self._run_gate(gate, job, worktree)
+                run = self._run_gate(gate, job, worktree, "base")
             finally:
                 self._discard(job, worktree)
             # A timeout or a crash outside the tests names no failing set; cached, it would answer
@@ -973,6 +986,15 @@ class Landing:
             return run
         finally:
             self.jobs.release_branch(job.repo, lock, job.id)
+
+    def _served(self, job: Job, sha: str, run: GateRun) -> GateRun:
+        """A baseline another landing ran wrote its whole output to that job's log; this job's log
+        gets the tail the cache kept, so the reader of the unattributed detail finds both runs."""
+        if run.exit_code != 0:
+            gates.keep_output(
+                self._log(job), f"base {sha} (run by another landing, tail only)", run.tail
+            )
+        return run
 
     def _advisory(self, node_id: str) -> bool:
         """A rejection nobody below fixes lands where the parent's review sees it, so its own
@@ -1000,7 +1022,12 @@ class Landing:
         repo_config = self.config.repos.get(repo)
         return repo_config.gates.get(which) if repo_config is not None else None
 
-    def _run_gate(self, gate: Gate, job: Job, worktree: Path) -> GateRun:
+    def _log(self, job: Job) -> Path:
+        return self.root / ".taskmanager" / "jobs" / f"{job.id}.log"
+
+    def _run_gate(
+        self, gate: Gate, job: Job, worktree: Path, which: Literal["tip", "base"] = "tip"
+    ) -> GateRun:
         return gates.run_gate(
             self._render(gate, job, worktree),
             worktree,
@@ -1008,6 +1035,8 @@ class Landing:
             gate.junit,
             gate.tests_ran,
             gate.failing_pattern,
+            self._log(job),
+            f"{which} {gitops.rev_parse(worktree, 'HEAD')}",
         )
 
     def _no_tests(self, job: Job, run: GateRun) -> JobState:

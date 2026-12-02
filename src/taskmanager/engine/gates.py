@@ -97,6 +97,14 @@ def _no_tests(
     return None
 
 
+def keep_output(log: Path | None, label: str, output: str) -> None:
+    if log is None:
+        return
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as out:
+        out.write(f"=== gate {label} red ===\n{output}\n")
+
+
 def run_gate(
     command: str,
     cwd: Path,
@@ -104,7 +112,11 @@ def run_gate(
     junit_glob: str | None,
     tests_ran: str | None = None,
     failing_pattern: str | None = None,
+    log: Path | None = None,
+    label: str = "",
 ) -> GateRun:
+    """A red run appends its whole output to `log` under a `label` header; `GateRun.tail` keeps
+    only the end of it."""
     # A report an earlier run left in this worktree would be read as this run's.
     for stale in _reports(cwd, junit_glob):
         stale.unlink()
@@ -123,6 +135,7 @@ def run_gate(
         # The gate's own children would outlive a kill of the shell alone and hold its pipe.
         os.killpg(proc.pid, signal.SIGKILL)
         output, _ = proc.communicate()
+        keep_output(log, label, f"{output}\ntimed out after {timeout}s")
         return GateRun(TIMEOUT_EXIT, None, f"{output}\ntimed out after {timeout}s"[-TAIL_CHARS:])
     except BaseException:
         # The gate is a session of its own, so the signal that stops the landing never reaches it.
@@ -130,6 +143,8 @@ def run_gate(
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         raise
+    if proc.returncode != 0:
+        keep_output(log, label, output)
     reports = _reports(cwd, junit_glob)
     failing: frozenset[str] | None
     try:

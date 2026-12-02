@@ -1706,3 +1706,23 @@ def test_a_fold_refused_after_its_backup_moved_names_the_backup_in_the_note(
 
     assert git(api, "branch", "--list", "backup/S")
     assert "backup/S holds the previous head" in section(claims, "S", "merge")
+
+
+def test_a_baseline_served_from_the_cache_leaves_its_tail_in_the_landings_job_log(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, junit_gate(tmp_path))
+    push_main(claims.root / "api", "failing.txt", "a\n")
+    reviewed_task(claims, "T1")
+    reviewed_task(claims, "T2", path="other.py")
+    first = claims.start("T1", "merger", "s1").job
+    second = claims.start("T2", "merger", "s1").job
+    assert first is not None and second is not None
+
+    landing.run(first)
+    landing.run(second)
+
+    assert sum(run.endswith("-base") for run in gate_runs(tmp_path)) == 1
+    log = (claims.root / ".taskmanager" / "jobs" / f"{second}.log").read_text()
+    assert "=== gate base " in log
+    assert "run by another landing, tail only" in log

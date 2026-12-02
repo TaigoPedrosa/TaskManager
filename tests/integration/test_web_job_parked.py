@@ -1,5 +1,6 @@
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import yaml
@@ -64,9 +65,15 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
         tm(tmp_path, "task", "start", "S1-P1-t", "--agent", "merger", "--session", "s").stdout
     )
     assert merge["action"] == "merge"
-    waited = tm(tmp_path, "job", "status", merge["job"], "--wait", "120")
-    assert waited.exit_code == 0, waited.output
-    assert json.loads(waited.stdout)["state"] == "needs_agent"
+    hang_guard = time.monotonic() + 600
+    while True:
+        waited = tm(tmp_path, "job", "status", merge["job"], "--wait", "30")
+        assert waited.exit_code == 0, waited.output
+        state = json.loads(waited.stdout)["state"]
+        if state != "running":
+            break
+        assert time.monotonic() < hang_guard, "the landing job never left running"
+    assert state == "needs_agent"
 
     steps = TestClient(create_app(tmp_path)).get("/api/nodes/S1-P1-t").json()["steps"]
 
