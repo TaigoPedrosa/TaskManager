@@ -261,6 +261,16 @@ def _nothing() -> None:
     return None
 
 
+def _pid_gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
 def _stop_process(job: Job) -> None:
     """Stops the detached process running `job`, with its git children, so a job expired under
     it cannot push or keep heartbeating a lease it no longer owns. The pid is matched against
@@ -1248,6 +1258,11 @@ class Claims:
     def sweep(self) -> list[str]:
         swept = self.runtime.sweep_expired_leases()
         self.runtime.sweep_expired_reservations()
+        # A job whose process died any way at all (OOM kill, session teardown) never ends its
+        # own row, so its node would wait out the lease ttl.
+        for job in self.jobs.list_jobs(states={JobState.RUNNING}):
+            if job.pid is not None and _pid_gone(job.pid) and job.node_id not in swept:
+                swept.append(job.node_id)
         for node in self.nodes.list_nodes():
             if (
                 node.id not in swept
