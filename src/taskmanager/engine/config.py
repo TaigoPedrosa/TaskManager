@@ -154,12 +154,13 @@ _REPO_MAPPINGS: Final = (
     # YAML, so `null` reads as a repository with no remote.
     "remote",
     "push",
+    "codegraph",
 )
 _VALID: Final = ", ".join(
     (
         *KEYS,
         "harnesses.<name>.models.<light|standard|strong>",
-        "repos.<repo>[.default_branch|.gates[.<main|parent>[.command|.junit|.tests_ran|.failing_pattern|.timeout]]|.after_land|.unlocked_files|.migrations|.remote|.push]",
+        "repos.<repo>[.default_branch|.gates[.<main|parent>[.command|.junit|.tests_ran|.failing_pattern|.timeout]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph]",
     )
 )
 
@@ -243,6 +244,8 @@ class RepoConfig(BaseModel):
     remote: str | None = DEFAULT_REMOTE
     # False: landings move the local target and never push; `remote` is then only fetched from.
     push: bool = False
+    # False: a claim of this repository's worktrees makes no codegraph call.
+    codegraph: bool = True
     # A command run in the landing worktree after a container's push to its spec's target, with
     # {target}, {branch}, {node} and {repo} filled in; its exit never undoes the landing.
     # Left out of the stored file while unset, so no repository carries an empty hook.
@@ -426,6 +429,7 @@ def _repo_key(key: str) -> RepoKey | None:
         "migrations",
         "remote",
         "push",
+        "codegraph",
     } & set(repo.split(".")):
         return None
     return RepoKey(repo, tuple(below.split(".")) if below else ())

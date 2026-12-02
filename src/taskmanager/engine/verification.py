@@ -124,6 +124,26 @@ def codegraph_flags(query_json: str | None) -> list[str]:
         ) from None
 
 
+def run_in_group(argv: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    """`argv` run in its own process group; on timeout the whole group is killed and reaped
+    before `TimeoutExpired` is raised, so no grandchild outlives the call holding a pipe."""
+    with subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
 def _index_tree(repo_root: Path, sha: str, tree: Path, timeout: float | None = None) -> str | None:
     """Export `sha` into `tree` and index it there, since codegraph reads a directory and never a
     git ref. The failure, or None once `tree` holds the index."""
@@ -149,13 +169,7 @@ def _index_tree(repo_root: Path, sha: str, tree: Path, timeout: float | None = N
             except tarfile.ReadError as exc:
                 return f"`git archive` of {sha} is not a tar tarfile can read: {exc}"
         try:
-            init = subprocess.run(
-                ["codegraph", "init", "-y", str(build)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=timeout,
-            )
+            init = run_in_group(["codegraph", "init", "-y", str(build)], timeout)
         except subprocess.TimeoutExpired:
             return f"`codegraph init` timed out after {timeout} seconds"
         if init.returncode != 0:
@@ -370,11 +384,8 @@ class VerificationEngine:
         except TreeIndexError as e:
             return result(False, f"{e}{mode_suffix}")
 
-        query = subprocess.run(
-            ["codegraph", "query", *flags, "--json", "-p", str(tree), "--", ver.target_path],
-            capture_output=True,
-            text=True,
-            check=False,
+        query = run_in_group(
+            ["codegraph", "query", *flags, "--json", "-p", str(tree), "--", ver.target_path]
         )
         if query.returncode != 0:
             detail = query.stderr.strip() or query.stdout.strip()

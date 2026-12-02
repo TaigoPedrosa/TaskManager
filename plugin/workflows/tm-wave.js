@@ -249,12 +249,46 @@ async function release(n, trail, why, token) {
   trail.push(`released, ${why}${refused}`)
 }
 
+// The claim tm granted, rebuilt from the node's live lease when the runner's copy of tm task start's
+// output was unreadable: a lease of this run's agent is the claim, and nothing else is released.
+// A merge or sync claim needs the job it handed over, which a lease does not name, so it is not
+// rebuilt and not released either, and neither is a node whose lease could not be read.
+async function granted(n) {
+  const r = await opJson('read', n.id, `${TM} task get ${q(n.id)} --json --fields lease`)
+  if (!r || r.exit !== 0 || !r.data) return { held: true }
+  const l = r.data.lease
+  if (!l || l.agent_id !== agentName(n)) return null
+  if (!(l.action in CLAIMED)) return { held: true }
+  const repos = l.repos || n.repos || []
+  return {
+    action: l.action,
+    model: n.model,
+    route: l.route,
+    token: l.token,
+    branch: l.branch_name,
+    worktree: l.worktree_path,
+    worktrees: l.worktree_path && repos.length === 1 ? { [repos[0]]: l.worktree_path } : {},
+    repos,
+    bases: l.bases,
+    base: repos.length ? (l.bases || {})[repos[0]] : undefined,
+    remotes: l.remotes,
+    job: null,
+    codegraph: [],
+  }
+}
+
 // A claim is a write, so it is never retried: a second attempt would find the first one's lease.
 async function start(n, trail) {
   const r = await opJson('start', n.id,
     `${TM} task start ${q(n.id)} --agent ${agentName(n)} --session ${q(SESSION)}${WT ? ` --worktree-dir ${q(WT)}` : ''} --harness ${HARNESS} --json`,
-    { attempts: 1, once: true })
+    { attempts: 1, once: true, long: true })
   if (!r) {
+    const held = await granted(n)
+    if (held && held.held) {
+      trail.push('its claim could not be read; the lease it holds lapses unless an agent takes the step over')
+      return null
+    }
+    if (held) return held
     await release(n, trail, 'its claim could not be read')
     // The runner may have died before tm task start ran, which would have freed the reservation.
     await unreserve([n.id], n.id)

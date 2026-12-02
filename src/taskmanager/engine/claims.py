@@ -14,6 +14,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -91,7 +92,7 @@ from taskmanager.engine.snapshot import (
 )
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.validation import Refusal, validate
-from taskmanager.engine.verification import TreeIndexError, indexed_tree
+from taskmanager.engine.verification import TreeIndexError, indexed_tree, run_in_group
 
 LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 # (source, base, carrier): see Claims._sync_pairs.
@@ -108,6 +109,9 @@ _FAILED_BECAUSE: dict[Event, str] = {
 
 # Seconds a claim waits on one codegraph call before it reports codegraph unavailable.
 CODEGRAPH_TIMEOUT: Final = 120
+# Seconds a claim waits on all its codegraph work together: well under the 600 s a runner waits
+# for `tm task start`.
+CODEGRAPH_BUDGET: Final = 300
 # `init -y` took 15 s on a 650-file service and 19 s on a 1,150-file one; the rest is headroom for
 # a slower or busier host.
 CODEGRAPH_INIT_TIMEOUT: Final = 300
@@ -123,17 +127,18 @@ class CodegraphUnavailable(Exception):
     pass
 
 
-def _codegraph(*args: str, timeout: float | None = None) -> str:
+def _left(deadline: float) -> float:
+    return max(deadline - time.monotonic(), 0.0)
+
+
+def _codegraph(*args: str, deadline: float, timeout: float | None = None) -> str:
+    limit = min(timeout or CODEGRAPH_TIMEOUT, _left(deadline))
     try:
-        run = subprocess.run(
-            ["codegraph", *args],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout or CODEGRAPH_TIMEOUT,
-        )
+        run = run_in_group(["codegraph", *args], limit)
+    except subprocess.TimeoutExpired as exc:
+        raise CodegraphUnavailable(f"{args[0]} timed out after {limit:g} s") from exc
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CodegraphUnavailable(f"codegraph {args[0]}: {exc}") from exc
+        raise CodegraphUnavailable(f"{args[0]} could not run ({type(exc).__name__})") from exc
     if run.returncode != 0:
         detail = run.stderr.strip() or run.stdout.strip()
         raise CodegraphUnavailable(
@@ -143,27 +148,34 @@ def _codegraph(*args: str, timeout: float | None = None) -> str:
 
 
 @contextmanager
-def _exclusive(lock: Path) -> Iterator[None]:
+def _exclusive(lock: Path, deadline: float) -> Iterator[None]:
     lock.parent.mkdir(parents=True, exist_ok=True)
     with lock.open("a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not _left(deadline):
+                    raise CodegraphUnavailable("init lock wait timed out") from None
+                time.sleep(0.05)
         yield
 
 
-def _init_once(checkout: Path, lock: Path) -> None:
+def _init_once(checkout: Path, lock: Path, deadline: float) -> None:
     """Indexes `checkout` unless it has an index. Claims are separate processes, so the check and
     the init run under one lock: the claim that waits finds the first one's index."""
     if codegraph_index(checkout).is_file():
         return
-    with _exclusive(lock):
+    with _exclusive(lock, deadline):
         if codegraph_index(checkout).is_file():
             return
-        _codegraph("init", "-y", str(checkout), timeout=CODEGRAPH_INIT_TIMEOUT)
+        _codegraph("init", "-y", str(checkout), deadline=deadline, timeout=CODEGRAPH_INIT_TIMEOUT)
         if not codegraph_index(checkout).is_file():
             raise CodegraphUnavailable(f"codegraph init left no index in {checkout}")
 
 
-def _seed_index(checkout: Path, worktree: Path) -> None:
+def _seed_index(checkout: Path, worktree: Path, deadline: float) -> None:
     """codegraph answers a path from the nearest `.codegraph/` above it, so a worktree cut inside
     its checkout would answer from the checkout's tree. The index stores repository-relative
     paths, so a copy synced in the worktree answers for it, in a fraction of a fresh init."""
@@ -177,7 +189,7 @@ def _seed_index(checkout: Path, worktree: Path) -> None:
             source.backup(copy)
     except (OSError, sqlite3.Error) as exc:
         raise CodegraphUnavailable(f"copying {index}: {exc}") from exc
-    _codegraph("sync", "--quiet", str(worktree))
+    _codegraph("sync", "--quiet", str(worktree), deadline=deadline)
 
 
 def _symbols(listing: str) -> list[str]:
@@ -204,9 +216,11 @@ def _users(listing: str) -> set[str] | None:
     return None if files[-1].startswith("+") else set(files)
 
 
-def _dependents(worktree: Path, name: str) -> set[str]:
+def _dependents(worktree: Path, deadline: float, name: str) -> set[str]:
     """The files holding what uses the symbol `name` directly."""
-    out = _codegraph("impact", name, "--depth", "1", "--json", "-p", str(worktree))
+    out = _codegraph(
+        "impact", name, "--depth", "1", "--json", "-p", str(worktree), deadline=deadline
+    )
     try:
         found = json.loads(out)
     except ValueError:
@@ -218,18 +232,22 @@ def _dependents(worktree: Path, name: str) -> set[str]:
         raise CodegraphUnavailable(f"codegraph impact {name} printed no affected files") from exc
 
 
-def _reaches(worktree: Path, declared: list[str], held: dict[str, str]) -> list[str]:
+def _reaches(
+    worktree: Path, declared: list[str], held: dict[str, str], deadline: float
+) -> list[str]:
     lines: list[str] = []
     with ThreadPoolExecutor() as pool:
         for path in declared:
             # `impact` on a file path answers with that file alone, so the file's dependents
             # come from its `node` listing: a file none of whose dependents is held is skipped.
-            listing = _codegraph("node", "-f", path, "--symbols-only", "-p", str(worktree))
+            listing = _codegraph(
+                "node", "-f", path, "--symbols-only", "-p", str(worktree), deadline=deadline
+            )
             users = _users(listing)
             if users is not None and not held.keys() & users:
                 continue
             names = _symbols(listing)
-            found = pool.map(partial(_dependents, worktree), names)
+            found = pool.map(partial(_dependents, worktree, deadline), names)
             for name, files in zip(names, found, strict=True):
                 lines += [
                     f"{name} reaches {f} held by {held[f]}" for f in sorted(files & held.keys())
@@ -248,10 +266,11 @@ def codegraph_lines(
         return []
     lines: list[str] = []
     try:
-        _init_once(checkout, lock)
-        _seed_index(checkout, worktree)
+        deadline = time.monotonic() + CODEGRAPH_BUDGET
+        _init_once(checkout, lock, deadline)
+        _seed_index(checkout, worktree, deadline)
         lines.append(f"ready {worktree}")
-        lines += _reaches(worktree, declared, held)
+        lines += _reaches(worktree, declared, held, deadline)
     except CodegraphUnavailable as exc:
         lines.append(f"unavailable ({exc})")
     return lines
@@ -721,6 +740,8 @@ class Claims:
         locks = snap.graph_data().file_locks
         lines: list[str] = []
         for repo, worktree in worktrees.items():
+            if not self.config.repo(repo).codegraph:
+                continue
             prefix = f"{repo}:"
             # Another repository's key keeps its prefix, so it never equals a path codegraph
             # prints for this one.
@@ -741,6 +762,8 @@ class Claims:
             return []
         lines: list[str] = []
         for repo in begun.repos:
+            if not self.config.repo(repo).codegraph:
+                continue
             repo_dir = self.root / repo
             sha = gitops.rev_parse(repo_dir, begun.branch or "")
             try:

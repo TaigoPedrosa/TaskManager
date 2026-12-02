@@ -348,8 +348,7 @@ def test_a_claim_whose_init_runs_past_its_timeout_stands_with_one_unavailable_li
     lines, _ = claim(claims, "T1")
 
     assert len(lines) == 1
-    assert lines[0].startswith("unavailable (codegraph init: ")
-    assert "timed out after 0.5 seconds" in lines[0]
+    assert lines == ["unavailable (init timed out after 0.5 s)"]
 
 
 def test_the_init_timeout_is_separate_from_and_longer_than_the_call_timeout() -> None:
@@ -482,8 +481,7 @@ def test_a_codegraph_call_past_its_timeout_leaves_the_claim_standing(
     lines, _ = claim(claims, "T1")
 
     assert len(lines) == 1
-    assert lines[0].startswith("unavailable (codegraph sync: ")
-    assert "timed out after 0.5 seconds" in lines[0]
+    assert lines == ["unavailable (sync timed out after 0.5 s)"]
 
 
 def test_an_advisory_that_cannot_read_impact_keeps_the_ready_line_and_adds_one_unavailable(

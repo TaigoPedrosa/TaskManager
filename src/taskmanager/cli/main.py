@@ -37,7 +37,7 @@ from taskmanager.core.enums import (
     VerificationType,
 )
 from taskmanager.core.lifecycle import advance, next_action
-from taskmanager.core.models import Condition, Job, LedgerEvent, Node, backup_of
+from taskmanager.core.models import Condition, Job, Lease, LedgerEvent, Node, backup_of
 from taskmanager.core.naming import QualifiedPath
 from taskmanager.core.status import (
     IN_STEP,
@@ -1243,7 +1243,7 @@ def task_get(
                     }
                     for v in verifications
                 ],
-                "lease": lease.model_dump(mode="json", exclude={"task_id"}) if lease else None,
+                "lease": _lease_doc(task_id, lease, path) if lease else None,
                 "jobs": [
                     j.model_dump(mode="json")
                     for j in container.get(JobRepository).for_node(task_id)
@@ -1837,6 +1837,19 @@ def _dotted_get(doc: dict[str, Any], dotted: str) -> tuple[bool, Any]:
             return True, None
         cur = cur[part]
     return True, cur
+
+
+def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
+    """The lease with what a claim printed beyond it, so a reader that lost the claim's output
+    can rebuild it: the repositories the step touches, each one's base and remote."""
+    claims = _claims(_get_root(path))
+    repos = claims.repos_of(task_id)
+    return {
+        **lease.model_dump(mode="json", exclude={"task_id"}),
+        "repos": repos,
+        "bases": {r: claims.target_of(task_id, r) for r in repos},
+        "remotes": {r: claims.config.remote(r) for r in repos},
+    }
 
 
 def _pick_fields(doc: dict[str, Any], fields: str) -> dict[str, Any]:

@@ -540,6 +540,48 @@ test('a claim transcribed with blank lines around its check line is acted on', a
   assert.equal(result.results[0].status, 'IMPLEMENTED')
 })
 
+test('tm task start runs as a long op, so the runner outwaits a slow claim', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+  })
+  const { calls } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
+  const start = calls.find(c => c.kind === 'op' && / task start /.test(c.cmd))
+  assert.ok(start.prompt.includes('Set the Bash tool timeout to 600000 ms'), start.prompt)
+})
+
+const LEASE = { agent_id: 'wf-s1-T1', action: 'implement', token: 'k9', route: 'standard', branch_name: 'tm/T1', worktree_path: '/wt/core-T1', repos: ['core'], bases: { core: 'main' }, remotes: { core: 'origin' } }
+const dropAByte = (inner, stdout) => (/ task start /.test(inner) ? stdout.replace('{', '') : stdout)
+
+test('a claim whose output reached the runner one byte short is dispatched from its live lease and never released', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease: LEASE }) },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+    reshape: dropAByte,
+  })
+  const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
+  const { ops, work } = await runWave({ args: ARGS, tm, agents })
+  assert.equal(starts(ops).length, 1)
+  assert.deepEqual(releases(ops), [])
+  assert.equal(work.length, 1)
+  assert.ok(work[0].prompt.includes('--token k9'), work[0].prompt)
+  assert.ok(work[0].prompt.includes('Worktree: /wt/core-T1 — branch tm/T1'), work[0].prompt)
+})
+
+test('a claim whose output was unreadable and whose node holds no lease of this agent is released and not dispatched', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease: { ...LEASE, agent_id: 'wf-other-T1' } }) },
+    start: { T1: [claim('implement', { worktree: '/wt/core-T1' })] },
+    reshape: dropAByte,
+  })
+  const { ops, work } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(work, [])
+  assert.deepEqual(releases(ops), [RELEASE_T1])
+})
+
 test("the script's cksum agrees with the stock cksum binary", () => {
   for (const text of ['', 'aguardando a decisão D1 — não é assim', 'x'.repeat(70_000)]) {
     assert.equal(scriptCksum(text), realCksum(text))
