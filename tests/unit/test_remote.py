@@ -42,7 +42,7 @@ def estate(tmp_path: Path, remote: str | None) -> Claims:
     """An estate holding T1, a task with review off, in `api` with `remote` configured."""
     repos = {"api": RepoConfig(push=True, remote=remote, gates={"main": TRUE})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
-    add(claims, "T1", review=False)
+    add(claims, "T1", review=False, files=["feature.py"])
     return claims
 
 

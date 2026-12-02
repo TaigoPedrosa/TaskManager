@@ -172,6 +172,17 @@ def add(
         )
 
 
+def declare(claims: Claims, node_id: str, *paths: str) -> None:
+    """Adds `paths` to the files `node_id` declares, as `tm task update --set declared_files` does."""
+    node = stored(claims, node_id)
+    declared = node.frontmatter.get("declared_files") or []
+    claims.nodes.save_node(
+        node.model_copy(
+            update={"frontmatter": {**node.frontmatter, "declared_files": [*declared, *paths]}}
+        )
+    )
+
+
 def stored(claims: Claims, node_id: str) -> Node:
     found = claims.nodes.get_node(node_id)
     assert found is not None

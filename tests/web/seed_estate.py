@@ -46,6 +46,7 @@ runner = CliRunner()
 class Seed:
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.declared_before: dict[str, list[str] | None] = {}
 
     def tm(self, *args: str, code: int = 0) -> Result:
         res = runner.invoke(app, [*args, "-C", str(self.root)])
@@ -61,6 +62,26 @@ class Seed:
         self.tm("task", "add", title, "--plan", plan, "--slug", slug, "--repo", "core", *extra)
         return f"{plan}-{slug}"
 
+    def _write_declared(self, node: str, files: list[str] | None) -> list[str] | None:
+        """Sets `node`'s declared files straight through the store, with no ledger event, so the
+        seeded history is the one the CLI wrote; returns what it held."""
+        nodes = make_container(TaskManagerProvider(self.root)).get(NodeRepository)
+        stored = nodes.get_node(node)
+        assert stored is not None
+        before = stored.frontmatter.get("declared_files")
+        frontmatter = {k: v for k, v in stored.frontmatter.items() if k != "declared_files"}
+        if files is not None:
+            frontmatter["declared_files"] = files
+        nodes.save_node(stored.model_copy(update={"frontmatter": frontmatter}))
+        return before
+
+    def complete(self, node: str) -> None:
+        """Closes the step, then puts back what `node` declared before `implement` listed its
+        file: the seeded estate declares only what its own rows name."""
+        self.tm("task", "complete", node)
+        if node in self.declared_before:
+            self._write_declared(node, self.declared_before.pop(node))
+
     def implement(
         self, node: str, agent: str = "agent", *, path: str = "", closes: int | None = None
     ) -> None:
@@ -68,8 +89,12 @@ class Seed:
         and a landing both need; `closes` answers that finding with the commit. Two nodes given
         the same `path` conflict when the second lands."""
         worktree = Path(self.claim(node, agent)["worktree"])
-        (worktree / (path or f"{node}-{agent}.txt")).write_text(f"{node} {agent}\n")
-        git(worktree, "add", ".")
+        name = path or f"{node}-{agent}.txt"
+        (worktree / name).write_text(f"{node} {agent}\n")
+        git(worktree, "add", name)
+        before = self._write_declared(node, None)
+        self.declared_before.setdefault(node, before)
+        self._write_declared(node, [*(before or []), name])
         git(worktree, "commit", "-q", "-m", node)
         if closes is not None:
             self.tm(
@@ -83,7 +108,7 @@ class Seed:
 
     def implemented(self, node: str, agent: str = "agent", *, path: str = "") -> None:
         self.implement(node, agent, path=path)
-        self.tm("task", "complete", node)
+        self.complete(node)
 
     def rejected(self, node: str, breaks: str) -> None:
         self.claim(node, "reviewer")
@@ -170,10 +195,10 @@ def full(s: Seed) -> None:
 
     s.implement(landed, "agent-a", path="shared.txt")
     s.tm("note", "add", landed, "Totals sum the rows the sources report.")
-    s.tm("task", "complete", landed)
+    s.complete(landed)
     s.rejected(landed, "The total drops the sources whose date did not change.")
     s.implement(landed, "agent-b", path="shared.txt", closes=1)
-    s.tm("task", "complete", landed)
+    s.complete(landed)
     s.land(landed)
     s.land(merging)
 

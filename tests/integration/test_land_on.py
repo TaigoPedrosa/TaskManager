@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
 from lifecycle_estate import (
     attach_landing,
     commit,
+    declare,
     git,
     junit_gate,
     make_estate,
@@ -107,6 +108,7 @@ def implement(claims: Claims, node_id: str, path: str) -> None:
     assert result.action == Action.IMPLEMENT, result
     assert result.worktree is not None
     commit(Path(result.worktree), path, f"{node_id}\n", f"{node_id}: {path}")
+    declare(claims, node_id, path)
     assert claims.complete(node_id) == Status.IMPLEMENTED
 
 

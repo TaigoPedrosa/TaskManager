@@ -33,7 +33,7 @@ from taskmanager.web.app import create_app
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, git, make_estate, stored
+from lifecycle_estate import attach_landing, commit, declare, git, make_estate, stored
 
 SPEC = {"id": "S", "title": "Spec"}
 REVIEWED_PLAN = {
@@ -226,6 +226,7 @@ def landed_plan(
     built = start(claims, "S-P-A", Action.IMPLEMENT)
     assert built.worktree is not None
     commit(Path(built.worktree), "a.py", "a\n", "S-P-A: a.py")
+    declare(claims, "S-P-A", "a.py")
     assert claims.complete("S-P-A") == Status.IMPLEMENTED
     assert land(claims, landing, "S-P-A") == Status.COMPLETED
     if child_merge == "parent":
@@ -447,6 +448,7 @@ def test_a_fix_claim_keeps_the_branch_of_a_repository_the_red_relanding_never_re
     for task, path in (("S-P-A", "a.py"), ("S-P-B", "b.py")):
         built = start(claims, task, Action.IMPLEMENT)
         commit(Path(built.worktree), path, "one\n", f"{task}: {path}")
+        declare(claims, task, path)
         assert claims.complete(task) == Status.IMPLEMENTED
         assert land(claims, landing, task) == Status.COMPLETED
     assert land(claims, landing, "S-P") == Status.LANDED

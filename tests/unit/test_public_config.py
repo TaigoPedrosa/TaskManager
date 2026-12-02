@@ -240,7 +240,7 @@ def landing_estate(tmp_path: Path, gate_config: Gate = TRUE) -> tuple[Claims, La
 
 def implemented(claims: Claims, node_id: str = "T1") -> Path:
     """`node_id` claimed, built in the worktree its claim cut, and closed, with review off."""
-    add(claims, node_id, review=False)
+    add(claims, node_id, review=False, files=["feature.py"])
     claimed = claims.start(node_id, "builder", "s1")
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None
     worktree = Path(claimed.worktree)

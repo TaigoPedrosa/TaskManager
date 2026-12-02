@@ -25,7 +25,7 @@ from taskmanager.engine.landing import Landing
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, push_main
+from lifecycle_estate import attach_landing, declare, push_main
 
 runner = CliRunner()
 SENTINEL = "config set config key=verify_timeout"
@@ -82,6 +82,7 @@ class Estate:
         (worktree / (name or f"{node}.txt")).write_text(node)
         git(worktree, "add", "-A")
         git(worktree, "commit", "-q", "-m", node)
+        declare(cli_main._claims(self.root), node, name or f"{node}.txt")
         self.tm("task", "complete", node, "--agent", "ag", "--token", claim["token"])
 
     def land(self, node: str) -> JobState:

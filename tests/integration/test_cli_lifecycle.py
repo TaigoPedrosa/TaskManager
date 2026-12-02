@@ -189,6 +189,9 @@ def test_a_review_records_numbered_findings_and_its_fix_answers_each(tmp_path: P
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=worktree, check=True, capture_output=True, text=True
     ).stdout.strip()
+    assert (
+        tm(tmp_path, "task", "update", "S1-P1-a", "--set", 'declared_files=["a.py"]').exit_code == 0
+    )
     unanswered = tm(tmp_path, "task", "complete", "S1-P1-a")
     assert unanswered.exit_code == 1 and "unanswered findings #1, #2" in unanswered.output
     assert tm(tmp_path, "finding", "close", "S1-P1-a", "1", "--commit", sha).exit_code == 0
@@ -847,6 +850,12 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
     sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=worktree, check=True, capture_output=True, text=True
     ).stdout.strip()
+    nodes = create_container(tmp_path).get(NodeRepository)
+    node = nodes.get_node("S1-P1-a")
+    assert node is not None
+    nodes.save_node(
+        node.model_copy(update={"frontmatter": {**node.frontmatter, "declared_files": ["a.py"]}})
+    )
     tm(tmp_path, "finding", "close", "S1-P1-a", "1", "--commit", sha)
     tm(tmp_path, "finding", "dispute", "S1-P1-a", "2", "--evidence", "the unit is in the type")
     assert tm(tmp_path, "task", "complete", "S1-P1-a").exit_code == 0

@@ -64,7 +64,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.job_repo import JobRepository
-from taskmanager.db.node_repo import declared_files_of
+from taskmanager.db.node_repo import declared_files_of, is_locked_path
 from taskmanager.di.container import create_container
 from taskmanager.engine import git as gitops
 from taskmanager.engine import selection
@@ -990,19 +990,32 @@ class Claims:
     def _with_written_migrations(self, node: Node) -> Node:
         """`node` declaring each file under its repository's `migrations` its branch changes: a
         step that writes a migration makes the node a migration writer from then on, so its fix
-        is re-reviewed and it holds its repository's migration chain."""
+        is re-reviewed and it holds its repository's migration chain. Any other changed file the
+        node does not declare, bar the repository's `unlocked_files`, refuses the close: no claim
+        locked it, so another node may be writing it."""
         repo = node.target_repo
         if self.is_container(node) or repo is None:
             return node
         repo_dir = self.root / repo
         base = self._step_diff_base(node, repo)
         declared = declared_files_of(node, [])
-        migrations = self.config.repo(repo).migrations
-        written = [
-            f
-            for f in gitops.changed_files(repo_dir, base, self.branch_of(node.id))
-            if f not in declared and writes_migration([f], migrations)
-        ]
+        repo_config = self.config.repo(repo)
+        written = []
+        undeclared = []
+        for f in gitops.changed_files(repo_dir, base, self.branch_of(node.id)):
+            if f in declared:
+                continue
+            if writes_migration([f], repo_config.migrations):
+                written.append(f)
+            elif is_locked_path(f, repo_config.unlocked_files):
+                undeclared.append(f)
+        if undeclared:
+            raise OperationError(
+                f"{node.id}'s branch changes {', '.join(undeclared)}, which declared_files does "
+                "not list: remove each from the branch, or declare it with "
+                f"`tm task update {node.id} --set declared_files=[...]`",
+                409,
+            )
         if not written:
             return node
         frontmatter = {**node.frontmatter, "declared_files": [*declared, *written]}
