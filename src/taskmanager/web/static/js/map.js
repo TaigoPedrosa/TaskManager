@@ -265,6 +265,7 @@ const MAP_CSS = `
 .bk-edge{outline:2px solid var(--needs)}
 .bk-inherited{outline:2px dashed var(--needs)}
 .bk-overlap{outline:2px dotted var(--needs)}
+.bk-children{outline:2px dashed var(--needs)}
 .bk-chain{outline:2px dashed var(--held)}
 .mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}

@@ -70,7 +70,7 @@ def test_a_plan_whose_tasks_are_each_held_by_outside_work_reads_blocked_by_task(
     assert got["state"] == "BLOCKED_BY_TASK"
     assert sorted(got["blocked_by"]) == sorted([first, second])
     assert node["state"] == "BLOCKED_BY_TASK"
-    assert sorted(b[0] for b in node["blocked_by"]) == sorted([first, second])
+    assert sorted(node["blocked_by"]) == sorted([[first, "children"], [second, "children"]])
 
 
 def test_a_plan_with_one_claimable_task_stays_ready(seed: Any) -> None:
