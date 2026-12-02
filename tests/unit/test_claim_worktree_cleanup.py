@@ -110,3 +110,40 @@ def test_a_start_that_finishes_after_its_claim_was_released_leaves_no_lease_of_i
     assert started.action == Action.BLOCKED  # type: ignore[attr-defined]
     lease = claims.runtime.get_lease("T1")
     assert (lease.agent_id if lease else None) == ("a2" if successor else None)
+
+
+def test_a_late_implement_start_leaves_a_branch_that_already_holds_a_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, wt = estate(tmp_path)
+    repo = claims.root / "api"
+    checked_out, proceed = threading.Event(), threading.Event()
+    real = GitManager.create_worktree
+
+    def slow(self: GitManager, branch: str, path: Path, base: str = "HEAD") -> Path:
+        made = real(self, branch, path, base)
+        (made / "work.py").write_text("committed")
+        for cmd in (["add", "work.py"], ["commit", "-q", "-m", "work"]):
+            subprocess.run(["git", *cmd], cwd=made, check=True)
+        checked_out.set()
+        assert proceed.wait(10), "the test never let the checkout finish"
+        return made
+
+    monkeypatch.setattr(claims_module.GitManager, "create_worktree", slow)
+    result: list[object] = []
+    late = threading.Thread(
+        target=lambda: result.append(claims.start("T1", "a1", "s1", worktree_dir=wt))
+    )
+    late.start()
+    assert checked_out.wait(10), "the start never reached its checkout"
+    claims.release("T1")
+    proceed.set()
+    late.join(10)
+    assert not late.is_alive()
+
+    (started,) = result
+    assert started.action == Action.BLOCKED  # type: ignore[attr-defined]
+    shown = subprocess.run(
+        ["git", "show", "tm/T1:work.py"], cwd=repo, capture_output=True, text=True, check=True
+    )
+    assert shown.stdout == "committed"
