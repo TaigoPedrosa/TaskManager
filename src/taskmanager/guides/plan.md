@@ -33,7 +33,7 @@ Every node takes the fields below; `verifications` and `target_repo` act only on
 | `depends_on` | Ids this node cannot start before. See §5. |
 | `verifications` | Machine checks. See §6. |
 
-Never write `kind`: position decides it. Never write `status`: a new node is `READY`, and only the claim and its verbs move it. Any key a document omits keeps the node's current value on a re-import.
+Never write `kind`: position decides it. Never write `status`: a new node is `READY`, and only the claim and its verbs move it. Any key a document omits keeps the node's current value on a re-import: frontmatter merges key by key; set a key to null to remove it.
 
 ## 2. Sections and frontmatter
 

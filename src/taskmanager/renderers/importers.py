@@ -206,7 +206,14 @@ class BulkImporter:
             elif parent is not None and not self._reparents(existing, parent, move):
                 self._refuse_reparent(existing, parent)
             node = self._parse_node(
-                raw, kind, config, existing, reviewed, stated or (), parentless=parent is None
+                raw,
+                kind,
+                config,
+                existing,
+                reviewed,
+                stated or (),
+                parentless=parent is None,
+                restoring=restoring,
             )
             nodes.append(node)
             (imported.created if existing is None else imported.updated).append(node.id)
@@ -482,9 +489,11 @@ class BulkImporter:
         verifications: Sequence[NodeVerification] = (),
         *,
         parentless: bool = False,
+        restoring: bool = False,
     ) -> Node:
         """A key the document omits keeps the value the node already has, so importing a document
-        again never resets the progress recorded since; a key it states wins. A new node's flags
+        again never resets the progress recorded since; a key it states wins. Frontmatter merges
+        key by key, a null removing the key; a restore stores it exactly as stated. A new node's flags
         the document leaves out come from `child_defaults`, read against `parent` and the
         `verifications` the document declares."""
 
@@ -492,6 +501,12 @@ class BulkImporter:
             if key in data:
                 return data[key]
             return getattr(existing, key) if existing is not None else default
+
+        def frontmatter() -> Any:
+            if restoring or existing is None or "frontmatter" not in data:
+                return pick("frontmatter", {})
+            merged = {**existing.frontmatter, **(data["frontmatter"] or {})}
+            return {k: v for k, v in merged.items() if v is not None}
 
         def flag(key: str) -> bool | None:
             value = pick(key, None)
@@ -521,7 +536,7 @@ class BulkImporter:
                 ordinal=pick("ordinal", 0),
                 target_repo=pick("target_repo", None),
                 acceptable_models=pick("acceptable_models", []),
-                frontmatter=pick("frontmatter", {}),
+                frontmatter=frontmatter(),
                 requires=list(pick("requires", [])),
                 land_order=list(pick("land_order", [])),
                 branch=pick("branch", None),
