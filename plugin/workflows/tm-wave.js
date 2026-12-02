@@ -267,11 +267,12 @@ async function granted(n) {
     token: l.token,
     branch: l.branch_name,
     worktree: l.worktree_path,
-    worktrees: l.worktree_path && repos.length === 1 ? { [repos[0]]: l.worktree_path } : {},
+    worktrees: l.worktrees || {},
     repos,
     bases: l.bases,
     base: repos.length ? (l.bases || {})[repos[0]] : undefined,
     remotes: l.remotes,
+    squashes: l.squashes || {},
     job: null,
     codegraph: [],
   }

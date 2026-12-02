@@ -791,11 +791,29 @@ class Claims:
             return node.claimed_from == Status.LANDED
         return action == Action.FIX and node.fix_for in (Outcome.REJECT, Outcome.APPROVE)
 
-    def _begin(self, node: Node, action: Action, worktree_dir: Path | None) -> ClaimResult:
+    def step_repos(self, node: Node, action: Action) -> list[str]:
+        """The repositories a step works in: a container's own, narrowed before landing to those
+        where its branch exists."""
         repos = self.repos_of(node.id)
-        branch = self._step_branch(node, action)
         if self.is_container(node) and not self._past_landing(node, action):
+            branch = self._step_branch(node, action)
             repos = [r for r in repos if gitops.rev_parse(self.root / r, f"refs/heads/{branch}")]
+        return repos
+
+    def step_worktrees(
+        self, node: Node, action: Action, repos: list[str], worktree: str | None
+    ) -> dict[str, str]:
+        """The worktrees a claim's `worktree` names, as `_cut` laid them out: one per repository
+        under it for a container, the path itself for a task."""
+        if worktree is None or action not in (Action.IMPLEMENT, Action.FIX):
+            return {}
+        if self.is_container(node):
+            return {repo: f"{worktree}/{repo}" for repo in repos}
+        return {repos[0]: worktree} if repos else {}
+
+    def _begin(self, node: Node, action: Action, worktree_dir: Path | None) -> ClaimResult:
+        branch = self._step_branch(node, action)
+        repos = self.step_repos(node, action)
         worktree: str | None = None
         worktrees: dict[str, str] = {}
         if action in (Action.IMPLEMENT, Action.FIX):
@@ -816,10 +834,10 @@ class Claims:
             worktrees,
             bases=bases,
             remotes={repo: self.config.remote(repo) for repo in repos},
-            squashes=self._squashes(node, action, repos),
+            squashes=self.squashes_of(node, action, repos),
         )
 
-    def _squashes(self, node: Node, action: Action, repos: list[str]) -> dict[str, str]:
+    def squashes_of(self, node: Node, action: Action, repos: list[str]) -> dict[str, str]:
         if action != Action.REVIEW or node.claimed_from != Status.LANDED:
             return {}
         recorded = self.recorded_squashes(node.id)

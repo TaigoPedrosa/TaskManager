@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import NodeKind
+from taskmanager.core.models import NodeSection
 from taskmanager.core.status import Action, Outcome, Status
 from taskmanager.engine import claims as claims_module
 from taskmanager.engine.claims import Claims, codegraph_lines
@@ -705,3 +706,94 @@ def test_a_container_review_claim_prints_one_ready_line_per_repository(
 
     assert shas[0] != shas[1]
     assert lines == [f"ready {cached(claims, sha)}" for sha in shas]
+
+
+def lease_of(claims: Claims, node_id: str) -> dict[str, Any]:
+    got = CliRunner().invoke(
+        cli_app, ["task", "get", node_id, "--json", "--fields", "lease", "-C", str(claims.root)]
+    )
+    return json.loads(got.output)["lease"]
+
+
+def test_a_lease_names_the_squashes_a_container_review_reads(tmp_path: Path, log: Path) -> None:
+    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    add(claims, "S", NodeKind.SPEC)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    claims.nodes.save_section(
+        NodeSection(
+            node_id="P",
+            section_key="merge",
+            ordinal=1,
+            header="merge",
+            content="squash: api aaaa111\nsquash: web bbbb222",
+        )
+    )
+
+    started = claims.start("P", "reviewer", "s1")
+
+    lease = lease_of(claims, "P")
+    assert started.squashes == {"api": "aaaa111", "web": "bbbb222"}
+    assert lease["squashes"] == started.squashes
+    assert lease["repos"] == started.repos == ["api", "web"]
+
+
+def test_a_lease_names_the_worktree_of_each_repository_a_container_fix_works_in(
+    tmp_path: Path, log: Path
+) -> None:
+    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    add(claims, "S", NodeKind.SPEC)
+    add(
+        claims,
+        "P",
+        NodeKind.PLAN,
+        parent="S",
+        review=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+    )
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+
+    started = claims.start("P", "fixer", "s1", worktree_dir=claims.root / ".wt")
+
+    lease = lease_of(claims, "P")
+    assert started.action == Action.FIX
+    assert started.worktrees.keys() == {"api", "web"}
+    assert lease["worktrees"] == started.worktrees
+    assert lease["repos"] == started.repos
+
+
+def test_a_lease_lists_only_the_repositories_a_container_claim_cut(
+    tmp_path: Path, log: Path
+) -> None:
+    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    add(
+        claims,
+        "P",
+        NodeKind.PLAN,
+        review=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.MERGE_FAILED,
+    )
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    on_branch(claims.root / "api", claims.branch_of("P"), "a.txt", "a\n")
+
+    started = claims.start("P", "dev", "s1", worktree_dir=claims.root / ".wt")
+
+    assert started.action == Action.FIX, started
+    assert started.repos == ["api"]
+    assert lease_of(claims, "P")["repos"] == ["api"]
+    assert lease_of(claims, "P")["worktrees"] == started.worktrees
+
+
+def test_a_lease_without_an_action_prints_as_the_bare_lease() -> None:
+    from taskmanager.cli.main import _lease_doc
+    from taskmanager.core.models import Lease
+
+    lease = Lease(task_id="T-1", agent_id="a", session_id="s", branch_name="tm/T-1")
+    doc = _lease_doc("T-1", lease, None)
+    assert doc["branch_name"] == "tm/T-1"
+    assert "repos" not in doc

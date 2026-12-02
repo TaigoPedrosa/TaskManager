@@ -1842,11 +1842,18 @@ def _dotted_get(doc: dict[str, Any], dotted: str) -> tuple[bool, Any]:
 def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     """The lease with what a claim printed beyond it, so a reader that lost the claim's output
     can rebuild it: the repositories the step touches, each one's base and remote."""
+    base = lease.model_dump(mode="json", exclude={"task_id"})
+    if lease.action is None:
+        return base
     claims = _claims(_get_root(path))
-    repos = claims.repos_of(task_id)
+    node = claims.node(task_id)
+    action = Action(lease.action)
+    repos = claims.step_repos(node, action)
     return {
-        **lease.model_dump(mode="json", exclude={"task_id"}),
+        **base,
         "repos": repos,
+        "worktrees": claims.step_worktrees(node, action, repos, lease.worktree_path),
+        "squashes": claims.squashes_of(node, action, repos),
         "bases": {r: claims.target_of(task_id, r) for r in repos},
         "remotes": {r: claims.config.remote(r) for r in repos},
     }

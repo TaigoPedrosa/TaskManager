@@ -570,6 +570,32 @@ test('a claim whose output reached the runner one byte short is dispatched from 
   assert.ok(work[0].prompt.includes('Worktree: /wt/core-T1 — branch tm/T1'), work[0].prompt)
 })
 
+const SPEC_LEASE = { ...LEASE, agent_id: 'wf-s1-S1', token: 'k9', branch_name: 'tm/S1', repos: ['a', 'b'], bases: { a: 'main', b: 'main' }, remotes: { a: null, b: null } }
+
+test('a landed container review rebuilt from its lease reads each squashed repository through its squash', async () => {
+  const tm = makeTm({
+    chosen: [{ id: 'S1', kind: 'spec', action: 'review', model: 'claude-opus-5-5', repos: ['a', 'b'], requires: [], job: null, migration: false }],
+    nodes: { S1: { ...node('LANDED', 'review'), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'review', worktree_path: null, worktrees: {}, squashes: { a: 'abc123' } } } },
+    start: { S1: [() => (tm.set('S1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['a', 'b'], branch: 'origin/main', base: 'main' }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
+  assert.ok(work[0].prompt.includes('git -C /wt/a-S1-review-k9 show abc123'), work[0].prompt)
+  assert.ok(work[1].prompt.includes('git -C /wt/b-S1-review-k9 log -p --diff-merges=first-parent'), work[1].prompt)
+})
+
+test('a container fix rebuilt from its lease names the worktree of each repository', async () => {
+  const tm = makeTm({
+    chosen: [{ id: 'S1', kind: 'spec', action: 'fix', model: 'claude-opus-5-5', repos: ['a', 'b'], requires: [], job: null, migration: false }],
+    nodes: { S1: { ...node('REVIEWED', 'fix', { outcome: 'reject' }), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'fix', worktree_path: '/wt/S1', worktrees: { a: '/wt/S1/a', b: '/wt/S1/b' }, squashes: {} } }},
+    start: { S1: [() => (tm.set('S1', { status: 'FIXING', next_action: null }), claim('fix', { repos: ['a', 'b'], branch: 'tm/S1', worktree: '/wt/S1', worktrees: { a: '/wt/S1/a', b: '/wt/S1/b' } }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: () => (tm.set('S1', { status: 'FIXED', next_action: null }), 'done') })
+  assert.ok(work[0].prompt.includes('a at /wt/S1/a'), work[0].prompt)
+  assert.ok(work[0].prompt.includes('b at /wt/S1/b'), work[0].prompt)
+})
+
 test('a claim whose output was unreadable and whose node holds no lease of this agent is released and not dispatched', async () => {
   const tm = makeTm({
     chosen: [T1],
