@@ -26,6 +26,8 @@ from taskmanager.web.archived import Stores, archive_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 
+pytestmark = pytest.mark.xdist_group("seeded-estate")
+
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 PLAN = "S1-P1"
 LATE = f"{PLAN}-late"

@@ -19,6 +19,8 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 
+pytestmark = pytest.mark.xdist_group("perf-estate")
+
 _MAX_DISPLAY_STATEMENTS = 16
 
 

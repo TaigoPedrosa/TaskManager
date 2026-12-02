@@ -3,7 +3,11 @@
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from taskmanager.web.static_export import export_static_html
+
+pytestmark = pytest.mark.xdist_group("perf-estate")
 
 # 1 spec + 111 plans + 111 * 8 tasks = 1,000 nodes, matching the other perf suites' estate math.
 _MAX_EXPORT_BYTES = 20_000_000

@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.xdist_group("seeded-estate")
+
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 SEEDED = SCRIPT.with_name("seeded.mjs")
 

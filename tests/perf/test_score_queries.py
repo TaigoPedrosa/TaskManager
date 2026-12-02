@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from estate import ESTATE_PLANS, open_repo
 
 from taskmanager.db.cache_repo import CacheRepository
@@ -16,6 +17,8 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.heuristics import RecommendationEngine, score_every_task
 from taskmanager.engine.snapshot import SnapshotBuilder
+
+pytestmark = pytest.mark.xdist_group("perf-estate")
 
 
 @contextmanager

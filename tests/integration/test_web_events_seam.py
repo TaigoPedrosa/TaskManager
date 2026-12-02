@@ -504,6 +504,8 @@ EXPECTED = [
     ("h108", "config set", None, "edits", "Config `lease_ttl` set", None, []),
 ]
 
+pytestmark = pytest.mark.xdist_group("seeded-estate")
+
 ARCHIVED = {"OLD", "OLD-P", "OLD-P-t"}
 
 

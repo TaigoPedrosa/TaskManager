@@ -1123,6 +1123,7 @@ def built_1000() -> Path:
     return built(111)
 
 
+@pytest.mark.xdist_group("perf-estate")
 def test_budgets_on_the_1000_node_estate(tmp_path: Path, built_1000: Path) -> None:
     node_repo = open_repo(copy_of(111, tmp_path))
     estate = Estate(node_repo.db)
