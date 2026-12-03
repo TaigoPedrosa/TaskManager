@@ -214,10 +214,9 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   finds running and says to stop it and start `tm web --bg` again.
 - "with no lease live" in the notes above no longer applies.
 - The dispatch width lives in config: `tm config set dispatch.slots <n>` and
-  `dispatch.max_strong <n>`. `tm config set dispatch.tick_budget` is refused, as are `tm wave discover --slots`
-  and `--max-strong` and tm-wave's `slots` and `maxStrong` args. Point a tm-wave `scriptPath` at
-  the current plugin, or run the workflow by name. A downgrade below 0.3.28 first removes
-  `dispatch.slots` and `dispatch.max_strong` from `.taskmanager/config.yaml`.
+  `dispatch.max_strong <n>`. The older width flags and workflow args are refused. Point a tm-wave
+  `scriptPath` at the current plugin, or run the workflow by name. A downgrade below 0.3.28 first
+  removes `dispatch.slots` and `dispatch.max_strong` from `.taskmanager/config.yaml`.
 
 ## Development
 

@@ -13,11 +13,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- One dispatch width per estate: `dispatch.slots` and `dispatch.max_strong` in config replace
-  `dispatch.tick_budget`. `tm wave discover` refuses `--slots` and `--max-strong`, and `tm-wave`
-  refuses its `slots` and `maxStrong` args, each naming the config key. Discovery counts every
-  session's leases and reservations against the width, and the timeline projects at it and shows
-  it.
+- One dispatch width per estate: `dispatch.slots` (default 10) and `dispatch.max_strong` (default
+  5) in config, read by `tm wave discover`, tm-wave and `tm web`'s timeline, and counted across
+  every session of the estate. `dispatch.tick_budget` is replaced by `dispatch.slots`: a tick fills
+  the estate's free slots; run `tm config set dispatch.slots <n>`. `dispatch.wave_size` must not
+  exceed `dispatch.slots`.
+- `tm wave discover --slots` and `--max-strong`, and tm-wave's `slots` and `maxStrong` args, are
+  refused, each naming the `tm config set` line that replaces it. The top bar shows `slots N`.
+- A downgrade below 0.3.28 first removes `dispatch.slots` and `dispatch.max_strong` from
+  `.taskmanager/config.yaml`: an older tm stops on an unknown key.
+- A session whose tm-wave `scriptPath` points at an older plugin cache fails "discovery failed
+  three times" with no reason logged. Point `scriptPath` at the current plugin, or run the workflow
+  by name.
 - `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
   command after the migration. It refuses while a land or sync job runs, with nothing written.
 - A `tm web` started before a migration stops itself, and `tm db migrate` names the web server it
