@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.28] - 2026-12-03
+
+### Added
+
+- The web tab icon is the layers mark, with a dot while anything waits on you.
+
 ### Changed
 
 - One dispatch width per estate: `dispatch.slots` and `dispatch.max_strong` in config replace
@@ -948,7 +954,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...HEAD
+[0.3.28]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...v0.3.28
 [0.3.27]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.26...v0.3.27
 [0.3.26]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.25...v0.3.26
 [0.3.25]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.24...v0.3.25
