@@ -12,7 +12,7 @@ from lifecycle_estate import (
     push_main,
     stored,
 )
-from test_landing import land, local_spec
+from test_landing import TRUE, estate_with, land, local_spec, reviewed_task
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Job
@@ -134,3 +134,121 @@ def test_a_sync_after_a_squash_merges_only_the_range_after_it(tmp_path: Path) ->
     assert git(api, "show", "tm/P:a.py") == "a fixed"
     assert git(api, "show", "tm/P:other.py") == "other"
     assert gitops.is_ancestor(api, "origin/main", "tm/P")
+
+
+LINES = "x1\n" + "keep\n" * 6 + "z1\n"
+
+
+def continue_by_hand(api: Path, branch: str, base: str) -> None:
+    old = git(api, "rev-parse", branch)
+    new = git(api, "commit-tree", f"{base}^{{tree}}", "-p", old, "-p", base, "-m", "continue")
+    git(api, "update-ref", f"refs/heads/{branch}", new, old)
+
+
+def test_a_continued_branch_lands_clean_where_the_target_edited_a_line_again(
+    tmp_path: Path,
+) -> None:
+    claims, landing, api = local_spec(tmp_path)
+    on_branch(api, "tm/S", "a.py", LINES)
+    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    commit(api, "a.py", LINES.replace("x1", "x2"), "main edits x")
+    continue_by_hand(api, "tm/S", "main")
+    on_branch(api, "tm/S", "a.py", LINES.replace("x1", "x2").replace("z1", "z2"))
+    commit(api, "a.py", LINES.replace("x1", "x3"), "main edits x again")
+
+    assert reland(claims, landing)[1] == JobState.SUCCEEDED
+
+    assert git(api, "show", "main:a.py") == LINES.replace("x1", "x3").replace("z1", "z2").strip()
+
+
+def test_a_squash_the_branch_carries_is_passed_over_for_an_earlier_one(tmp_path: Path) -> None:
+    _, landing, api = local_spec(tmp_path)
+    base = git(api, "rev-parse", "main")
+    t1 = on_branch(api, "tm/S", "a.py", "a\n")
+    t2 = on_branch(api, "tm/S", "b.py", "b\n")
+    tree1, tree2 = (git(api, "rev-parse", f"{t}^{{tree}}") for t in (t1, t2))
+    s1 = git(api, "commit-tree", tree1, "-p", base, "-m", "s1")
+    s2 = git(api, "commit-tree", tree2, "-p", base, "-m", "s2")
+    landed_on = git(api, "commit-tree", tree2, "-p", s1, "-p", s2, "-m", "main")
+    carries = git(api, "commit-tree", tree2, "-p", t2, "-p", s2, "-m", "carries")
+    git(api, "update-ref", "refs/heads/landed", landed_on)
+    git(api, "update-ref", "refs/heads/carries", carries)
+
+    def succeeded(squash: str, tip: str) -> Job:
+        return Job(
+            kind=JobKind.LAND,
+            node_id="S",
+            repo="api",
+            target="main",
+            state=JobState.SUCCEEDED,
+            result={"squash": squash, "tip": tip},
+        )
+
+    older, newer = succeeded(s1, t1), succeeded(s2, t2)
+
+    assert landing._squash_tip(older, [older, newer], "carries", "landed") == t1
+
+
+def test_a_sync_into_a_branch_carrying_the_squash_merges_on_gits_own_base(
+    tmp_path: Path,
+) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    api = claims.root / "api"
+    add(claims, "P", NodeKind.PLAN, review=True, fix=True)
+    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
+    on_branch(api, "tm/P", "a.py", LINES)
+    tip = git(api, "rev-parse", "tm/P")
+    squash = git(api, "commit-tree", f"{tip}^{{tree}}", "-p", "origin/main", "-m", "P: P")
+    git(api, "push", "-q", "origin", f"{squash}:refs/heads/main")
+    push_main(api, "a.py", LINES.replace("x1", "x2"))
+    continue_by_hand(api, "tm/P", "origin/main")
+    push_main(api, "a.py", LINES.replace("x1", "x3"))
+    branch_at(api, "tm/Y")
+    claims.jobs.create(
+        Job(
+            kind=JobKind.LAND,
+            node_id="P",
+            repo="api",
+            target="main",
+            state=JobState.SUCCEEDED,
+            result={"squash": squash, "tip": tip},
+        )
+    )
+    landing = attach_landing(claims)
+    first = claims.start("X", "implementer", "s1")
+    assert first.action == Action.BLOCKED and first.job is not None
+
+    assert landing.run(first.job) == JobState.SUCCEEDED
+
+    assert git(api, "show", "tm/P:a.py") == LINES.replace("x1", "x3").strip()
+
+
+def test_a_continued_branch_that_gained_nothing_lands_as_already_landed(tmp_path: Path) -> None:
+    claims, landing, api = squashed_spec(tmp_path)
+    continue_by_hand(api, "tm/S", "main")
+    on_branch(api, "tm/S", "a.py", "a fixed\n")
+    commit(api, "a.py", "a fixed\n", "main takes the same edit")
+    head = git(api, "rev-parse", "main")
+
+    job_id, state = reland(claims, landing)
+
+    assert state == JobState.SUCCEEDED
+    job = claims.jobs.get(job_id)
+    assert job is not None and job.result["already_landed"] is True
+    assert git(api, "rev-parse", "main") == head
+
+
+def test_a_task_branch_the_target_already_holds_the_content_of_is_still_merged(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    api = claims.root / "api"
+    reviewed_task(claims)
+    push_main(api, "feature.py", "x = 1\n")
+
+    job_id, state = land(claims, landing)
+
+    job = claims.jobs.get(job_id)
+    assert state == JobState.SUCCEEDED
+    assert job is not None and "already_landed" not in job.result

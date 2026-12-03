@@ -1480,7 +1480,9 @@ def test_fix_guide_answers_each_finding_by_closing_or_disputing_it(
     assert "`tm finding close <node-id> <n> --agent <name> --token <token> --commit <sha>`" in text
     assert "`tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence" in text
     assert "tm refuses it while any finding on the node is still open." in text
-    assert "the fix is cut from the target, on top of what landed" in text
+    assert (
+        "the fix continues its own branch with its target merged in, on top of what landed" in text
+    )
 
 
 def test_no_guide_or_brief_asks_for_red_checks() -> None:

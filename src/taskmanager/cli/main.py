@@ -1762,7 +1762,7 @@ def task_reopen(
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a COMPLETED
-    spec or plan back to READY for new children, on a new branch."""
+    spec or plan back to READY for new children, on its own branch, the target merged in."""
     with _refusing():
         status = _claims(_get_root(path)).reopen(node_id, note, new_branch=new_branch)
     print(f"[green]{node_id} is {status.value}[/green]")

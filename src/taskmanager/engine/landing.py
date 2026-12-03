@@ -269,6 +269,10 @@ class Landing:
                 gitops.is_ancestor(repo_dir, branch, target)
                 or gitops.diff_quiet(repo_dir, target, branch)
                 or (squash := self._squashed(job, branch, target)) is not None
+                or (
+                    self.claims.is_container(self.claims.node(job.node_id))
+                    and gitops.holds_nothing_past(repo_dir, target, branch)
+                )
             )
         ):
             # A landing killed after its push, a repository with nothing to land, and a partial
@@ -614,7 +618,10 @@ class Landing:
     def _squash_tip(self, job: Job, jobs: list[Job], carries: str, landed_on: str) -> str | None:
         """The branch tip the latest landing squash on `landed_on` was cut from, while `carries`
         still holds it: the merge base that leaves only the range after the squash to conflict,
-        where the history's own base is the ancestor before the whole squashed range."""
+        where the history's own base is the ancestor before the whole squashed range. A squash
+        `carries` already holds is passed over: a continued branch took the target in, so git's
+        own merge base is at or after it and the old tip would conflict on lines the target
+        changed since."""
         repo_dir = self._dir(job)
         return next(
             (
@@ -627,6 +634,7 @@ class Landing:
                 and j.result.get("tip")
                 and gitops.is_ancestor(repo_dir, str(j.result["squash"]), landed_on)
                 and gitops.is_ancestor(repo_dir, str(j.result["tip"]), carries)
+                and not gitops.is_ancestor(repo_dir, str(j.result["squash"]), carries)
             ),
             None,
         )

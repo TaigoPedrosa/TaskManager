@@ -133,7 +133,7 @@ def test_a_reviewed_plan_lands_first_and_its_one_review_on_main_completes_it(
     assert stored(claims, "S-P").review_cycles == 1
 
 
-def test_a_rejected_landed_plan_is_fixed_from_main_and_completes_on_landing_with_no_second_review(
+def test_a_rejected_landed_plan_is_fixed_on_its_branch_with_main_merged_in_and_completes_on_landing_with_no_second_review(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
@@ -144,7 +144,9 @@ def test_a_rejected_landed_plan_is_fixed_from_main_and_completes_on_landing_with
     fix = claims.start("S-P", "fixer", "s1")
     assert fix.action == Action.FIX
     worktree = Path(fix.worktrees["api"])
-    assert git(worktree, "rev-parse", "HEAD") == git(api, "rev-parse", "origin/main")
+    assert git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == "tm/S-P"
+    assert git(worktree, "rev-parse", "HEAD^{tree}") == git(api, "rev-parse", "origin/main^{tree}")
+    git(api, "merge-base", "--is-ancestor", "origin/main", "tm/S-P")
     fixed = commit(worktree, "a.py", "fixed\n", "S-P: fix a.py")
     claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed)
     assert claims.complete("S-P") == Status.FIXED

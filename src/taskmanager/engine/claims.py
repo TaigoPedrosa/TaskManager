@@ -867,34 +867,122 @@ class Claims:
         checked out as it stands, never cut again: a fix continues its implement's commits, and a
         reopened or re-imported node resumes its branch. Write-time validation refuses a change
         of target once the branch exists, so an existing branch is cut from this node's target.
-        The exception is a fix whose branch, in that repository, carries nothing its target lacks,
-        as after a landing: that branch is retired and the fix is cut from the target, so it
-        builds on what landed."""
+        A fix whose branch, in that repository, carries nothing its target lacks, as after a
+        landing, builds on what landed: a task's branch is retired and the fix cut from the
+        target, while a container's branch continues with the target merged in, so every tip it
+        ever had stays in its history."""
         # An absolute worktree_dir replaces the root: `Path / absolute` is the absolute path.
         base_dir = self.root / (worktree_dir or self.config.worktree_dir)
         branch = self.branch_of(node.id)
 
-        def cut(repo: str, path: Path, base: str) -> str:
-            if fix and self._spent(self.root / repo, branch, base):
-                retired, _ = self._retire(repo, branch)
-                if self.is_container(node):
-                    self._note_retired(node.id, retired)
-            self._clear_unregistered(self.root / repo, path)
-            return str(GitManager(self.root / repo).create_worktree(branch, path, base))
-
         if not self.is_container(node):
             repo = repos[0]
-            path = cut(
-                repo,
-                base_dir / (node.id if repo == "." else f"{repo}-{node.id}"),
-                self._base_ref(node.id, repo),
-            )
+            repo_dir, base = self.root / repo, self._base_ref(node.id, repo)
+            at = base_dir / (node.id if repo == "." else f"{repo}-{node.id}")
+            if fix and self._spent(repo_dir, branch, base):
+                self._retire(repo, branch)
+            self._clear_unregistered(repo_dir, at)
+            path = str(GitManager(repo_dir).create_worktree(branch, at, base))
             return path, {repo: path}
         # Every base resolves before the first worktree, so a repository that refuses leaves none
         # behind in the repositories before it.
         bases = {repo: self._base_ref(node.id, repo) for repo in repos}
-        worktrees = {repo: cut(repo, base_dir / node.id / repo, bases[repo]) for repo in repos}
+        # A container is never implemented: its only step with a worktree is a fix.
+        squashes = self.recorded_squashes(node.id)
+        continued: list[str] = []
+        worktrees: dict[str, str] = {}
+        for repo in repos:
+            repo_dir, at = self.root / repo, base_dir / node.id / repo
+            if self._spent(repo_dir, branch, bases[repo], squashes.get(repo)):
+                continued += self._continue(node.id, repo, branch, bases[repo])
+            self._clear_unregistered(repo_dir, at)
+            worktrees[repo] = str(GitManager(repo_dir).create_worktree(branch, at, bases[repo]))
+        if continued:
+            self.note(node.id, "merge", "\n".join(continued))
         return str(base_dir / node.id), worktrees
+
+    def _continue(self, node_id: str, repo: str, branch: str, base: str) -> list[str]:
+        """Moves `branch` in `repo` onto `base`'s head `H` while keeping its old tip in its
+        history: a fast-forward when the tip is behind `H`, else a merge commit holding `H`'s
+        tree on the old tip and `H`. The `:merge` lines of what moved, for the caller to write
+        once its own write has committed; none when the branch is absent or holds `H`."""
+        return self._continuation(node_id, repo, branch, base)[0]
+
+    def _continuation(
+        self, node_id: str, repo: str, branch: str, base: str
+    ) -> tuple[list[str], Callable[[], None]]:
+        """`_continue`'s lines, and a function that puts the branch and its worktree back where
+        they were and raises nothing."""
+        repo_dir = self.root / repo
+        old = gitops.rev_parse(repo_dir, f"refs/heads/{branch}")
+        head = gitops.rev_parse(repo_dir, base)
+        if not old or gitops.is_ancestor(repo_dir, head, old):
+            return [], _nothing
+        if gitops.is_ancestor(repo_dir, old, head):
+            new, how = head, f"fast-forwarded to {head[:12]}"
+        else:
+            tree = gitops.tree_of(repo_dir, head)
+            subject = f"merge({node_id}): continue {branch} on {base}"
+            new = gitops.commit_merge(repo_dir, tree, old, head, subject)
+            how = f"{base} merged in at {new[:12]}"
+        lines = [f"{repo}: {branch} continues from {old[:12]}, {how}"]
+
+        def refused(detail: str) -> OperationError:
+            return OperationError(f"could not continue {branch} in {repo}: {detail}".strip(), 409)
+
+        def move_back() -> None:
+            moved = gitops.move_branch(repo_dir, branch, old, new)
+            if moved.returncode != 0:
+                _log.warning("could not restore %s in %s: %s", branch, repo, moved.stderr)
+
+        worktree = GitManager(repo_dir).find_worktree(branch)
+        if worktree is None:
+            moved = gitops.move_branch(repo_dir, branch, new, old)
+            if moved.returncode != 0:
+                raise refused(moved.stderr)
+            return lines, move_back
+        if gitops.tracked_clean(worktree) and gitops.rev_parse(worktree, "HEAD") == old:
+            moved = gitops.fast_forward(worktree, new)
+            if moved.returncode != 0:
+                raise refused(moved.stderr)
+
+            def rewind() -> None:
+                try:
+                    gitops.rewind(worktree, old)
+                except CalledProcessError as exc:
+                    _log.warning("could not restore %s in %s: %s", branch, repo, exc.stderr)
+
+            return lines, rewind
+        n = 1
+        while worktree.with_name(f"{worktree.name}@{n}").exists():
+            n += 1
+        aside = worktree.with_name(f"{worktree.name}@{n}")
+        try:
+            gitops.detach(worktree)
+            gitops.move_worktree(repo_dir, worktree, aside)
+        except CalledProcessError as exc:
+            self._put_back(repo, branch, worktree, aside)
+            raise refused(exc.stderr) from exc
+        moved = gitops.move_branch(repo_dir, branch, new, old)
+        if moved.returncode != 0:
+            self._put_back(repo, branch, worktree, aside)
+            raise refused(moved.stderr)
+
+        def put_back() -> None:
+            move_back()
+            self._put_back(repo, branch, worktree, aside)
+
+        kept = f"{repo}: {branch} worktree with uncommitted changes kept at {aside}"
+        return [*lines, kept], put_back
+
+    def _put_back(self, repo: str, branch: str, worktree: Path, aside: Path) -> None:
+        """Returns a worktree `_continue` set aside to its path and its branch, raising nothing."""
+        try:
+            if aside.exists():
+                gitops.move_worktree(self.root / repo, aside, worktree)
+            gitops.attach(worktree, branch)
+        except CalledProcessError as exc:
+            _log.warning("could not restore %s's worktree in %s: %s", branch, repo, exc.stderr)
 
     @staticmethod
     def _clear_unregistered(repo_dir: Path, path: Path) -> None:
@@ -920,12 +1008,21 @@ class Claims:
             shutil.rmtree(path)
 
     @staticmethod
-    def _spent(repo_dir: Path, branch: str, base: str) -> bool:
+    def _spent(repo_dir: Path, branch: str, base: str, squash: str | None = None) -> bool:
         """A branch (False when absent) whose merge into `base` changes nothing, read from this repository's
         git and not from the node's record: a squashed container's branch is no ancestor of its
         target, yet merging it changes nothing, while a branch holding a commit `base` lacks (a
-        fix the landing never reached in this repository) is kept, and so is one that conflicts."""
-        return gitops.holds_nothing_past(repo_dir, base, branch)
+        fix the landing never reached in this repository) is kept, and so is one that conflicts.
+        A target that edited a line again after `squash` took the branch makes that merge
+        conflict, so a branch that does not carry its squash is read against the squash too."""
+        if gitops.holds_nothing_past(repo_dir, base, branch):
+            return True
+        return (
+            squash is not None
+            and gitops.is_ancestor(repo_dir, squash, base)
+            and not gitops.is_ancestor(repo_dir, squash, branch)
+            and gitops.holds_nothing_past(repo_dir, squash, branch)
+        )
 
     def _base_ref(self, node_id: str, repo: str) -> str:
         """The ref `node_id`'s branch is cut from in `repo`, creating each ancestor container
@@ -1713,16 +1810,26 @@ class Claims:
             nxt = lifecycle.reopen(self.snapshots.cycle(node), all_done, new_branch)
         except LifecycleError as exc:
             raise OperationError(str(exc), 409) from exc
-        # A completed container's branch is on its target already; its new children are cut
-        # from where the target is now.
-        retire = new_branch or stored_status(node) == Status.COMPLETED
-        undo = self._retire_branch(node_id) if retire else _nothing
+        retired: list[str] = []
+        lines: list[str] = []
+        undo: Callable[[], None] = _nothing
+        if new_branch:
+            retired, undo = self._retire_branch(node_id)
+        elif stored_status(node) == Status.COMPLETED:
+            # A completed container's branch is on its target already; its new children are cut
+            # from it with the target's head merged in.
+            lines, undo = self._continue_branch(node_id)
         try:
-            return self._rewrite(node, nxt, ("reopen", note), "task reopen", clear_verdict=True)
+            status = self._rewrite(node, nxt, ("reopen", note), "task reopen", clear_verdict=True)
         except BaseException:
             # A refused write leaves the node as it was, so its branches and worktrees stay too.
             undo()
             raise
+        if self.is_container(node):
+            self._note_retired(node_id, *retired)
+        if lines:
+            self.note(node_id, "merge", "\n".join(lines))
+        return status
 
     def reset(self, node_id: str, to: Status, note: str, outcome: Outcome | None = None) -> Status:
         node = self.node(node_id)
@@ -1804,13 +1911,12 @@ class Claims:
             if at_top:
                 self._fetch(repo, self.ops.remote(repo), target, fresh=True)
             held = gitops.rev_parse(repo_dir, f"refs/heads/{branch}")
-            if (squash := squashes.get(repo)) is not None:
-                if not gitops.is_ancestor(repo_dir, squash, ref):
-                    raise OperationError(
-                        f"{squash[:12]} is not on {target} in {repo}: land it", 409
-                    )
-                # A squash is not an ancestor of the branch, so what the branch holds past it
-                # is read as what merging the branch into the squash would change.
+            squash = squashes.get(repo)
+            if squash is not None and not gitops.is_ancestor(repo_dir, squash, ref):
+                raise OperationError(f"{squash[:12]} is not on {target} in {repo}: land it", 409)
+            if squash is not None and not gitops.is_ancestor(repo_dir, squash, branch):
+                # A squash the branch does not carry: what the branch holds past it is read as
+                # what merging the branch into the squash would change.
                 if held and not gitops.holds_nothing_past(repo_dir, squash, branch):
                     raise OperationError(
                         f"{branch} holds commits that {squash[:12]} did not take in {repo}: "
@@ -1818,7 +1924,12 @@ class Claims:
                         409,
                     )
             elif held:
-                if not gitops.is_ancestor(repo_dir, branch, ref):
+                # A continued branch carries its squash and the target's later commits, so it is
+                # on its target when merging it there changes nothing.
+                on = gitops.is_ancestor(repo_dir, branch, ref) or (
+                    container and gitops.holds_nothing_past(repo_dir, ref, branch)
+                )
+                if not on:
                     raise OperationError(
                         f"{branch} is not on {target} in {repo}: land it first", 409
                     )
@@ -1829,12 +1940,12 @@ class Claims:
             if not passed:
                 raise OperationError(f"verifications red on {target} in {repo}:\n{report}", 409)
 
-    def _retire_branch(self, node_id: str) -> Callable[[], None]:
+    def _retire_branch(self, node_id: str) -> tuple[list[str], Callable[[], None]]:
         """Keeps the old branch as `<branch>@<n>`, and its worktree beside the old path under the
         same suffix, so the reopened node is cut clean where its worktree always goes. Every
         cloned repository is swept: a set-aside child that later comes back would otherwise build
-        on the old branch in a repository only it touched. The result puts every repository back
-        as it was."""
+        on the old branch in a repository only it touched. The names it moved to, and a function
+        that puts every repository back as it was."""
         branch = self.branch_of(node_id)
         undos: list[Callable[[], None]] = []
 
@@ -1849,16 +1960,50 @@ class Claims:
                 undos.append(undo)
                 if name:
                     retired.append(name)
-            if self.is_container(self.node(node_id)):
-                self._note_retired(node_id, *retired)
         except BaseException:
             undo_all()
             raise
-        return undo_all
+        return retired, undo_all
+
+    def _continue_branch(self, node_id: str) -> tuple[list[str], Callable[[], None]]:
+        """Continues a completed container's branch in every cloned repository that holds it, its
+        base's head merged in; a branch holding commits its base lacks, such as a landed child's
+        that was later deferred, is set aside instead, since merging the base cannot make it
+        landed. The `:merge` lines of both, and a function that puts every repository back as it
+        was and raises nothing."""
+        branch = self.branch_of(node_id)
+        squashes = self.recorded_squashes(node_id)
+        lines: list[str] = []
+        undos: list[Callable[[], None]] = []
+
+        def undo_all() -> None:
+            for undo in undos:
+                undo()
+
+        try:
+            for repo in self.known_repos():
+                repo_dir = self.root / repo
+                # Resolving the base fetches or creates branches, so a repository without the
+                # branch is left untouched.
+                if not gitops.rev_parse(repo_dir, f"refs/heads/{branch}"):
+                    continue
+                base = self._base_ref(node_id, repo)
+                if self._spent(repo_dir, branch, base, squashes.get(repo)):
+                    moved, undo = self._continuation(node_id, repo, branch, base)
+                    lines += moved
+                else:
+                    name, undo = self._retire(repo, branch)
+                    lines.append(f"{repo}: {branch} held commits {base} lacks, set aside as {name}")
+                undos.append(undo)
+        except BaseException:
+            undo_all()
+            raise
+        return lines, undo_all
 
     def _note_retired(self, node_id: str, *names: str) -> None:
-        """Records where a container's granular history went: the first `retired:` line is the
-        `backup` of its first landing, since each fix landing writes a branch of its own."""
+        """Records where a container's granular history went when `tm task reopen --new-branch`
+        sets its branch aside, the only writer of a `retired:` line: the first one is the
+        `backup` of its first landing, since a fix continues the container's own branch."""
         found = self.nodes.get_section(node_id, "merge")
         text = found.content if found else ""
         if names and not re.search(r"^retired: ", text, re.MULTILINE):

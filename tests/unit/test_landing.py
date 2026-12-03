@@ -1639,6 +1639,7 @@ def test_a_reset_of_a_container_with_no_recorded_squash_proves_its_branch_is_on_
     assert merge is not None
     kept = [ln for ln in merge.content.splitlines() if not ln.startswith("squash: ")]
     claims.ops.set_section("S", "merge", "\n".join(kept), merge.header)
+    on_branch(api, "tm/S", "unlanded.py", "u\n", base="main")
 
     with pytest.raises(OperationError, match="is not on main"):
         claims.reset("S", Status.COMPLETED, "repair")

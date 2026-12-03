@@ -152,9 +152,9 @@ class Node(BaseModel):
 
 def backup_of(node: Node, merge: str) -> str | None:
     """The branch that holds the granular history of a landed container's first landing, read
-    from its `:merge` section: the branch a fix set aside (`retired:`), else the container's own
-    (`backup:`). None when no child landed on that branch, since the landing writes no `backup:`
-    line then."""
+    from its `:merge` section: the branch `tm task reopen --new-branch` set aside (`retired:`, which
+    nothing else writes), else the container's own (`backup:`), which a fix continues. None when
+    no child landed on that branch, since the landing writes no `backup:` line then."""
     if node.kind not in CONTAINERS or not node.on_target:
         return None
     kept = re.findall(r"^(backup|retired): (\S+)$", merge, re.MULTILINE)
