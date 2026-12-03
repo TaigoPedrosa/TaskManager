@@ -889,16 +889,17 @@ class Claims:
         bases = {repo: self._base_ref(node.id, repo) for repo in repos}
         # A container is never implemented: its only step with a worktree is a fix.
         squashes = self.recorded_squashes(node.id)
-        continued: list[str] = []
         worktrees: dict[str, str] = {}
         for repo in repos:
             repo_dir, at = self.root / repo, base_dir / node.id / repo
             if self._spent(repo_dir, branch, bases[repo], squashes.get(repo)):
-                continued += self._continue(node.id, repo, branch, bases[repo])
+                # Noted as each repository moves: a later repository's refusal must not leave a
+                # moved branch or a set-aside worktree named nowhere.
+                moved = self._continue(node.id, repo, branch, bases[repo])
+                if moved:
+                    self.note(node.id, "merge", "\n".join(moved))
             self._clear_unregistered(repo_dir, at)
             worktrees[repo] = str(GitManager(repo_dir).create_worktree(branch, at, bases[repo]))
-        if continued:
-            self.note(node.id, "merge", "\n".join(continued))
         return str(base_dir / node.id), worktrees
 
     def _continue(self, node_id: str, repo: str, branch: str, base: str) -> list[str]:

@@ -23,6 +23,7 @@ from taskmanager.core.status import Action, JobState, Merge, Outcome, Severity, 
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import ClaimResult, Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
+from taskmanager.engine.git import GitManager
 from taskmanager.engine.operations import OperationError
 
 TARGET = "origin/main"
@@ -391,3 +392,26 @@ def test_a_reset_is_refused_when_the_recorded_squash_left_the_target(tmp_path: P
 
     with pytest.raises(OperationError, match=f"{squash[:12]} is not on main in api: land it"):
         claims.reset("S", Status.COMPLETED, "landed")
+
+
+def test_a_claim_refused_after_continuing_a_branch_still_names_the_worktree_it_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, api = landed_spec(tmp_path)
+    push_main(api, "later.py", "later\n")
+    path = leftover(claims, api)
+    (path / "f.py").write_text("half done\n")
+    reject(claims)
+
+    def refuse(*args: object, **kwargs: object) -> Path:
+        raise OperationError("web refused", 409)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(GitManager, "create_worktree", refuse)
+        with pytest.raises(OperationError, match="web refused"):
+            claims.start("S", "fixer", "s1")
+    fix(claims)
+
+    aside = path.with_name("api@1")
+    assert (aside / "f.py").read_text() == "half done\n"
+    assert f"api: tm/S worktree with uncommitted changes kept at {aside}" in merge_note(claims.root)
