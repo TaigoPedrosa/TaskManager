@@ -1736,15 +1736,15 @@ def task_heartbeat(
             raise typer.Exit(code=proc.wait(timeout=_BEAT_SECONDS))
         except subprocess.TimeoutExpired:
             pass
-        current = runtime.get_lease(tid)
         try:
+            current = runtime.get_lease(tid)
             # Pinned to the claim it started under: a successor's lease is never extended.
             if current is not None:
                 claims.own(tid, current, agent, lease.token)
             if claims.heartbeat(tid):
                 continue
             why = f"No live lease on {tid}"
-        except OperationError as exc:
+        except (OperationError, StateSchemaTooNew) as exc:
             why = str(exc)
         proc.terminate()
         proc.wait()
@@ -3648,13 +3648,13 @@ def _live_web_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
-def _web_restart_command(url: str) -> str:
+def _web_restart_command(url: str, root: Path) -> str:
     # `tm web`'s defaults serve loopback and open a browser; a restart serves where this one did,
     # and the panel already open reconnects by itself.
     served = urlsplit(url)
     host = str(served.hostname)
     expose = "" if _is_loopback(host) else " --expose"
-    return f"tm web --bg --host {host} --port {served.port}{expose} --no-open"
+    return f"tm web --bg --host {host} --port {served.port}{expose} --no-open -C {root}"
 
 
 def _checked_web_root(host: str, path: Path | None, expose: bool) -> Path:
@@ -3929,7 +3929,7 @@ def db_migrate(
         if web is not None:
             print(
                 f"tm web (pid {web['pid']}) may still run the code it started with: "
-                f"`tm web stop`, then `{_web_restart_command(web['url'])}`"
+                f"`tm web stop -C {root}`, then `{_web_restart_command(web['url'], root)}`"
             )
     if not archive_path(root).exists():
         return

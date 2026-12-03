@@ -9,8 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
   command after the migration. It refuses while a land or sync job runs, with nothing written.
-- A `tm web` started before a migration stops itself, and `tm db migrate` names a web server older
-  than 0.3.28.
+- A `tm web` started before a migration stops itself, and `tm db migrate` names the web server it
+  finds running.
 
 ### Fixed
 

@@ -25,6 +25,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.di.container import create_container
 from taskmanager.engine.discovery import djb2
 from taskmanager.engine.operations import Operations
@@ -818,6 +819,27 @@ def test_heartbeat_stops_its_command_once_the_lease_it_started_under_is_gone(
     res = _wrapped(tmp_path, "S1-P1-a", script=script)
     assert res.exit_code == 1, res.output
     assert why in res.output and "the command was stopped" in res.output
+    assert time.monotonic() - began < 10
+
+
+def test_heartbeat_stops_its_command_once_the_estate_moves_to_a_newer_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("taskmanager.cli.main._BEAT_SECONDS", 0.05)
+    estate(tmp_path)
+    assert start(tmp_path, "S1-P1-a")[0] == 0
+    script = (
+        "import sqlite3, sys, time\n"
+        "db = sqlite3.connect(sys.argv[1])\n"
+        f"db.execute('PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}')\n"
+        "db.close()\n"
+        "time.sleep(10)\n"
+    )
+    began = time.monotonic()
+    res = _wrapped(tmp_path, "S1-P1-a", script=script)
+    assert res.exit_code == 1, res.output
+    assert "restart it with the installed tm" in res.output
+    assert "the command was stopped" in res.output
     assert time.monotonic() - began < 10
 
 

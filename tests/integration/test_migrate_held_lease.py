@@ -221,8 +221,8 @@ def test_tm_db_migrate_names_a_live_web_server_after_the_kept_lease_and_before_t
     assert said(migrated) == (
         f"{migrated_line(root)} "
         f"Kept the lease of {TASK} (agent-a): its step closes with this tm "
-        f"tm web (pid {server.pid}) may still run the code it started with: `tm web stop`, then "
-        f"`{restart}` "
+        f"tm web (pid {server.pid}) may still run the code it started with: `tm web stop -C {root}`, "
+        f"then `{restart} -C {root}` "
         f"Migrated archive.db from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is "
         f"{archive_backup}"
     )

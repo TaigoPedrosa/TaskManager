@@ -210,8 +210,8 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   old schema reruns that command after the migration, with the same agent and token.
 - `tm db migrate` refuses while a land or sync job runs, with nothing written. Run it again once
   the job ends.
-- A `tm web` started before a migration stops itself. `tm db migrate` names a web server older
-  than 0.3.28 and says to stop it and start `tm web --bg` again.
+- A `tm web` started before a migration stops itself. `tm db migrate` names the web server it
+  finds running and says to stop it and start `tm web --bg` again.
 - "with no lease live" in the notes above no longer applies.
 
 ## Development
