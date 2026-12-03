@@ -157,6 +157,9 @@ A question nobody in the loop can answer is not a reason to stop and ask: releas
 |:--|:--|:--|
 | `Invalid value: no .taskmanager at <dir>: pass -C, set TM_ROOT, or run tm init there` | 2 | you are outside the project; pass `-C <project root>` |
 | `this directory holds a pre-lifecycle estate: run tm init --archive ...` | 1 | the estate predates this version and the move below has not run; stop and report, never run `tm init` yourself |
+| `state.db is schema <n>; run tm db migrate, which copies it to <backup> and then migrates it to schema <N> keeping every lease, then run this command again` | 1 | run `tm db migrate` yourself, then run the refused command again; your lease and token are kept |
+| `state.db was not migrated: job <id> (<kind> of <node>, pid <pid>) is still running, and a job whose estate changes schema mid-step stops without recording where it got to. Run tm db migrate again once it ends` | 1 | a land or sync job is still running; run `tm db migrate` again once it ends |
+| `state.db moved to schema <n> after this tm process opened it at schema <N>: restart it with the installed tm` | 1 | this process started before a migration; start it again with the installed tm |
 | `action: blocked` with a `reason` | 3 | nothing was claimed; the reason names the edge, decision, condition, sync or lease |
 | `import refused, nothing written: <file>: unknown ids [...]` | 1 | the document depends on ids that do not exist yet |
 | a refusal naming a field and a fix | 1 | a flag rule or the cycle check refused the write; nothing was written |

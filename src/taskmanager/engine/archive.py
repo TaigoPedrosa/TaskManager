@@ -15,7 +15,7 @@ from typing import Final, NamedTuple
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.status import DecisionStatus, Status
-from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.connection import DatabaseManager, StateConnection, check_state_schema
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import (
@@ -462,7 +462,8 @@ def refuse_clashing_archive(root: Path, incoming: Path) -> None:
     different node here, in the hot databases or the archive."""
     _ensure_archive(root)
     db = DatabaseManager(root / ".taskmanager")
-    with closing(sqlite3.connect(db.state_db)) as conn:
+    with closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn:
+        check_state_schema(conn)
         conn.execute("ATTACH DATABASE ? AS archive", (str(archive_path(root)),))
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
         for store in ("main", "archive"):
@@ -481,7 +482,7 @@ def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> No
     """Adds every spec of the archive at `incoming` to this one; what it holds already stays.
     `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold are tiers."""
     _ensure_archive(root)
-    with closing(sqlite3.connect(archive_path(root))) as conn:
+    with closing(sqlite3.connect(archive_path(root), factory=StateConnection)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
         conn.execute("CREATE TEMP TABLE subtree AS SELECT id FROM incoming.nodes")

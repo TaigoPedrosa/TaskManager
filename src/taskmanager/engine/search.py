@@ -20,7 +20,7 @@ from taskmanager.core.enums import (
     SearchTargetType,
 )
 from taskmanager.core.status import DecisionStatus, Status
-from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.connection import DatabaseManager, check_state_schema
 from taskmanager.db.schema import vec_nodes_sql
 from taskmanager.engine.config import DEFAULT_KEY_ENV, EmbeddingsConfig
 
@@ -381,6 +381,8 @@ class SearchEngine:
         kinds = tuple(kinds)
         with self.db.get_state_connection() as conn:
             if rebuild or self._never_indexed(conn):
+                # DDL runs in autocommit, so no commit() check stands between it and the file.
+                check_state_schema(conn)
                 conn.execute("DROP TABLE IF EXISTS vec_nodes")
                 conn.execute(vec_nodes_sql(self.settings.dimensions))
                 conn.execute("DELETE FROM index_state")

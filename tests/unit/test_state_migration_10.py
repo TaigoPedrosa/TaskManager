@@ -1,6 +1,5 @@
 import json
 import sqlite3
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -8,11 +7,9 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.models import FileLock, Lease
 from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import archive_path, archived_repo
 
@@ -115,9 +112,7 @@ def _save(db_file: Path, nodes: dict[str, tuple[list[str], dict[str, object]]]) 
         conn.close()
 
 
-def schema_9_estate(
-    root: Path, monkeypatch: pytest.MonkeyPatch, *, archive: bool = False, live_lease: bool = False
-) -> None:
+def schema_9_estate(root: Path, monkeypatch: pytest.MonkeyPatch, *, archive: bool = False) -> None:
     """state.db, and archive.db with `archive`, at schema 9, holding `NODES` as written then."""
     tm_dir = root / ".taskmanager"
     _schema_9(tm_dir / "state.db")
@@ -129,22 +124,7 @@ def schema_9_estate(
         _save(archive_path(root), {f"OLD-{node_id}": row for node_id, row in before.items()})
     with monkeypatch.context() as at_9:
         at_9.setattr(connection, "STATE_SCHEMA_VERSION", 9)
-        live = DatabaseManager(tm_dir)
-        if live_lease:
-            now = datetime.now(tz=UTC)
-            RuntimeRepository(live).acquire_lease(
-                Lease(
-                    task_id="ONE",
-                    agent_id="implementer",
-                    session_id="s",
-                    branch_name="tm/ONE",
-                    ttl_seconds=3600,
-                    acquired_at=now,
-                    last_heartbeat=now,
-                ),
-                [FileLock(file_path="api:a.py", task_id="ONE")],
-            )
-        live.close()
+        DatabaseManager(tm_dir).close()
 
 
 def _rows(db_file: Path) -> dict[str, tuple[str, str, str, int]]:
@@ -253,25 +233,6 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(
         )
         for node_id in NODES
     } == {node_id: row[2:] for node_id, row in NODES.items()}
-
-
-def test_a_schema_9_estate_with_a_live_lease_is_refused_and_left_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    schema_9_estate(tmp_path, monkeypatch, live_lease=True)
-    tm_dir = tmp_path / ".taskmanager"
-    state_db = tm_dir / "state.db"
-    config = tm_dir / "config.yaml"
-    config.write_text("models:\n  default: claude-sonnet-5-5\n", encoding="utf-8")
-    before = _dump(state_db)
-
-    result = runner.invoke(app, ["db", "migrate", "--path", str(tmp_path)])
-
-    assert result.exit_code == 1
-    assert "ONE (implementer) still hold a lease" in " ".join(result.output.split())
-    assert _dump(state_db) == before
-    assert config.read_text(encoding="utf-8") == "models:\n  default: claude-sonnet-5-5\n"
-    assert not (tm_dir / "state.db.schema9.bak").exists()
 
 
 def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(

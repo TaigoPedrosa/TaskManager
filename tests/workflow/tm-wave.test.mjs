@@ -25,8 +25,9 @@ const gets = ops => ops.filter(c => / task get /.test(c))
 const RUN1 = '00000000000000000000000000000001'
 const discoverCmd = ops => ops.find(c => / wave discover /.test(c)).match(/^out=\$\((.*) 2>&1\); rc=/)[1]
 // A release the script makes without having read a claim can name only the agent.
-const RELEASE_T1 = 'tm task release T1 --agent wf-s1-T1 >/dev/null 2>&1'
-const releaseOf = token => `tm task release T1 --agent wf-s1-T1 --token ${token} >/dev/null 2>&1`
+const releaseCmd = (id, args) => `out=$({ tm task release ${id} ${args} >/dev/null; } 2>&1); rc=$?; printf '%s\\n' "$out"; printf '__CHECK '; printf '%s' "$out" | cksum; exit $rc`
+const RELEASE_T1 = releaseCmd('T1', '--agent wf-s1-T1')
+const releaseOf = token => releaseCmd('T1', `--agent wf-s1-T1 --token ${token}`)
 const REVIEWERS = { task: 'task-reviewer', rereview: 'scoped-re-reviewer', container: 'branch-reviewer' }
 const METHOD = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
 const scopeOf = work => work.prompt.split('\n').find(line => line.startsWith('Scope: '))
@@ -653,6 +654,37 @@ test('a claim that exits 0 but prints no readable step is released, not left to 
   assert.ok(result.results[0].trail.some(t => t.startsWith('released, its claim printed no step')))
 })
 
+const STALE = 'state.db is schema 3; run `tm db migrate`, which copies it to state.db.bak and then migrates it to schema 4 keeping every lease, then run this command again'
+const unreadableClaim = extra => makeTm({
+  chosen: [T1],
+  nodes: { T1: node('READY', 'implement') },
+  start: { T1: [{ text: 'action: implement', exit: 0 }] },
+  ...extra,
+})
+const releasedTrail = result => result.results[0].trail.find(t => t.startsWith('released, its claim printed no step'))
+
+test('a release tm refuses leaves the last line of its stderr on the trail, and only that line', async () => {
+  const tm = unreadableClaim({ releaseExit: 1, releaseErr: `Traceback noise\nmore noise\n${STALE}` })
+  const { result } = await runWave({ args: ARGS, tm })
+  assert.equal(releasedTrail(result), `released, its claim printed no step: action: implement (tm refused the release: ${STALE})`)
+})
+
+test('a release whose runner output cannot be read says the runner failed', async () => {
+  const tm = unreadableClaim({ corrupt: inner => / task release /.test(inner) })
+  const { result } = await runWave({ args: ARGS, tm })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement (the runner failed; tm run sweep returns the step once its lease expires)')
+})
+
+test('a release tm accepts leaves no note on the trail', async () => {
+  const { result } = await runWave({ args: ARGS, tm: unreadableClaim({}) })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement')
+})
+
+test('a release that exits 1 without printing says so by its exit', async () => {
+  const { result } = await runWave({ args: ARGS, tm: unreadableClaim({ releaseExit: 1 }) })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement (tm refused the release: exit 1)')
+})
+
 test('holdMerge stops a node before its merge claim', async () => {
   const tm = makeTm({ chosen: [{ ...T1, action: 'merge' }], nodes: { T1: node('REVIEWED', 'merge', { outcome: 'approve' }) } })
   const { ops, result } = await runWave({ args: { ...ARGS, holdMerge: ['T1'] }, tm })
@@ -955,7 +987,7 @@ test('a spec review whose repository reviewer died runs no seam reviewer and rel
     agents: prompt => (prompt.includes('Repository: b') ? null : closesOn(tm)(prompt)),
   })
   assert.deepEqual(work.map(w => w.opts.label), ['review:S1:a', 'review:S1:b'])
-  assert.deepEqual(releases(ops), ['tm task release S1 --agent wf-s1-S1 --token k1 >/dev/null 2>&1'])
+  assert.deepEqual(releases(ops), [releaseCmd('S1', '--agent wf-s1-S1 --token k1')])
   assert.ok(result.results[0].trail.some(l => l.startsWith('released, the reviewer of b died')), result.results[0].trail)
 })
 

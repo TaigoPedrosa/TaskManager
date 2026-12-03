@@ -635,7 +635,7 @@ def test_open_older_schema_without_migrate_refuses_and_leaves_the_file_untouched
     assert str(refused.value) == (
         f"state.db is schema {schema}; run `tm db migrate`, which copies it to "
         f"{estate / f'state.db.schema{schema}.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION}"
+        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
     )
     assert _user_version(estate / "state.db") == schema
     assert _sha256(estate / "state.db") == before
@@ -781,12 +781,35 @@ def test_an_older_schema_is_only_its_refusal_from_every_command_and_stays_unmigr
     assert " ".join(err.split()) == (
         f"state.db is schema 2; run `tm db migrate`, which copies it to "
         f"{root / '.taskmanager' / 'state.db.schema2.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION}"
+        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
     ), out + err
     assert out == ""
     assert _user_version(state_db) == 2
     assert _sha256(state_db) == before
     assert not state_db.with_name("state.db.schema2.bak").exists()
+
+
+def test_the_overview_tells_an_agent_refused_by_an_older_schema_to_migrate_and_rerun() -> None:
+    result = runner.invoke(app, ["guide", "overview"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "| `state.db is schema <n>; run tm db migrate, which copies it to <backup> and then "
+        "migrates it to schema <N> keeping every lease, then run this command again` | 1 | run "
+        "`tm db migrate` yourself, then run the refused command again; your lease and token are "
+        "kept |"
+    ) in result.stdout.splitlines()
+
+
+def test_the_overview_tells_an_agent_refused_after_a_migration_to_restart_its_process() -> None:
+    result = runner.invoke(app, ["guide", "overview"])
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "| `state.db moved to schema <n> after this tm process opened it at schema <N>: restart "
+        "it with the installed tm` | 1 | this process started before a migration; start it again "
+        "with the installed tm |"
+    ) in result.stdout.splitlines()
 
 
 def test_rev_increases_on_status_and_title_change_through_save_node(tmp_path: Path) -> None:

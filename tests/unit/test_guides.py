@@ -652,6 +652,16 @@ def rendered(tmp_path: Path) -> Callable[[str], str]:
     return render
 
 
+def test_review_guide_lets_a_reviewer_refused_by_an_older_schema_migrate_as_the_overview_says(
+    rendered: Callable[[str], str],
+) -> None:
+    overview = rendered("overview")
+    assert "| 1 | run `tm db migrate` yourself, then run the refused command again;" in overview
+    checkout = rendered("review").split("## 2. Check out what you review", 1)[1]
+    allowed = checkout.split("## 3.", 1)[0]
+    assert "`tm db migrate` when a command refuses an older `state.db`" in allowed
+
+
 def test_review_guide_reviews_a_container_once_on_its_landed_target(
     rendered: Callable[[str], str],
 ) -> None:

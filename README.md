@@ -204,6 +204,16 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 - `tm task complete` refuses a step whose commits touch a path outside `declared_files`: declare
   the path with `tm task update <task> --set declared_files=[...]`, or take it off the branch.
 
+## Upgrading to 0.3.28
+
+- `tm db migrate` runs with leases live and keeps them. A step whose command was refused with the
+  old schema reruns that command after the migration, with the same agent and token.
+- `tm db migrate` refuses while a land or sync job runs, with nothing written. Run it again once
+  the job ends.
+- A `tm web` started before a migration stops itself. `tm db migrate` names a web server older
+  than 0.3.28 and says to stop it and start `tm web --bg` again.
+- "with no lease live" in the notes above no longer applies.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.

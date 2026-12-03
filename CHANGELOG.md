@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
+  command after the migration. It refuses while a land or sync job runs, with nothing written.
+- A `tm web` started before a migration stops itself, and `tm db migrate` names a web server older
+  than 0.3.28.
+
+### Fixed
+
+- `tm db migrate` refused while a lease was live, and the lease holder's commands refused the old
+  schema, so an estate with a step in flight could not migrate.
+
 ## [0.3.27] - 2026-12-02
 
 ### Added

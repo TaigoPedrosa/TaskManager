@@ -244,9 +244,11 @@ async function lineage(n) {
 // Only this claim's own lease is released: tm refuses --agent and --token for any other, so a
 // release racing a later claim of the node changes nothing.
 async function release(n, trail, why, token) {
-  const r = await op('release', n.id, `${TM} task release ${q(n.id)} ${owner(n, token)} >/dev/null 2>&1`, /^__EXIT:(\d+)\s*$/)
-  const refused = r && r.exit === 0 ? '' : ' (tm refused the release or the runner failed; tm run sweep returns the step once its lease expires)'
-  trail.push(`released, ${why}${refused}`)
+  const r = await op('release', n.id, checked(`{ ${TM} task release ${q(n.id)} ${owner(n, token)} >/dev/null; }`), CHECKED, { valid: m => cksum(m[1]) === m[2] })
+  let note = ''
+  if (!r) note = ' (the runner failed; tm run sweep returns the step once its lease expires)'
+  else if (r.exit !== 0) note = ` (tm refused the release: ${r.m[1].split('\n').filter(l => l.trim()).pop() ?? `exit ${r.exit}`})`
+  trail.push(`released, ${why}${note}`)
 }
 
 // The claim tm granted, rebuilt from the node's live lease when the runner's copy of tm task start's

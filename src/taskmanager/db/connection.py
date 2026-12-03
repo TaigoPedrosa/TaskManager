@@ -4,6 +4,8 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import TracebackType
+from typing import Any, Literal
 
 import sqlite_vec  # type: ignore[import-untyped]
 
@@ -18,7 +20,7 @@ from taskmanager.db.schema import (
     STATE_SCHEMA_VERSION,
     vec_nodes_sql,
 )
-from taskmanager.db.utils import lease_alive, parse_db_datetime
+from taskmanager.db.utils import job_process_alive, lease_alive, parse_db_datetime
 
 _SQLITE_HEADER = b"SQLite format 3\x00"
 # The database files a pre-lifecycle tm kept; an archive moves each with its WAL and shared memory.
@@ -41,9 +43,62 @@ class PreLifecycleEstate(Exception):
 
 
 class StateSchemaTooNew(Exception):
-    def __init__(self, found: int) -> None:
+    """`running` says this process opened the estate at its own schema before it moved on, so
+    the installed tm is the newer one and a restart, not an upgrade, is the fix."""
+
+    def __init__(self, found: int, running: bool = False) -> None:
         super().__init__(
-            f"state.db is schema {found}, newer than this tm ({STATE_SCHEMA_VERSION}): upgrade tm"
+            f"state.db moved to schema {found} after this tm process opened it at schema "
+            f"{STATE_SCHEMA_VERSION}: restart it with the installed tm"
+            if running
+            else f"state.db is schema {found}, newer than this tm ({STATE_SCHEMA_VERSION}): "
+            "upgrade tm"
+        )
+
+
+# The state-schema databases this process opened at `STATE_SCHEMA_VERSION`, by resolved path, so
+# one that opened estate A still reads a newer estate B it never opened as "upgrade tm".
+_OPENED: set[Path] = set()
+
+
+class StateConnection(sqlite3.Connection):
+    """A connection to a database at the state schema that refuses to commit a transaction once
+    the database has moved past this tm's schema. A write that began before the move is refused
+    by SQLite itself (its WAL snapshot is stale); one that began after it lands here."""
+
+    def __init__(self, database: str | Path, *args: Any, **kwargs: Any) -> None:
+        super().__init__(database, *args, **kwargs)
+        self.path = Path(database).resolve()
+
+    def commit(self) -> None:
+        if self.in_transaction:
+            try:
+                check_state_schema(self)
+            except BaseException:
+                self.rollback()
+                raise
+        super().commit()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> Literal[False]:
+        # sqlite3's own __exit__ commits in C, past any override of commit().
+        if exc_type is None:
+            self.commit()
+        else:
+            self.rollback()
+        return False
+
+
+def check_state_schema(conn: sqlite3.Connection) -> None:
+    """Raises `StateSchemaTooNew` when the database `conn` reads has moved past this tm."""
+    found: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    if found > STATE_SCHEMA_VERSION:
+        raise StateSchemaTooNew(
+            found, running=isinstance(conn, StateConnection) and conn.path in _OPENED
         )
 
 
@@ -52,12 +107,17 @@ class StateNotInitialized(Exception):
         super().__init__(f"{state_db} holds no estate: run `tm init` first")
 
 
-class LeasesHeld(Exception):
-    def __init__(self, leases: list[str]) -> None:
+class JobsRunning(Exception):
+    def __init__(self, jobs: list[str]) -> None:
+        named, verb, ends = (
+            (f"job {jobs[0]}", "is", "it ends")
+            if len(jobs) == 1
+            else (f"jobs {', '.join(jobs)}", "are", "they end")
+        )
         super().__init__(
-            f"state.db was not migrated: {', '.join(leases)} still hold a lease, and a step in "
-            "flight would lose its next tm command to the new schema. Migrate once each closes, "
-            "is released, or lapses past its TTL"
+            f"state.db was not migrated: {named} {verb} still running, and a job whose estate "
+            "changes schema mid-step stops without recording where it got to. Run `tm db migrate` "
+            f"again once {ends}"
         )
 
 
@@ -65,7 +125,8 @@ class StateSchemaTooOld(Exception):
     def __init__(self, found: int, backup: Path) -> None:
         super().__init__(
             f"state.db is schema {found}; run `tm db migrate`, which copies it to {backup} and "
-            f"then migrates it to schema {STATE_SCHEMA_VERSION}"
+            f"then migrates it to schema {STATE_SCHEMA_VERSION} keeping every lease, then run "
+            "this command again"
         )
 
 
@@ -94,6 +155,34 @@ def _live_leases(conn: sqlite3.Connection) -> list[str]:
         )
         if lease_alive(ttl, parse_db_datetime(beat), now)
     ]
+
+
+def _may_run(job_id: str, pid: int) -> bool:
+    try:
+        return job_process_alive(job_id, pid)
+    except OSError:
+        return True
+
+
+def _running_jobs(conn: sqlite3.Connection) -> list[str]:
+    """Each job whose runner may still be mid-step, as `<id> (<kind> of <node>, pid <pid>)`. A job
+    holds while it is `running`, its node's lease is live, and its pid is not recorded yet or
+    still runs it; a parked job is not `running`, and a dead runner leaves its lease to lapse. A
+    pid `ps` cannot read holds too: its runner may be mid-step, and its lease lapses if not."""
+    now = datetime.now(tz=UTC)
+    held = []
+    for job_id, kind, node_id, pid, ttl, beat in conn.execute(
+        "SELECT jobs.id, jobs.kind, jobs.node_id, jobs.pid, leases.ttl_seconds, "
+        "leases.last_heartbeat FROM jobs JOIN leases ON leases.task_id = jobs.node_id "
+        "WHERE jobs.state = 'running' ORDER BY jobs.id"
+    ):
+        if not lease_alive(ttl, parse_db_datetime(beat), now):
+            continue
+        if pid is not None and not _may_run(job_id, pid):
+            continue
+        process = "pid not yet recorded" if pid is None else f"pid {pid}"
+        held.append(f"{job_id} ({kind} of {node_id}, {process})")
+    return held
 
 
 def _is_sqlite(path: Path) -> bool:
@@ -141,14 +230,22 @@ class DatabaseManager:
         # check_same_thread=False only so a dead thread's connection, and close(), can be closed
         # from whichever thread gets there; no connection is ever used by a thread other than
         # its own.
-        conn = sqlite3.connect(str(db_path), timeout=5.0, check_same_thread=False)
+        is_state = db_path == self.state_db
+        conn = sqlite3.connect(
+            str(db_path),
+            timeout=5.0,
+            check_same_thread=False,
+            factory=StateConnection if is_state else sqlite3.Connection,
+        )
         conn.execute("PRAGMA busy_timeout = 5000;")
-        if db_path == self.state_db:
+        if is_state:
             try:
                 self._migrate_state(conn)
             except BaseException:
                 conn.close()
                 raise
+            if conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION:
+                _OPENED.add(db_path.resolve())
         conn.execute("PRAGMA foreign_keys = ON;")
         # After any refusal above: turning WAL on rewrites the file's header even for a
         # database this call is about to refuse outright, and a refusal must leave it untouched.
@@ -165,10 +262,13 @@ class DatabaseManager:
         # Named after the file, so migrating archive.db, which shares this schema, keeps its own.
         return self.state_db.with_name(f"{self.state_db.name}.schema{schema}.bak")
 
-    def migrate_state(self, before_commit: Callable[[int], None] | None = None) -> int | None:
+    def migrate_state(
+        self, before_commit: Callable[[int], None] | None = None, *, jobs_hold: bool = True
+    ) -> int | None:
         """Brings `state.db` to `STATE_SCHEMA_VERSION` and returns the schema it was at, or None
         when there was nothing to migrate. `before_commit` gets that schema once every step has
-        run and before they commit, so whatever it raises leaves `state.db` where it was."""
+        run and before they commit, so whatever it raises leaves `state.db` where it was. With
+        `jobs_hold`, a land or sync job still running refuses it with `JobsRunning`."""
         if self.is_pre_lifecycle():
             raise PreLifecycleEstate()
         if not self.state_db.exists():
@@ -177,7 +277,19 @@ class DatabaseManager:
         conn = sqlite3.connect(str(self.state_db), timeout=5.0)
         try:
             conn.execute("PRAGMA busy_timeout = 5000;")
-            return self._migrate_state(conn, migrate=True, before_commit=before_commit)
+            return self._migrate_state(
+                conn, migrate=True, before_commit=before_commit, jobs_hold=jobs_hold
+            )
+        finally:
+            conn.close()
+
+    def live_leases(self) -> list[str]:
+        """Each live lease in `state.db`, as `<node> (<agent>)`. Read through a plain connection,
+        as `migrate_state` reads, so it never opens the estate through the schema check."""
+        conn = sqlite3.connect(str(self.state_db), timeout=5.0)
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            return _live_leases(conn)
         finally:
             conn.close()
 
@@ -187,6 +299,7 @@ class DatabaseManager:
         *,
         migrate: bool = False,
         before_commit: Callable[[int], None] | None = None,
+        jobs_hold: bool = False,
     ) -> int | None:
         """Every `state.db` connection passes here, and only `migrate_state` passes `migrate`:
         opening the estate never changes its schema, so a build that carries a migration cannot
@@ -198,7 +311,7 @@ class DatabaseManager:
         if version == STATE_SCHEMA_VERSION:
             return None
         if version > STATE_SCHEMA_VERSION:
-            raise StateSchemaTooNew(version)
+            raise StateSchemaTooNew(version, running=self.state_db.resolve() in _OPENED)
         has_nodes = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'"
         ).fetchone()
@@ -218,9 +331,9 @@ class DatabaseManager:
             if version > STATE_SCHEMA_VERSION:
                 raise StateSchemaTooNew(version)
             if version < STATE_SCHEMA_VERSION:
-                held = _live_leases(conn)
-                if held:
-                    raise LeasesHeld(held)
+                running = _running_jobs(conn) if jobs_hold else []
+                if running:
+                    raise JobsRunning(running)
                 self._back_up_state(version)
             for target in range(version + 1, STATE_SCHEMA_VERSION + 1):
                 # Not `executescript`: it commits whatever transaction is already open before
@@ -289,7 +402,13 @@ class DatabaseManager:
 
     @contextmanager
     def get_state_connection(self) -> Generator[sqlite3.Connection]:
-        conn = self._thread_conn("state", self.state_db, load_vec=True)
+        conn: sqlite3.Connection | None = getattr(self._local, "state", None)
+        if conn is None:
+            conn = self._thread_conn("state", self.state_db, load_vec=True)
+        elif self._spec_tx_depth == 0:
+            # A held connection outlives a migration another process runs; a new one was
+            # checked as it opened.
+            check_state_schema(conn)
         try:
             yield conn
         except BaseException:

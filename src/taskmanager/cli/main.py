@@ -15,7 +15,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import typer
 from dishka import Container, make_container
@@ -56,7 +56,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.db.connection import (
     DatabaseManager,
-    LeasesHeld,
+    JobsRunning,
     StateNotInitialized,
     StateSchemaTooNew,
     StateSchemaTooOld,
@@ -3648,6 +3648,15 @@ def _live_web_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
+def _web_restart_command(url: str) -> str:
+    # `tm web`'s defaults serve loopback and open a browser; a restart serves where this one did,
+    # and the panel already open reconnects by itself.
+    served = urlsplit(url)
+    host = str(served.hostname)
+    expose = "" if _is_loopback(host) else " --expose"
+    return f"tm web --bg --host {host} --port {served.port}{expose} --no-open"
+
+
 def _checked_web_root(host: str, path: Path | None, expose: bool) -> Path:
     # The Host pin stops a browser, not a script: any client that reaches the port can send
     # `Host: localhost` and then add and run a verification command.
@@ -3873,7 +3882,8 @@ def db_migrate(
 ) -> None:
     """Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup
     API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
-    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too."""
+    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too. Live
+    leases are kept; a land or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     db = DatabaseManager(root / ".taskmanager")
@@ -3896,7 +3906,7 @@ def db_migrate(
             f"[red]Error:[/red] TaskManager is not initialized in {root}. Run 'tm init' first."
         )
         raise typer.Exit(code=1) from None
-    except LeasesHeld as exc:
+    except JobsRunning as exc:
         _stderr.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     if found is None:
@@ -3908,12 +3918,26 @@ def db_migrate(
         )
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
+    if found is not None:
+        kept = db.live_leases()
+        if len(kept) == 1:
+            print(f"Kept the lease of {escape(kept[0])}: its step closes with this tm")
+        elif kept:
+            print(f"Kept the leases of {escape(', '.join(kept))}: their steps close with this tm")
+        # A server older than this release cannot stop itself on a schema it does not read.
+        web = _live_web_record(root)
+        if web is not None:
+            print(
+                f"tm web (pid {web['pid']}) may still run the code it started with: "
+                f"`tm web stop`, then `{_web_restart_command(web['url'])}`"
+            )
     if not archive_path(root).exists():
         return
     # archive.db holds the state schema too, and reading it refuses any other version.
     archive = DatabaseManager(root / ".taskmanager")
     archive.state_db = archive_path(root)
-    archived = archive.migrate_state()
+    # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
+    archived = archive.migrate_state(jobs_hold=False)
     if archived is not None:
         print(
             f"[green]Migrated archive.db from schema {archived} to {STATE_SCHEMA_VERSION}"

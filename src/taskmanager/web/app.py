@@ -8,7 +8,9 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import re
+import signal
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator, Callable, Iterator
@@ -36,7 +38,7 @@ from taskmanager.core.status import (
     Status,
 )
 from taskmanager.db.cache_repo import CacheRepository
-from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.connection import DatabaseManager, StateSchemaTooNew
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import TaskManagerProvider
@@ -416,7 +418,16 @@ def _decision_item(node: Node, node_repo: NodeRepository, assets_dir: Path) -> d
 _NOT_ADDABLE = frozenset({Status.COMPLETED, Status.ABANDONED, Status.SUPERSEDED})
 
 
-def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = None) -> FastAPI:
+def _sigterm_self() -> None:
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def create_app(
+    project_root: Path,
+    host: str = "127.0.0.1",
+    port: int | None = None,
+    stop: Callable[[], None] = _sigterm_self,
+) -> FastAPI:
     # `port=None` (in-process tests) skips Host pinning and keeps only the Origin-must-equal-Host
     # check; `tm web` always passes the port it bound.
     admits_host = _host_pin(host, port) if port is not None else None
@@ -451,6 +462,7 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
         condition_ttl=_condition_ttl,
         state_db=db_mgr.state_db,
         cache_db=db_mgr.cache_db,
+        stop=stop,
     )
 
     async def live_loop() -> None:
@@ -481,6 +493,12 @@ def create_app(project_root: Path, host: str = "127.0.0.1", port: int | None = N
     # No /docs or /redoc: both pages load unpinned scripts from a CDN into this origin.
     app = FastAPI(title="TaskManager Visualizer", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(_SameOriginOnly, admits_host=admits_host)
+
+    @app.exception_handler(StateSchemaTooNew)
+    async def schema_moved(request: Request, exc: StateSchemaTooNew) -> JSONResponse:
+        _logger.error("%s %s: %s", request.method, request.url.path, exc)
+        stop()
+        return JSONResponse({"detail": str(exc)}, status_code=503)
 
     def new_view() -> DisplayView:
         """One snapshot per request, so every display in one response reads the same tree."""

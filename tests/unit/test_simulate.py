@@ -268,12 +268,12 @@ def test_simulate_issues_no_sql_statement(estate: Estate) -> None:
 
     calls: list[str] = []
     with estate.db.get_state_connection() as conn:
-        conn.set_trace_callback(calls.append)
+        pass
+    conn.set_trace_callback(calls.append)
     try:
         simulate(snap, depth=4, size=10, max_strong=10, specs=None)
     finally:
-        with estate.db.get_state_connection() as conn:
-            conn.set_trace_callback(None)
+        conn.set_trace_callback(None)
 
     assert calls == []
 

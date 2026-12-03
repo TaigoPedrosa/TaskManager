@@ -109,7 +109,7 @@ function queue(list) {
 
 // `parked` names jobs already stopped for an agent before the run starts, as an earlier tick left them.
 // `lists` maps a list command, as `task list --plan P1`, to the ids of the rows it prints; a list not named prints none.
-export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, releaseExit = 0, discover, corrupt = () => false, reshape = (inner, stdout) => stdout } = {}) {
+export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, releaseExit = 0, releaseErr = '', discover, corrupt = () => false, reshape = (inner, stdout) => stdout } = {}) {
   const state = structuredClone(nodes)
   const starts = Object.fromEntries(Object.entries(start).map(([id, list]) => [id, queue(list)]))
   const jobs = Object.fromEntries(Object.entries(job).map(([id, list]) => [id, queue(list)]))
@@ -155,6 +155,7 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
       if ((c.action === 'merge' || c.action === 'sync') && stopped.has(c.job)) handed.add(c.job)
       return reply
     }
+    if (/^\{ \S+ task release \S+ --agent wf-\S+(?: --token \S+)? >\/dev\/null; \}$/.test(inner)) return { text: releaseExit === 0 ? '' : releaseErr, exit: releaseExit }
     m = inner.match(/^\S+ job status (\S+)(?: --wait \d+)? --fields (\S+)$/)
     if (m && jobs[m[1]]) {
       const reply = jobs[m[1]]()
@@ -188,9 +189,6 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
         const check = typeof bad === 'string' ? bad : bad ? wrongCksum(realCksum(text)) : realCksum(text)
         // reshape stands in for a runner that retypes the right bytes in a different layout.
         return { stdout: reshape(m[1], `${text}\n__CHECK ${check}\n__EXIT:${exit}\n`) }
-      }
-      if (/^\S+ task release \S+ --agent wf-\S+(?: --token \S+)? >\/dev\/null 2>&1$/.test(cmd)) {
-        return { stdout: `__EXIT:${releaseExit}\n` }
       }
       if (cmd === "od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'; echo") return { stdout: `${String(++runs).padStart(32, '0')}\n__EXIT:0\n` }
       if (/^\S+ wave unreserve --session \S+( \S+)+ >\/dev\/null 2>&1$/.test(cmd)) return { stdout: '__EXIT:0\n' }

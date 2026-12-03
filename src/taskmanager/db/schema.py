@@ -561,6 +561,10 @@ def claude_ids_as_tiers_in_nodes(conn: sqlite3.Connection, among: str = "nodes")
         )
 
 
+# Every migration keeps each `leases` row whole, all thirteen columns and `token` included, and
+# leaves `last_heartbeat` where it was: `tm db migrate` runs with steps in flight, and each closes
+# after it with the agent and token it claimed with. tests/integration/test_migrate_held_lease.py
+# holds it.
 STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     2: "ALTER TABLE nodes ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;\n" + NODE_REV_TRIGGERS_SQL,
     3: _rebuild_nodes(_NODES_BODY_SQL_V3, _NODE_COLUMNS_V2),

@@ -66,6 +66,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import declared_files_of, is_locked_path
+from taskmanager.db.utils import job_process_alive
 from taskmanager.di.container import create_container
 from taskmanager.engine import git as gitops
 from taskmanager.engine import selection
@@ -295,18 +296,11 @@ def _pid_gone(pid: int) -> bool:
 
 def _stop_process(job: Job) -> None:
     """Stops the detached process running `job`, with its git children, so a job expired under
-    it cannot push or keep heartbeating a lease it no longer owns. The pid is matched against
-    the job's own command line first: a pid recorded long ago may name an unrelated process."""
+    it cannot push or keep heartbeating a lease it no longer owns."""
     if job.pid is None or job.pid == os.getpid():
         return
     try:
-        command = subprocess.run(
-            ["ps", "-ww", "-o", "command=", "-p", str(job.pid)],
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout
-        if f"taskmanager.engine.landing run {job.id}" in command:
+        if job_process_alive(job.id, job.pid):
             os.killpg(job.pid, signal.SIGTERM)
     except OSError as exc:
         _log.warning("could not stop job %s (pid %s): %s", job.id, job.pid, exc)

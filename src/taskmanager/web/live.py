@@ -20,6 +20,7 @@ from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Lease, Node
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import StateSchemaTooNew
 from taskmanager.db.graph_reader import GraphData
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
@@ -241,7 +242,9 @@ class LiveHub:
         state_db: Path,
         cache_db: Path,
         clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
+        stop: Callable[[], None] = lambda: None,
     ) -> None:
+        self._stop = stop
         self._snapshots = snapshots
         self._cache = cache
         self._node_repo = node_repo
@@ -368,6 +371,10 @@ class LiveHub:
             return {"type": "error", "re": frame.id, "detail": "the estate is not built yet"}
         try:
             return self._answer(session, frame)
+        except StateSchemaTooNew as exc:
+            _logger.error("subscribe %s: %s", frame.id, exc)
+            self._stop()
+            return {"type": "error", "re": frame.id, "detail": str(exc)}
         except Exception:
             # An uncaught error drops the socket, and the client reconnects with the same frame.
             _logger.exception("subscribe %s could not be answered", frame.id)
@@ -456,6 +463,9 @@ class LiveHub:
         except Exception as exc:
             # The change that failed must still read as unseen once the retry is due.
             self._last_versions = None
+            if isinstance(exc, StateSchemaTooNew):
+                _logger.error("estate build failed: %s", exc)
+                self._stop()
             if self.document is None:
                 # Nothing to serve: the app's startup refuses, as on a schema it cannot read.
                 raise

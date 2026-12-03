@@ -375,13 +375,13 @@ def test_candidates_and_select_issue_no_sql_statement(estate: Estate) -> None:
 
     calls: list[str] = []
     with estate.db.get_state_connection() as conn:
-        conn.set_trace_callback(calls.append)
+        pass
+    conn.set_trace_callback(calls.append)
     try:
         found, held = selection.candidates(snap, None)
         selection.select(found, snap, 10, 10, strong=["strong"])
     finally:
-        with estate.db.get_state_connection() as conn:
-            conn.set_trace_callback(None)
+        conn.set_trace_callback(None)
 
     assert calls == []
     assert held == []
