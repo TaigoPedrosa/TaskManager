@@ -65,8 +65,8 @@ test('discovery asks about every spec unless specs names some', async () => {
   assert.equal(discoverCmd(some.ops), `tm wave discover --lines --reserve ${RUN1} --spec S1 --spec S2 --session s1 --harness claude-code`)
 })
 
-test('a slots or maxStrong arg is refused naming its config key', async () => {
-  for (const [key, config] of [['slots', 'dispatch.slots'], ['maxStrong', 'dispatch.max_strong']]) {
+for (const [key, config] of [['slots', 'dispatch.slots'], ['maxStrong', 'dispatch.max_strong']]) {
+  test(`a ${key} arg is refused naming its config key`, async () => {
     const made = makeTm()
     const asked = []
     const tm = { ...made, reply: cmd => (asked.push(cmd), made.reply(cmd)) }
@@ -75,8 +75,8 @@ test('a slots or maxStrong arg is refused naming its config key', async () => {
       e => e.message.startsWith(`args.${key} is no longer read: `) && e.message.includes(`run tm config set ${config} <n>`),
     )
     assert.deepEqual(asked, [], key)
-  }
-})
+  })
+}
 
 test('a discovery that exits non-zero logs the first line of its output', async () => {
   const line = '--slots is no longer read: run tm config set dispatch.slots 3'
