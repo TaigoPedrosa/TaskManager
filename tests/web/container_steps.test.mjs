@@ -142,7 +142,7 @@ test('with notify on, a plan or spec moving into FAILED raises one notification,
     },
   });
   page.run('renderNow = () => {};');
-  const n = (id, kind, status) => ({ id, kind, title: id, status, parent: null, target: 'S1' });
+  const n = (id, kind, status) => ({ id, kind, title: id, status, parent: null, target: 'S1', sched: [], deps: [], children: [] });
   socket.open();
   socket.message({ type: 'snapshot', re: null, hash: 'h', estate: { meta: { now: '2026-01-01T00:00:00+00:00' }, nodes: { S1: n('S1', 'spec', 'READY'), 'S1-P': n('S1-P', 'plan', 'READY') }, runs: [], decisions: [] }, windows: {}, bodies: {} });
   await page.run('store.setNotify(true)');

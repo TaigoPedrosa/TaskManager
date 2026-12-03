@@ -8,13 +8,27 @@ const NW_GAP = 8;
 const NW_ROW_GAP = 6;
 const NW_PANEL_DEFAULT = 640;
 
+function nwStateOf(t, E) {
+  return t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'landed' ? 'landed' : '');
+}
+
+// The "Waiting on you" column and the tab icon's dot read this one set.
+function waitingItems(E = store.estate) {
+  const items = E.decisions.filter((d) => d.state === 'open').map((d) => ({ dec: d }));
+  for (const t of Object.values(E.nodes)) {
+    const s = nwStateOf(t, E);
+    if (s === 'held' || s === 'failed') items.push({ t, st: s });
+  }
+  return items;
+}
+
 function nwBoard(E) {
   const now = store.now();
-  const c = { waiting: E.decisions.filter((d) => d.state === 'open').map((d) => ({ dec: d })), implement: [], review: [], fix: [], merge: [], landed: [] };
+  const c = { waiting: waitingItems(E), implement: [], review: [], fix: [], merge: [], landed: [] };
   for (const t of Object.values(E.nodes)) {
-    const s = t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'landed' ? 'landed' : '');
-    if (s === 'held' || s === 'failed') c.waiting.push({ t, st: s });
-    else if (s === 'implement' || s === 'review' || s === 'fix') c[s].push({ t, st: s });
+    const s = nwStateOf(t, E);
+    if (s === 'held' || s === 'failed') continue;
+    if (s === 'implement' || s === 'review' || s === 'fix') c[s].push({ t, st: s });
     else if (s.endsWith('investigate')) c.fix.push({ t, st: s });
     else if (s.startsWith('queued-')) c[s.slice(7)]?.push({ t, st: s });
     else if (s === 'merge' || s === 'wait-merge') c.merge.push({ t, st: s });

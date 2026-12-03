@@ -114,7 +114,9 @@ function notified(nodes) {
   page.run('renderNow = () => {};');
   const [socket] = sockets;
   socket.open();
-  const estate = { meta: { estate: 'e', now: '2026-01-01T00:00:00+00:00', hash: 'h0', specs: [] }, nodes: {}, runs: [], decisions: [] };
+  const ids = new Set(nodes.map((n) => n.id));
+  const held = Object.fromEntries(Object.entries(seeded('full').estate.nodes).map(([id, n]) => [id, ids.has(id) ? { ...n, status: 'READY', sched: [] } : n]));
+  const estate = { meta: { estate: 'e', now: '2026-01-01T00:00:00+00:00', hash: 'h0', specs: [] }, nodes: held, runs: [], decisions: [] };
   socket.message({ type: 'snapshot', re: 1, hash: 'h0', estate, windows: {}, bodies: {} });
   page.run('store.setNotify(true)');
   socket.message({ type: 'update', re: null, hash: 'h9', items: nodes.map((node) => ({ op: 'node', node })) });

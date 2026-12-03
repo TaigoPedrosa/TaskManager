@@ -225,6 +225,10 @@ class Element extends Node {
 
   set disabled(v) { this.toggleAttribute('disabled', Boolean(v)); }
 
+  get href() { return this.getAttribute('href') ?? ''; }
+
+  set href(v) { this.setAttribute('href', v); }
+
   get hidden() { return this.hasAttribute('hidden'); }
 
   set hidden(v) { this.toggleAttribute('hidden', Boolean(v)); }
@@ -450,6 +454,7 @@ class Document extends Node {
     this.ownerDocument = this;
     this.mutations = [];
     this.measure = null;
+    this.hidden = false;
     this.documentElement = new Element(this, 'html');
     this.appendChild(this.documentElement);
     this.head = new Element(this, 'head');
@@ -564,6 +569,8 @@ function sessionHistory(location, fire) {
 export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() } = {}) {
   const doc = new Document();
   const bodyHtml = html.slice(html.indexOf('>', html.indexOf('<body')) + 1, html.lastIndexOf('</body>'));
+  const headHtml = html.slice(html.indexOf('>', html.indexOf('<head')) + 1, html.indexOf('</head>'));
+  parseInto(doc.head, headHtml.replace(/<script[^>]*>[\s\S]*?<\/script>/g, '').replace(/<!--[\s\S]*?-->/g, ''));
   parseInto(doc.body, bodyHtml.replace(/<script>[\s\S]*?<\/script>/g, ''));
   const headScripts = [...html.slice(0, html.indexOf('<body')).matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   const bodyScripts = [...bodyHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -616,6 +623,10 @@ export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() 
     $: (sel) => doc.querySelector(sel),
     $$: (sel) => doc.querySelectorAll(sel),
     run: (code) => vm.runInContext(code, context),
+    setHidden(hidden) {
+      doc.hidden = hidden;
+      doc.dispatchEvent(new Event('visibilitychange', { bubbles: false }));
+    },
     flushFrames() {
       while (rafQueue.length) rafQueue.shift()();
     },
