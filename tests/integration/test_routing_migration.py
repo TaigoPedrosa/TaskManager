@@ -212,10 +212,9 @@ def test_a_format_5_export_restores_its_claude_ids_as_tiers_that_max_strong_coun
     assert stored_models(fresh / ".taskmanager" / "archive.db") == {"OLD-P-a": (["strong"], None)}
     models = yaml.safe_load((fresh / ".taskmanager" / "config.yaml").read_text(encoding="utf-8"))
     assert models["models"] == {"default": "standard", "strong": ["strong"]}
+    ok(fresh, "config", "set", "dispatch.max_strong", "1")
     found = ok(
-        fresh,
-        *("wave", "discover", "--harness", "claude-code", "--lines"),
-        *("--session", "s1", "--slots", "4", "--max-strong", "1"),
+        fresh, "wave", "discover", "--harness", "claude-code", "--lines", "--session", "s1"
     ).stdout.splitlines()
     chosen = {line.split()[1]: line.split()[3] for line in found if line.startswith("N ")}
     strong = [node for node in ("S1-P-b", "S1-P-c") if node in chosen]

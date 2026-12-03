@@ -114,7 +114,7 @@ def test_a_stored_target_repo_whose_clone_is_gone_blocks_no_other_write(root: Pa
 
 
 def discovered(root: Path) -> dict[str, Any]:
-    code, output = tm(root, "wave", "discover", "--session", "s", "--slots", "5")
+    code, output = tm(root, "wave", "discover", "--session", "s")
     assert code == 0, output
     data: dict[str, Any] = json.loads(output.splitlines()[0])
     return data

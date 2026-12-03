@@ -375,13 +375,13 @@ def test_candidates_and_select_issue_no_sql_statement(estate: Estate) -> None:
 
     calls: list[str] = []
     with estate.db.get_state_connection() as conn:
-        conn.set_trace_callback(calls.append)
+        pass
+    conn.set_trace_callback(calls.append)
     try:
         found, held = selection.candidates(snap, None)
         selection.select(found, snap, 10, 10, strong=["strong"])
     finally:
-        with estate.db.get_state_connection() as conn:
-            conn.set_trace_callback(None)
+        conn.set_trace_callback(None)
 
     assert calls == []
     assert held == []
@@ -419,3 +419,21 @@ def test_select_takes_strong_from_its_caller_by_keyword_with_no_default() -> Non
     param = inspect.signature(selection.select).parameters["strong"]
     assert param.kind is inspect.Parameter.KEYWORD_ONLY
     assert param.default is inspect.Parameter.empty
+
+
+@pytest.mark.parametrize(
+    ("held", "pending", "expected"),
+    [
+        ([], [], (4, 2)),
+        (["standard"], [], (3, 2)),
+        ([], [None], (3, 2)),
+        (["opus"], [], (3, 1)),
+        ([], ["opus"], (3, 1)),
+        (["opus", "standard", None], ["opus", "light"], (-1, 0)),
+        (["opus", "opus"], ["opus", "standard"], (0, -1)),
+    ],
+)
+def test_free_width_counts_held_and_pending_against_both_caps_unfloored(
+    held: list[str | None], pending: list[str | None], expected: tuple[int, int]
+) -> None:
+    assert selection.free_width(4, 2, held, pending, {"opus"}) == expected

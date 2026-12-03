@@ -1,3 +1,4 @@
+import subprocess
 from datetime import UTC, datetime
 
 
@@ -23,3 +24,25 @@ def parse_db_datetime(val: str | datetime) -> datetime:
 def lease_alive(ttl: int | None, last_heartbeat: datetime, now: datetime) -> bool:
     # A null TTL is a landing job stopped for an agent: its lease holds until the agent resumes.
     return ttl is None or (now - last_heartbeat).total_seconds() <= ttl
+
+
+# A migration asks while it holds the estate's write lock, so a `ps` stuck on /proc cannot hold
+# it for longer than this.
+PS_TIMEOUT_SECONDS = 5
+
+
+def job_process_alive(job_id: str, pid: int) -> bool:
+    """Whether `pid` still runs job `job_id`'s detached runner. Matched on the command line, since
+    a pid recorded long ago may name an unrelated process by now. Raises `OSError` when `ps` cannot
+    run or does not answer within `PS_TIMEOUT_SECONDS`, `TimeoutError` for the latter."""
+    try:
+        command = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=PS_TIMEOUT_SECONDS,
+        ).stdout
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"ps -p {pid} did not answer within {PS_TIMEOUT_SECONDS} s") from exc
+    return f"taskmanager.engine.landing run {job_id}" in command

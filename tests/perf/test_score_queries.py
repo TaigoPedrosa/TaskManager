@@ -30,17 +30,16 @@ def count_statements(db: DatabaseManager) -> Iterator[list[int]]:
     def trace(_: str) -> None:
         count[0] += 1
 
-    with db.get_state_connection() as conn:
-        conn.set_trace_callback(trace)
-    with db.get_cache_connection() as conn:
-        conn.set_trace_callback(trace)
+    with db.get_state_connection() as state, db.get_cache_connection() as cache:
+        pass
+    state.set_trace_callback(trace)
+    cache.set_trace_callback(trace)
     try:
         yield count
     finally:
-        with db.get_state_connection() as conn:
-            conn.set_trace_callback(None)
-        with db.get_cache_connection() as conn:
-            conn.set_trace_callback(None)
+        # Not through get_state_connection(): its schema check is a statement of its own.
+        state.set_trace_callback(None)
+        cache.set_trace_callback(None)
 
 
 def _score_every_task_statements(root: Path) -> int:

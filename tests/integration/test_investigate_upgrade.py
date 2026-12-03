@@ -206,7 +206,7 @@ def test_the_failed_node_keeps_its_open_decision_and_discovery_offers_no_investi
     assert rows(estate / ".taskmanager" / "state.db", query) == before
     assert before[0][1] == "OPEN"
     assert decision_of(estate, FAILED)["id"] == before[0][0]
-    found = ok(estate, "wave", "discover", "--spec", "S1", "--session", "sess-2", "--slots", "5")
+    found = ok(estate, "wave", "discover", "--spec", "S1", "--session", "sess-2")
     assert REOPENED in found.stdout
     assert FAILED not in found.stdout
     assert "investigate" not in found.stdout

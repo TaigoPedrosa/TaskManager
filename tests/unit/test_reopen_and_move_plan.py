@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, git, make_estate, on_branch, stored
+from typer.testing import CliRunner
 
+from taskmanager.cli.main import app
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Cycle, LifecycleError
@@ -38,6 +40,12 @@ def heads(claims: Claims) -> set[str]:
     return set(git(claims.root / "api", "branch", "--format=%(refname:short)").split())
 
 
+def merge_note(claims: Claims, node_id: str) -> str:
+    result = CliRunner().invoke(app, ["section", "get", f"{node_id}:merge", "-C", str(claims.root)])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
 def commands(claims: Claims, node_id: str) -> list[str]:
     return [e.command for e in claims.ops.ledger_repo.list_events(node_id)]
 
@@ -61,7 +69,7 @@ def test_a_failed_container_with_every_child_completed_still_reopens_to_implemen
     assert reopened.status == Status.IMPLEMENTED
 
 
-def test_reopening_a_completed_spec_keeps_its_landed_plans_and_retires_its_branch(
+def test_reopening_a_completed_spec_whose_branch_never_landed_sets_it_aside(
     tmp_path: Path,
 ) -> None:
     claims = completed_spec(tmp_path)
@@ -75,6 +83,9 @@ def test_reopening_a_completed_spec_keeps_its_landed_plans_and_retires_its_branc
     ]
     assert stored(claims, "S").on_target is False
     assert {"tm/S", "tm/S@1"} & heads(claims) == {"tm/S@1"}
+    merge = merge_note(claims, "S")
+    assert "api: tm/S held commits origin/main lacks, set aside as tm/S@1" in merge
+    assert "retired:" not in merge
     assert commands(claims, "S")[0] == "task reopen"
 
 

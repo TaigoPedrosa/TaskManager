@@ -591,6 +591,7 @@ EXPECTED = [
         ["Claimed by `merger` on sonnet."],
     ),
     ("h125", "config set", None, "edits", "Config `lease_ttl` set", None, []),
+    ("h126", "config set", None, "edits", "Config `dispatch.slots` set", None, []),
 ]
 
 pytestmark = pytest.mark.xdist_group("seeded-estate")

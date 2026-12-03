@@ -1,7 +1,7 @@
 export const meta = {
   name: 'tm-wave',
   description: 'Choose claimable tm nodes, claim each one\'s next step, run it, and stop: tm task start names the step and its model, an agent does it and closes it, a landing runs as a tm job, and the next tick claims the next step',
-  whenToUse: 'Dispatcher tick. args: {session, worktreeDir, specs, slots, maxStrong, maxBatch, exclude, holdMerge, root, tm, agentTypes, reviewerTypes, capabilities, preamble, rulesDir, gateLane, models}. session is required; worktreeDir defaults to the worktree_dir config key; specs defaults to every spec; root defaults to the session cwd and tm to the tm on PATH; agentTypes (repo -> agent type for implement and fix), reviewerTypes ({task, rereview, container} -> agent type), capabilities (agent type -> the requires values it serves), preamble (repo -> a line prepended to its briefs, plus a "default" key) and rulesDir default to none; gateLane (a string, or repo -> text with a "default" key; `{task}` becomes the node id) defaults to none; models (model id -> model id) is an alias map applied to the model a claim names, which tm resolves for the claude-code harness (haiku, sonnet or opus for the light, standard and strong tiers unless harnesses.claude-code.models.<tier> maps one); a model it does not list runs as named.',
+  whenToUse: 'Dispatcher tick. args: {session, worktreeDir, specs, maxBatch, exclude, holdMerge, root, tm, agentTypes, reviewerTypes, capabilities, preamble, rulesDir, gateLane, models}. session is required; worktreeDir defaults to the worktree_dir config key; specs defaults to every spec; the width is the dispatch.slots config key; root defaults to the session cwd and tm to the tm on PATH; agentTypes (repo -> agent type for implement and fix), reviewerTypes ({task, rereview, container} -> agent type), capabilities (agent type -> the requires values it serves), preamble (repo -> a line prepended to its briefs, plus a "default" key) and rulesDir default to none; gateLane (a string, or repo -> text with a "default" key; `{task}` becomes the node id) defaults to none; models (model id -> model id) is an alias map applied to the model a claim names, which tm resolves for the claude-code harness (haiku, sonnet or opus for the light, standard and strong tiers unless harnesses.claude-code.models.<tier> maps one); a model it does not list runs as named.',
   phases: [
     { title: 'Discover', detail: '`tm wave discover` chooses the batch', model: 'haiku' },
     { title: 'Claim', detail: 'tm task get and tm task start, and a release when a step is left open', model: 'haiku' },
@@ -21,13 +21,13 @@ if (!SESSION) throw new Error('args.session is required')
 const RETIRED = {
   release: 'a node waits only on what tm task release --blocked names, and the workflow holds nothing',
   maxFixRounds: 'tm counts fix rounds itself; set max_fix_rounds with tm config set',
+  slots: 'the width is the dispatch.slots config key; run tm config set dispatch.slots <n>',
+  maxStrong: 'the strong cap is the dispatch.max_strong config key; run tm config set dispatch.max_strong <n>',
 }
 for (const key of Object.keys(RETIRED)) {
   if (key in A) throw new Error(`args.${key} is no longer read: ${RETIRED[key]}`)
 }
 const SPECS = A.specs || []
-const SLOTS = A.slots || 9
-const MAX_STRONG = A.maxStrong || 5
 const HOLD_MERGE = new Set(A.holdMerge || [])
 
 // The tm root a bare command runs against; a caller with no fixed estate path leaves this out
@@ -169,8 +169,6 @@ async function discover(attempt, run) {
     ...SPECS.map(s => `--spec ${q(s)}`),
     `--session ${q(SESSION)}`,
     `--harness ${HARNESS}`,
-    `--slots ${SLOTS | 0}`,
-    `--max-strong ${MAX_STRONG | 0}`,
     ...(A.exclude || []).map(x => `--exclude ${q(x)}`),
     ...[...HOLD_MERGE].map(x => `--hold-merge ${q(x)}`),
   ].join(' ')
@@ -178,7 +176,11 @@ async function discover(attempt, run) {
     checked(cmd),
     CHECKED,
     { attempts: 1, valid: m => cksum(m[1]) === m[2] })
-  if (!r || r.exit !== 0) return null
+  if (!r) return null
+  if (r.exit !== 0) {
+    log(`discovery attempt ${attempt} exited ${r.exit}: ${r.m[1].split('\n')[0]}`)
+    return null
+  }
   const plan = { chosen: [], held: [], waiting_for_slot: 0 }
   const list = v => (v === '-' ? [] : v.split(','))
   for (const line of r.m[1].split('\n')) {
@@ -193,7 +195,7 @@ async function discover(attempt, run) {
 }
 
 // Only tm task start deletes a reservation, so ids this run will not claim are freed here rather
-// than sitting out the 600 s and filling this session's slots.
+// than sitting out the 600 s and filling the estate's dispatch.slots.
 async function unreserve(ids, label) {
   const r = await op('unreserve', label, `${TM} wave unreserve --session ${q(SESSION)} ${ids.map(q).join(' ')} >/dev/null 2>&1`, /^__EXIT:(\d+)\s*$/)
   if (!r || r.exit !== 0) log(`unreserve ${ids.join(', ')}: tm refused or the runner failed; the reservations lapse in 600 s`)
@@ -244,9 +246,11 @@ async function lineage(n) {
 // Only this claim's own lease is released: tm refuses --agent and --token for any other, so a
 // release racing a later claim of the node changes nothing.
 async function release(n, trail, why, token) {
-  const r = await op('release', n.id, `${TM} task release ${q(n.id)} ${owner(n, token)} >/dev/null 2>&1`, /^__EXIT:(\d+)\s*$/)
-  const refused = r && r.exit === 0 ? '' : ' (tm refused the release or the runner failed; tm run sweep returns the step once its lease expires)'
-  trail.push(`released, ${why}${refused}`)
+  const r = await op('release', n.id, checked(`{ ${TM} task release ${q(n.id)} ${owner(n, token)} >/dev/null; }`), CHECKED, { valid: m => cksum(m[1]) === m[2] })
+  let note = ''
+  if (!r) note = ' (the runner failed; tm run sweep returns the step once its lease expires)'
+  else if (r.exit !== 0) note = ` (tm refused the release: ${r.m[1].split('\n').filter(l => l.trim()).pop() ?? `exit ${r.exit}`})`
+  trail.push(`released, ${why}${note}`)
 }
 
 // The claim tm granted, rebuilt from the node's live lease when the runner's copy of tm task start's

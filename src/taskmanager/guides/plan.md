@@ -73,7 +73,7 @@ A plan is a branch. A task uses another plan's code only after that whole plan h
 
 Two shapes cover most work:
 
-- **One review for the whole spec** (the default). Write no `review`, `fix` or `merge` anywhere; mark a critical task `sensitive:` so it keeps its own review. Every task lands on its plan's branch, each plan on the spec's branch, and the spec lands on its target as one commit per repository, where its one review reads that commit: `LANDED` until an approval completes it. A rejection is fixed on a branch cut from the target, and the fix folds into the spec's one commit while nothing else holds the range (`tm guide merge`).
+- **One review for the whole spec** (the default). Write no `review`, `fix` or `merge` anywhere; mark a critical task `sensitive:` so it keeps its own review. Every task lands on its plan's branch, each plan on the spec's branch, and the spec lands on its target as one commit per repository, where its one review reads that commit: `LANDED` until an approval completes it. A rejection's fix continues its own branch with its target merged in, and folds into the spec's one commit while nothing else holds the range (`tm guide merge`).
 - **A plan reviewed on its own.** The plan's document carries `review: true` and `fix: true`, and its landing on the spec's branch is reviewed the same way. A task may keep its own review with `review: true` and `fix: false`: a rejection then lands on its parent's branch unfixed, and the parent's review is where it gets fixed. tm refuses `review` without `fix` anywhere else, because a rejection nobody below fixes must land where a review above will see it.
 
 Map the chain first, landings second. Every task sits in the dependency graph, its edges the code it calls and the files it edits after another task. A task in a chain that crosses plans takes `review`, `fix` and `merge: spec`, so what waits on it waits on it alone. A task with no edge, or whose chain stays inside its plan, lands on its plan. A plan whose work must land as one reviewed unit keeps every task on its branch, and an edge into it waits on the whole plan.
@@ -159,7 +159,7 @@ A task's range passes the whole suite on its own: a value one task adds and the 
 ```
 tm import --format yaml -f plan.yaml
 tm task list --yaml
-tm wave discover --session <id> --slots 5 --max-strong 2
+tm wave discover --session <id>
 tm render <task-id> --view subagent
 ```
 

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
+from test_migrate_running_jobs import hold, runner_of
 from test_state_migration import (
     _as_migrated,
     _build_v1_estate,
@@ -172,37 +173,76 @@ def _lease(state_db: Path, node_id: str, agent: str, ttl: int | None, beat: date
         conn.close()
 
 
-def test_migrate_refuses_while_a_lease_is_live_naming_each_and_writes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def _migrated(root: Path) -> str:
+    backup = root / ".taskmanager" / "state.db.schema2.bak"
+    return (
+        f"Migrated state.db from schema 2 to {STATE_SCHEMA_VERSION}; the schema-2 copy is {backup}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("held", "kept"),
+    [
+        (
+            [("T01", "implementer-1", 300)],
+            " Kept the lease of T01 (implementer-1): its step closes with this tm",
+        ),
+        (
+            [("T01", "implementer-1", 300), ("T02", "lander", None)],
+            " Kept the leases of T01 (implementer-1), T02 (lander): their steps close with this tm",
+        ),
+        ([], ""),
+    ],
+    ids=["one", "two", "none"],
+)
+def test_migrate_with_leases_live_names_each_it_kept_and_skips_a_lapsed_one(
+    held: list[tuple[str, str, int | None]],
+    kept: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     v2_estate = _v2_estate(tmp_path)
     state_db = v2_estate / ".taskmanager" / "state.db"
     now = datetime.now(tz=UTC)
-    _lease(state_db, "T01", "implementer-1", 300, now)
-    _lease(state_db, "T02", "lander", None, now - timedelta(days=1))
+    for node_id, agent, ttl in held:
+        _lease(state_db, node_id, agent, ttl, now - timedelta(days=1 if ttl is None else 0))
     _lease(state_db, "T03", "gone", 300, now - timedelta(hours=1))
-    before = _sha256(state_db.read_bytes())
 
     code, out = _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys)
 
-    assert code == 1
-    assert out == (
-        "state.db was not migrated: T01 (implementer-1), T02 (lander) still hold a lease, and a "
-        "step in flight would lose its next tm command to the new schema. Migrate once each "
-        "closes, is released, or lapses past its TTL"
-    )
-    assert _user_version(state_db) == 2
-    assert _sha256(state_db.read_bytes()) == before
-    assert sorted(p.name for p in state_db.parent.iterdir()) == ["state.db"]
-
-    conn = sqlite3.connect(state_db)
-    try:
-        conn.execute("DELETE FROM leases WHERE task_id IN ('T01', 'T02')")
-        conn.commit()
-    finally:
-        conn.close()
-    assert _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys)[0] == 0
+    assert code == 0
+    assert out == _migrated(v2_estate) + kept
     assert _user_version(state_db) == STATE_SCHEMA_VERSION
+    # Nothing migrated, so nothing was kept.
+    assert _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys) == (
+        0,
+        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate",
+    )
+
+
+def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    v2_estate = _v2_estate(tmp_path)
+    state_db = v2_estate / ".taskmanager" / "state.db"
+    _lease(state_db, "T01", "implementer-1", 300, datetime.now(tz=UTC))
+    before = _dump(state_db)
+
+    def failing(conn: sqlite3.Connection) -> None:
+        raise RuntimeError("the last step failed")
+
+    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
+    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
+    monkeypatch.setattr(sys, "argv", ["tm", "db", "migrate", "-C", str(v2_estate)])
+    capsys.readouterr()
+
+    with pytest.raises(RuntimeError, match="the last step failed"):
+        main()
+
+    out, err = capsys.readouterr()
+    assert "Kept" not in out + err
+    assert _dump(state_db) == before
 
 
 _CLAUDE_CONFIG = (
@@ -318,18 +358,24 @@ def test_migrate_rerun_after_a_failed_config_write_rewrites_the_config(
     }
 
 
-def test_migrate_refused_by_a_live_lease_leaves_the_config_byte_identical(
+def test_migrate_refused_by_a_running_job_leaves_the_config_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch, live_lease=True)
+    schema_9_estate(tmp_path, monkeypatch)
+    state_db = tmp_path / ".taskmanager" / "state.db"
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
+    before = _sha256(config.read_bytes())
 
-    code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
+    with runner_of("J1") as child:
+        hold(state_db, "J1", "ONE", child.pid)
+
+        code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
 
     assert code == 1
-    assert out.startswith("state.db was not migrated: ONE (implementer) still hold a lease")
-    assert config.read_text(encoding="utf-8") == _CLAUDE_CONFIG
+    assert out.startswith(f"state.db was not migrated: job J1 (land of ONE, pid {child.pid})")
+    assert _sha256(config.read_bytes()) == before
+    assert _user_version(state_db) == 9
 
 
 def test_migrate_with_an_unreadable_config_refuses_before_changing_anything(

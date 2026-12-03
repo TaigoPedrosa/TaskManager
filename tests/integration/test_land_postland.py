@@ -335,21 +335,26 @@ def test_a_landed_container_names_its_backup_branch(tmp_path: Path) -> None:
 
     assert code == 0 and child_code == 0, (output, child_output)
     assert json.loads(output)["backup"] == "tm/S-P"
-    assert body["node"]["backup"] == "tm/S-P"
+    assert "backup" not in body["node"]
     assert json.loads(child_output)["backup"] is None
-    assert "backup: tm/S-P" in {s["key"]: s["content"] for s in body["sections"]}["merge"]
+    assert "backup: tm/S-P" in web_merge(body)
     assert stored(claims, "S-P").on_target
 
 
-def backup_of(estate: Path, node_id: str) -> tuple[str | None, str | None]:
-    """The `backup` the CLI and the web detail print for `node_id`."""
+def web_merge(body: dict[str, Any]) -> str:
+    return {s["key"]: s["content"] for s in body["sections"]}.get("merge", "")
+
+
+def backup_of(estate: Path, node_id: str) -> tuple[str | None, str, dict[str, Any]]:
+    """The `backup` `tm task get --json` prints for `node_id`, the `:merge` section its web body
+    sends, and that body's node part."""
     code, output = tm(estate, "task", "get", node_id, "--json")
     assert code == 0, output
     body = TestClient(create_app(estate)).get(f"/api/nodes/{node_id}").json()
-    return json.loads(output)["backup"], body["node"]["backup"]
+    return json.loads(output)["backup"], web_merge(body), body["node"]
 
 
-def test_a_containers_backup_is_the_branch_a_fix_retired_to_and_not_the_one_holding_only_the_fix(
+def test_a_containers_backup_stays_its_own_branch_after_a_fix_continues_it(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=MAIN_GATE)
@@ -362,13 +367,20 @@ def test_a_containers_backup_is_the_branch_a_fix_retired_to_and_not_the_one_hold
     assert review(claims, "S-P-M") == Status.REVIEWED
     assert land(claims, landing, "S-P-M") == Status.COMPLETED
     assert land(claims, landing, "S-P") == Status.LANDED
-    assert backup_of(claims.root, "S-P") == ("tm/S-P", "tm/S-P")
+    assert backup_of(claims.root, "S-P")[0] == "tm/S-P"
     assert review(claims, "S-P", "keys has no primary key") == Status.REVIEWED
+    api = claims.root / "api"
+    old = git(api, "rev-parse", "tm/S-P")
 
     start(claims, "S-P", Action.FIX)
 
-    assert backup_of(claims.root, "S-P") == ("tm/S-P@1", "tm/S-P@1")
-    assert git_branch_exists(claims.root / "api", "tm/S-P@1")
+    backup, merge, node = backup_of(claims.root, "S-P")
+    new = git(api, "rev-parse", "tm/S-P")
+    assert backup == "tm/S-P"
+    assert "backup: tm/S-P" in merge
+    assert f"api: tm/S-P continues from {old[:12]}, tm/S merged in at {new[:12]}" in merge
+    assert "backup" not in node
+    assert not git_branch_exists(api, "tm/S-P@1")
 
 
 def git_branch_exists(repo: Path, branch: str) -> bool:
@@ -384,7 +396,9 @@ def git_branch_exists(repo: Path, branch: str) -> bool:
 def test_a_container_whose_children_landed_on_its_target_names_no_backup(tmp_path: Path) -> None:
     _, estate = landed_plan(tmp_path, reviewed=False, child_merge="spec")
 
-    assert backup_of(estate, "S-P") == (None, None)
+    backup, merge, _ = backup_of(estate, "S-P")
+    assert backup is None
+    assert "backup:" not in merge
 
 
 PARTIAL_CONFIG = ProjectConfig(
@@ -481,12 +495,11 @@ def test_a_fix_claim_keeps_the_branch_of_a_repository_the_red_relanding_never_re
     api_cut = Path(second.worktrees["api"])
     if top:
         # The squash reached the top target before the verify went red: api's branch holds
-        # nothing past it, so it is retired and the new one is cut from the target.
-        assert git(api, "branch", "--list", "tm/S-P@*").count("tm/S-P@") == (
-            retired_api.count("tm/S-P@") + 1
-        )
+        # nothing past it, so it continues with the target merged in.
+        assert git(api, "branch", "--list", "tm/S-P@*") == retired_api
         assert git(api, "merge-base", "--is-ancestor", target, "tm/S-P") == ""
-        assert git(api, "rev-parse", "tm/S-P") == git(api, "rev-parse", target)
+        assert git(api, "rev-parse", "tm/S-P^{tree}") == git(api, "rev-parse", f"{target}^{{tree}}")
+        assert git(api, "rev-parse", "tm/S-P") == git(api_cut, "rev-parse", "HEAD")
         return
     # A plan landing on its spec's branch is gated before the push, so the red verify left api's
     # target unmoved too and api keeps its fix as well.

@@ -41,7 +41,7 @@ const clock = (t) => [new Date(t).getHours(), new Date(t).getMinutes(), new Date
 function topBarHtml() {
   const E = store.estate;
   const open = E.decisions.filter((d) => d.state === 'open').length;
-  const { wave, total } = E.meta;
+  const { wave, total, slots } = E.meta;
   const filled = Math.floor((wave / total) * SEGMENTS);
   const glyph = (icon) => (icon ? I(icon) : open ? `<span class="cnt">${open}</span>` : I('circle-help'));
   const nav = NAV.map(([view, icon, name]) =>
@@ -52,7 +52,7 @@ function topBarHtml() {
   const segs = Array.from({ length: SEGMENTS }, (_, i) => `<i${i < filled ? ' class="f"' : ''}></i>`).join('');
   return `<div id="estate" class="trunc" data-tip="${esc(E.meta.estate)}">${esc(E.meta.estate)}</div>
     <nav id="nav">${nav}</nav>
-    <div class="ruler">${offline}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>`;
+    <div class="ruler">${offline}${slots == null ? '' : `<span class="mono sec">slots ${esc(slots)}</span>`}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>`;
 }
 
 // A redraw replaces every node, so the focused field is found again by its place in its region.
@@ -81,11 +81,36 @@ function restoreFocus(saved) {
   }
 }
 
+const FAV=dot=>"data:image/svg+xml,"+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#fff"/><g transform="translate(2.6 2.6) scale(.78)" fill="none" stroke="#1E5BD6" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></g>${dot?`<circle cx="18.2" cy="5.8" r="5.8" fill="#C4291C" stroke="#fff" stroke-width="1.4"/>`:""}</svg>`);
+
+// The icon is written only when the dot changes. A set that grew while the tab was hidden keeps
+// the dot until the tab is shown, even after it shrinks.
+let favLast = null;
+let waitLast = null;
+let unseen = false;
+function favDot() {
+  const n = waitingItems().length;
+  if (document.hidden && waitLast != null && n > waitLast) unseen = true;
+  waitLast = n;
+  const dot = n > 0 || unseen;
+  if (dot === favLast) return;
+  favLast = dot;
+  document.getElementById('fav').href = FAV(dot);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && unseen) {
+    unseen = false;
+    favDot();
+  }
+});
+
 function draw() {
   if (!store.estate) return;
   const saved = focusState();
   const root = document.getElementById('main');
   document.title = store.estate.meta.estate;
+  favDot();
   document.getElementById('top').innerHTML = topBarHtml();
   root.innerHTML = '';
   VIEWS[route.view](root);

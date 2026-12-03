@@ -68,12 +68,9 @@ def discover(
             claims.runtime.unreserve_run(reserve)
         now = datetime.now(tz=UTC)
         leases = claims.runtime.list_leases()
-        # A lease parked for an agent (no TTL) is a stopped job nobody runs, so it fills no slot.
-        mine = [
-            lease
-            for lease in leases
-            if lease.session_id == session and lease.ttl_seconds is not None
-        ]
+        # The width caps the estate, so every session's leases fill it. A lease parked for an
+        # agent (no TTL) is a stopped job nobody runs, so it fills no slot.
+        running = [lease for lease in leases if lease.ttl_seconds is not None]
         # `found` predates this transaction, so a claim any session committed since may hold a
         # candidate's node. A hand-over's own lease stays parked until its claim takes it.
         # Each node a live lease holds, and whether that lease is parked.
@@ -88,17 +85,10 @@ def discover(
             if c.node.id not in leased_now or (c.job is not None and leased_now[c.node.id])
         ]
         reserved = claims.runtime.live_reservations(now)
-        leased = {lease.task_id for lease in mine}
-        pending = [
-            _model(claims, snap, node_id)
-            for node_id, holder in reserved.items()
-            if holder == session and node_id not in leased
-        ]
-        free = slots - len(mine) - len(pending)
-        strong_free = (
-            max_strong
-            - sum(lease.route in strong for lease in mine)
-            - sum(model in strong for model in pending)
+        leased = {lease.task_id for lease in running}
+        pending = [_model(claims, snap, node_id) for node_id in reserved if node_id not in leased]
+        free, strong_free = selection.free_width(
+            slots, max_strong, [lease.route for lease in running], pending, strong
         )
         # A reserved id takes its files as an excluded one does, but no "excluded by args" line.
         result = selection.select(
@@ -131,7 +121,7 @@ def discover(
             "chosen": chosen,
             "held": [*held, *result.held],
             "waiting_for_slot": result.waiting_for_slot,
-            "mine": len(mine),
+            "mine": sum(lease.session_id == session for lease in running),
         },
         separators=(",", ":"),
         sort_keys=True,

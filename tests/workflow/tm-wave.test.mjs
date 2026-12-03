@@ -25,8 +25,9 @@ const gets = ops => ops.filter(c => / task get /.test(c))
 const RUN1 = '00000000000000000000000000000001'
 const discoverCmd = ops => ops.find(c => / wave discover /.test(c)).match(/^out=\$\((.*) 2>&1\); rc=/)[1]
 // A release the script makes without having read a claim can name only the agent.
-const RELEASE_T1 = 'tm task release T1 --agent wf-s1-T1 >/dev/null 2>&1'
-const releaseOf = token => `tm task release T1 --agent wf-s1-T1 --token ${token} >/dev/null 2>&1`
+const releaseCmd = (id, args) => `out=$({ tm task release ${id} ${args} >/dev/null; } 2>&1); rc=$?; printf '%s\\n' "$out"; printf '__CHECK '; printf '%s' "$out" | cksum; exit $rc`
+const RELEASE_T1 = releaseCmd('T1', '--agent wf-s1-T1')
+const releaseOf = token => releaseCmd('T1', `--agent wf-s1-T1 --token ${token}`)
 const REVIEWERS = { task: 'task-reviewer', rereview: 'scoped-re-reviewer', container: 'branch-reviewer' }
 const METHOD = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
 const scopeOf = work => work.prompt.split('\n').find(line => line.startsWith('Scope: '))
@@ -60,13 +61,46 @@ for (const key of ['release', 'maxFixRounds']) {
 test('discovery asks about every spec unless specs names some', async () => {
   const all = await runWave({ args: ARGS, tm: makeTm() })
   const some = await runWave({ args: { ...ARGS, specs: ['S1', 'S2'] }, tm: makeTm() })
-  assert.equal(discoverCmd(all.ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --slots 9 --max-strong 5`)
-  assert.equal(discoverCmd(some.ops), `tm wave discover --lines --reserve ${RUN1} --spec S1 --spec S2 --session s1 --harness claude-code --slots 9 --max-strong 5`)
+  assert.equal(discoverCmd(all.ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code`)
+  assert.equal(discoverCmd(some.ops), `tm wave discover --lines --reserve ${RUN1} --spec S1 --spec S2 --session s1 --harness claude-code`)
+})
+
+for (const [key, config] of [['slots', 'dispatch.slots'], ['maxStrong', 'dispatch.max_strong']]) {
+  test(`a ${key} arg is refused naming its config key`, async () => {
+    const made = makeTm()
+    const asked = []
+    const tm = { ...made, reply: cmd => (asked.push(cmd), made.reply(cmd)) }
+    await assert.rejects(
+      runWave({ args: { ...ARGS, [key]: 3 }, tm }),
+      e => e.message.startsWith(`args.${key} is no longer read: `) && e.message.includes(`run tm config set ${config} <n>`),
+    )
+    assert.deepEqual(asked, [], key)
+  })
+}
+
+test('a discovery that exits non-zero logs the first line of its output', async () => {
+  const line = '--slots is no longer read: run tm config set dispatch.slots 3'
+  let refused = 0
+  const tm = makeTm({
+    chosen: [T1],
+    reshape: (inner, stdout) =>
+      /wave discover/.test(inner) && ++refused === 1 ? `${line}\n__CHECK ${realCksum(line)}\n__EXIT:2\n` : stdout,
+  })
+  const { logs } = await runWave({ args: ARGS, tm })
+  assert.ok(logs.some(l => l.includes(line)), logs.join('\n'))
+})
+
+test('whenToUse names dispatch.slots and no retired width', () => {
+  const { whenToUse } = meta()
+  const list = whenToUse.match(/args: \{([^}]*)\}/)[1].split(',').map(s => s.trim())
+  assert.ok(whenToUse.includes('dispatch.slots'))
+  assert.ok(!list.includes('slots') && !list.includes('maxStrong'), list.join())
+  for (const word of ['--slots', '--max-strong', 'tick_budget']) assert.ok(!whenToUse.includes(word), word)
 })
 
 test('discovery is told which merges to hold, so a held merge never takes a slot', async () => {
   const { ops } = await runWave({ args: { ...ARGS, holdMerge: ['T1', 'T2'] }, tm: makeTm() })
-  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --slots 9 --max-strong 5 --hold-merge T1 --hold-merge T2`)
+  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --hold-merge T1 --hold-merge T2`)
 })
 
 test('a discovery transcript whose cksum never matches claims nothing', async () => {
@@ -653,6 +687,37 @@ test('a claim that exits 0 but prints no readable step is released, not left to 
   assert.ok(result.results[0].trail.some(t => t.startsWith('released, its claim printed no step')))
 })
 
+const STALE = 'state.db is schema 3; run `tm db migrate`, which copies it to state.db.bak and then migrates it to schema 4 keeping every lease, then run this command again'
+const unreadableClaim = extra => makeTm({
+  chosen: [T1],
+  nodes: { T1: node('READY', 'implement') },
+  start: { T1: [{ text: 'action: implement', exit: 0 }] },
+  ...extra,
+})
+const releasedTrail = result => result.results[0].trail.find(t => t.startsWith('released, its claim printed no step'))
+
+test('a release tm refuses leaves the last line of its stderr on the trail, and only that line', async () => {
+  const tm = unreadableClaim({ releaseExit: 1, releaseErr: `Traceback noise\nmore noise\n${STALE}` })
+  const { result } = await runWave({ args: ARGS, tm })
+  assert.equal(releasedTrail(result), `released, its claim printed no step: action: implement (tm refused the release: ${STALE})`)
+})
+
+test('a release whose runner output cannot be read says the runner failed', async () => {
+  const tm = unreadableClaim({ corrupt: inner => / task release /.test(inner) })
+  const { result } = await runWave({ args: ARGS, tm })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement (the runner failed; tm run sweep returns the step once its lease expires)')
+})
+
+test('a release tm accepts leaves no note on the trail', async () => {
+  const { result } = await runWave({ args: ARGS, tm: unreadableClaim({}) })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement')
+})
+
+test('a release that exits 1 without printing says so by its exit', async () => {
+  const { result } = await runWave({ args: ARGS, tm: unreadableClaim({ releaseExit: 1 }) })
+  assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement (tm refused the release: exit 1)')
+})
+
 test('holdMerge stops a node before its merge claim', async () => {
   const tm = makeTm({ chosen: [{ ...T1, action: 'merge' }], nodes: { T1: node('REVIEWED', 'merge', { outcome: 'approve' }) } })
   const { ops, result } = await runWave({ args: { ...ARGS, holdMerge: ['T1'] }, tm })
@@ -955,7 +1020,7 @@ test('a spec review whose repository reviewer died runs no seam reviewer and rel
     agents: prompt => (prompt.includes('Repository: b') ? null : closesOn(tm)(prompt)),
   })
   assert.deepEqual(work.map(w => w.opts.label), ['review:S1:a', 'review:S1:b'])
-  assert.deepEqual(releases(ops), ['tm task release S1 --agent wf-s1-S1 --token k1 >/dev/null 2>&1'])
+  assert.deepEqual(releases(ops), [releaseCmd('S1', '--agent wf-s1-S1 --token k1')])
   assert.ok(result.results[0].trail.some(l => l.startsWith('released, the reviewer of b died')), result.results[0].trail)
 })
 

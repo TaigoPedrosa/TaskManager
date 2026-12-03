@@ -711,7 +711,7 @@ def test_a_review_of_a_landed_plan_reads_the_target_it_landed_on_in_every_reposi
     assert lease is not None and lease.branch_name == branch
 
 
-def test_a_landed_plan_s_fix_is_cut_from_its_target_in_every_repository_its_code_landed_in(
+def test_a_landed_plans_fix_continues_its_branch_in_every_repository_its_code_landed_in(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
@@ -736,9 +736,11 @@ def test_a_landed_plan_s_fix_is_cut_from_its_target_in_every_repository_its_code
 
     assert result.action == Action.FIX
     assert sorted(result.worktrees) == ["api", "web"]
-    assert git(Path(result.worktrees["api"]), "rev-parse", "HEAD") == later
+    assert git(Path(result.worktrees["api"]), "rev-parse", "--abbrev-ref", "HEAD") == "tm/P"
     assert git(Path(result.worktrees["web"]), "rev-parse", "--abbrev-ref", "HEAD") == "tm/P"
-    assert git(api, "rev-parse", "tm/P@1") == landed
+    git(api, "merge-base", "--is-ancestor", landed, "tm/P")
+    git(api, "merge-base", "--is-ancestor", later, "tm/P")
+    assert git(api, "branch", "--list", "tm/P@*") == ""
 
 
 def test_a_fix_whose_branch_carries_nothing_of_its_own_is_cut_from_its_target(

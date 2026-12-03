@@ -25,6 +25,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.di.container import create_container
 from taskmanager.engine.discovery import djb2
 from taskmanager.engine.operations import Operations
@@ -376,7 +377,7 @@ def test_tm_run_takes_no_start_stop_release_or_heartbeat_subcommand(
 
 def test_wave_discover_takes_an_optional_spec_and_has_no_release_flag(tmp_path: Path) -> None:
     estate(tmp_path)
-    base = ["wave", "discover", "--session", "s", "--slots", "4", "--max-strong", "1"]
+    base = ["wave", "discover", "--session", "s"]
     for extra in ([], ["--spec", "S1"]):
         res = tm(tmp_path, *base, *extra)
         assert res.exit_code == 0, res.output
@@ -562,7 +563,7 @@ def test_a_step_closes_or_releases_only_under_the_token_its_claim_printed(tmp_pa
 def test_wave_discover_holds_only_the_merges_it_is_told_to_hold(tmp_path: Path) -> None:
     estate(tmp_path)
     approved(tmp_path, "S1-P1-a")
-    base = ["wave", "discover", "--session", "s", "--slots", "4", "--max-strong", "1"]
+    base = ["wave", "discover", "--session", "s"]
 
     def batch(*extra: str) -> dict[str, Any]:
         res = tm(tmp_path, *base, *extra)
@@ -818,6 +819,27 @@ def test_heartbeat_stops_its_command_once_the_lease_it_started_under_is_gone(
     res = _wrapped(tmp_path, "S1-P1-a", script=script)
     assert res.exit_code == 1, res.output
     assert why in res.output and "the command was stopped" in res.output
+    assert time.monotonic() - began < 10
+
+
+def test_heartbeat_stops_its_command_once_the_estate_moves_to_a_newer_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("taskmanager.cli.main._BEAT_SECONDS", 0.05)
+    estate(tmp_path)
+    assert start(tmp_path, "S1-P1-a")[0] == 0
+    script = (
+        "import sqlite3, sys, time\n"
+        "db = sqlite3.connect(sys.argv[1])\n"
+        f"db.execute('PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}')\n"
+        "db.close()\n"
+        "time.sleep(10)\n"
+    )
+    began = time.monotonic()
+    res = _wrapped(tmp_path, "S1-P1-a", script=script)
+    assert res.exit_code == 1, res.output
+    assert "restart it with the installed tm" in res.output
+    assert "the command was stopped" in res.output
     assert time.monotonic() - began < 10
 
 

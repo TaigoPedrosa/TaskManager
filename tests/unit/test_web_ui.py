@@ -225,7 +225,7 @@ def test_the_ready_tone_and_the_faint_rules_hold_their_colours() -> None:
 def test_page_carries_an_inline_favicon_so_the_browser_never_requests_favicon_ico() -> None:
     # Without a <link rel="icon">, a browser falls back to GET /favicon.ico, a 404 console
     # error on `tm web` and on a served export alike.
-    assert re.search(r'<link rel="icon" href="data:image/svg\+xml,', get_web_html())
+    assert re.search(r'<link rel="icon" id="fav" href="data:image/svg\+xml,', get_web_html())
 
 
 def test_the_exported_page_loads_no_tailwind_cdn_script(tmp_path: Path) -> None:

@@ -41,6 +41,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.engine.config import LEASE_TTL_DEFAULTS
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web import live
@@ -143,8 +144,10 @@ class Estate:
             [FileLock(file_path=f"src/{node_id}.py", task_id=node_id)],
         )
 
-    def hub(self, clock: Any = None) -> LiveHub:
+    def hub(self, clock: Any = None, stop: Callable[[], None] | None = None) -> LiveHub:
         kwargs: dict[str, Any] = {} if clock is None else {"clock": clock}
+        if stop is not None:
+            kwargs["stop"] = stop
         return LiveHub(
             snapshots=self.builder,
             cache=self.cache,
@@ -1000,6 +1003,54 @@ async def test_a_subscribe_whose_answer_raises_gets_an_error_frame_and_keeps_the
     assert answer["type"] == "error"
     assert answer["re"] == 7
     assert any(r.exc_info for r in caplog.records)
+
+
+def _move_schema_past(estate: Estate) -> None:
+    with sqlite3.connect(estate.db.state_db) as conn:
+        conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
+
+
+@run_async
+async def test_a_refresh_that_meets_a_schema_that_moved_logs_it_and_stops_the_server(
+    estate: Estate, caplog: pytest.LogCaptureFixture
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    stopped: list[int] = []
+    hub = estate.hub(stop=lambda: stopped.append(1))
+    await hub.refresh()
+    _move_schema_past(estate)
+
+    with caplog.at_level(logging.ERROR, logger="taskmanager.web.live"):
+        await hub.refresh()
+
+    assert stopped == [1]
+    assert any(
+        r.levelno == logging.ERROR
+        and "moved to schema" in r.getMessage()
+        and "restart it with the installed tm" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@run_async
+async def test_a_refresh_that_raises_anything_else_keeps_the_document_and_never_stops(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    estate.add("S1", NodeKind.SPEC)
+    stopped: list[int] = []
+    hub = estate.hub(stop=lambda: stopped.append(1))
+    await hub.refresh()
+    kept = hub.document
+
+    def broken(watched: set[str]) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(hub, "_build", broken)
+    estate.add("S2", NodeKind.SPEC)
+    await hub.refresh()
+
+    assert stopped == []
+    assert hub.document is kept
 
 
 def test_the_live_loop_survives_a_refresh_that_raises(

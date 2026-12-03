@@ -162,6 +162,7 @@ def test_every_tm_wave_verb_and_flag_is_shown_in_a_guide() -> None:
             f"{name} {param.opts[0]}"
             for param in cmd.params
             if param.opts[0].startswith("--")
+            and not param.hidden
             and param.opts[0] not in {"--path", "--help"}
             and not shown.get(name, set()).intersection(param.opts)
         ]
@@ -650,6 +651,16 @@ def rendered(tmp_path: Path) -> Callable[[str], str]:
         return result.stdout
 
     return render
+
+
+def test_review_guide_lets_a_reviewer_refused_by_an_older_schema_migrate_as_the_overview_says(
+    rendered: Callable[[str], str],
+) -> None:
+    overview = rendered("overview")
+    assert "| 1 | run `tm db migrate` yourself, then run the refused command again;" in overview
+    checkout = rendered("review").split("## 2. Check out what you review", 1)[1]
+    allowed = checkout.split("## 3.", 1)[0]
+    assert "`tm db migrate` when a command refuses an older `state.db`" in allowed
 
 
 def test_review_guide_reviews_a_container_once_on_its_landed_target(
@@ -1469,7 +1480,9 @@ def test_fix_guide_answers_each_finding_by_closing_or_disputing_it(
     assert "`tm finding close <node-id> <n> --agent <name> --token <token> --commit <sha>`" in text
     assert "`tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence" in text
     assert "tm refuses it while any finding on the node is still open." in text
-    assert "the fix is cut from the target, on top of what landed" in text
+    assert (
+        "the fix continues its own branch with its target merged in, on top of what landed" in text
+    )
 
 
 def test_no_guide_or_brief_asks_for_red_checks() -> None:

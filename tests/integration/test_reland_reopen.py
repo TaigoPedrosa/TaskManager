@@ -1,0 +1,155 @@
+"""A completed spec reopened through `tm task reopen` and landed again by the real `Landing`, on
+git repositories with a bare remote: the target gains one more commit, `tm/<id>` stays a
+fast-forward of every tip already pushed, and a reopen on a new branch names the set-aside branch
+as the spec's backup once it has landed again."""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from typer.testing import CliRunner
+
+from taskmanager.cli.main import app as cli_app
+from taskmanager.core.status import Action, JobState, Status
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
+from taskmanager.engine.landing import Landing
+
+# The estate helpers sit beside the unit tests, with no __init__.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
+from lifecycle_estate import attach_landing, commit, declare, git, make_estate, push_main, stored
+
+CONFIG = ProjectConfig(
+    repos={
+        "api": RepoConfig(push=True, gates={"main": Gate(command="true", junit=None, timeout=60)})
+    }
+)
+UNREVIEWED: dict[str, Any] = {"review": False, "fix": False}
+
+
+def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
+    result = CliRunner().invoke(cli_app, [*args, "-C", str(root)], input=stdin)
+    return result.exit_code, " ".join(result.output.split())
+
+
+def document(plan: str, task: str) -> dict[str, Any]:
+    return {
+        "spec": {"id": "S", "title": "Spec", **UNREVIEWED},
+        "plans": [
+            {
+                "id": plan,
+                "title": plan,
+                **UNREVIEWED,
+                "tasks": [
+                    {
+                        "id": task,
+                        "title": task,
+                        "target_repo": "api",
+                        "merge": "parent",
+                        **UNREVIEWED,
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def land(claims: Claims, landing: Landing, node_id: str) -> None:
+    result = claims.start(node_id, "merger", "s1")
+    assert result.action == Action.MERGE, result.reason
+    assert result.job is not None
+    assert landing.run(result.job) == JobState.SUCCEEDED
+    assert stored(claims, node_id).status == Status.COMPLETED
+
+
+def build(claims: Claims, landing: Landing, plan: str, task: str, path: str) -> Path:
+    """Claims `task`, commits `path` in its worktree, and lands it and then `plan`."""
+    built = claims.start(task, "agent", "s1")
+    assert built.action == Action.IMPLEMENT, built.reason
+    assert built.worktree is not None
+    worktree = Path(built.worktree)
+    commit(worktree, path, f"{path}\n", f"{task}: {path}")
+    declare(claims, task, path)
+    assert claims.complete(task) == Status.IMPLEMENTED
+    land(claims, landing, task)
+    land(claims, landing, plan)
+    return worktree
+
+
+def landed_spec(tmp_path: Path) -> tuple[Claims, Landing, Path, Path]:
+    """S, completed with one plan landed under it, and its branch pushed to a bare remote."""
+    claims = make_estate(tmp_path, config=CONFIG)
+    code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P1", "S-P1-T")))
+    assert code == 0, output
+    landing = attach_landing(claims)
+    api = claims.root / "api"
+    build(claims, landing, "S-P1", "S-P1-T", "one.py")
+    land(claims, landing, "S")
+    remote = tmp_path / "pushed.git"
+    git(tmp_path, "init", "-q", "--bare", str(remote))
+    git(api, "push", "-q", str(remote), "tm/S")
+    return claims, landing, api, remote
+
+
+def reopen_and_reland(claims: Claims, landing: Landing, *flags: str) -> Path:
+    """Reopens S, imports a second plan under it and lands that plan and S again; returns the
+    worktree the new task was claimed in."""
+    code, output = tm(claims.root, "task", "reopen", "S", "--note", "more", *flags)
+    assert code == 0, output
+    assert stored(claims, "S").status == Status.READY
+    code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T")))
+    assert code == 0, output
+    worktree = build(claims, landing, "S-P2", "S-P2-T", "two.py")
+    land(claims, landing, "S")
+    return worktree
+
+
+def test_a_reopened_spec_lands_its_new_child_as_one_more_commit_and_the_branch_pushes_fast_forward(
+    tmp_path: Path,
+) -> None:
+    claims, landing, api, remote = landed_spec(tmp_path)
+    pushed = git(remote, "rev-parse", "tm/S")
+    moved = push_main(api, "other.py", "other\n")
+
+    code, output = tm(claims.root, "task", "reopen", "S", "--note", "more")
+
+    assert code == 0, output
+    assert stored(claims, "S").status == Status.READY
+    assert not git(api, "branch", "--list", "tm/S@*")
+    code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T")))
+    assert code == 0, output
+    built = claims.start("S-P2-T", "agent", "s1")
+    assert built.action == Action.IMPLEMENT and built.worktree is not None
+    assert git(Path(built.worktree), "merge-base", "--is-ancestor", moved, "HEAD") == ""
+    commit(Path(built.worktree), "two.py", "two\n", "S-P2-T: two.py")
+    declare(claims, "S-P2-T", "two.py")
+    assert claims.complete("S-P2-T") == Status.IMPLEMENTED
+    land(claims, landing, "S-P2-T")
+    land(claims, landing, "S-P2")
+
+    land(claims, landing, "S")
+
+    assert git(api, "rev-list", "--count", f"{moved}..origin/main") == "1"
+    assert git(api, "rev-list", "--parents", "-n1", "origin/main").split()[1:] == [moved]
+    assert git(api, "show", "origin/main:two.py") == "two"
+    assert git(api, "show", "origin/main:one.py") == "one.py"
+    git(api, "merge-base", "--is-ancestor", pushed, "tm/S")
+    git(api, "push", str(remote), "tm/S")
+    assert git(remote, "rev-parse", "tm/S") == git(api, "rev-parse", "tm/S")
+
+
+def test_a_spec_reopened_on_a_new_branch_names_its_set_aside_branch_as_backup_once_it_lands_again(
+    tmp_path: Path,
+) -> None:
+    claims, landing, api, _ = landed_spec(tmp_path)
+    code, output = tm(claims.root, "task", "get", "S", "--json")
+    assert code == 0 and json.loads(output)["backup"] == "tm/S", output
+    old = git(api, "rev-parse", "tm/S")
+
+    reopen_and_reland(claims, landing, "--new-branch")
+
+    assert git(api, "rev-parse", "tm/S@1") == old
+    code, output = tm(claims.root, "task", "get", "S", "--json")
+    assert code == 0, output
+    assert json.loads(output)["backup"] == "tm/S@1"

@@ -21,7 +21,7 @@ const top = (page) => page.eval(`(() => {
     views: [...t.querySelectorAll('#nav button')].map((b) => b.dataset.view),
     icons: [...t.querySelectorAll('#nav button')].map((b) => b.querySelectorAll('svg.i').length),
     count: [...t.querySelectorAll('#nav button')].map((b) => b.querySelector('.cnt')?.textContent ?? null),
-    ruler: t.querySelector('.ruler .mono').textContent,
+    ruler: [...t.querySelectorAll('.ruler .mono')].map((m) => m.textContent),
     segs: t.querySelectorAll('.segs i').length,
     filled: t.querySelectorAll('.segs i.f').length,
     offline: Boolean(t.querySelector('.offline')),
@@ -41,10 +41,10 @@ test('the default top bar holds the estate name, the nav in order with the open 
     assert.deepEqual(t.on, ['now']);
     assert.deepEqual(t.icons, [1, 0, 1, 1, 1, 1]);
     assert.deepEqual(t.count, [null, String(open), null, null, null, null]);
-    assert.equal(t.ruler, `wave ${estate.meta.wave} / ${estate.meta.total}`);
+    assert.deepEqual(t.ruler, ['slots 37', `wave ${estate.meta.wave} / ${estate.meta.total}`]);
     assert.equal(t.segs, 20);
     assert.equal(t.filled, Math.floor((estate.meta.wave / estate.meta.total) * 20));
-    assert.equal(t.text, `${estate.meta.estate} Now${open}Decisions ${NAV.slice(2).join(' ')} ${t.ruler}`);
+    assert.equal(t.text, `${estate.meta.estate} Now${open}Decisions ${NAV.slice(2).join(' ')} ${t.ruler.join('')}`);
     assert.equal(t.offline, false);
     assert.equal(t.title, estate.meta.estate);
     assert.deepEqual(page.errors, []);
@@ -57,9 +57,9 @@ test('the empty estate shows no count, the help glyph in place of it, and an emp
     const t = await top(page);
     assert.deepEqual(t.count, [null, null, null, null, null, null]);
     assert.deepEqual(t.icons, [1, 1, 1, 1, 1, 1]);
-    assert.equal(t.ruler, `wave ${estate.meta.wave} / ${estate.meta.total}`);
+    assert.deepEqual(t.ruler, ['slots 10', `wave ${estate.meta.wave} / ${estate.meta.total}`]);
     assert.equal(t.filled, estate.meta.total ? Math.floor((estate.meta.wave / estate.meta.total) * 20) : 0);
-    assert.equal(t.text, `${estate.meta.estate} ${NAV.join(' ')} ${t.ruler}`);
+    assert.equal(t.text, `${estate.meta.estate} ${NAV.join(' ')} ${t.ruler.join('')}`);
     assert.deepEqual(page.errors, []);
   });
 });
@@ -71,8 +71,9 @@ test('the ruler segments show above 1100 px only and the ruler stays one line at
       const m = await page.eval(`(() => {
         const r = document.querySelector('.ruler');
         const segs = getComputedStyle(document.querySelector('.segs')).display;
-        return { segs, overflow: r.scrollWidth - r.clientWidth, height: r.getBoundingClientRect().height, line: r.querySelector('.mono').getBoundingClientRect().height };
+        return { segs, overflow: r.scrollWidth - r.clientWidth, height: r.getBoundingClientRect().height, line: r.querySelector('.mono').getBoundingClientRect().height, spans: [...r.querySelectorAll('.mono')].map((m) => m.textContent.split(' ')[0]) };
       })()`);
+      assert.deepEqual(m.spans, ['slots', 'wave'], `${width}: both spans shown`);
       assert.equal(m.segs !== 'none', shown, `${width}: segments ${m.segs}`);
       assert.ok(m.overflow <= 0, `${width}: ruler squeezed by ${m.overflow}px`);
       assert.ok(m.height <= m.line + 1, `${width}: ruler ${m.height}px high for a ${m.line}px line`);
@@ -126,6 +127,7 @@ test('a page with no update yet shows its icon with the placeholder tip', () => 
 test('an export has no socket to lose, so its top bar is never offline', () => {
   const page = loadPage({ url: '/export.html#/now', beforeScripts: (w) => { w.STATIC_DATA = seeded('empty'); } });
   assert.equal(page.$('#top .offline'), null);
+  assert.equal(page.$('#top .ruler .mono').textContent, 'slots 10');
   assert.equal(page.$('#estate').textContent, seeded('empty').estate.meta.estate);
 });
 
@@ -133,9 +135,16 @@ test('every store update redraws the view, the panel and the top bar', () => {
   const { page } = live();
   page.run(`globalThis.log = [];
     renderNow = () => log.push('view'); renderPanel = () => log.push('panel');`);
-  page.socket.message({ type: 'update', re: null, hash: 'h2', items: [{ op: 'meta', meta: { ...JSON.parse(page.run('JSON.stringify(store.estate.meta)')), wave: 3, total: 4 } }] });
+  page.socket.message({ type: 'update', re: null, hash: 'h2', items: [{ op: 'meta', meta: { ...JSON.parse(page.run('JSON.stringify(store.estate.meta)')), wave: 3, total: 4, slots: 12 } }] });
   assert.deepEqual(JSON.parse(page.run('JSON.stringify(log)')), ['view', 'panel']);
-  assert.match(page.$('#top .ruler .mono').textContent, /^wave 3 \/ 4$/);
+  assert.deepEqual([...page.document.querySelectorAll('#top .ruler .mono')].map((m) => m.textContent), ['slots 12', 'wave 3 / 4']);
+});
+
+test('a document with no meta.slots draws no slots span', () => {
+  const page = loadPage({ url: '/now' });
+  page.socket.open();
+  page.socket.message({ type: 'snapshot', re: 1, hash: 'h', estate: { meta: { estate: 'e', wave: 3, total: 4 }, nodes: {}, runs: [], decisions: [] }, windows: {}, bodies: {} });
+  assert.deepEqual([...page.document.querySelectorAll('#top .ruler .mono')].map((m) => m.textContent), ['wave 3 / 4']);
 });
 
 test('a field being typed into keeps its value, selection and focus across a store update', async () => {

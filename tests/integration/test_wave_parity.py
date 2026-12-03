@@ -4,9 +4,12 @@
 import json
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
+from dishka import make_container
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
@@ -16,11 +19,18 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.status import ConditionStage, Status
+from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.di.container import create_container
+from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.di.container import TaskManagerProvider, create_container
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import Operations
+from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
+from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.bodies import BodyRepos
+from taskmanager.web.estate import build_estate
 
 runner = CliRunner()
 
@@ -70,10 +80,6 @@ def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(root
             "discover",
             "--session",
             "sess",
-            "--slots",
-            "5",
-            "--max-strong",
-            "5",
             "--path",
             str(root),
         ],
@@ -89,25 +95,120 @@ def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(root
 def _discover(root: Path, session: str, *args: str) -> list[str]:
     res = runner.invoke(
         cli_app,
-        ["wave", "discover", "--session", session, "--max-strong", "5", "--path", str(root), *args],
+        ["wave", "discover", "--session", session, "--path", str(root), *args],
     )
     assert res.exit_code == 0, res.stdout
     return [c["id"] for c in json.loads(res.stdout.splitlines()[0])["chosen"]]
 
 
+def tm(root: Path, *args: str) -> None:
+    res = runner.invoke(cli_app, [*args, "-C", str(root)])
+    assert res.exit_code == 0, (args, res.output)
+
+
+def git(cwd: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+
+
+def claimable(root: Path, plan: str, names: dict[str, bool]) -> list[str]:
+    """A spec `plan` with one claimable task in the repository `core` per name, in priority order,
+    each declaring a file of its own; a name mapped to True routes to the strong tier. The first
+    call makes the repository."""
+    if not (root / "core").exists():
+        git(root, "init", "--bare", "-b", "main", str(root / "core.git"))
+        git(root, "clone", str(root / "core.git"), str(root / "core"))
+        work = root / "core"
+        git(work, "config", "user.email", "ci@example.com")
+        git(work, "config", "user.name", "CI")
+        git(work, "commit", "--allow-empty", "-m", "init")
+        git(work, "push", "origin", "HEAD:main")
+        git(work, "fetch", "origin")
+        tm(root, "config", "set", "repos.core.gates.main.command", "true")
+    tm(root, "spec", "add", plan, "--slug", plan, "--no-review", "--no-fix")
+    tm(root, "plan", "add", plan, "--spec", plan, "--slug", "P")
+    tasks = []
+    for n, (name, strong) in enumerate(names.items()):
+        task = f"{plan}-P-{name}"
+        tm(root, "task", "add", name, "--plan", f"{plan}-P", "--slug", name, "--repo", "core")
+        tm(root, "task", "update", task, "--priority", str(90 - n))
+        tm(root, "task", "update", task, "--set", f'declared_files=["{name}.py"]')
+        if strong:
+            tm(root, "task", "update", task, "--models", "strong")
+        tasks.append(task)
+    return tasks
+
+
+def build(root: Path, now: datetime) -> dict[str, Any]:
+    """The estate document as the web builds it, at the clock `now`."""
+    container = make_container(TaskManagerProvider(root))
+    cache = container.get(CacheRepository)
+    ttl = ConfigStore(root).project().condition_ttl
+    assets = root / ".taskmanager" / "assets"
+    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+    hot: Stores = (
+        view,
+        BodyRepos(container.get(NodeRepository), container.get(JobRepository), cache, ttl, assets),
+    )
+    return build_estate(hot, archive_stores(root, cache, ttl, assets), now)
+
+
+def wave_one(doc: dict[str, Any]) -> list[str]:
+    """The nodes the estate document plans a new step for in its current wave."""
+    wave = doc["meta"]["wave"]
+    return sorted(
+        node_id
+        for node_id, node in doc["nodes"].items()
+        for at, _, state in node["sched"]
+        if state == "planned" and at == wave
+    )
+
+
+def test_wave_one_matches_discover_with_a_step_another_session_runs(root: Path) -> None:
+    tasks = claimable(root, "S", {name: False for name in ("a", "b", "c", "d")})
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", "3")
+    tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
+
+    chosen = _discover(root, "sess")
+
+    assert len(chosen) == 2
+    assert tasks[0] not in chosen
+    assert [node for node, _ in planned_now(root)] == sorted(chosen)
+
+
+def test_wave_one_matches_discover_with_a_strong_step_running(root: Path) -> None:
+    tasks = claimable(root, "S", {"a": True, "b": True, "c": True, "d": False})
+    tm(root, "config", "set", "dispatch.max_strong", "1")
+    tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
+
+    chosen = _discover(root, "sess")
+
+    assert chosen == [tasks[3]]
+    assert [node for node, _ in planned_now(root)] == chosen
+
+
 def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(root: Path) -> None:
-    ops = create_container(root).get(Operations)
-    subprocess.run(["git", "init", "-q", str(root / "api")], check=True)
-    ConfigStore(root).set("repos.api.gates.main.command", "true")
-    spec = ops.add_spec("Spec", slug="S")
-    plan = ops.add_plan("Plan", spec, slug="P", review=False, fix=False)
-    first = ops.add_task("First", plan, slug="A", priority=90)
-    second = ops.add_task("Second", plan, slug="B", priority=80)
-    for task in (first, second):
-        ops.update_node(task, repo="api")
+    (first,) = claimable(root, "O", {"first": False})
+    second, _ = claimable(root, "S", {"second": False, "third": False})
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", "2")
+    assert _discover(root, "other", "--spec", "O", "--reserve", "r1") == [first]
 
-    assert _discover(root, "other", "--slots", "1", "--reserve", "r1") == [first]
-    chosen = _discover(root, "sess", "--slots", "5")
+    chosen = _discover(root, "sess")
 
+    # The reservation fills one of the two slots, so the third task waits for the next wave.
     assert chosen == [second]
     assert [node for node, _ in planned_now(root)] == chosen
+
+
+def test_a_lapsed_lease_nobody_swept_fills_no_slot_of_wave_one(root: Path) -> None:
+    tasks = claimable(root, "S", {name: False for name in ("a", "b", "c")})
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", "2")
+    tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
+    (lease,) = RuntimeRepository(DatabaseManager(root / ".taskmanager")).list_leases()
+    assert lease.ttl_seconds is not None
+    lapsed = lease.last_heartbeat + timedelta(seconds=lease.ttl_seconds + 1)
+
+    assert wave_one(build(root, lapsed - timedelta(seconds=2))) == [tasks[1]]
+    assert wave_one(build(root, lapsed)) == [tasks[1], tasks[2]]

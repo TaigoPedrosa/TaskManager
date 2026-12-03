@@ -25,6 +25,7 @@ from taskmanager.core.status import IN_STEP, Action, Event, FindingState, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.db.utils import lease_alive
 from taskmanager.engine.archive import FINISHED
 from taskmanager.engine.chains import landing_chain
 from taskmanager.engine.claims import squash_lines
@@ -46,7 +47,6 @@ from taskmanager.web.steps import steps_of
 
 _logger = logging.getLogger(__name__)
 
-WAVE_MAX_STRONG: Final = 5
 GIT_TIMEOUT: Final = 10
 
 # A run ending on one of these finished its step; any other ending is retried in the same instance.
@@ -172,6 +172,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             "now": now.isoformat(),
             "wave": hist_max + 1,
             "total": total,
+            "slots": project.dispatch.slots,
             "specs": [
                 n.id
                 for n in sorted(
@@ -325,20 +326,31 @@ def _simulated(
     hot: Stores, project: ProjectConfig, now: datetime, open_steps: int
 ) -> dict[str, list[tuple[int, str]]]:
     """Each node's steps `simulate` schedules past the one in flight, as (k, step), k = 1 now.
+    Every wave is `dispatch.slots` wide, `dispatch.max_strong` of it on a strong id. The first
+    chooses only what every session's running steps and reservations leave free, as
+    `tm wave discover` does: each lease with a TTL alive at `now` fills a slot, since the web never
+    sweeps a lapsed one, and so does each reserved node; the running steps then settle in it.
     Simulation is bounded by the open steps, but stops short of that once it settles: a wave after
     the first that schedules nothing leaves the snapshot as it was, so every later one is empty
-    too; only the first honours reservations."""
+    too."""
     view, repos = hot
+    leases = view.snapshot.graph_data().leases.values()
     run = partial(
         simulate,
         view.snapshot,
-        size=project.dispatch.wave_size,
-        max_strong=WAVE_MAX_STRONG,
+        size=project.dispatch.slots,
+        max_strong=project.dispatch.max_strong,
         specs=None,
         cached_conditions=repos.cache.all_conditions(repos.condition_ttl),
         gated=gated_repos(project),
         models=project.models,
         reserved=list(RuntimeRepository(repos.node_repo.db).live_reservations(now)),
+        held=[
+            lease.route
+            for lease in leases
+            if lease.ttl_seconds is not None
+            and lease_alive(lease.ttl_seconds, lease.last_heartbeat, now)
+        ],
     )
     depth = min(open_steps, _FIRST_DEPTH)
     waves = run(depth=depth)

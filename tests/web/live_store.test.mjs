@@ -63,9 +63,9 @@ function open({ answer, staticData, permission = 'granted', grant = 'granted' } 
 
 const clone = (x) => JSON.parse(JSON.stringify(x));
 
-const node = (id, extra = {}) => ({ id, kind: 'task', title: id, status: 'READY', parent: 'S1-P1', target: 'S1', ...extra });
+const node = (id, extra = {}) => ({ id, kind: 'task', title: id, status: 'READY', sched: [], deps: [], target: 'S1', ...extra });
 const run = (id, start, extra = {}) => ({ id, node: 'S1-P1-a', step: 'implement', start, outcome: 'running', ...extra });
-const decision = (id, raised, extra = {}) => ({ id, question: `${id}?`, state: 'open', raised, spec: 'S1', ...extra });
+const decision = (id, raised, extra = {}) => ({ id, question: `${id}?`, state: 'open', raised, spec: 'S1', holds: [], ...extra });
 
 function snapshot(extra = {}) {
   return {

@@ -57,7 +57,7 @@ cd my-repo                      # a clone with its default branch on its remote
 tm init                         # asks for each setting, the gate included
 tm guide plan                   # how to write plan.yaml
 tm import --format yaml -f plan.yaml
-tm wave discover --session me --slots 2 --max-strong 1
+tm wave discover --session me
 tm web
 ```
 
@@ -203,6 +203,16 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   opens the estate refuses, naming `tm db migrate`.
 - `tm task complete` refuses a step whose commits touch a path outside `declared_files`: declare
   the path with `tm task update <task> --set declared_files=[...]`, or take it off the branch.
+
+## Upgrading to 0.3.28
+
+- `tm db migrate` runs with leases live and keeps them. A step whose command was refused with the
+  old schema reruns that command after the migration, with the same agent and token.
+- `tm db migrate` refuses while a land or sync job runs, with nothing written. Run it again once
+  the job ends.
+- A `tm web` started before a migration stops itself. `tm db migrate` names the web server it
+  finds running and says to stop it and start `tm web --bg` again.
+- "with no lease live" in the notes above no longer applies.
 
 ## Development
 

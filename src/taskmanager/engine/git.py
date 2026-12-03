@@ -136,6 +136,41 @@ def commit_tree(repo: Path, tree: str, parent: str, subject: str) -> str:
     return _run(repo, "commit-tree", tree, "-p", parent, "-m", subject)
 
 
+def commit_merge(repo: Path, tree: str, first: str, second: str, subject: str) -> str:
+    """A merge commit holding `tree` on `first` and `second`, written without a worktree."""
+    return _run(repo, "commit-tree", tree, "-p", first, "-p", second, "-m", subject)
+
+
+def move_branch(repo: Path, branch: str, new: str, old: str) -> subprocess.CompletedProcess[str]:
+    """Moves `branch` to `new` only while it still points at `old`: a compare-and-swap."""
+    return _git(repo, "update-ref", f"refs/heads/{branch}", new, old)
+
+
+def fast_forward(worktree: Path, sha: str) -> subprocess.CompletedProcess[str]:
+    return _git(worktree, "merge", "--ff-only", "-q", sha)
+
+
+def rewind(worktree: Path, sha: str) -> None:
+    """Moves `worktree`'s branch and files back to `sha`, refusing where a local change would be
+    lost."""
+    _run(worktree, "reset", "-q", "--keep", sha)
+
+
+def detach(worktree: Path) -> None:
+    """Detaches `worktree` at its HEAD, keeping whatever it holds uncommitted."""
+    _run(worktree, "checkout", "-q", "--detach")
+
+
+def attach(worktree: Path, branch: str) -> None:
+    """Points a detached `worktree`'s HEAD back at `branch` without touching its files."""
+    _run(worktree, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+
+
+def tracked_clean(worktree: Path) -> bool:
+    """No tracked file in `worktree` differs from its HEAD; untracked files do not count."""
+    return not _git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+
+
 def reset_soft(worktree: Path, sha: str) -> None:
     _run(worktree, "reset", "--soft", sha)
 

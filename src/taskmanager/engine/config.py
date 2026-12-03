@@ -82,10 +82,16 @@ REPLACED_KEYS: Final = {
     "review.blind": "review.blind is removed: a reviewer reads code only, never the brief or notes",
     "dispatch.tick_min": _TICK_REMOVED,
     "dispatch.tick_max": _TICK_REMOVED,
+    "dispatch.tick_budget": (
+        "dispatch.tick_budget is replaced by dispatch.slots: a tick fills the estate's free slots; "
+        "run tm config set dispatch.slots <n>"
+    ),
 }
 
 # Keys a config.yaml may still hold that change nothing: a stored value is skipped on read.
-INERT_KEYS: Final = frozenset({"review.blind", "dispatch.tick_min", "dispatch.tick_max"})
+INERT_KEYS: Final = frozenset(
+    {"review.blind", "dispatch.tick_min", "dispatch.tick_max", "dispatch.tick_budget"}
+)
 
 KEYS: Final = (
     "embeddings.provider",
@@ -107,8 +113,9 @@ KEYS: Final = (
     "name",
     "repo_order",
     "repos",
+    "dispatch.slots",
+    "dispatch.max_strong",
     "dispatch.wave_size",
-    "dispatch.tick_budget",
     "codegraph.cache_commits",
     "archive.automatically_after_hours",
     "sensitive_areas",
@@ -119,15 +126,17 @@ KEYS: Final = (
     "harnesses",
 )
 
-# The dispatch loop's typical target, printed by `tm guide dispatch`: waves of at most wave_size
-# nodes, at most tick_budget nodes per tick.
+# The estate's width, printed by `tm guide dispatch`: slots is how many steps its sessions hold at
+# once together, max_strong how many of those run on a models.strong id, and wave_size one tm-wave
+# run's batch, never above slots.
 DISPATCH_DEFAULTS: Final = {
+    "slots": 10,
+    "max_strong": 5,
     "wave_size": 10,
-    "tick_budget": 40,
 }
 
 # (low key, high key): the low value must never exceed the high one.
-_DISPATCH_BOUNDS: Final = (("dispatch.wave_size", "dispatch.tick_budget"),)
+_DISPATCH_BOUNDS: Final = (("dispatch.wave_size", "dispatch.slots"),)
 
 # Keys whose value is a whole mapping or list: stored and set as one value, never split into
 # dotted keys, and parsed from YAML when set from the command line.
@@ -280,8 +289,9 @@ class RepoConfig(BaseModel):
 class DispatchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    slots: int = Field(default=DISPATCH_DEFAULTS["slots"], gt=0)
+    max_strong: int = Field(default=DISPATCH_DEFAULTS["max_strong"], gt=0)
     wave_size: int = Field(default=DISPATCH_DEFAULTS["wave_size"], gt=0)
-    tick_budget: int = Field(default=DISPATCH_DEFAULTS["tick_budget"], gt=0)
 
 
 class CodegraphConfig(BaseModel):
@@ -550,18 +560,31 @@ def _default(key: str) -> Any:
     return _lookup(ProjectConfig().model_dump(mode="json"), key)
 
 
-def _check_bound_pair(low_key: str, high_key: str, flat: dict[str, Any]) -> None:
+def _check_bound_pair(
+    low_key: str, high_key: str, flat: dict[str, Any], setting: str | None = None
+) -> None:
     low, high = flat.get(low_key, _default(low_key)), flat.get(high_key, _default(high_key))
-    if low > high:
-        low_name, high_name = low_key.rsplit(".", 1)[-1], high_key.rsplit(".", 1)[-1]
-        raise ConfigError(f"{low_key}: {low_name} must not exceed {high_name} ({low} > {high})")
+    if low <= high:
+        return
+    low_name, high_name = low_key.rsplit(".", 1)[-1], high_key.rsplit(".", 1)[-1]
+    if setting == high_key:
+        raise ConfigError(
+            f"{high_key}: {high_name} must not be below {low_name} ({high} < {low}); "
+            f"run tm config set {low_key} {high} first"
+        )
+    if setting == low_key:
+        raise ConfigError(
+            f"{low_key}: {low_name} must not exceed {high_name} ({low} > {high}); "
+            f"run tm config set {high_key} {low} first"
+        )
+    raise ConfigError(f"{low_key}: {low_name} must not exceed {high_name} ({low} > {high})")
 
 
 def _check_bounds(key: str, flat: dict[str, Any]) -> None:
     """`flat` is the file about to be written; a bound only applies once both sides are known."""
     for low_key, high_key in _DISPATCH_BOUNDS:
         if key in (low_key, high_key):
-            _check_bound_pair(low_key, high_key, flat)
+            _check_bound_pair(low_key, high_key, flat, key)
 
 
 def _check_all_bounds(flat: dict[str, Any]) -> None:
@@ -777,11 +800,17 @@ class ConfigStore:
         """The stored keys as a nested mapping, or None when nothing was ever set."""
         return _nest(self.read()) if self.path.exists() else None
 
-    def replace(self, document: dict[str, Any]) -> None:
+    @staticmethod
+    def check_replacement(document: dict[str, Any]) -> dict[str, Any]:
+        """The flat file `replace` would write, or a ConfigError when a bound or a type refuses it."""
         flat = {
             key: _typed(key, value) for key, value in _flatten(document) if key not in INERT_KEYS
         }
         _check_all_bounds(flat)
+        return flat
+
+    def replace(self, document: dict[str, Any]) -> None:
+        flat = self.check_replacement(document)
         with self._locked():
             self._write(flat)
 

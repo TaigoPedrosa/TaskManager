@@ -10,12 +10,12 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import typer
 from dishka import Container, make_container
@@ -56,7 +56,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.db.connection import (
     DatabaseManager,
-    LeasesHeld,
+    JobsRunning,
     StateNotInitialized,
     StateSchemaTooNew,
     StateSchemaTooOld,
@@ -1736,15 +1736,15 @@ def task_heartbeat(
             raise typer.Exit(code=proc.wait(timeout=_BEAT_SECONDS))
         except subprocess.TimeoutExpired:
             pass
-        current = runtime.get_lease(tid)
         try:
+            current = runtime.get_lease(tid)
             # Pinned to the claim it started under: a successor's lease is never extended.
             if current is not None:
                 claims.own(tid, current, agent, lease.token)
             if claims.heartbeat(tid):
                 continue
             why = f"No live lease on {tid}"
-        except OperationError as exc:
+        except (OperationError, StateSchemaTooNew) as exc:
             why = str(exc)
         proc.terminate()
         proc.wait()
@@ -1762,7 +1762,7 @@ def task_reopen(
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a COMPLETED
-    spec or plan back to READY for new children, on a new branch."""
+    spec or plan back to READY for new children, on its own branch, the target merged in."""
     with _refusing():
         status = _claims(_get_root(path)).reopen(node_id, note, new_branch=new_branch)
     print(f"[green]{node_id} is {status.value}[/green]")
@@ -2182,16 +2182,33 @@ def _run_id(run: str | None) -> str | None:
     return run
 
 
+def _retired_width(flag: str, key: str) -> Callable[[int | None], None]:
+    """Refuses `flag` while the command line is parsed, before any store opens. One plain line,
+    not a `BadParameter`, whose usage box would put `Usage:` first in a caller's captured log."""
+
+    def refuse(value: int | None) -> None:
+        if value is not None:
+            sys.stderr.write(f"{flag} is no longer read: run tm config set {key} {value}\n")
+            raise typer.Exit(2)
+
+    return refuse
+
+
 @wave_app.command("discover")
 def wave_discover(
     session: Annotated[str, typer.Option("--session", help="Dispatching session id")],
-    slots: Annotated[
-        int, typer.Option("--slots", help="Total concurrent slots this session may hold")
-    ] = 9,
-    max_strong: Annotated[
-        int,
-        typer.Option("--max-strong", help="Cap on leases on a models.strong id for this session"),
-    ] = 5,
+    _slots: Annotated[
+        int | None,
+        typer.Option("--slots", hidden=True, callback=_retired_width("--slots", "dispatch.slots")),
+    ] = None,
+    _max_strong: Annotated[
+        int | None,
+        typer.Option(
+            "--max-strong",
+            hidden=True,
+            callback=_retired_width("--max-strong", "dispatch.max_strong"),
+        ),
+    ] = None,
     spec: Annotated[
         list[str] | None,
         typer.Option("--spec", help="Spec id to search, repeatable; omitted means every node"),
@@ -2236,7 +2253,15 @@ def wave_discover(
     claims = _claims(_get_root(path), agent=session)
     _known_harness(claims, harness)
     payload, chosen_count = discover(
-        claims, spec or None, session, slots, max_strong, exclude, hold_merge, reserve, harness
+        claims,
+        spec or None,
+        session,
+        claims.config.dispatch.slots,
+        claims.config.dispatch.max_strong,
+        exclude,
+        hold_merge,
+        reserve,
+        harness,
     )
     if not lines:
         sys.stdout.write(f"{payload}\n__CHECK n={chosen_count} h={djb2(payload)}\n")
@@ -2808,7 +2833,7 @@ def _dispatch_targets(text: str, root: Path) -> str:
     # str.format would choke on the guide's own literal braces (a code span like `{...}`), so
     # only these known `{{token}}` spots are substituted.
     values = {k: r.value for k, r in ConfigStore(root).effective().items()}
-    for token in ("wave_size", "tick_budget"):
+    for token in ("slots", "max_strong", "wave_size"):
         text = text.replace(f"{{{{{token}}}}}", str(values[f"dispatch.{token}"]))
     return text
 
@@ -3082,6 +3107,18 @@ def restore_cmd(
             "`tm import`.[/red]"
         )
         raise typer.Exit(code=1)
+    settings_file = directory / "_config.json"
+    if settings_file.exists():
+        exported = json.loads(settings_file.read_text(encoding="utf-8"))
+        store = ConfigStore(root)
+        try:
+            local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
+            store.check_replacement(
+                {k: v for k, v in exported.items() if k not in MACHINE_LOCAL_KEYS} | local
+            )
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}; change it in {settings_file}\n")
+            raise typer.Exit(code=1) from exc
     container = _get_container(root)
     container.get(DatabaseManager).init_all()
     if (directory / ARCHIVE_FILE).is_file():
@@ -3169,9 +3206,7 @@ def restore_cmd(
         )
     if (directory / ARCHIVE_FILE).is_file():
         merge_archive(root, directory / ARCHIVE_FILE, claude_ids=claude_ids)
-    settings_file = directory / "_config.json"
     if settings_file.exists():
-        exported = json.loads(settings_file.read_text(encoding="utf-8"))
         with _user_errors():
             store = ConfigStore(root)
             local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
@@ -3648,6 +3683,15 @@ def _live_web_record(root: Path) -> dict[str, Any] | None:
     return record
 
 
+def _web_restart_command(url: str, root: Path) -> str:
+    # `tm web`'s defaults serve loopback and open a browser; a restart serves where this one did,
+    # and the panel already open reconnects by itself.
+    served = urlsplit(url)
+    host = str(served.hostname)
+    expose = "" if _is_loopback(host) else " --expose"
+    return f"tm web --bg --host {host} --port {served.port}{expose} --no-open -C {root}"
+
+
 def _checked_web_root(host: str, path: Path | None, expose: bool) -> Path:
     # The Host pin stops a browser, not a script: any client that reaches the port can send
     # `Host: localhost` and then add and run a verification command.
@@ -3873,7 +3917,8 @@ def db_migrate(
 ) -> None:
     """Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup
     API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
-    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too."""
+    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too. Live
+    leases are kept; a land or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     db = DatabaseManager(root / ".taskmanager")
@@ -3896,7 +3941,7 @@ def db_migrate(
             f"[red]Error:[/red] TaskManager is not initialized in {root}. Run 'tm init' first."
         )
         raise typer.Exit(code=1) from None
-    except LeasesHeld as exc:
+    except JobsRunning as exc:
         _stderr.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     if found is None:
@@ -3908,12 +3953,26 @@ def db_migrate(
         )
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
+    if found is not None:
+        kept = db.live_leases()
+        if len(kept) == 1:
+            print(f"Kept the lease of {escape(kept[0])}: its step closes with this tm")
+        elif kept:
+            print(f"Kept the leases of {escape(', '.join(kept))}: their steps close with this tm")
+        # A server older than this release cannot stop itself on a schema it does not read.
+        web = _live_web_record(root)
+        if web is not None:
+            print(
+                f"tm web (pid {web['pid']}) may still run the code it started with: "
+                f"`tm web stop -C {root}`, then `{_web_restart_command(web['url'], root)}`"
+            )
     if not archive_path(root).exists():
         return
     # archive.db holds the state schema too, and reading it refuses any other version.
     archive = DatabaseManager(root / ".taskmanager")
     archive.state_db = archive_path(root)
-    archived = archive.migrate_state()
+    # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
+    archived = archive.migrate_state(jobs_hold=False)
     if archived is not None:
         print(
             f"[green]Migrated archive.db from schema {archived} to {STATE_SCHEMA_VERSION}"

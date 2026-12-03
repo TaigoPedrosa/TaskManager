@@ -5,6 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- One dispatch width per estate: `dispatch.slots` and `dispatch.max_strong` in config replace
+  `dispatch.tick_budget`. `tm wave discover` refuses `--slots` and `--max-strong`, and `tm-wave`
+  refuses its `slots` and `maxStrong` args, each naming the config key. Discovery counts every
+  session's leases and reservations against the width, and the timeline projects at it and shows
+  it.
+- `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
+  command after the migration. It refuses while a land or sync job runs, with nothing written.
+- A `tm web` started before a migration stops itself, and `tm db migrate` names the web server it
+  finds running.
+- A landed spec's or plan's fix, and `tm task reopen` of a completed one, continue its own
+  `tm/<id>` with its target merged in, instead of setting it aside as `tm/<id>@<n>`, and it lands
+  as one more squashed commit, so a push of `tm/<id>` stays a fast-forward; `--new-branch` still
+  sets it aside. The web body no longer sends `backup`; `tm task get --json` and the `:merge` note
+  still name it.
+
+### Fixed
+
+- `tm db migrate` refused while a lease was live, and the lease holder's commands refused the old
+  schema, so an estate with a step in flight could not migrate.
+- A refused `tm task reopen` no longer leaves a `retired:` line in `:merge` naming a branch it
+  moved back.
+
 ## [0.3.27] - 2026-12-02
 
 ### Added

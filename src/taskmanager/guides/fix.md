@@ -10,7 +10,7 @@ A dispatcher's workflow usually claims the step for you and says so in the promp
 tm task start <node-id> --agent <name> --session <id> --worktree-dir <dir> --yaml
 ```
 
-`action: fix` sets the node to `FIXING`, locks its declared files again, names the `model` id, and hands back a worktree of the node's existing branch with every earlier commit on it: `worktree` for a task, and `worktrees`, one per repository, for a plan or spec whose branch spans several. Nothing is cut a second time, with one exception: a plan or spec whose review ran on its landed target has a branch carrying nothing that target lacks, so tm sets it aside as `tm/<node-id>@<n>` and cuts the fix from the target, on top of what landed. The lease is held under `<name>` and the claim prints its `token`; the verbs closing the step pass both back with `--agent <name> --token <token>`, and a workflow's prompt carries them.
+`action: fix` sets the node to `FIXING`, locks its declared files again, names the `model` id, and hands back a worktree of the node's existing branch with every earlier commit on it: `worktree` for a task, and `worktrees`, one per repository, for a plan or spec whose branch spans several. Nothing is cut a second time. A plan or spec whose review ran on its landed target has a branch carrying nothing that target lacks: its fix continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from. A worktree of that branch holding uncommitted changes is kept beside its path as `<path>@<n>`, and the claim hands back a fresh one. The lease is held under `<name>` and the claim prints its `token`; the verbs closing the step pass both back with `--agent <name> --token <token>`, and a workflow's prompt carries them.
 
 What you answer is every open finding on the node, from any round:
 
@@ -18,7 +18,7 @@ What you answer is every open finding on the node, from any round:
 tm finding list <node-id> --open
 ```
 
-Each names its number, severity, where it is (`at`) and what breaks. A failed landing is one of them, recorded by tm with `at: landing`: a red on the node's own verifications, failures the merged tip added to the gate, a red verification after landing, or what an agent recorded; the latest entry of `tm section get <node-id>:merge` carries its full output. When the node's `outcome` (`tm task get <node-id> --yaml`) is `approve`, the node has landed and the open findings are the minor ones its review left: the fix is cut from the target, on top of what landed.
+Each names its number, severity, where it is (`at`) and what breaks. A failed landing is one of them, recorded by tm with `at: landing`: a red on the node's own verifications, failures the merged tip added to the gate, a red verification after landing, or what an agent recorded; the latest entry of `tm section get <node-id>:merge` carries its full output. When the node's `outcome` (`tm task get <node-id> --yaml`) is `approve`, the node has landed and the open findings are the minor ones its review left: the fix continues its own branch with its target merged in, on top of what landed.
 
 Read the brief again only where a finding disputes it: `tm render <node-id> --view subagent`.
 

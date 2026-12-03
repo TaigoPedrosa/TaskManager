@@ -211,6 +211,31 @@ def test_a_session_lease_routed_to_a_strong_model_takes_a_strong_slot(tmp_path: 
     assert "T1: no free strong-model slot" in data["held"]
 
 
+def test_every_sessions_ttl_lease_takes_a_slot_of_the_estate(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "T0")
+    hold(claims, "T0", "s2", Status.IMPLEMENTING, Action.IMPLEMENT)
+    add(claims, "T1", priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, session="s1", slots=2)
+
+    assert (chosen(data), data["waiting_for_slot"], data["mine"]) == ([("T1", "implement")], 1, 0)
+
+
+def test_another_sessions_strong_lease_takes_a_strong_slot(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "T0")
+    hold(claims, "T0", "s2", Status.IMPLEMENTING, Action.IMPLEMENT, model="strong")
+    add(claims, "T1", models=["strong"], priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, session="s1", max_strong=1)
+
+    assert chosen(data) == [("T2", "implement")]
+    assert "T1: no free strong-model slot" in data["held"]
+
+
 def test_a_migration_writer_holds_its_repository_chain_until_it_lands_on_main(
     tmp_path: Path,
 ) -> None:
