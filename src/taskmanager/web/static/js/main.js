@@ -41,7 +41,7 @@ const clock = (t) => [new Date(t).getHours(), new Date(t).getMinutes(), new Date
 function topBarHtml() {
   const E = store.estate;
   const open = E.decisions.filter((d) => d.state === 'open').length;
-  const { wave, total } = E.meta;
+  const { wave, total, slots } = E.meta;
   const filled = Math.floor((wave / total) * SEGMENTS);
   const glyph = (icon) => (icon ? I(icon) : open ? `<span class="cnt">${open}</span>` : I('circle-help'));
   const nav = NAV.map(([view, icon, name]) =>
@@ -52,7 +52,7 @@ function topBarHtml() {
   const segs = Array.from({ length: SEGMENTS }, (_, i) => `<i${i < filled ? ' class="f"' : ''}></i>`).join('');
   return `<div id="estate" class="trunc" data-tip="${esc(E.meta.estate)}">${esc(E.meta.estate)}</div>
     <nav id="nav">${nav}</nav>
-    <div class="ruler">${offline}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>`;
+    <div class="ruler">${offline}${slots == null ? '' : `<span class="mono sec">slots ${esc(slots)}</span>`}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>`;
 }
 
 // A redraw replaces every node, so the focused field is found again by its place in its region.

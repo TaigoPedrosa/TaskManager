@@ -44,10 +44,14 @@ def root_fixture(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def discover(root: Path, session: str, run: str, slots: int = 9) -> list[str]:
-    out = tm(
-        root, "wave", "discover", "--session", session, "--reserve", run, "--slots", str(slots)
-    ).stdout
+def width(root: Path, slots: int) -> None:
+    # wave_size first: it must never exceed slots.
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", str(slots))
+
+
+def discover(root: Path, session: str, run: str) -> list[str]:
+    out = tm(root, "wave", "discover", "--session", session, "--reserve", run).stdout
     chosen: list[dict[str, Any]] = json.loads(out.split("\n")[0])["chosen"]
     return [c["id"] for c in chosen]
 
@@ -57,8 +61,12 @@ def start(root: Path, node_id: str, session: str) -> None:
 
 
 def test_two_waves_of_one_session_and_another_session_choose_disjoint_nodes(root: Path) -> None:
-    first = discover(root, "S", "r1", slots=2)
-    second = discover(root, "S", "r2", slots=3)
+    width(root, 2)
+    first = discover(root, "S", "r1")
+    width(root, 3)
+    second = discover(root, "S", "r2")
+    # Slots to spare, so only the reservations keep the other session off these nodes.
+    width(root, 6)
     other = discover(root, "T", "r3")
 
     assert len(first) == 2
@@ -68,17 +76,18 @@ def test_two_waves_of_one_session_and_another_session_choose_disjoint_nodes(root
 
 
 def test_two_unclaimed_reservations_fill_both_slots_until_a_step_completes(root: Path) -> None:
-    held = discover(root, "S", "r1", slots=2)
+    width(root, 2)
+    held = discover(root, "S", "r1")
     assert len(held) == 2
 
-    assert discover(root, "S", "r2", slots=2) == []
+    assert discover(root, "S", "r2") == []
 
     for node_id in held:
         start(root, node_id, "S")
-    assert discover(root, "S", "r3", slots=2) == []
+    assert discover(root, "S", "r3") == []
     tm(root, "task", "complete", held[0], "--agent", f"agent-{held[0]}")
 
-    freed = discover(root, "S", "r4", slots=2)
+    freed = discover(root, "S", "r4")
     assert len(freed) == 1
     assert freed != [held[1]]
 
@@ -95,7 +104,9 @@ def clock_ahead(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
 def test_a_reservation_is_ignored_once_600_seconds_pass_on_the_clock(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert sorted(discover(root, "S", "r1", slots=3)) == TASKS
+    width(root, 3)
+    assert sorted(discover(root, "S", "r1")) == TASKS
+    width(root, 6)
 
     clock_ahead(monkeypatch, 599)
     assert discover(root, "T", "r2") == []

@@ -3,14 +3,18 @@ archive stores and the repository's git, and every step placed on one wave numbe
 
 import logging
 import subprocess
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from lifecycle_estate import commit, git, make_estate, push_main
+from typer.testing import CliRunner
 
+from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import (
     Condition,
@@ -50,6 +54,7 @@ from taskmanager.engine.config import (
 from taskmanager.engine.decisions import DecisionAnswer, DecisionData, DecisionOption
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import estate
+from taskmanager.web.app import create_app
 from taskmanager.web.archived import archive_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import EstateError, build_estate
@@ -254,6 +259,16 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
     assert t["created"] == (T0 + timedelta(minutes=6)).isoformat()
     assert doc["meta"]["estate"] == project_name(e.root) == "Estate Seven"
     assert doc["meta"]["now"] == NOW.isoformat()
+
+
+def test_meta_slots_is_the_estates_dispatch_slots(tmp_path: Path) -> None:
+    runner = CliRunner()
+    for args in (("init",), ("config", "set", "dispatch.slots", "12")):
+        res = runner.invoke(app, [*args, "-C", str(tmp_path)])
+        assert res.exit_code == 0, res.output
+
+    with TestClient(create_app(tmp_path)) as client:
+        assert client.get("/api/estate").json()["meta"]["slots"] == 12
 
 
 def test_open_specs_come_first_then_each_group_by_creation(make: Callable[..., Estate]) -> None:
@@ -711,7 +726,7 @@ def _ready_tasks(e: Estate, count: int, **fields: Any) -> list[str]:
 def test_simulated_wave_k_is_one_past_the_last_finished_wave_plus_k_minus_one(
     make: Callable[..., Estate],
 ) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=1)))
+    e = make(config(dispatch=DispatchConfig(slots=1)))
     e.node("OLD", status=Status.COMPLETED)
     e.done("OLD", "implement", "merge")
     tasks = _ready_tasks(e, 2)
@@ -725,9 +740,9 @@ def test_simulated_wave_k_is_one_past_the_last_finished_wave_plus_k_minus_one(
     assert {state for t in tasks for _, _, state in sched(doc, t)} == {"planned"}
 
 
-def test_a_wave_holds_as_many_steps_as_dispatch_wave_size(make: Callable[..., Estate]) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=2)))
-    tasks = _ready_tasks(e, 2)
+def test_a_wave_holds_as_many_steps_as_dispatch_slots(make: Callable[..., Estate]) -> None:
+    e = make(config(dispatch=DispatchConfig(slots=2)))
+    tasks = _ready_tasks(e, 3)
     # Released, it waits for the claim that retries it.
     e.start("T0", "implement")
     e.end("T0", "task release", "release", "READY")
@@ -735,15 +750,53 @@ def test_a_wave_holds_as_many_steps_as_dispatch_wave_size(make: Callable[..., Es
     doc = e.build()
 
     assert runs_of(doc, "T0")[0]["wave"] == 1
+    # Each node's merge comes before a third node's implement, so T2 waits two waves.
     assert [sched(doc, t) for t in tasks] == [
         [[1, "implement", "planned"], [2, "merge", "planned"]],
-    ] * 2
-    assert sched(doc, "P") == [[3, "merge", "planned"]]
-    assert doc["nodes"]["P"]["land"] == 3
+        [[1, "implement", "planned"], [2, "merge", "planned"]],
+        [[3, "implement", "planned"], [4, "merge", "planned"]],
+    ]
+    assert sched(doc, "P") == [[5, "merge", "planned"]]
+    assert doc["nodes"]["P"]["land"] == 5
+
+
+def test_no_wave_holds_more_steps_with_lease_holders_than_dispatch_slots(
+    make: Callable[..., Estate],
+) -> None:
+    e = make(config(dispatch=DispatchConfig(slots=3)))
+    tasks = _ready_tasks(e, 5)
+    for task in tasks[:2]:
+        e.lease(task, NOW, ttl=600)
+
+    doc = e.build()
+
+    held = Counter(
+        at for node in doc["nodes"].values() for at, _, state in node["sched"] if state != "done"
+    )
+    assert held[doc["meta"]["wave"]] == 3
+    assert max(held.values()) == 3
+
+
+def test_a_landing_parked_for_an_agent_fills_no_slot_of_wave_one(
+    make: Callable[..., Estate],
+) -> None:
+    e = make(config(dispatch=DispatchConfig(slots=2)))
+    _ready_tasks(e, 2)
+    e.node("M", parent="P", status=Status.IMPLEMENTED)
+    e.start("M", "merge")
+    e.lease("M", NOW, ttl=None, status=Status.MERGING, action=Action.MERGE)
+    _waiting_job(e, "M", JobKind.LAND)
+
+    doc = e.build()
+
+    wave = doc["meta"]["wave"]
+    assert sched(doc, "M") == [[wave, "merge", "running"]]
+    assert sched(doc, "T0")[0] == [wave, "implement", "planned"]
+    assert sched(doc, "T1")[0] == [wave + 1, "implement", "planned"]
 
 
 def test_simulation_reaches_as_deep_as_there_are_open_steps(make: Callable[..., Estate]) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=1)))
+    e = make(config(dispatch=DispatchConfig(slots=1)))
     tasks = _ready_tasks(e, 6)
 
     doc = e.build()
@@ -758,7 +811,7 @@ def test_simulation_reaches_as_deep_as_there_are_open_steps(make: Callable[..., 
 def test_simulation_stops_once_a_wave_schedules_nothing(
     make: Callable[..., Estate], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=10)))
+    e = make(config(dispatch=DispatchConfig(slots=10)))
     _ready_tasks(e, 10)
     depths: list[int] = []
     real = estate.simulate
@@ -776,7 +829,7 @@ def test_simulation_stops_once_a_wave_schedules_nothing(
 
 
 def test_a_reserved_node_is_not_chosen_in_the_first_wave(make: Callable[..., Estate]) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=2)))
+    e = make(config(dispatch=DispatchConfig(slots=2)))
     _ready_tasks(e, 2)
     RuntimeRepository(e.db).reserve(["T0"], "other", "run", NOW + timedelta(hours=1))
 
@@ -789,7 +842,7 @@ def test_a_reserved_node_is_not_chosen_in_the_first_wave(make: Callable[..., Est
 def test_a_step_held_by_a_failing_cached_condition_is_placed_past_the_simulated_waves(
     make: Callable[..., Estate],
 ) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=1)))
+    e = make(config(dispatch=DispatchConfig(slots=1)))
     _ready_tasks(e, 2)
     held = e.claims.nodes.add_condition(Condition(node_id="T0", needs="a VPN", command="false"))
     CacheRepository(e.db).put_condition("T0", held.idx, "false", 1)
@@ -803,7 +856,7 @@ def test_a_step_held_by_a_failing_cached_condition_is_placed_past_the_simulated_
 def test_steps_in_a_repository_with_no_main_gate_are_never_simulated(
     make: Callable[..., Estate],
 ) -> None:
-    e = make(config(gated=False, dispatch=DispatchConfig(wave_size=1)))
+    e = make(config(gated=False, dispatch=DispatchConfig(slots=1)))
     tasks = _ready_tasks(e, 2)
 
     doc = e.build()
@@ -852,7 +905,7 @@ def test_a_plan_that_repeats_a_fix_of_open_minor_findings_is_bounded(
 def test_a_step_held_by_an_open_decision_is_placed_past_the_last_simulated_wave(
     make: Callable[..., Estate],
 ) -> None:
-    e = make(config(dispatch=DispatchConfig(wave_size=1)))
+    e = make(config(dispatch=DispatchConfig(slots=1)))
     _ready_tasks(e, 1)
     e.node("D", NodeKind.DECISION, status=DecisionStatus.OPEN)
     e.node("H", parent="P", status=Status.READY, deps=("D",))

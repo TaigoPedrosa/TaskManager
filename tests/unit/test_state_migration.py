@@ -698,7 +698,7 @@ _ESTATE_COMMANDS: dict[str, list[str]] = {
     "task": ["task", "list"],
     "section": ["section", "get", "S1:body"],
     "run": ["run", "list"],
-    "wave": ["wave", "discover", "--session", "s", "--slots", "1", "--max-strong", "1"],
+    "wave": ["wave", "discover", "--session", "s"],
     "verify": ["verify", "list", "S1"],
     "audit": ["audit", "list"],
     "web": ["web", "--no-open"],

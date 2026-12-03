@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- One dispatch width per estate: `dispatch.slots` and `dispatch.max_strong` in config replace
+  `dispatch.tick_budget`. `tm wave discover` refuses `--slots` and `--max-strong`, and `tm-wave`
+  refuses its `slots` and `maxStrong` args, each naming the config key. Discovery counts every
+  session's leases and reservations against the width, and the timeline projects at it and shows
+  it.
 - `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
   command after the migration. It refuses while a land or sync job runs, with nothing written.
 - A `tm web` started before a migration stops itself, and `tm db migrate` names the web server it

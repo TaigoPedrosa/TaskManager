@@ -60,7 +60,7 @@ def discover(root: Path, session: str) -> list[str]:
     res = ok(
         root,
         *("wave", "discover", "--harness", "claude-code", "--lines"),
-        *("--session", session, "--slots", "4", "--max-strong", "1"),
+        *("--session", session),
     )
     return res.stdout.splitlines()
 
@@ -75,6 +75,7 @@ def test_a_strong_claim_keeps_counting_against_max_strong_in_a_later_discovery(
     tmp_path: Path,
 ) -> None:
     estate(tmp_path, strong=("a", "b"))
+    ok(tmp_path, "config", "set", "dispatch.max_strong", "1")
 
     first = discover(tmp_path, "s1")
 

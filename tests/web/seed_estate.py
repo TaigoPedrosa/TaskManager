@@ -356,6 +356,8 @@ def seed(root: Path, variant: str) -> None:
     if variant == "full":
         archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
         s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
+        # Wide enough that the steps running here leave the ready ones a slot in the wave now.
+        s.tm("config", "set", "dispatch.slots", "37")
         s.tm("task", "heartbeat", "S1-P1-implementing")
         lapse(root, "S1-P1-held", 2 * LEASE_SECONDS)
 

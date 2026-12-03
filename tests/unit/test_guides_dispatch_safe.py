@@ -31,5 +31,6 @@ def test_the_line_goes_to_every_tick_as_the_preamble_and_the_gate_uses_it() -> N
 
 def test_tm_does_not_hold_claims_on_host_load() -> None:
     assert (
-        "tm does not hold claims on host load, so size `maxBatch` and `slots` to the machine"
+        "tm does not hold claims on host load, so size `maxBatch`, and `dispatch.slots` with"
+        " `tm config set`, to the machine"
     ) in _guide()

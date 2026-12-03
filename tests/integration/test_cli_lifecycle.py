@@ -377,7 +377,7 @@ def test_tm_run_takes_no_start_stop_release_or_heartbeat_subcommand(
 
 def test_wave_discover_takes_an_optional_spec_and_has_no_release_flag(tmp_path: Path) -> None:
     estate(tmp_path)
-    base = ["wave", "discover", "--session", "s", "--slots", "4", "--max-strong", "1"]
+    base = ["wave", "discover", "--session", "s"]
     for extra in ([], ["--spec", "S1"]):
         res = tm(tmp_path, *base, *extra)
         assert res.exit_code == 0, res.output
@@ -563,7 +563,7 @@ def test_a_step_closes_or_releases_only_under_the_token_its_claim_printed(tmp_pa
 def test_wave_discover_holds_only_the_merges_it_is_told_to_hold(tmp_path: Path) -> None:
     estate(tmp_path)
     approved(tmp_path, "S1-P1-a")
-    base = ["wave", "discover", "--session", "s", "--slots", "4", "--max-strong", "1"]
+    base = ["wave", "discover", "--session", "s"]
 
     def batch(*extra: str) -> dict[str, Any]:
         res = tm(tmp_path, *base, *extra)

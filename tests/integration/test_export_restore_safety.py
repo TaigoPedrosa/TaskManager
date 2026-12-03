@@ -10,6 +10,7 @@ from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
+from taskmanager.engine.config import ConfigError
 from taskmanager.engine.operations import Operations
 from taskmanager.renderers.importers import BulkImporter
 
@@ -98,3 +99,26 @@ def test_restore_refused_partway_leaves_the_estate_empty_and_copies_no_assets(
     assert res.exit_code == 1, res.output
     assert create_container(fresh).get(NodeRepository).list_nodes() == []
     assert not (fresh / ".taskmanager" / "assets").exists()
+
+
+def test_restore_into_a_root_whose_config_holds_a_refused_key_is_one_line(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    assert runner.invoke(app, ["init", "-y", "-C", str(source)]).exit_code == 0
+    ops = create_container(source).get(Operations)
+    ops.add_plan("P", ops.add_spec("S", slug="S1"), slug="P1")
+    out = tmp_path / "out"
+    assert runner.invoke(app, ["export", str(out), "-C", str(source)]).exit_code == 0
+    target = tmp_path / "target"
+    target.mkdir()
+    assert runner.invoke(app, ["init", "-y", "-C", str(target)]).exit_code == 0
+    config = target / ".taskmanager" / "config.yaml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + "web: {archive_after_days: 3}\n", encoding="utf-8"
+    )
+
+    res = runner.invoke(app, ["restore", str(out), "-C", str(target)])
+
+    assert res.exit_code == 1, res.output
+    assert not isinstance(res.exception, ConfigError), res.output
+    assert "Traceback" not in res.output

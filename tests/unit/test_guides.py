@@ -162,6 +162,7 @@ def test_every_tm_wave_verb_and_flag_is_shown_in_a_guide() -> None:
             f"{name} {param.opts[0]}"
             for param in cmd.params
             if param.opts[0].startswith("--")
+            and not param.hidden
             and param.opts[0] not in {"--path", "--help"}
             and not shown.get(name, set()).intersection(param.opts)
         ]

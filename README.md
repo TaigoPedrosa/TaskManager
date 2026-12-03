@@ -57,7 +57,7 @@ cd my-repo                      # a clone with its default branch on its remote
 tm init                         # asks for each setting, the gate included
 tm guide plan                   # how to write plan.yaml
 tm import --format yaml -f plan.yaml
-tm wave discover --session me --slots 2 --max-strong 1
+tm wave discover --session me
 tm web
 ```
 

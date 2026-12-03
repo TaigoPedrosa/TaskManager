@@ -136,13 +136,13 @@ def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserv
         result = real_select(*args, **kwargs)
         if selects == 1:
             with pytest.raises(sqlite3.OperationalError, match="database is locked"):
-                batch(second, session="s2", slots=1, reserve="r2")
+                batch(second, session="s2", slots=2, reserve="r2")
         return result
 
     monkeypatch.setattr(selection, "select", select_then_race)
 
     assert chosen(batch(first, slots=1, reserve="r1")) == ["T1"]
-    assert chosen(batch(second, session="s2", slots=1, reserve="r2")) == ["T2"]
+    assert chosen(batch(second, session="s2", slots=2, reserve="r2")) == ["T2"]
     assert {node_id: held[0] for node_id, held in reservations(first).items()} == {
         "T1": "s1",
         "T2": "s2",
@@ -157,9 +157,9 @@ def test_a_second_discover_of_one_run_replaces_its_reservations_and_leaves_anoth
     add(claims, "T2", priority=80)
     add(claims, "T3", priority=70)
     assert chosen(batch(claims, session="s2", slots=1, reserve="other")) == ["T1"]
-    assert chosen(batch(claims, slots=1, reserve="r1")) == ["T2"]
+    assert chosen(batch(claims, slots=2, reserve="r1")) == ["T2"]
 
-    assert chosen(batch(claims, slots=1, reserve="r1")) == ["T2"]
+    assert chosen(batch(claims, slots=2, reserve="r1")) == ["T2"]
 
     with closing(sqlite3.connect(claims.runtime.db.state_db)) as conn:
         rows = conn.execute("SELECT node_id, session_id, run_id FROM reservations").fetchall()
@@ -240,13 +240,16 @@ def test_a_sessions_reservation_on_a_node_it_holds_no_lease_on_fills_one_of_its_
     assert (chosen(data), data["waiting_for_slot"]) == ([], 1)
 
 
-def test_another_sessions_reservation_fills_none_of_this_sessions_slots(tmp_path: Path) -> None:
+def test_another_sessions_reservation_fills_a_slot_of_the_estate(tmp_path: Path) -> None:
     claims = make_estate(tmp_path)
     add(claims, "T1")
     add(claims, "T2")
     claims.runtime.reserve(["T1"], "s2", "r1", ahead())
 
-    assert chosen(batch(claims, slots=1)) == ["T2"]
+    full = batch(claims, slots=1)
+
+    assert (chosen(full), full["waiting_for_slot"]) == ([], 1)
+    assert chosen(batch(claims, slots=2)) == ["T2"]
 
 
 def test_a_reservation_on_a_node_the_session_holds_a_lease_on_fills_no_second_slot(
@@ -453,7 +456,7 @@ def test_a_claim_another_session_commits_after_candidates_keeps_its_node_out_of_
 
     _after_candidates(monkeypatch, claim_t1)
 
-    assert chosen(batch(claims, slots=1, reserve="r1")) == ["T2"]
+    assert chosen(batch(claims, slots=2, reserve="r1")) == ["T2"]
     assert {node_id: held[0] for node_id, held in reservations(claims).items()} == {"T2": "s1"}
 
 

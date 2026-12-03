@@ -159,7 +159,7 @@ A task's range passes the whole suite on its own: a value one task adds and the 
 ```
 tm import --format yaml -f plan.yaml
 tm task list --yaml
-tm wave discover --session <id> --slots 5 --max-strong 2
+tm wave discover --session <id>
 tm render <task-id> --view subagent
 ```
 

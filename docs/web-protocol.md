@@ -7,9 +7,10 @@ HTTP reads. This is the contract a client of that server builds against.
 ## The estate document
 
 `GET /api/estate` returns the whole estate as one document: `{meta, nodes, runs, decisions}`.
-`meta` holds `estate` (the project name), `now`, `wave` (the next wave), `total`, `specs` (spec
-ids, open ones first) and `hash`. `nodes` is keyed by id; `runs` and `decisions` are lists. Every
-view of the page is drawn from it (`src/taskmanager/web/estate.py`).
+`meta` holds `estate` (the project name), `now`, `wave` (the next wave), `total`, `slots` (the
+dispatch width the projection assumed), `specs` (spec ids, open ones first) and `hash`. `nodes` is
+keyed by id; `runs` and `decisions` are lists. Every view of
+the page is drawn from it (`src/taskmanager/web/estate.py`).
 
 Each node carries `state`, the string `tm task get <id> --json` prints as `state` (`READY`,
 `BLOCKED_BY_TASK`, `AWAITING_DECISION`, `IMPLEMENTING`, ...), beside `status`, the stored one. It

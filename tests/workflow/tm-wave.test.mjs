@@ -61,13 +61,46 @@ for (const key of ['release', 'maxFixRounds']) {
 test('discovery asks about every spec unless specs names some', async () => {
   const all = await runWave({ args: ARGS, tm: makeTm() })
   const some = await runWave({ args: { ...ARGS, specs: ['S1', 'S2'] }, tm: makeTm() })
-  assert.equal(discoverCmd(all.ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --slots 9 --max-strong 5`)
-  assert.equal(discoverCmd(some.ops), `tm wave discover --lines --reserve ${RUN1} --spec S1 --spec S2 --session s1 --harness claude-code --slots 9 --max-strong 5`)
+  assert.equal(discoverCmd(all.ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code`)
+  assert.equal(discoverCmd(some.ops), `tm wave discover --lines --reserve ${RUN1} --spec S1 --spec S2 --session s1 --harness claude-code`)
+})
+
+for (const [key, config] of [['slots', 'dispatch.slots'], ['maxStrong', 'dispatch.max_strong']]) {
+  test(`a ${key} arg is refused naming its config key`, async () => {
+    const made = makeTm()
+    const asked = []
+    const tm = { ...made, reply: cmd => (asked.push(cmd), made.reply(cmd)) }
+    await assert.rejects(
+      runWave({ args: { ...ARGS, [key]: 3 }, tm }),
+      e => e.message.startsWith(`args.${key} is no longer read: `) && e.message.includes(`run tm config set ${config} <n>`),
+    )
+    assert.deepEqual(asked, [])
+  })
+}
+
+test('a discovery that exits non-zero logs the first line of its output', async () => {
+  const line = '--slots is no longer read: run tm config set dispatch.slots 3'
+  let refused = 0
+  const tm = makeTm({
+    chosen: [T1],
+    reshape: (inner, stdout) =>
+      /wave discover/.test(inner) && ++refused === 1 ? `${line}\n__CHECK ${realCksum(line)}\n__EXIT:2\n` : stdout,
+  })
+  const { logs } = await runWave({ args: ARGS, tm })
+  assert.ok(logs.some(l => l.includes(line)), logs.join('\n'))
+})
+
+test('whenToUse names dispatch.slots and no retired width', () => {
+  const { whenToUse } = meta()
+  const list = whenToUse.match(/args: \{([^}]*)\}/)[1].split(',').map(s => s.trim())
+  assert.ok(whenToUse.includes('dispatch.slots'))
+  assert.ok(!list.includes('slots') && !list.includes('maxStrong'), list.join())
+  for (const word of ['--slots', '--max-strong', 'tick_budget']) assert.ok(!whenToUse.includes(word), word)
 })
 
 test('discovery is told which merges to hold, so a held merge never takes a slot', async () => {
   const { ops } = await runWave({ args: { ...ARGS, holdMerge: ['T1', 'T2'] }, tm: makeTm() })
-  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --slots 9 --max-strong 5 --hold-merge T1 --hold-merge T2`)
+  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --hold-merge T1 --hold-merge T2`)
 })
 
 test('a discovery transcript whose cksum never matches claims nothing', async () => {

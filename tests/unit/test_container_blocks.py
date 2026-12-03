@@ -96,8 +96,7 @@ def test_wave_discover_holds_the_blocked_plan_by_its_outside_holders(seed: Any) 
     first = started_outside(seed, "O1", "a.py")
     inside(seed, "one", "a.py")
 
-    out = seed.tm("wave", "discover", "--spec", "S1", "--session", "s", "--slots", "5",
-                  "--max-strong", "2", "--lines").stdout  # fmt: skip
+    out = seed.tm("wave", "discover", "--spec", "S1", "--session", "s", "--lines").stdout
 
     assert any("S1-P1" in line and first in line for line in out.splitlines() if line[0] == "H")
 

@@ -1,8 +1,10 @@
 """The wave simulator: `depth` waves ahead of a live snapshot, each node's step assumed to
 succeed. Wave 1 is `selection.candidates` + `selection.select` on the snapshot as given, less the
-ids a discovery reserved, plus every node already mid-step (in flight); each later wave reads a
+ids a discovery reserved, within the slots `selection.free_width` leaves once the live leases and
+the reserved nodes are counted against the width, as `tm wave discover` counts them; every
+node already mid-step (in flight) settles in it too, beside those it chose. Each later wave reads a
 snapshot where the previous wave's nodes, chosen or in flight, landed their step's best outcome --
-complete, approve, land.
+complete, approve, land -- and selects at the whole width.
 Transitions come from `core.lifecycle`, rollup from `core.rollup`; nothing here re-derives either.
 
 A simulated wave has no real claim to run a condition's command under, so `cached_conditions` (the
@@ -15,10 +17,11 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 
 from taskmanager.core.enums import CONTAINERS, NodeKind
-from taskmanager.core.lifecycle import Caps, advance, claim, fix_round
+from taskmanager.core.lifecycle import Caps, LifecycleError, advance, claim, fix_round
 from taskmanager.core.models import Node
 from taskmanager.core.rollup import rollup
 from taskmanager.core.status import IN_STEP, Action, Event, Status
+from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.config import ModelsConfig
 from taskmanager.engine.routing import model_for
@@ -72,10 +75,14 @@ def simulate(
     gated: Collection[str] | None = None,
     models: ModelsConfig | None = None,
     reserved: Collection[str] = (),
+    held: Sequence[str | None] = (),
 ) -> list[Wave]:
     """`depth` waves out from `snapshot`, each a `select` over the snapshot the wave before it
     left: `snapshot` itself is read only, never written, and this issues no SQL -- every wave
-    after the first reads a snapshot this function built in memory, not the database."""
+    after the first reads a snapshot this function built in memory, not the database.
+
+    `size` and `max_strong` are the estate's width; `held` is the route of each live lease with a
+    TTL, which fills a slot of wave 1 only."""
     caps = Caps()
     models = models or ModelsConfig()
     snap = snapshot
@@ -92,10 +99,13 @@ def simulate(
             gated,
             models,
             reserved,
+            held,
         )
         waves.append(wave)
         # A reservation lapses at its claim or after 600 s, so only the live wave honours it.
         reserved = ()
+        # Every running step settles in wave 1, so no later wave has a lease filling its width.
+        held = ()
     return waves
 
 
@@ -110,6 +120,7 @@ def _advance(
     gated: Collection[str] | None,
     models: ModelsConfig,
     reserved: Collection[str],
+    held: Sequence[str | None],
 ) -> tuple[Snapshot, Wave]:
     data = snap.graph_data()
     blocked_reason = partial(
@@ -123,16 +134,25 @@ def _advance(
         blocked_reason=blocked_reason,
         gated=gated,
     )
+    cand_by_id = {c.node.id: c for c in found}
+    # A reserved node a live lease already holds fills its slot through `held`.
+    leased = {
+        node_id
+        for node_id, lease in data.leases.items()
+        if lease.ttl_seconds is not None
+        and lease_alive(lease.ttl_seconds, lease.last_heartbeat, data.built_at)
+    }
+    pending = [_model(snap, node_id, models) for node_id in reserved if node_id not in leased]
+    free, strong_free = selection.free_width(size, max_strong, held, pending, models.strong)
     # As in `tm wave discover`: a reserved id takes its files but is never chosen.
     result = selection.select(
         [c for c in found if c.node.id not in reserved],
         snap,
-        size,
-        max_strong,
+        free,
+        strong_free,
         list(reserved),
         strong=models.strong,
     )
-    cand_by_id = {c.node.id: c for c in found}
 
     new_nodes = dict(snap.nodes)
     new_data_nodes = dict(data.nodes)
@@ -207,6 +227,18 @@ def _advance(
     new_data = replace(data, nodes=new_data_nodes, leases=new_leases, jobs=new_jobs)
     new_snap = Snapshot(nodes=new_nodes, edges=snap.edges, data=new_data, config=snap.config)
     return new_snap, Wave(entries=entries, held=[*candidate_held, *result.held])
+
+
+def _model(snap: Snapshot, node_id: str, models: ModelsConfig) -> str | None:
+    """The model a reserved node's claim would name, as `tm wave discover` counts it; None once
+    the node has been archived, or when its lifecycle cannot be read."""
+    node = snap.graph_data().nodes.get(node_id)
+    if node is None:
+        return None
+    try:
+        return selection.next_step(node, snap, models)[1]
+    except LifecycleError:
+        return None
 
 
 def _roll_up(

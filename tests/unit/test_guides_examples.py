@@ -127,10 +127,6 @@ def test_discovery_offers_the_tasks_the_guide_says_it_offers_first(tmp_path: Pat
         "discover",
         "--session",
         "guide-example",
-        "--slots",
-        "5",
-        "--max-strong",
-        "5",
         "-C",
         str(root),
     )

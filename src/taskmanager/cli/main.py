@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2182,16 +2182,33 @@ def _run_id(run: str | None) -> str | None:
     return run
 
 
+def _retired_width(flag: str, key: str) -> Callable[[int | None], None]:
+    """Refuses `flag` while the command line is parsed, before any store opens. One plain line,
+    not a `BadParameter`, whose usage box would put `Usage:` first in a caller's captured log."""
+
+    def refuse(value: int | None) -> None:
+        if value is not None:
+            sys.stderr.write(f"{flag} is no longer read: run tm config set {key} {value}\n")
+            raise typer.Exit(2)
+
+    return refuse
+
+
 @wave_app.command("discover")
 def wave_discover(
     session: Annotated[str, typer.Option("--session", help="Dispatching session id")],
-    slots: Annotated[
-        int, typer.Option("--slots", help="Total concurrent slots this session may hold")
-    ] = 9,
-    max_strong: Annotated[
-        int,
-        typer.Option("--max-strong", help="Cap on leases on a models.strong id for this session"),
-    ] = 5,
+    _slots: Annotated[
+        int | None,
+        typer.Option("--slots", hidden=True, callback=_retired_width("--slots", "dispatch.slots")),
+    ] = None,
+    _max_strong: Annotated[
+        int | None,
+        typer.Option(
+            "--max-strong",
+            hidden=True,
+            callback=_retired_width("--max-strong", "dispatch.max_strong"),
+        ),
+    ] = None,
     spec: Annotated[
         list[str] | None,
         typer.Option("--spec", help="Spec id to search, repeatable; omitted means every node"),
@@ -2236,7 +2253,15 @@ def wave_discover(
     claims = _claims(_get_root(path), agent=session)
     _known_harness(claims, harness)
     payload, chosen_count = discover(
-        claims, spec or None, session, slots, max_strong, exclude, hold_merge, reserve, harness
+        claims,
+        spec or None,
+        session,
+        claims.config.dispatch.slots,
+        claims.config.dispatch.max_strong,
+        exclude,
+        hold_merge,
+        reserve,
+        harness,
     )
     if not lines:
         sys.stdout.write(f"{payload}\n__CHECK n={chosen_count} h={djb2(payload)}\n")
@@ -2808,7 +2833,7 @@ def _dispatch_targets(text: str, root: Path) -> str:
     # str.format would choke on the guide's own literal braces (a code span like `{...}`), so
     # only these known `{{token}}` spots are substituted.
     values = {k: r.value for k, r in ConfigStore(root).effective().items()}
-    for token in ("wave_size", "tick_budget"):
+    for token in ("slots", "max_strong", "wave_size"):
         text = text.replace(f"{{{{{token}}}}}", str(values[f"dispatch.{token}"]))
     return text
 
@@ -3082,6 +3107,18 @@ def restore_cmd(
             "`tm import`.[/red]"
         )
         raise typer.Exit(code=1)
+    settings_file = directory / "_config.json"
+    if settings_file.exists():
+        exported = json.loads(settings_file.read_text(encoding="utf-8"))
+        store = ConfigStore(root)
+        try:
+            local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
+            store.check_replacement(
+                {k: v for k, v in exported.items() if k not in MACHINE_LOCAL_KEYS} | local
+            )
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}; change it in {settings_file}\n")
+            raise typer.Exit(code=1) from exc
     container = _get_container(root)
     container.get(DatabaseManager).init_all()
     if (directory / ARCHIVE_FILE).is_file():
@@ -3169,9 +3206,7 @@ def restore_cmd(
         )
     if (directory / ARCHIVE_FILE).is_file():
         merge_archive(root, directory / ARCHIVE_FILE, claude_ids=claude_ids)
-    settings_file = directory / "_config.json"
     if settings_file.exists():
-        exported = json.loads(settings_file.read_text(encoding="utf-8"))
         with _user_errors():
             store = ConfigStore(root)
             local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}

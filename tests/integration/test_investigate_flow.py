@@ -74,7 +74,7 @@ def task(root: Path, node: str) -> dict[str, Any]:
 def discover(root: Path) -> dict[str, dict[str, Any]]:
     res = ok(
         root,
-        *("wave", "discover", "--session", "s", "--slots", "9", "--max-strong", "9"),
+        *("wave", "discover", "--session", "s"),
     )
     chosen = json.loads(res.stdout.split("\n")[0])["chosen"]
     return {c["id"]: c for c in chosen}

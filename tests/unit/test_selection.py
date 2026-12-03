@@ -419,3 +419,21 @@ def test_select_takes_strong_from_its_caller_by_keyword_with_no_default() -> Non
     param = inspect.signature(selection.select).parameters["strong"]
     assert param.kind is inspect.Parameter.KEYWORD_ONLY
     assert param.default is inspect.Parameter.empty
+
+
+@pytest.mark.parametrize(
+    ("held", "pending", "expected"),
+    [
+        ([], [], (4, 2)),
+        (["standard"], [], (3, 2)),
+        ([], [None], (3, 2)),
+        (["opus"], [], (3, 1)),
+        ([], ["opus"], (3, 1)),
+        (["opus", "standard", None], ["opus", "light"], (-1, 0)),
+        (["opus", "opus"], ["opus", "standard"], (0, -1)),
+    ],
+)
+def test_free_width_counts_held_and_pending_against_both_caps_unfloored(
+    held: list[str | None], pending: list[str | None], expected: tuple[int, int]
+) -> None:
+    assert selection.free_width(4, 2, held, pending, {"opus"}) == expected

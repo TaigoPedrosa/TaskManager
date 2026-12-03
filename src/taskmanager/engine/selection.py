@@ -349,6 +349,20 @@ def _reserved(exclude: Sequence[str], snap: Snapshot) -> set[str]:
     return taken
 
 
+def free_width(
+    slots: int,
+    max_strong: int,
+    held: Sequence[str | None],
+    pending: Sequence[str | None],
+    strong: Collection[str],
+) -> tuple[int, int]:
+    """The slots and strong slots left of the estate's width once `held` (the route of each lease
+    with a TTL) and `pending` (the model of each reserved node no lease holds yet) are counted.
+    Unfloored: `select` reads a count at or below 0 as full."""
+    taken_strong = sum(route in strong for route in held) + sum(m in strong for m in pending)
+    return slots - len(held) - len(pending), max_strong - taken_strong
+
+
 def select(
     candidates: list[Candidate],
     snap: Snapshot,

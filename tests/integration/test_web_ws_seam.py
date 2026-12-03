@@ -178,6 +178,18 @@ def test_a_complete_reaches_the_session_as_its_node_and_its_run(live: Live) -> N
     assert next(i["run"] for i in items if i["op"] == "run")["end"] is not None
 
 
+def test_a_config_set_of_dispatch_slots_reaches_the_session_as_a_meta_op(live: Live) -> None:
+    live.subscribe(reset=True)
+
+    ok(live.root, "config", "set", "dispatch.slots", "12")
+    live.settle()
+    frame = live.subscribe()
+
+    assert frame["type"] == "update", f"no update frame before the subscribe's answer: {frame}"
+    assert kinds(frame["items"]) == [("meta",)]
+    assert frame["items"][0]["meta"]["slots"] == 12
+
+
 def test_a_decision_add_reaches_the_session_as_its_decision_and_the_meta(live: Live) -> None:
     live.subscribe(reset=True)
 

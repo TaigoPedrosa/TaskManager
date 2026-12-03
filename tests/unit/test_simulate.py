@@ -1,13 +1,16 @@
 """Unit tests for `engine.simulate`: `depth` waves out from a live snapshot, each node's step
 assumed to succeed."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.lifecycle import LifecycleError
 from taskmanager.core.models import FileLock, Lease, Node, NodeRelation
 from taskmanager.core.status import Action, DecisionStatus, Status
 from taskmanager.db.connection import DatabaseManager
@@ -16,6 +19,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine import selection
 from taskmanager.engine import simulate as simulate_module
+from taskmanager.engine.config import ModelsConfig
 from taskmanager.engine.simulate import Wave, WaveEntry, simulate
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.engine.stepgraph import Snapshot
@@ -59,7 +63,11 @@ class Estate:
         return node
 
     def lease(
-        self, node_id: str, files: tuple[str, ...] = (), age: timedelta = timedelta(0)
+        self,
+        node_id: str,
+        files: tuple[str, ...] = (),
+        age: timedelta = timedelta(0),
+        ttl: int | None = 60,
     ) -> None:
         self.runtime.acquire_lease(
             Lease(
@@ -67,7 +75,7 @@ class Estate:
                 agent_id=f"agent-{node_id}",
                 session_id="s",
                 branch_name=f"tm/{node_id}",
-                ttl_seconds=60,
+                ttl_seconds=ttl,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
             [FileLock(file_path=f, task_id=node_id) for f in files],
@@ -151,6 +159,103 @@ def test_a_reserved_id_is_offered_from_wave_two(estate: Estate) -> None:
     waves = simulate(estate.snap(), depth=2, size=10, max_strong=10, specs=None, reserved=["T1"])
 
     assert [[e.id for e in w.entries] for w in waves] == [[], ["T1"]]
+
+
+# -- the width: wave 1 fills only what live leases and reservations leave free --------------------
+
+
+def test_wave_one_selects_within_the_width_the_held_leases_leave(estate: Estate) -> None:
+    for n in range(6):
+        estate.add(f"T{n}", priority=90 - n)
+
+    waves = simulate(
+        estate.snap(),
+        depth=2,
+        size=4,
+        max_strong=4,
+        specs=None,
+        reserved=["T0"],
+        held=["standard", "standard"],
+    )
+
+    assert [e.id for e in waves[0].entries] == ["T1"]
+    assert len(waves[1].entries) == 4
+
+
+def test_wave_one_counts_strong_held_and_pending_against_max_strong(estate: Estate) -> None:
+    for n in range(4):
+        estate.add(f"B{n}", priority=90 - n, acceptable_models=["big"])
+    estate.add("T", priority=10)
+    models = ModelsConfig(strong=["big"])
+
+    waves = simulate(
+        estate.snap(),
+        depth=2,
+        size=10,
+        max_strong=2,
+        specs=None,
+        models=models,
+        reserved=["B0"],
+        held=["big"],
+    )
+
+    assert [e.id for e in waves[0].entries] == ["T"]
+    assert [e.id for e in waves[1].entries if e.model == "big"] == ["B0", "B1"]
+
+
+@pytest.mark.parametrize(
+    "reserve",
+    [
+        pytest.param(lambda e: "GONE", id="archived"),
+        pytest.param(lambda e: (e.add("R"), e.lease("R", ttl=None))[0].id, id="parked"),
+        pytest.param(
+            lambda e: (e.add("R"), e.lease("R", age=timedelta(hours=1)))[0].id, id="lapsed"
+        ),
+    ],
+)
+def test_a_reserved_node_no_live_lease_holds_fills_a_slot_of_wave_one(
+    estate: Estate, reserve: Callable[[Estate], str]
+) -> None:
+    estate.add("T1", priority=90)
+    estate.add("T2", priority=80)
+    reserved = reserve(estate)
+
+    waves = simulate(estate.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=[reserved])
+
+    assert [e.id for e in waves[0].entries] == ["T1"]
+
+
+def test_a_reserved_node_the_lifecycle_cannot_read_still_fills_a_slot_of_wave_one(
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    estate.add("R")
+    estate.add("T1", priority=90)
+    estate.add("T2", priority=80)
+    real = selection.next_step
+
+    def unreadable(node: Node, snap: Snapshot, models: ModelsConfig | None = None) -> Any:
+        if node.id == "R":
+            raise LifecycleError("REVIEWED with no outcome")
+        return real(node, snap, models)
+
+    monkeypatch.setattr(selection, "next_step", unreadable)
+
+    waves = simulate(estate.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=["R"])
+
+    assert [e.id for e in waves[0].entries] == ["T1"]
+
+
+def test_a_reserved_node_a_live_lease_holds_fills_only_its_leases_slot(estate: Estate) -> None:
+    estate.add("L")
+    estate.lease("L")
+    estate.add("T1", priority=90)
+    estate.add("T2", priority=80)
+
+    waves = simulate(
+        estate.snap(), depth=1, size=3, max_strong=3, specs=None, reserved=["L"], held=["standard"]
+    )
+
+    assert [e.id for e in waves[0].entries] == ["T1", "T2"]
 
 
 # -- a task marches implement -> review -> merge, one wave per step ------------------------------
