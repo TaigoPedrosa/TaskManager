@@ -390,3 +390,49 @@ def test_a_watched_archived_body_keeps_its_steps_across_builds(tmp_path: Path) -
     snapshot, update = socket.sent
     assert [s["agent"] for s in snapshot["bodies"]["OLD-task"]["steps"]] == ["a1"]
     assert [i for i in update["items"] if i["op"] in ("body", "section")] == []
+
+
+def test_an_idle_estate_rebuilds_once_config_yaml_sets_dispatch_slots(tmp_path: Path) -> None:
+    estate = Estate(tmp_path)
+    estate.spec("LIVE", Status.READY)
+    now = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
+    hub = estate.hub(clock=lambda: now)
+
+    async def scenario() -> None:
+        await hub.refresh()
+        assert hub.document["meta"]["slots"] == 10
+        ConfigStore(tmp_path).set("dispatch.slots", "12")
+        await hub.refresh()
+
+    asyncio.run(scenario())
+
+    assert hub.document["meta"]["slots"] == 12
+
+
+def test_an_idle_estate_rebuilds_when_a_reservation_lapses(tmp_path: Path) -> None:
+    estate = Estate(tmp_path)
+    estate.spec("LIVE", Status.READY)
+    clock = {"now": datetime(2026, 10, 8, 12, 0, tzinfo=UTC)}
+    hub = estate.hub(clock=lambda: clock["now"])
+    RuntimeRepository(estate.db).reserve(
+        ["LIVE"], "other", "run-1", clock["now"] + timedelta(minutes=10)
+    )
+    builds: list[datetime] = []
+    real = hub._build
+
+    def counted(watched: set[str]) -> Any:
+        builds.append(clock["now"])
+        return real(watched)
+
+    hub._build = counted  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        await hub.refresh()
+        await hub.refresh()
+        assert len(builds) == 1
+        clock["now"] += timedelta(minutes=10, seconds=1)
+        await hub.refresh()
+
+    asyncio.run(scenario())
+
+    assert len(builds) == 2

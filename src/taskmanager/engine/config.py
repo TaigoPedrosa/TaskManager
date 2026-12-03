@@ -593,6 +593,16 @@ def _check_all_bounds(flat: dict[str, Any]) -> None:
         _check_bound_pair(low_key, high_key, flat)
 
 
+def _carry_wave_size_over(flat: dict[str, Any]) -> dict[str, Any]:
+    """A wave_size stored above the default slots was valid while tick_budget (default 40)
+    bounded it; with slots unset it reads as the slots that keep it valid, so an export of such an
+    estate restores."""
+    wave, slots = "dispatch.wave_size", "dispatch.slots"
+    if slots not in flat and flat.get(wave, 0) > DISPATCH_DEFAULTS["slots"]:
+        return {**flat, slots: flat[wave]}
+    return flat
+
+
 class ConfigStore:
     """`<root>/.taskmanager/config.yaml`, holding only the keys that were set."""
 
@@ -613,7 +623,8 @@ class ConfigStore:
             raise ConfigError(f"{self.path} is not valid YAML") from exc
         if not isinstance(loaded, dict):
             raise ConfigError(f"{self.path} is not a mapping")
-        return {key: _typed(key, value) for key, value in _flatten(loaded) if key not in INERT_KEYS}
+        flat = {key: _typed(key, value) for key, value in _flatten(loaded) if key not in INERT_KEYS}
+        return _carry_wave_size_over(flat)
 
     def claude_ids_as_tiers(self) -> list[str]:
         """Rewrites each Claude id `models.*` holds into its tier and returns the keys that

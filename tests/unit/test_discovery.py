@@ -344,3 +344,25 @@ def test_a_job_parked_for_an_agent_takes_no_slot_of_its_session(tmp_path: Path) 
     data = batch(claims, slots=1)
 
     assert (chosen(data), data["waiting_for_slot"], data["mine"]) == ([("T0", "merge")], 1, 0)
+
+
+def test_a_reserved_node_the_lifecycle_cannot_read_does_not_stop_another_sessions_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from taskmanager.core.lifecycle import LifecycleError
+
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "BAD")
+    add(claims, "OK")
+    claims.runtime.reserve(["BAD"], "other", "run-1", datetime.now(tz=UTC) + timedelta(minutes=5))
+    real = Claims.next_step
+
+    def unreadable(self: Claims, node: Any, snap: Any) -> Any:
+        if node.id == "BAD":
+            raise LifecycleError("REVIEWED with no outcome")
+        return real(self, node, snap)
+
+    monkeypatch.setattr(Claims, "next_step", unreadable)
+    assert chosen(batch(claims)) == [("OK", "implement")]

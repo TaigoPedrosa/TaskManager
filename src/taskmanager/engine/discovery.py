@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
+from taskmanager.core.lifecycle import LifecycleError
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.claims import Claims
@@ -24,9 +25,15 @@ RESERVATION_SECONDS: Final = 600
 
 def _model(claims: Claims, snap: Snapshot, node_id: str) -> str | None:
     """The model a reserved node's claim would name, read from `snap` since the node may sit
-    outside this run's specs; None once the node has been archived."""
+    outside this run's specs; None once the node has been archived or when its lifecycle cannot
+    be read, so one such reservation never stops every session's discovery."""
     node = snap.graph_data().nodes.get(node_id)
-    return None if node is None else claims.next_step(node, snap)[1]
+    if node is None:
+        return None
+    try:
+        return claims.next_step(node, snap)[1]
+    except LifecycleError:
+        return None
 
 
 def djb2(payload: str) -> int:
