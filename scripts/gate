@@ -9,6 +9,7 @@ kill them all.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -59,7 +60,13 @@ def node_step(workers: int, junit: Path) -> list[str]:
 
 
 def run_all(workers: str, junit: Path) -> int:
-    env = {**os.environ, "TM_SEED_CACHE": os.environ.get("TM_SEED_CACHE", str(junit / "seeds"))}
+    env = {**os.environ}
+    if "TM_SEED_CACHE" not in env:
+        # Seeded estates hold leases that expire, so a run never reads ones an earlier run built.
+        seeds = junit / "seeds"
+        shutil.rmtree(seeds, ignore_errors=True)
+        seeds.mkdir(parents=True)
+        env["TM_SEED_CACHE"] = str(seeds)
     Path(COVERAGE_JSON).parent.mkdir(parents=True, exist_ok=True)
     codes = [
         run_lint("ruff-check"),

@@ -17,7 +17,7 @@ import json, os, sys
 tool = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as log:
-    log.write(json.dumps({{"tool": tool, "args": args, "seed": os.environ.get("TM_SEED_CACHE")}}) + "\\n")
+    log.write(json.dumps({{"tool": tool, "args": args, "seed": os.environ.get("TM_SEED_CACHE"), "seed_files": sorted(os.listdir(os.environ["TM_SEED_CACHE"])) if os.path.isdir(os.environ.get("TM_SEED_CACHE", "")) else None}}) + "\\n")
 if tool == "uv" and args[:2] == ["run", "pytest"] and "STUB_REAL_PYTEST" in os.environ:
     os.execv({sys.executable!r}, [{sys.executable!r}, "-m", "pytest", *args[2:]])
 step = args[1] if tool == "uv" else tool
@@ -105,6 +105,41 @@ def test_the_seed_cache_reaches_the_pytest_and_the_node_step(project: Path) -> N
 
     seeds = {c["seed"] for c in calls(project) if c["tool"] == "node" or "pytest" in c["args"]}  # type: ignore[operator]
     assert seeds == {"out/seeds"}
+
+
+def test_a_second_run_in_one_directory_reads_no_seeded_estate_the_first_left(project: Path) -> None:
+    gate(project, "--junit", "out")
+    (project / "out" / "seeds" / "built-by-the-first-run").write_text("", encoding="utf-8")
+    (project.parent / "calls.jsonl").unlink()
+
+    gate(project, "--junit", "out")
+
+    seen = [c["seed_files"] for c in calls(project) if c["tool"] == "node" or "pytest" in c["args"]]  # type: ignore[operator]
+    assert seen == [[], []]
+
+
+def test_a_seed_cache_the_caller_sets_is_left_alone(project: Path) -> None:
+    kept = project.parent / "kept"
+    kept.mkdir()
+    (kept / "estate").write_text("", encoding="utf-8")
+    bin_dir = project.parent / "bin"
+    run = subprocess.run(
+        [sys.executable, str(SCRIPT), "--junit", "out"],
+        cwd=project,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "STUB_LOG": str(project.parent / "calls.jsonl"),
+            "TM_SEED_CACHE": str(kept),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert run.returncode == 0
+    assert {c["seed"] for c in calls(project) if c["tool"] == "node"} == {str(kept)}
+    assert (kept / "estate").exists()
 
 
 def write_fixture_tests(project: Path) -> None:
