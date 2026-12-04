@@ -218,6 +218,17 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   `scriptPath` at the current plugin, or run the workflow by name. A downgrade below 0.3.28 first
   removes `dispatch.slots` and `dispatch.max_strong` from `.taskmanager/config.yaml`.
 
+## Upgrading to 0.3.29
+
+- `state.db` and `archive.db` move to schema 12. Run `tm db migrate` once in each existing
+  project. It takes `timeout` and `systemd-run` out of stored checks and gate commands, puts the
+  wrapper they carried in `run_wrapper`, and clamps every stored limit to 600 s.
+- Each gate declares `junit` or `failing_pattern`; until one is set, the repository's nodes are
+  held.
+- A check row that names tests outside its task's `declared_files`, runs them in parallel, or
+  substitutes anything but `$(mktemp -d)` is refused, and holds its task's next claim. Rewrite it
+  with `tm verify add` and `tm verify remove`.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.
