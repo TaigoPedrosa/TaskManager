@@ -4,7 +4,6 @@ assumed to succeed."""
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,9 +28,8 @@ class Estate:
     """A `state.db` with nothing else around it: enough to build a real `Snapshot` and check
     what it, and the SQL traffic that built it, look like -- `simulate` itself must add none."""
 
-    def __init__(self, root: Path) -> None:
-        self.db = DatabaseManager(root / ".taskmanager")
-        self.db.init_all()
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
         self.nodes = NodeRepository(self.db)
         self.runtime = RuntimeRepository(self.db)
         self.jobs = JobRepository(self.db)
@@ -86,8 +84,8 @@ class Estate:
 
 
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def world(memory_estate: DatabaseManager) -> Estate:
+    return Estate(memory_estate)
 
 
 def action_of(wave: Wave, node_id: str) -> WaveEntry:
@@ -97,10 +95,10 @@ def action_of(wave: Wave, node_id: str) -> WaveEntry:
 # -- wave 1: candidates + select, plus in flight -------------------------------------------------
 
 
-def test_wave_one_matches_candidates_and_select_on_the_live_snapshot(estate: Estate) -> None:
-    estate.add("T1", priority=90)
-    estate.add("T2", priority=10)
-    snap = estate.snap()
+def test_wave_one_matches_candidates_and_select_on_the_live_snapshot(world: Estate) -> None:
+    world.add("T1", priority=90)
+    world.add("T2", priority=10)
+    snap = world.snap()
     found, held = selection.candidates(snap, None)
     expected = selection.select(found, snap, 10, 10, strong=["strong"])
 
@@ -112,11 +110,11 @@ def test_wave_one_matches_candidates_and_select_on_the_live_snapshot(estate: Est
     assert waves[0].held == [*held, *expected.held]
 
 
-def test_a_node_already_mid_step_is_wave_one_marked_in_flight(estate: Estate) -> None:
-    estate.add("T1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.add("T2")
+def test_a_node_already_mid_step_is_wave_one_marked_in_flight(world: Estate) -> None:
+    world.add("T1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
+    world.add("T2")
 
-    waves = simulate(estate.snap(), depth=1, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=1, size=10, max_strong=10, specs=None)
 
     entry = action_of(waves[0], "T1")
     assert (entry.in_flight, entry.action, entry.status_before, entry.status_after) == (
@@ -128,35 +126,35 @@ def test_a_node_already_mid_step_is_wave_one_marked_in_flight(estate: Estate) ->
     assert action_of(waves[0], "T2").in_flight is False
 
 
-def test_an_in_flight_containers_repos_follow_repo_order(estate: Estate) -> None:
-    estate.add("P", NodeKind.PLAN, status=Status.REVIEWING, claimed_from=Status.IMPLEMENTED)
-    estate.add("A", parent="P", target_repo="alpha", status=Status.COMPLETED)
-    estate.add("Z", parent="P", target_repo="zeta", status=Status.COMPLETED)
+def test_an_in_flight_containers_repos_follow_repo_order(world: Estate) -> None:
+    world.add("P", NodeKind.PLAN, status=Status.REVIEWING, claimed_from=Status.IMPLEMENTED)
+    world.add("A", parent="P", target_repo="alpha", status=Status.COMPLETED)
+    world.add("Z", parent="P", target_repo="zeta", status=Status.COMPLETED)
 
     waves = simulate(
-        estate.snap(), depth=1, size=10, max_strong=10, specs=None, repo_order=["zeta", "alpha"]
+        world.snap(), depth=1, size=10, max_strong=10, specs=None, repo_order=["zeta", "alpha"]
     )
 
     assert action_of(waves[0], "P").repos == ["zeta", "alpha"]
 
 
 def test_a_reserved_id_is_not_chosen_and_takes_its_declared_files_from_wave_one(
-    estate: Estate,
+    world: Estate,
 ) -> None:
-    estate.add("T1", priority=90, frontmatter={"declared_files": ["api/a.py"]})
-    estate.add("T2", priority=80, frontmatter={"declared_files": ["api/a.py"]})
-    estate.add("T3", priority=70)
+    world.add("T1", priority=90, frontmatter={"declared_files": ["api/a.py"]})
+    world.add("T2", priority=80, frontmatter={"declared_files": ["api/a.py"]})
+    world.add("T3", priority=70)
 
-    waves = simulate(estate.snap(), depth=1, size=10, max_strong=10, specs=None, reserved=["T1"])
+    waves = simulate(world.snap(), depth=1, size=10, max_strong=10, specs=None, reserved=["T1"])
 
     assert [e.id for e in waves[0].entries] == ["T3"]
     assert waves[0].held == ["T2: declared_files overlap a node chosen this wave"]
 
 
-def test_a_reserved_id_is_offered_from_wave_two(estate: Estate) -> None:
-    estate.add("T1")
+def test_a_reserved_id_is_offered_from_wave_two(world: Estate) -> None:
+    world.add("T1")
 
-    waves = simulate(estate.snap(), depth=2, size=10, max_strong=10, specs=None, reserved=["T1"])
+    waves = simulate(world.snap(), depth=2, size=10, max_strong=10, specs=None, reserved=["T1"])
 
     assert [[e.id for e in w.entries] for w in waves] == [[], ["T1"]]
 
@@ -164,12 +162,12 @@ def test_a_reserved_id_is_offered_from_wave_two(estate: Estate) -> None:
 # -- the width: wave 1 fills only what live leases and reservations leave free --------------------
 
 
-def test_wave_one_selects_within_the_width_the_held_leases_leave(estate: Estate) -> None:
+def test_wave_one_selects_within_the_width_the_held_leases_leave(world: Estate) -> None:
     for n in range(6):
-        estate.add(f"T{n}", priority=90 - n)
+        world.add(f"T{n}", priority=90 - n)
 
     waves = simulate(
-        estate.snap(),
+        world.snap(),
         depth=2,
         size=4,
         max_strong=4,
@@ -182,14 +180,14 @@ def test_wave_one_selects_within_the_width_the_held_leases_leave(estate: Estate)
     assert len(waves[1].entries) == 4
 
 
-def test_wave_one_counts_strong_held_and_pending_against_max_strong(estate: Estate) -> None:
+def test_wave_one_counts_strong_held_and_pending_against_max_strong(world: Estate) -> None:
     for n in range(4):
-        estate.add(f"B{n}", priority=90 - n, acceptable_models=["big"])
-    estate.add("T", priority=10)
+        world.add(f"B{n}", priority=90 - n, acceptable_models=["big"])
+    world.add("T", priority=10)
     models = ModelsConfig(strong=["big"])
 
     waves = simulate(
-        estate.snap(),
+        world.snap(),
         depth=2,
         size=10,
         max_strong=2,
@@ -214,23 +212,23 @@ def test_wave_one_counts_strong_held_and_pending_against_max_strong(estate: Esta
     ],
 )
 def test_a_reserved_node_no_live_lease_holds_fills_a_slot_of_wave_one(
-    estate: Estate, reserve: Callable[[Estate], str]
+    world: Estate, reserve: Callable[[Estate], str]
 ) -> None:
-    estate.add("T1", priority=90)
-    estate.add("T2", priority=80)
-    reserved = reserve(estate)
+    world.add("T1", priority=90)
+    world.add("T2", priority=80)
+    reserved = reserve(world)
 
-    waves = simulate(estate.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=[reserved])
+    waves = simulate(world.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=[reserved])
 
     assert [e.id for e in waves[0].entries] == ["T1"]
 
 
 def test_a_reserved_node_the_lifecycle_cannot_read_still_fills_a_slot_of_wave_one(
-    estate: Estate, monkeypatch: pytest.MonkeyPatch
+    world: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    estate.add("R")
-    estate.add("T1", priority=90)
-    estate.add("T2", priority=80)
+    world.add("R")
+    world.add("T1", priority=90)
+    world.add("T2", priority=80)
     real = selection.next_step
 
     def unreadable(node: Node, snap: Snapshot, models: ModelsConfig | None = None) -> Any:
@@ -240,19 +238,19 @@ def test_a_reserved_node_the_lifecycle_cannot_read_still_fills_a_slot_of_wave_on
 
     monkeypatch.setattr(selection, "next_step", unreadable)
 
-    waves = simulate(estate.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=["R"])
+    waves = simulate(world.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=["R"])
 
     assert [e.id for e in waves[0].entries] == ["T1"]
 
 
-def test_a_reserved_node_a_live_lease_holds_fills_only_its_leases_slot(estate: Estate) -> None:
-    estate.add("L")
-    estate.lease("L")
-    estate.add("T1", priority=90)
-    estate.add("T2", priority=80)
+def test_a_reserved_node_a_live_lease_holds_fills_only_its_leases_slot(world: Estate) -> None:
+    world.add("L")
+    world.lease("L")
+    world.add("T1", priority=90)
+    world.add("T2", priority=80)
 
     waves = simulate(
-        estate.snap(), depth=1, size=3, max_strong=3, specs=None, reserved=["L"], held=["standard"]
+        world.snap(), depth=1, size=3, max_strong=3, specs=None, reserved=["L"], held=["standard"]
     )
 
     assert [e.id for e in waves[0].entries] == ["T1", "T2"]
@@ -261,10 +259,10 @@ def test_a_reserved_node_a_live_lease_holds_fills_only_its_leases_slot(estate: E
 # -- a task marches implement -> review -> merge, one wave per step ------------------------------
 
 
-def test_a_reviewed_task_appears_as_implement_then_review_then_merge(estate: Estate) -> None:
-    estate.add("T1")
+def test_a_reviewed_task_appears_as_implement_then_review_then_merge(world: Estate) -> None:
+    world.add("T1")
 
-    waves = simulate(estate.snap(), depth=3, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=3, size=10, max_strong=10, specs=None)
 
     assert [action_of(w, "T1").action for w in waves] == [
         Action.IMPLEMENT,
@@ -276,10 +274,10 @@ def test_a_reviewed_task_appears_as_implement_then_review_then_merge(estate: Est
     assert action_of(waves[2], "T1").status_after == Status.COMPLETED
 
 
-def test_a_task_with_review_off_skips_straight_from_implement_to_merge(estate: Estate) -> None:
-    estate.add("T1", review=False, fix=False)
+def test_a_task_with_review_off_skips_straight_from_implement_to_merge(world: Estate) -> None:
+    world.add("T1", review=False, fix=False)
 
-    waves = simulate(estate.snap(), depth=2, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=2, size=10, max_strong=10, specs=None)
 
     assert [action_of(w, "T1").action for w in waves] == [Action.IMPLEMENT, Action.MERGE]
 
@@ -288,12 +286,12 @@ def test_a_task_with_review_off_skips_straight_from_implement_to_merge(estate: E
 
 
 def test_a_task_under_a_plan_lands_on_the_plan_and_the_plan_lands_before_its_one_review(
-    estate: Estate,
+    world: Estate,
 ) -> None:
-    estate.add("P", NodeKind.PLAN, review=True, fix=True)
-    estate.add("T1", parent="P")
+    world.add("P", NodeKind.PLAN, review=True, fix=True)
+    world.add("T1", parent="P")
 
-    waves = simulate(estate.snap(), depth=5, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=5, size=10, max_strong=10, specs=None)
 
     assert [action_of(w, "T1").action for w in waves[:3]] == [
         Action.IMPLEMENT,
@@ -315,11 +313,11 @@ def test_a_task_under_a_plan_lands_on_the_plan_and_the_plan_lands_before_its_one
 # -- a dependent waits for its dependency's merge -------------------------------------------------
 
 
-def test_a_dependent_appears_the_wave_after_its_dependency_merges(estate: Estate) -> None:
-    estate.add("D")
-    estate.add("T1", depends=("D",))
+def test_a_dependent_appears_the_wave_after_its_dependency_merges(world: Estate) -> None:
+    world.add("D")
+    world.add("T1", depends=("D",))
 
-    waves = simulate(estate.snap(), depth=4, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=4, size=10, max_strong=10, specs=None)
 
     assert waves[0].held == ["T1: waits on D"]
     assert [e.id for w in waves[:3] for e in w.entries if e.id == "D"] == ["D", "D", "D"]
@@ -330,11 +328,11 @@ def test_a_dependent_appears_the_wave_after_its_dependency_merges(estate: Estate
 # -- an edge onto an open decision holds every wave -----------------------------------------------
 
 
-def test_an_edge_onto_an_open_decision_holds_its_node_every_wave(estate: Estate) -> None:
-    estate.add("Q", NodeKind.DECISION, status=DecisionStatus.OPEN)
-    estate.add("T1", depends=("Q",))
+def test_an_edge_onto_an_open_decision_holds_its_node_every_wave(world: Estate) -> None:
+    world.add("Q", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    world.add("T1", depends=("Q",))
 
-    waves = simulate(estate.snap(), depth=3, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=3, size=10, max_strong=10, specs=None)
 
     assert all(w.held == ["T1: awaiting decision Q"] for w in waves)
     assert all(e.id != "T1" for w in waves for e in w.entries)
@@ -343,10 +341,10 @@ def test_an_edge_onto_an_open_decision_holds_its_node_every_wave(estate: Estate)
 # -- wave entry shape and no side effects ---------------------------------------------------------
 
 
-def test_wave_entry_carries_id_title_kind_action_model_repos_and_status(estate: Estate) -> None:
-    estate.add("T1", priority=77)
+def test_wave_entry_carries_id_title_kind_action_model_repos_and_status(world: Estate) -> None:
+    world.add("T1", priority=77)
 
-    waves = simulate(estate.snap(), depth=1, size=10, max_strong=10, specs=None)
+    waves = simulate(world.snap(), depth=1, size=10, max_strong=10, specs=None)
     entry = action_of(waves[0], "T1")
 
     assert (entry.id, entry.title, entry.kind, entry.repos) == ("T1", "T1", NodeKind.TASK, ["api"])
@@ -354,9 +352,9 @@ def test_wave_entry_carries_id_title_kind_action_model_repos_and_status(estate: 
     assert (entry.status_before, entry.status_after) == (Status.READY, Status.IMPLEMENTED)
 
 
-def test_the_input_snapshot_is_never_mutated(estate: Estate) -> None:
-    estate.add("T1")
-    snap = estate.snap()
+def test_the_input_snapshot_is_never_mutated(world: Estate) -> None:
+    world.add("T1")
+    snap = world.snap()
     before = {n: s.status for n, s in snap.nodes.items()}
 
     simulate(snap, depth=3, size=10, max_strong=10, specs=None)
@@ -365,14 +363,14 @@ def test_the_input_snapshot_is_never_mutated(estate: Estate) -> None:
     assert snap.graph_data().nodes["T1"].status == Status.READY
 
 
-def test_simulate_issues_no_sql_statement(estate: Estate) -> None:
-    estate.add("P", NodeKind.PLAN, review=True, fix=True)
-    estate.add("T1", parent="P")
-    estate.add("T2", depends=("T1",))
-    snap = estate.snap()
+def test_simulate_issues_no_sql_statement(world: Estate) -> None:
+    world.add("P", NodeKind.PLAN, review=True, fix=True)
+    world.add("T1", parent="P")
+    world.add("T2", depends=("T1",))
+    snap = world.snap()
 
     calls: list[str] = []
-    with estate.db.get_state_connection() as conn:
+    with world.db.get_state_connection() as conn:
         pass
     conn.set_trace_callback(calls.append)
     try:
@@ -385,7 +383,7 @@ def test_simulate_issues_no_sql_statement(estate: Estate) -> None:
 
 @pytest.mark.parametrize("order", [("P1", "T2"), ("T2", "P1")])
 def test_a_grandparent_is_re_derived_after_a_deeper_changed_node_moves_its_sibling_container(
-    estate: Estate, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
+    world: Estate, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
 ) -> None:
     # The real `rollup` never lets a container's roll-up alone move its parent, so this stands
     # in for a rule that does: a container is COMPLETED once every child is.
@@ -394,12 +392,12 @@ def test_a_grandparent_is_re_derived_after_a_deeper_changed_node_moves_its_sibli
         return Status.COMPLETED if children and all(c in done for c in children) else current
 
     monkeypatch.setattr(simulate_module, "rollup", rollup_when_all_children_are_done)
-    estate.add("S", NodeKind.SPEC)
-    estate.add("P1", NodeKind.PLAN, parent="S")
-    estate.add("P2", NodeKind.PLAN, parent="S")
-    estate.add("T1", parent="P1")
-    estate.add("T2", parent="P2")
-    snap = estate.snap()
+    world.add("S", NodeKind.SPEC)
+    world.add("P1", NodeKind.PLAN, parent="S")
+    world.add("P2", NodeKind.PLAN, parent="S")
+    world.add("T1", parent="P1")
+    world.add("T2", parent="P2")
+    snap = world.snap()
     nodes = dict(snap.nodes)
     nodes["P1"] = replace(nodes["P1"], status=Status.IMPLEMENTED)
     nodes["T2"] = replace(nodes["T2"], status=Status.COMPLETED)

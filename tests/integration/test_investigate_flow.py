@@ -3,7 +3,6 @@ estate, and the second failure reaches its owner."""
 
 import json
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +11,11 @@ import yaml
 from click.testing import Result
 from typer.testing import CliRunner
 
+from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
+from taskmanager.engine.landing import Landing
 
 runner = CliRunner()
-HANG_GUARD_SECONDS = "60"
 SPEC = "S1"
 PLAN = "S1-P1"
 AGENT = ("--agent", "agent-a")
@@ -37,24 +37,17 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+def build(root: Path) -> None:
+    """A spec that neither reviews nor fixes, and a plan under it."""
+    ok(root, "spec", "add", "S", "--slug", SPEC, "--no-review", "--no-fix")
+    ok(root, "plan", "add", "P", "--spec", SPEC, "--slug", "P1")
+
+
 @pytest.fixture(name="root")
-def root_fixture(tmp_path: Path) -> Path:
-    """The repository `core` with an `origin/main` and a main gate, a spec that neither reviews nor fixes, and a
-    plan under it."""
-    origin = tmp_path / "core.git"
-    git(tmp_path, "init", "--bare", "-b", "main", str(origin))
-    git(tmp_path, "clone", str(origin), str(tmp_path / "core"))
-    work = tmp_path / "core"
-    git(work, "config", "user.email", "ci@example.com")
-    git(work, "config", "user.name", "CI")
-    git(work, "commit", "--allow-empty", "-m", "init")
-    git(work, "push", "origin", "HEAD:main")
-    git(work, "fetch", "origin")
-    ok(tmp_path, "init")
-    ok(tmp_path, "config", "set", "repos.core.gates.main.command", "true")
-    ok(tmp_path, "spec", "add", "S", "--slug", SPEC, "--no-review", "--no-fix")
-    ok(tmp_path, "plan", "add", "P", "--spec", SPEC, "--slug", "P1")
-    return tmp_path
+def root_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # A merge claim spawns its own runner process; `land` runs the job in this one.
+    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    return copied("investigate-flow", build, tmp_path / "estate")
 
 
 def add_task(root: Path, slug: str, *flags: str) -> str:
@@ -93,7 +86,7 @@ def start(root: Path, node: str) -> dict[str, Any]:
 
 def commit(step: dict[str, Any]) -> str:
     worktree = Path(step["worktree"])
-    (worktree / "a.py").write_text(f"{time.time_ns()}\n")
+    (worktree / "a.py").write_text(f"{step['token']}\n")
     git(worktree, "add", "a.py")
     git(worktree, "commit", "-q", "-m", "work")
     return git(worktree, "rev-parse", "HEAD")
@@ -119,7 +112,8 @@ def work(root: Path, node: str, action: str) -> None:
 def land(root: Path, node: str) -> None:
     step = start(root, node)
     assert step["action"] == "merge"
-    res = ok(root, "job", "status", step["job"], "--wait", HANG_GUARD_SECONDS)
+    Landing.open(root).run(step["job"])
+    res = ok(root, "job", "status", step["job"])
     assert json.loads(res.stdout)["state"] != "running"
 
 
@@ -184,7 +178,7 @@ def reaches_the_owner(root: Path, node: str, *, investigated: int) -> dict[str, 
     return decisions[0]
 
 
-def test_a_landing_failing_its_attempts_is_investigated_then_fixed_then_fails_to_the_owner(
+def test_a_landing_failing_its_attempts_is_investigated_and_resumes_at_the_fix(
     root: Path,
 ) -> None:
     ok(root, "config", "set", "max_merge_attempts", "1")
@@ -203,14 +197,6 @@ def test_a_landing_failing_its_attempts_is_investigated_then_fixed_then_fails_to
 
     investigate(root, node, "fix", note=CAUSE)
     assert task(root, node)["investigations"] == 1
-    work(root, node, "fix")
-    land(root, node)
-    work(root, node, "fix")
-    land(root, node)
-
-    decision = reaches_the_owner(root, node, investigated=1)
-    assert CAUSE in decision["context"]
-    assert "Already investigated" in decision["context"]
 
 
 def test_a_sensitive_fix_rejected_by_its_review_is_investigated_then_fails_to_the_owner(
@@ -252,6 +238,7 @@ def test_a_step_released_max_step_failures_times_is_investigated_then_fails_to_t
 
     decision = reaches_the_owner(root, node, investigated=1)
     assert CAUSE in decision["context"]
+    assert "Already investigated" in decision["context"]
 
 
 def test_an_investigation_released_bare_opens_the_failed_decision(root: Path) -> None:

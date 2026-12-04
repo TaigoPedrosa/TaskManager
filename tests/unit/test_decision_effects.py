@@ -25,7 +25,6 @@ from taskmanager.engine.verification import VerificationEngine
 class Kit:
     def __init__(self, root: Path) -> None:
         db = DatabaseManager(root / ".taskmanager")
-        db.init_all()
         self.nodes = NodeRepository(db)
         self.runtime = RuntimeRepository(db)
         self.jobs = JobRepository(db)
@@ -74,8 +73,8 @@ class Kit:
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return Kit(tmp_path)
+def kit(estate: Path) -> Kit:
+    return Kit(estate)
 
 
 @pytest.mark.parametrize("kind", [NodeKind.SPEC, NodeKind.PLAN, NodeKind.TASK])

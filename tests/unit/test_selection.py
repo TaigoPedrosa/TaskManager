@@ -4,7 +4,6 @@ simulator all read off a `Snapshot` alone."""
 import inspect
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -37,9 +36,8 @@ class Estate:
     """A `state.db` with nothing else around it: no git, no worktrees -- just enough to build a
     real `Snapshot` and inspect its raw sqlite traffic."""
 
-    def __init__(self, root: Path) -> None:
-        self.db = DatabaseManager(root / ".taskmanager")
-        self.db.init_all()
+    def __init__(self, db: DatabaseManager) -> None:
+        self.db = db
         self.nodes = NodeRepository(self.db)
         self.runtime = RuntimeRepository(self.db)
         self.jobs = JobRepository(self.db)
@@ -100,8 +98,8 @@ class Estate:
 
 
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def world(memory_estate: DatabaseManager) -> Estate:
+    return Estate(memory_estate)
 
 
 @dataclass
@@ -112,14 +110,14 @@ class Wave:
 
 
 def wave(
-    estate: Estate,
+    world: Estate,
     specs: list[str] | None = None,
     size: int = 10,
     max_strong: int = 10,
     exclude: tuple[str, ...] = (),
     hold_merge: tuple[str, ...] = (),
 ) -> Wave:
-    snap = estate.snap()
+    snap = world.snap()
     found, held = selection.candidates(snap, specs)
     result = selection.select(found, snap, size, max_strong, exclude, hold_merge, strong=["strong"])
     return Wave([*result.chosen], [*held, *result.held], result.waiting_for_slot)
@@ -132,32 +130,32 @@ def chosen(w: Wave) -> list[tuple[object, object]]:
 # -- next_step and candidates ------------------------------------------------------------------
 
 
-def test_next_step_of_a_ready_task_is_implement(estate: Estate) -> None:
-    node = estate.add("T")
-    assert selection.next_step(node, estate.snap()) == (Action.IMPLEMENT, "standard")
+def test_next_step_of_a_ready_task_is_implement(world: Estate) -> None:
+    node = world.add("T")
+    assert selection.next_step(node, world.snap()) == (Action.IMPLEMENT, "standard")
 
 
-def test_next_step_of_a_completed_node_is_nothing(estate: Estate) -> None:
-    node = estate.add("T", status=Status.COMPLETED)
-    assert selection.next_step(node, estate.snap()) == (None, None)
+def test_next_step_of_a_completed_node_is_nothing(world: Estate) -> None:
+    node = world.add("T", status=Status.COMPLETED)
+    assert selection.next_step(node, world.snap()) == (None, None)
 
 
 def test_a_node_the_lifecycle_cannot_read_is_held_and_its_siblings_are_still_chosen(
-    estate: Estate,
+    world: Estate,
 ) -> None:
     """A shape this corrupt never survives `Node`'s own validation, so nothing stored can
     reproduce it; `candidates`' injected `next_step` (what `Claims.next_step`, patched or not,
     plugs in for `discover`) is the only way to raise it here."""
-    estate.add("BAD")
-    estate.add("OK")
+    world.add("BAD")
+    world.add("OK")
 
     def unreadable(node: Node, snap: Snapshot) -> tuple[Action | None, str | None]:
         if node.id == "BAD":
             raise LifecycleError("REVIEWED with no outcome")
         return selection.next_step(node, snap)
 
-    found, held = selection.candidates(estate.snap(), None, next_step=unreadable)
-    result = selection.select(found, estate.snap(), 10, 10, strong=["strong"])
+    found, held = selection.candidates(world.snap(), None, next_step=unreadable)
+    result = selection.select(found, world.snap(), 10, 10, strong=["strong"])
     assert [(e["id"], e["action"]) for e in result.chosen] == [("OK", "implement")]
     assert held == ["BAD: REVIEWED with no outcome"]
 
@@ -165,51 +163,51 @@ def test_a_node_the_lifecycle_cannot_read_is_held_and_its_siblings_are_still_cho
 # -- blocked_reason, everything but a condition ------------------------------------------------
 
 
-def test_blocked_reason_of_a_completed_node_is_that_it_has_no_next_action(estate: Estate) -> None:
-    node = estate.add("T", status=Status.COMPLETED)
-    assert selection.blocked_reason(node, estate.snap(), None) == "COMPLETED has no next action"
+def test_blocked_reason_of_a_completed_node_is_that_it_has_no_next_action(world: Estate) -> None:
+    node = world.add("T", status=Status.COMPLETED)
+    assert selection.blocked_reason(node, world.snap(), None) == "COMPLETED has no next action"
 
 
-def test_blocked_reason_waits_on_an_unsatisfied_edge(estate: Estate) -> None:
-    estate.add("D")
-    node = estate.add("T", depends=("D",))
-    snap = estate.snap()
+def test_blocked_reason_waits_on_an_unsatisfied_edge(world: Estate) -> None:
+    world.add("D")
+    node = world.add("T", depends=("D",))
+    snap = world.snap()
     assert selection.blocked_reason(node, snap, Action.IMPLEMENT) == "waits on D"
 
 
-def test_blocked_reason_waits_on_an_open_decision(estate: Estate) -> None:
-    estate.add("Q", NodeKind.DECISION, status=DecisionStatus.OPEN)
-    node = estate.add("T", depends=("Q",))
-    snap = estate.snap()
+def test_blocked_reason_waits_on_an_open_decision(world: Estate) -> None:
+    world.add("Q", NodeKind.DECISION, status=DecisionStatus.OPEN)
+    node = world.add("T", depends=("Q",))
+    snap = world.snap()
     reason = selection.blocked_reason(node, snap, Action.IMPLEMENT)
     assert reason == "awaiting decision Q"
 
 
-def test_blocked_reason_sees_a_lease_another_session_holds(estate: Estate) -> None:
-    node = estate.add("T")
-    estate.lease("T")
-    reason = selection.blocked_reason(node, estate.snap(), Action.IMPLEMENT)
+def test_blocked_reason_sees_a_lease_another_session_holds(world: Estate) -> None:
+    node = world.add("T")
+    world.lease("T")
+    reason = selection.blocked_reason(node, world.snap(), Action.IMPLEMENT)
     assert reason == f"held by agent-{node.id}"
 
 
-def test_blocked_reason_sees_a_live_landing_job(estate: Estate) -> None:
-    node = estate.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    job_id = estate.job("T", JobKind.LAND, JobState.RUNNING)
-    reason = selection.blocked_reason(node, estate.snap(), Action.MERGE)
+def test_blocked_reason_sees_a_live_landing_job(world: Estate) -> None:
+    node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
+    job_id = world.job("T", JobKind.LAND, JobState.RUNNING)
+    reason = selection.blocked_reason(node, world.snap(), Action.MERGE)
     assert reason == f"landing job {job_id} is running"
 
 
-def test_blocked_reason_needs_a_target_repo_to_implement(estate: Estate) -> None:
-    node = estate.add("T", target_repo=None)
-    assert selection.blocked_reason(node, estate.snap(), Action.IMPLEMENT) == (
+def test_blocked_reason_needs_a_target_repo_to_implement(world: Estate) -> None:
+    node = world.add("T", target_repo=None)
+    assert selection.blocked_reason(node, world.snap(), Action.IMPLEMENT) == (
         "no target_repo: a task is cut and landed in its target repository"
     )
 
 
-def test_blocked_reason_sees_declared_files_another_lease_locks(estate: Estate) -> None:
-    node = estate.add("T", frontmatter={"declared_files": ["api/app.py"]})
-    estate.lease("OTHER", files=("api:api/app.py",))
-    reason = selection.blocked_reason(node, estate.snap(), Action.IMPLEMENT)
+def test_blocked_reason_sees_declared_files_another_lease_locks(world: Estate) -> None:
+    node = world.add("T", frontmatter={"declared_files": ["api/app.py"]})
+    world.lease("OTHER", files=("api:api/app.py",))
+    reason = selection.blocked_reason(node, world.snap(), Action.IMPLEMENT)
     assert reason is not None and "declared files locked" in reason
 
 
@@ -230,11 +228,11 @@ APP = {"declared_files": ["api/app.py"]}
     ],
 )
 def test_an_implement_waits_until_a_started_node_declaring_its_file_lands(
-    estate: Estate, holder: dict[str, object]
+    world: Estate, holder: dict[str, object]
 ) -> None:
-    estate.add("A", frontmatter=APP, **holder)
-    node = estate.add("B", frontmatter=APP)
-    snap = estate.snap()
+    world.add("A", frontmatter=APP, **holder)
+    node = world.add("B", frontmatter=APP)
+    snap = world.snap()
     assert selection.blocked_reason(node, snap, Action.IMPLEMENT) == (
         "declared files wait on A to land"
     )
@@ -258,40 +256,40 @@ def test_an_implement_waits_until_a_started_node_declaring_its_file_lands(
     ],
 )
 def test_an_implement_does_not_wait_on_a_file_holder_whose_change_cannot_be_missed(
-    estate: Estate, holder: dict[str, object], waiter: dict[str, object]
+    world: Estate, holder: dict[str, object], waiter: dict[str, object]
 ) -> None:
-    estate.add("A", frontmatter=APP, **holder)
-    node = estate.add("B", frontmatter=waiter)
-    snap = estate.snap()
+    world.add("A", frontmatter=APP, **holder)
+    node = world.add("B", frontmatter=waiter)
+    snap = world.snap()
     assert selection.blocked_reason(node, snap, Action.IMPLEMENT) is None
     assert waits_on(snap, node) == ([], [])
 
 
-def test_a_started_node_waits_on_no_file_holder_for_its_later_steps(estate: Estate) -> None:
-    estate.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
-    node = estate.add("B", status=Status.IMPLEMENTED, frontmatter=APP)
-    snap = estate.snap()
+def test_a_started_node_waits_on_no_file_holder_for_its_later_steps(world: Estate) -> None:
+    world.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
+    node = world.add("B", status=Status.IMPLEMENTED, frontmatter=APP)
+    snap = world.snap()
     assert selection.blocked_reason(node, snap, Action.REVIEW) is None
     assert waits_on(snap, node) == ([], [])
 
 
-def test_a_file_holders_plan_is_not_a_holder_of_its_own(estate: Estate) -> None:
-    estate.add("P", kind=NodeKind.PLAN, status=Status.IMPLEMENTED)
-    estate.add("A", parent="P", status=Status.IMPLEMENTED, frontmatter=APP)
-    node = estate.add("B", frontmatter=APP)
-    assert waits_on(estate.snap(), node) == (["A"], [])
+def test_a_file_holders_plan_is_not_a_holder_of_its_own(world: Estate) -> None:
+    world.add("P", kind=NodeKind.PLAN, status=Status.IMPLEMENTED)
+    world.add("A", parent="P", status=Status.IMPLEMENTED, frontmatter=APP)
+    node = world.add("B", frontmatter=APP)
+    assert waits_on(world.snap(), node) == (["A"], [])
 
 
-def test_a_file_holder_the_implement_also_depends_on_is_named_once(estate: Estate) -> None:
-    estate.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
-    node = estate.add("B", depends=("A",), frontmatter=APP)
-    assert waits_on(estate.snap(), node) == (["A"], [])
+def test_a_file_holder_the_implement_also_depends_on_is_named_once(world: Estate) -> None:
+    world.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
+    node = world.add("B", depends=("A",), frontmatter=APP)
+    assert waits_on(world.snap(), node) == (["A"], [])
 
 
-def test_a_wave_holds_the_implement_and_offers_the_file_holders_review(estate: Estate) -> None:
-    estate.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
-    estate.add("B", frontmatter=APP)
-    w = wave(estate)
+def test_a_wave_holds_the_implement_and_offers_the_file_holders_review(world: Estate) -> None:
+    world.add("A", status=Status.IMPLEMENTED, frontmatter=APP)
+    world.add("B", frontmatter=APP)
+    w = wave(world)
     assert chosen(w) == [("A", "review")]
     assert "B: declared files wait on A to land" in w.held
 
@@ -299,25 +297,23 @@ def test_a_wave_holds_the_implement_and_offers_the_file_holders_review(estate: E
 # -- _condition_reason_cached: the cached check a simulated wave stands in for a live one --------
 
 
-def test_blocked_reason_sees_a_cached_landing_condition_ahead_of_a_merge(estate: Estate) -> None:
-    node = estate.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    condition = estate.nodes.add_condition(
+def test_blocked_reason_sees_a_cached_landing_condition_ahead_of_a_merge(world: Estate) -> None:
+    node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
+    condition = world.nodes.add_condition(
         Condition(node_id="T", needs="deploy", command="false", stage=ConditionStage.LANDING)
     )
     cache = {("T", condition.idx): (_command_hash("false"), 1)}
-    reason = selection.blocked_reason(node, estate.snap(), Action.MERGE, cached_conditions=cache)
+    reason = selection.blocked_reason(node, world.snap(), Action.MERGE, cached_conditions=cache)
     assert reason == "condition unmet: deploy"
 
 
-def test_blocked_reason_ignores_a_cached_result_of_a_since_edited_command(estate: Estate) -> None:
-    node = estate.add("T")
-    condition = estate.nodes.add_condition(
+def test_blocked_reason_ignores_a_cached_result_of_a_since_edited_command(world: Estate) -> None:
+    node = world.add("T")
+    condition = world.nodes.add_condition(
         Condition(node_id="T", needs="flag", command="test -f present", stage=ConditionStage.CLAIM)
     )
     stale = {("T", condition.idx): (_command_hash("test -f gone"), 1)}
-    reason = selection.blocked_reason(
-        node, estate.snap(), Action.IMPLEMENT, cached_conditions=stale
-    )
+    reason = selection.blocked_reason(node, world.snap(), Action.IMPLEMENT, cached_conditions=stale)
     assert reason is None
 
 
@@ -325,25 +321,25 @@ def test_blocked_reason_ignores_a_cached_result_of_a_since_edited_command(estate
 
 
 def test_a_migration_writer_holds_its_repository_chain_until_it_lands_on_main(
-    estate: Estate,
+    world: Estate,
 ) -> None:
-    estate.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": MIGRATION})
-    estate.add("B", frontmatter={"declared_files": ["api/migrations/versions/002_more.py"]})
-    estate.add("C", frontmatter={"declared_files": ["api/app.py"]})
-    w = wave(estate)
+    world.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": MIGRATION})
+    world.add("B", frontmatter={"declared_files": ["api/migrations/versions/002_more.py"]})
+    world.add("C", frontmatter={"declared_files": ["api/app.py"]})
+    w = wave(world)
     assert chosen(w) == [("A", "review"), ("C", "implement")]
     assert "B: api migration chain held by A" in w.held
 
 
-def test_slots_strong_slots_exclusions_and_file_overlap_shape_the_wave(estate: Estate) -> None:
-    estate.add("T1", frontmatter={"declared_files": ["api/a.py"]}, priority=90)
-    estate.add("T2", frontmatter={"declared_files": ["api/a.py"]}, priority=80)
-    estate.add("T3", acceptable_models=["strong"], priority=70)
-    estate.add("T4", priority=60)
-    estate.add("T5", priority=50)
-    estate.add("T6", priority=40)
+def test_slots_strong_slots_exclusions_and_file_overlap_shape_the_wave(world: Estate) -> None:
+    world.add("T1", frontmatter={"declared_files": ["api/a.py"]}, priority=90)
+    world.add("T2", frontmatter={"declared_files": ["api/a.py"]}, priority=80)
+    world.add("T3", acceptable_models=["strong"], priority=70)
+    world.add("T4", priority=60)
+    world.add("T5", priority=50)
+    world.add("T6", priority=40)
 
-    w = wave(estate, size=2, max_strong=0, exclude=("T4",))
+    w = wave(world, size=2, max_strong=0, exclude=("T4",))
 
     assert chosen(w) == [("T1", "implement"), ("T5", "implement")]
     assert "T2: declared_files overlap a node chosen this wave" in w.held
@@ -353,12 +349,12 @@ def test_slots_strong_slots_exclusions_and_file_overlap_shape_the_wave(estate: E
 
 
 def test_a_held_merge_is_skipped_while_the_same_nodes_other_steps_are_offered(
-    estate: Estate,
+    world: Estate,
 ) -> None:
-    estate.add("T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
-    estate.add("T2", status=Status.IMPLEMENTED)
+    world.add("T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
+    world.add("T2", status=Status.IMPLEMENTED)
 
-    w = wave(estate, hold_merge=("T1", "T2"))
+    w = wave(world, hold_merge=("T1", "T2"))
 
     assert chosen(w) == [("T2", "review")]
     assert "T1: merge held by the dispatcher" in w.held
@@ -367,14 +363,14 @@ def test_a_held_merge_is_skipped_while_the_same_nodes_other_steps_are_offered(
 # -- no SQL statement -----------------------------------------------------------------------------
 
 
-def test_candidates_and_select_issue_no_sql_statement(estate: Estate) -> None:
-    estate.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": MIGRATION})
-    estate.add("B", frontmatter={"declared_files": ["api/migrations/versions/002_more.py"]})
-    estate.add("C", frontmatter={"declared_files": ["api/app.py"]})
-    snap = estate.snap()
+def test_candidates_and_select_issue_no_sql_statement(world: Estate) -> None:
+    world.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": MIGRATION})
+    world.add("B", frontmatter={"declared_files": ["api/migrations/versions/002_more.py"]})
+    world.add("C", frontmatter={"declared_files": ["api/app.py"]})
+    snap = world.snap()
 
     calls: list[str] = []
-    with estate.db.get_state_connection() as conn:
+    with world.db.get_state_connection() as conn:
         pass
     conn.set_trace_callback(calls.append)
     try:
@@ -387,8 +383,8 @@ def test_candidates_and_select_issue_no_sql_statement(estate: Estate) -> None:
     assert held == []
 
 
-def test_select_type_is_the_advertised_one(estate: Estate) -> None:
-    result = selection.select([], estate.snap(), 1, 1, strong=["strong"])
+def test_select_type_is_the_advertised_one(world: Estate) -> None:
+    result = selection.select([], world.snap(), 1, 1, strong=["strong"])
     assert isinstance(result, Selection)
     assert result == Selection(chosen=[], held=[], waiting_for_slot=0)
 
@@ -405,10 +401,10 @@ def test_candidate_carries_the_node_its_action_model_job_and_repos() -> None:
     )
 
 
-def test_select_counts_only_the_refs_its_caller_names_as_strong(estate: Estate) -> None:
-    estate.add("T1", acceptable_models=["big"], priority=90)
-    estate.add("T2", acceptable_models=["strong"], priority=80)
-    snap = estate.snap()
+def test_select_counts_only_the_refs_its_caller_names_as_strong(world: Estate) -> None:
+    world.add("T1", acceptable_models=["big"], priority=90)
+    world.add("T2", acceptable_models=["strong"], priority=80)
+    snap = world.snap()
     found, _ = selection.candidates(snap, None)
     result = selection.select(found, snap, 10, 0, strong=["big"])
     assert [e["id"] for e in result.chosen] == ["T2"]

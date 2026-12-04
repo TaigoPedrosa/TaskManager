@@ -27,11 +27,13 @@ In each repository the claim's `repos` names, `<base>` is that repository's entr
 Cut a detached worktree of each repository at the state under review, where the workflow's prompt says (on your own, under your session's scratch directory), never inside the project, and remove it before you close the step:
 
 ```
-git -C <repo> worktree add --detach <scratch>/<repo>-<node-id>-review <state>
+git -C <repo> worktree add --no-checkout --detach <scratch>/<repo>-<node-id>-review <state>
+git -C <scratch>/<repo>-<node-id>-review sparse-checkout set --cone -- <dirs>
+git -C <scratch>/<repo>-<node-id>-review reset --hard -q
 git -C <repo> worktree remove <scratch>/<repo>-<node-id>-review
 ```
 
-`<state>` is `<branch>` for a task and for a re-review. For a review claimed from `LANDED` it is `<base-ref>`, since the claim's `branch` already names the target the node landed on. Read only: do not check anything out in the project's own checkout, do not edit a file, do not run a formatter. Say in the review that you executed code, and where.
+`<state>` is `<branch>` for a task and for a re-review. For a review claimed from `LANDED` it is `<base-ref>`, since the claim's `branch` already names the target the node landed on. Run the `sparse-checkout set` line only for a repository the claim's `sparse` names, with that repository's directories as `<dirs>`, and leave it out for every other repository. A path outside the cone is not on disk: read it with `git show <state>:<path>`. Read only: do not check anything out in the project's own checkout, do not edit a file, do not run a formatter. Say in the review that you executed code, and where.
 
 The range you read, in each worktree:
 

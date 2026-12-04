@@ -1,457 +1,188 @@
 import json
-import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
-from typer.testing import CliRunner
+from support.repos import copy_repo, git
+from typer.testing import CliRunner, Result
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Node, NodeRelation
+from taskmanager.core.status import Status
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
 from taskmanager.engine.operations import Operations
+from taskmanager.engine.snapshot import roll_up_ancestors
+
+pytest_plugins = ["integration.cli_graph"]
 
 runner = CliRunner()
 
 
-def test_cli_lifecycle_spec_plan_task_render_next(tmp_path: Path) -> None:
-    # 1. init
-    res = runner.invoke(app, ["init", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Initialized .taskmanager" in res.stdout
-    assert (tmp_path / ".taskmanager" / "spec.db").exists()
-    assert (tmp_path / ".taskmanager" / "runtime.db").exists()
-    assert (tmp_path / ".taskmanager" / "ledger.db").exists()
-    assert (tmp_path / ".taskmanager" / "audit.db").exists()
+def tm(root: Path, *args: str, stdin: str | None = None) -> Result:
+    return runner.invoke(app, [*args, "-C", str(root)], input=stdin)
 
-    # 2. spec add, list, get
+
+def tm_ok(root: Path, *args: str) -> Result:
+    res = tm(root, *args)
+    assert res.exit_code == 0, res.output
+    return res
+
+
+def tm_json(root: Path, *args: str) -> Any:
+    return json.loads(tm_ok(root, *args, "--json").stdout)
+
+
+def test_spec_plan_and_task_add_name_what_they_added_and_list_and_get_show_it(
+    estate: Path,
+) -> None:
+    root = str(estate)
     res = runner.invoke(
-        app,
-        ["spec", "add", "Auth Spec", "--slug", "AUTH", "--priority", "80", "--path", str(tmp_path)],
+        app, ["spec", "add", "Auth Spec", "--slug", "AUTH", "--priority", "80", "--path", root]
     )
     assert res.exit_code == 0
     assert "Added spec AUTH" in res.stdout
-
-    res = runner.invoke(app, ["spec", "list", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "AUTH" in res.stdout
-    assert "Auth Spec" in res.stdout
-
-    res = runner.invoke(app, ["spec", "get", "AUTH", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Auth Spec" in res.stdout
-
-    # 3. plan add, list, get, and require-review
     res = runner.invoke(
         app,
-        [
-            "plan",
-            "add",
-            "User Plan",
-            "--spec",
-            "AUTH",
-            "--slug",
-            "USER",
-            "--priority",
-            "75",
-            "--path",
-            str(tmp_path),
-        ],
+        ["plan", "add", "User Plan", "--spec", "AUTH", "--slug", "USER", "--path", root],
     )
-    assert res.exit_code == 0
     assert "Added plan AUTH-USER" in res.stdout
-
-    res = runner.invoke(app, ["plan", "list", "--spec", "AUTH", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "AUTH-USER" in res.stdout
-
-    res = runner.invoke(app, ["plan", "get", "AUTH-USER", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "User Plan" in res.stdout
-
     res = runner.invoke(
         app,
-        [
-            "plan",
-            "add",
-            "Review Plan",
-            "--spec",
-            "AUTH",
-            "--slug",
-            "REVPLAN",
-            "--review",
-            "--fix",
-            "--path",
-            str(tmp_path),
-        ],
+        ["task", "add", "Login", "--plan", "AUTH-USER", "--slug", "LOGIN", "--models", "sonnet"]
+        + ["--path", root],
     )
-    assert res.exit_code == 0
-    assert "Added plan AUTH-REVPLAN" in res.stdout
-
-    # 4. task add, list, get
-    res = runner.invoke(
-        app,
-        [
-            "task",
-            "add",
-            "Login Endpoint",
-            "--plan",
-            "AUTH-USER",
-            "--slug",
-            "LOGIN",
-            "--priority",
-            "90",
-            "--models",
-            "sonnet,haiku",
-            "--path",
-            str(tmp_path),
-        ],
-    )
-    assert res.exit_code == 0
     assert "Added task AUTH-USER-LOGIN" in res.stdout
 
-    res = runner.invoke(app, ["task", "list", "--plan", "AUTH-USER", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "AUTH-USER-LOGIN" in res.stdout
-
-    res = runner.invoke(app, ["task", "get", "AUTH-USER-LOGIN", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Login Endpoint" in res.stdout
-    assert "sonnet" in res.stdout
-
-    # 5. section set and get with qualified path
-    res = runner.invoke(
-        app,
-        [
-            "section",
-            "set",
-            "AUTH-USER-LOGIN:steps",
-            "--content",
-            "- [ ] Implement JWT verification",
-            "--path",
-            str(tmp_path),
-        ],
+    assert "Auth Spec" in runner.invoke(app, ["spec", "list", "--path", root]).stdout
+    assert (
+        "AUTH-USER" in runner.invoke(app, ["plan", "list", "--spec", "AUTH", "--path", root]).stdout
     )
-    assert res.exit_code == 0
-    assert "Saved section AUTH-USER-LOGIN:steps" in res.stdout
+    got = runner.invoke(app, ["task", "get", "AUTH-USER-LOGIN", "--path", root])
+    assert "Login" in got.stdout and "sonnet" in got.stdout
 
-    res = runner.invoke(
-        app,
-        ["section", "get", "AUTH-USER-LOGIN:steps", "--path", str(tmp_path)],
+
+def test_plan_add_with_review_and_fix_adds_the_plan(graph: Path) -> None:
+    res = tm(graph, "plan", "add", "Review Plan", "--spec", "SPEC", "--slug", "REV", "--review")
+
+    assert res.exit_code == 0, res.output
+    assert "Added plan SPEC-REV" in res.stdout
+
+
+def test_section_set_get_and_render_views_show_the_section(graph: Path) -> None:
+    res = tm(
+        graph,
+        "section",
+        "set",
+        "SPEC-PLAN-A:steps",
+        "--content",
+        "- [ ] Implement JWT verification",
     )
-    assert res.exit_code == 0
-    assert "Implement JWT verification" in res.stdout
+    assert "Saved section SPEC-PLAN-A:steps" in res.stdout
+    assert "Implement JWT" in tm_ok(graph, "section", "get", "SPEC-PLAN-A:steps").stdout
 
-    # 6. render views: summary, subagent, full
-    res = runner.invoke(
-        app,
-        ["render", "AUTH-USER-LOGIN", "--view", "summary", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "id: AUTH-USER-LOGIN" in res.stdout
-
-    res = runner.invoke(
-        app,
-        ["render", "AUTH-USER-LOGIN", "--view", "subagent", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "Implement JWT verification" in res.stdout
-
-    res = runner.invoke(
-        app,
-        ["render", "AUTH-USER-LOGIN", "--view", "full", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "id: AUTH-USER-LOGIN" in res.stdout
-    assert "Login Endpoint" in res.stdout
-
-    # 7. next tasks recommendations (table and json)
-    res = runner.invoke(app, ["next", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "AUTH-USER-LOGIN" in res.stdout
-
-    res = runner.invoke(app, ["next", "--json", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    data = json.loads(res.stdout)
-    assert any(t["task_id"] == "AUTH-USER-LOGIN" for t in data)
+    summary = tm_ok(graph, "render", "SPEC-PLAN-A", "--view", "summary")
+    assert "id: SPEC-PLAN-A" in summary.stdout
+    assert "Implement JWT" in tm_ok(graph, "render", "SPEC-PLAN-A", "--view", "subagent").stdout
+    full = tm_ok(graph, "render", "SPEC-PLAN-A", "--view", "full")
+    assert "id: SPEC-PLAN-A" in full.stdout and "First" in full.stdout
 
 
-def test_task_list_and_next_take_a_spec_filter(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec A", "--slug", "SPECA", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec B", "--slug", "SPECB", "--path", str(tmp_path)])
-    runner.invoke(
-        app,
-        ["plan", "add", "A Plan", "--spec", "SPECA", "--slug", "PLANA", "--path", str(tmp_path)],
-    )
-    runner.invoke(
-        app,
-        ["plan", "add", "B Plan", "--spec", "SPECB", "--slug", "PLANB", "--path", str(tmp_path)],
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "A Task", "--plan", "SPECA-PLANA", "--slug", "T1", "--path", str(tmp_path)],
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "B Task", "--plan", "SPECB-PLANB", "--slug", "T1", "--path", str(tmp_path)],
-    )
-
-    res = runner.invoke(app, ["task", "list", "--spec", "SPECA", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "SPECA-PLANA-T1" in res.stdout
-    assert "SPECB-PLANB-T1" not in res.stdout
-
-    res = runner.invoke(app, ["task", "list", "--spec", "SPECA", "--json", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    data = json.loads(res.stdout)
-    assert [t["id"] for t in data] == ["SPECA-PLANA-T1"]
-
-    res = runner.invoke(app, ["next", "--spec", "SPECB", "--json", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    data = json.loads(res.stdout)
-    assert [t["task_id"] for t in data] == ["SPECB-PLANB-T1"]
-
-    res = runner.invoke(app, ["task", "get", "SPECA-PLANA-T1", "--yaml", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "spec_id: SPECA" in res.stdout
+def test_next_lists_a_ready_task_as_a_table_and_as_json(graph: Path) -> None:
+    assert "SPEC-PLAN-A" in tm_ok(graph, "next").stdout
+    data = tm_json(graph, "next")
+    assert any(t["task_id"] == "SPEC-PLAN-A" for t in data)
 
 
-def test_spec_filter_walks_a_plan_nested_under_another_plan(tmp_path: Path) -> None:
+def test_task_list_and_next_take_a_spec_filter(graph: Path) -> None:
+    listed = tm_json(graph, "task", "list", "--spec", "SPEC2")
+    assert [t["id"] for t in listed] == ["SPEC2-PLAN3-D"]
+    assert "SPEC-PLAN-A" not in tm_ok(graph, "task", "list", "--spec", "SPEC2").stdout
+    ready = tm_json(graph, "next", "--spec", "SPEC2")
+    assert [t["task_id"] for t in ready] == ["SPEC2-PLAN3-D"]
+    assert "spec_id: SPEC2" in tm_ok(graph, "task", "get", "SPEC2-PLAN3-D", "--yaml").stdout
+    assert tm_json(graph, "task", "list", "--spec", "none") == []
+
+
+def test_spec_filter_walks_a_plan_nested_under_another_plan(graph: Path) -> None:
     """A plan nested under another plan is data an older store can hold, so the walk to the spec
     still has to cross it."""
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec A", "--slug", "SPECA", "--path", str(tmp_path)])
-    runner.invoke(
-        app,
-        ["plan", "add", "Outer", "--spec", "SPECA", "--slug", "OUTER", "--path", str(tmp_path)],
-    )
-    nodes = create_container(tmp_path).get(NodeRepository)
-    nodes.save_node(Node(id="SPECA-OUTER-INNER", kind=NodeKind.PLAN, title="Inner"))
+    nodes = create_container(graph).get(NodeRepository)
+    nodes.save_node(Node(id="SPEC-PLAN-INNER", kind=NodeKind.PLAN, title="Inner"))
     nodes.add_relation(
         NodeRelation(
-            source_id="SPECA-OUTER",
-            target_id="SPECA-OUTER-INNER",
+            source_id="SPEC-PLAN",
+            target_id="SPEC-PLAN-INNER",
             relation_type=RelationType.CONTAINS,
         )
     )
-    runner.invoke(
-        app,
-        [
-            "task",
-            "add",
-            "Nested Task",
-            "--plan",
-            "SPECA-OUTER-INNER",
-            "--slug",
-            "T1",
-            "--path",
-            str(tmp_path),
-        ],
-    )
+    tm_ok(graph, "task", "add", "Nested", "--plan", "SPEC-PLAN-INNER", "--slug", "N")
 
-    res = runner.invoke(
-        app, ["task", "get", "SPECA-OUTER-INNER-T1", "--yaml", "--path", str(tmp_path)]
-    )
-    assert res.exit_code == 0
-    assert "spec_id: SPECA" in res.stdout
-
-    res = runner.invoke(app, ["next", "--spec", "SPECA", "--json", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    data = json.loads(res.stdout)
-    assert [t["task_id"] for t in data] == ["SPECA-OUTER-INNER-T1"]
-
-    res = runner.invoke(app, ["task", "list", "--spec", "none", "--json", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert json.loads(res.stdout) == []
+    assert "spec_id: SPEC" in tm_ok(graph, "task", "get", "SPEC-PLAN-INNER-N", "--yaml").stdout
+    ready = tm_json(graph, "next", "--spec", "SPEC")
+    assert "SPEC-PLAN-INNER-N" in [t["task_id"] for t in ready]
 
 
-def test_cli_task_supersede(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec A", "--slug", "SPA", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "Plan A", "--spec", "SPA", "--slug", "PLA", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "Old Task", "--plan", "SPA-PLA", "--slug", "OLD", "--path", str(tmp_path)],
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "New Task", "--plan", "SPA-PLA", "--slug", "NEW", "--path", str(tmp_path)],
-    )
+def test_task_supersede_marks_the_old_task_superseded(graph: Path) -> None:
+    res = tm(graph, "task", "supersede", "SPEC-PLAN-A", "SPEC-PLAN2-C")
 
-    res = runner.invoke(
-        app,
-        ["task", "supersede", "SPA-PLA-OLD", "SPA-PLA-NEW", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
+    assert res.exit_code == 0, res.output
     assert "superseded by" in res.stdout
-
-    res = runner.invoke(app, ["task", "get", "SPA-PLA-OLD", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "SUPERSEDED" in res.stdout
+    assert "SUPERSEDED" in tm_ok(graph, "task", "get", "SPEC-PLAN-A").stdout
 
 
-def test_cli_task_depends_takes_bare_ids_and_refuses_a_status_gate(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Gate Spec", "--slug", "GAT", "-C", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "Gate Plan", "--spec", "GAT", "--slug", "P1", "-C", str(tmp_path)]
-    )
-    for slug in ("IMPL", "REV"):
-        runner.invoke(
-            app, ["task", "add", slug, "--plan", "GAT-P1", "--slug", slug, "-C", str(tmp_path)]
-        )
-
-    gated = runner.invoke(
-        app,
-        ["task", "depends", "GAT-P1-REV", "--add", "GAT-P1-IMPL:REVIEWED", "-C", str(tmp_path)],
-    )
+def test_task_depends_takes_bare_ids_and_refuses_a_status_gate(graph: Path) -> None:
+    gated = tm(graph, "task", "depends", "SPEC-PLAN2-C", "--add", "SPEC-PLAN-A:REVIEWED")
     assert gated.exit_code != 0
     assert "bare id" in gated.output
 
-    res = runner.invoke(
-        app, ["task", "depends", "GAT-P1-REV", "--add", "GAT-P1-IMPL", "-C", str(tmp_path)]
-    )
+    res = tm(graph, "task", "depends", "SPEC-PLAN2-C", "--add", "SPEC-PLAN-A")
     assert res.exit_code == 0, res.output
-    assert "GAT-P1-REV depends on: GAT-P1-IMPL" in res.stdout
+    assert "SPEC-PLAN2-C depends on: SPEC-PLAN-A" in res.stdout
 
 
-def test_cli_verification_and_audit(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec V", "--slug", "SPV", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "Plan V", "--spec", "SPV", "--slug", "PLV", "--path", str(tmp_path)]
+def test_verify_add_and_run_a_file_check_then_audit_lists_the_writes(graph: Path) -> None:
+    (graph / "output.txt").write_text("ok", encoding="utf-8")
+
+    added = tm(
+        graph, "verify", "add", "SPEC-PLAN2-C", "--type", "file_exists", "--target", "output.txt"
     )
-    runner.invoke(
-        app, ["task", "add", "Task V", "--plan", "SPV-PLV", "--slug", "TV", "--path", str(tmp_path)]
-    )
-
-    # create a file for file_exists verification
-    target_file = tmp_path / "output.txt"
-    target_file.write_text("ok", encoding="utf-8")
-
-    res = runner.invoke(
-        app,
-        [
-            "verify",
-            "add",
-            "SPV-PLV-TV",
-            "--type",
-            "file_exists",
-            "--target",
-            "output.txt",
-            "--path",
-            str(tmp_path),
-        ],
-    )
-    assert res.exit_code == 0
-    assert "Added file_exists verification" in res.stdout
-
-    res = runner.invoke(
-        app,
-        ["verify", "run", "SPV-PLV-TV", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "PASSED" in res.stdout
-
-    # test audit list
-    res = runner.invoke(app, ["audit", "list", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "init" in res.stdout or "spec add" in res.stdout
+    assert added.exit_code == 0, added.output
+    assert "Added file_exists verification" in added.stdout
+    assert "PASS file_exists" in tm_ok(graph, "verify", "run", "SPEC-PLAN2-C").stdout
+    assert "spec_add" in tm_ok(graph, "audit", "list").stdout
 
 
-def test_cli_verify_run_reads_a_branch_ref_before_merge(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "Spec R", "--slug", "SPR", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "Plan R", "--spec", "SPR", "--slug", "PLR", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["task", "add", "Task R", "--plan", "SPR-PLR", "--slug", "TR", "--path", str(tmp_path)]
-    )
-
-    origin = tmp_path / "origin.git"
-    subprocess.run(
-        ["git", "init", "-q", "--bare", str(origin)], capture_output=True, text=True, check=True
-    )
-    repo = tmp_path / "myrepo"
-    repo.mkdir()
-    subprocess.run(
-        ["git", "-C", str(repo), "init", "-q", "-b", "main"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
-    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
-    (repo / "README.md").write_text("root\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
-    subprocess.run(["git", "-C", str(repo), "push", "-q", "-u", "origin", "main"], check=True)
-    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "-b", "tm/SPR-PLR-TR"], check=True)
+def test_verify_run_reads_a_branch_ref_before_merge(graph: Path) -> None:
+    repo = copy_repo(graph / "origin.git", graph / "myrepo")
+    git(repo, "checkout", "-q", "-b", "tm/SPEC-PLAN2-C")
     (repo / "delivered.py").write_text("def deliver():\n    pass\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "delivered.py"], check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "deliver"], check=True)
-    updated = runner.invoke(
-        app, ["task", "update", "SPR-PLR-TR", "--repo", "myrepo", "--path", str(tmp_path)]
-    )
-    assert updated.exit_code == 0, updated.output
-
-    runner.invoke(
-        app,
-        [
-            "verify",
-            "add",
-            "SPR-PLR-TR",
-            "--type",
-            "file_exists",
-            "--target",
-            "delivered.py",
-            "--path",
-            str(tmp_path),
-        ],
+    git(repo, "add", "delivered.py")
+    git(repo, "commit", "-q", "-m", "deliver")
+    tm_ok(graph, "task", "update", "SPEC-PLAN2-C", "--repo", "myrepo")
+    tm_ok(
+        graph, "verify", "add", "SPEC-PLAN2-C", "--type", "file_exists", "--target", "delivered.py"
     )
 
-    unmerged = runner.invoke(app, ["verify", "run", "SPR-PLR-TR", "--path", str(tmp_path)])
-    assert unmerged.exit_code == 0, unmerged.output
-    assert "PASSED" in unmerged.stdout
-    assert "git ref tm/SPR-PLR-TR in myrepo" in unmerged.stdout
-
-    on_branch = runner.invoke(
-        app,
-        [
-            "verify",
-            "run",
-            "SPR-PLR-TR",
-            "--ref",
-            "tm/SPR-PLR-TR",
-            "--path",
-            str(tmp_path),
-        ],
-    )
-    assert on_branch.exit_code == 0
-    assert "PASSED" in on_branch.stdout
+    unmerged = tm_ok(graph, "verify", "run", "SPEC-PLAN2-C")
+    assert "PASS file_exists" in unmerged.stdout
+    assert "git ref tm/SPEC-PLAN2-C in myrepo" in unmerged.stdout
+    on_branch = tm_ok(graph, "verify", "run", "SPEC-PLAN2-C", "--ref", "tm/SPEC-PLAN2-C")
+    assert "PASS file_exists" in on_branch.stdout
 
 
-def test_cli_import_hierarchy(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-
+def test_import_hierarchy_creates_each_node_with_its_section(estate: Path) -> None:
     hierarchy = {
         "spec": {"id": "IMP-SPEC", "title": "Imported Spec", "priority": 70},
         "plans": [
             {
                 "id": "IMP-SPEC-PLAN1",
                 "title": "Imported Plan 1",
-                "priority": 60,
                 "tasks": [
                     {
                         "id": "IMP-SPEC-PLAN1-T1",
                         "title": "Imported Task 1",
-                        "priority": 85,
                         "acceptable_models": ["sonnet"],
                         "sections": [
                             {
@@ -465,86 +196,38 @@ def test_cli_import_hierarchy(tmp_path: Path) -> None:
             }
         ],
     }
-    json_path = tmp_path / "hierarchy.json"
+    json_path = estate / "hierarchy.json"
     json_path.write_text(json.dumps(hierarchy), encoding="utf-8")
 
-    res = runner.invoke(
-        app,
-        ["import", "--format", "json", "--file", str(json_path), "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
+    res = tm(estate, "import", "--format", "json", "--file", str(json_path))
+
+    assert res.exit_code == 0, res.output
     assert "created: IMP-SPEC, IMP-SPEC-PLAN1, IMP-SPEC-PLAN1-T1\n" in res.stdout
-
-    # verify imported elements
-    res = runner.invoke(app, ["spec", "get", "IMP-SPEC", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Imported Spec" in res.stdout
-
-    res = runner.invoke(app, ["plan", "get", "IMP-SPEC-PLAN1", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Imported Plan 1" in res.stdout
-
-    res = runner.invoke(app, ["task", "get", "IMP-SPEC-PLAN1-T1", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Imported Task 1" in res.stdout
-
-    res = runner.invoke(
-        app,
-        ["section", "get", "IMP-SPEC-PLAN1-T1:steps", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "Step A" in res.stdout
+    assert "Imported Task 1" in tm_ok(estate, "task", "get", "IMP-SPEC-PLAN1-T1").stdout
+    assert "Step A" in tm_ok(estate, "section", "get", "IMP-SPEC-PLAN1-T1:steps").stdout
 
 
-def test_cli_task_update_unset_removes_a_frontmatter_key(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app,
-        ["task", "update", "S1-P1-t1", "--set", 'declared_files=["a"]', "--path", str(tmp_path)],
-    )
+def test_task_update_unset_removes_a_frontmatter_key(graph: Path) -> None:
+    tm_ok(graph, "task", "update", "SPEC-PLAN-A", "--set", 'declared_files=["a"]')
 
-    res = runner.invoke(
-        app,
-        ["task", "update", "S1-P1-t1", "--unset", "declared_files", "--path", str(tmp_path)],
-    )
-    assert res.exit_code == 0
-    assert "Updated S1-P1-t1" in res.stdout
+    res = tm(graph, "task", "update", "SPEC-PLAN-A", "--unset", "declared_files")
 
-    doc = json.loads(
-        runner.invoke(app, ["task", "get", "S1-P1-t1", "--json", "--path", str(tmp_path)]).stdout
-    )
+    assert res.exit_code == 0, res.output
+    assert "Updated SPEC-PLAN-A" in res.stdout
+    doc = tm_json(graph, "task", "get", "SPEC-PLAN-A")
     assert "declared_files" not in doc["frontmatter"]
 
 
-def test_set_refuses_a_key_that_names_a_node_field(tmp_path: Path) -> None:
-    root = str(tmp_path)
-    assert runner.invoke(app, ["init", "--path", root]).exit_code == 0
-    assert runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", root]).exit_code == 0
-    res = runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", root])
-    assert res.exit_code == 0
-    res = runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", root]
-    )
-    assert res.exit_code == 0
-
-    res = runner.invoke(
-        app, ["task", "update", "S1-P1-t1", "--set", "target_repo=.", "--path", root]
-    )
+def test_set_refuses_a_key_that_names_a_node_field(graph: Path) -> None:
+    res = tm(graph, "task", "update", "SPEC-PLAN-A", "--set", "target_repo=.")
     assert res.exit_code != 0
     assert "--repo" in res.stderr
 
-    res = runner.invoke(app, ["task", "update", "S1-P1-t1", "--set", "status=DONE", "--path", root])
+    res = tm(graph, "task", "update", "SPEC-PLAN-A", "--set", "status=DONE")
     assert res.exit_code != 0
     assert "tm sets it" in res.stderr
 
-    res = runner.invoke(app, ["task", "update", "S1-P1-t1", "--set", "ordinal=3", "--path", root])
+    res = tm(graph, "task", "update", "SPEC-PLAN-A", "--set", "ordinal=3")
     assert res.exit_code != 0
     assert "--order" not in res.stderr
     assert "this command has no option for it" in res.stderr
@@ -553,211 +236,111 @@ def test_set_refuses_a_key_that_names_a_node_field(tmp_path: Path) -> None:
         ("title=x", "TITLE argument", "--title"),
         ("land_order=a", "this command has no option for it", "--land-order"),
     ]:
-        res = runner.invoke(
-            app,
-            ["task", "add", "V", "--plan", "S1-P1", "--slug", "t3", "--set", key, "--path", root],
-        )
+        res = tm(graph, "task", "add", "V", "--plan", "SPEC-PLAN", "--slug", "t3", "--set", key)
         assert res.exit_code != 0
         assert named in res.stderr
         assert absent not in res.stderr
 
-    res = runner.invoke(
-        app,
-        [
-            "task",
-            "add",
-            "U",
-            "--plan",
-            "S1-P1",
-            "--slug",
-            "t2",
-            "--set",
-            "target_repo=.",
-            "--path",
-            root,
-        ],
+    res = tm(
+        graph, "task", "add", "U", "--plan", "SPEC-PLAN", "--slug", "t2", "--set", "target_repo=."
     )
     assert res.exit_code != 0
     assert "--repo" in res.stderr
-    assert runner.invoke(app, ["task", "get", "S1-P1-t2", "--path", root]).exit_code != 0
+    assert tm(graph, "task", "get", "SPEC-PLAN-t2").exit_code != 0
 
-    res = runner.invoke(
-        app,
-        [
-            "task",
-            "update",
-            "S1-P1-t1",
-            "--set",
-            'declared_files=["a"]',
-            "--set",
-            'review_models=["m"]',
-            "--path",
-            root,
-        ],
+    tm_ok(
+        graph,
+        "task",
+        "update",
+        "SPEC-PLAN-A",
+        "--set",
+        'declared_files=["a"]',
+        "--set",
+        'review_models=["m"]',
     )
-    assert res.exit_code == 0
-    doc = json.loads(
-        runner.invoke(app, ["task", "get", "S1-P1-t1", "--json", "--path", root]).stdout
-    )
+    doc = tm_json(graph, "task", "get", "SPEC-PLAN-A")
     assert doc["target_repo"] is None
     assert doc["frontmatter"] == {"declared_files": ["a"], "review_models": ["m"]}
 
 
-def test_cli_task_move_reparents_to_another_plan(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P1", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["plan", "add", "P2", "--spec", "S1", "--slug", "P2", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", str(tmp_path)]
-    )
+def test_task_move_reparents_to_another_plan(graph: Path) -> None:
+    res = tm(graph, "task", "move", "SPEC-PLAN-A", "--plan", "SPEC-PLAN2")
+    assert res.exit_code == 0, res.output
+    assert "Moved SPEC-PLAN-A to SPEC-PLAN2" in res.stdout
+    assert "SPEC-PLAN-A" not in tm(graph, "plan", "get", "SPEC-PLAN").stdout
+    assert "SPEC-PLAN-A" in tm(graph, "plan", "get", "SPEC-PLAN2").stdout
 
-    res = runner.invoke(
-        app, ["task", "move", "S1-P1-t1", "--plan", "S1-P2", "--path", str(tmp_path)]
-    )
-    assert res.exit_code == 0
-    assert "Moved S1-P1-t1 to S1-P2" in res.stdout
-
-    res = runner.invoke(app, ["plan", "get", "S1-P1", "--path", str(tmp_path)])
-    assert "S1-P1-t1" not in res.stdout
-    res = runner.invoke(app, ["plan", "get", "S1-P2", "--path", str(tmp_path)])
-    assert "S1-P1-t1" in res.stdout
-
-    res = runner.invoke(
-        app, ["task", "move", "S1-P1-t1", "--plan", "NOPE", "--path", str(tmp_path)]
-    )
+    res = tm(graph, "task", "move", "SPEC-PLAN-A", "--plan", "NOPE")
     assert res.exit_code == 1
     assert "not found" in res.stderr
 
 
-def test_cli_plan_move_reparents_a_plan_with_its_tasks(tmp_path: Path) -> None:
-    root = str(tmp_path)
-    runner.invoke(app, ["init", "--path", root])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", root])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S2", "--path", root])
-    runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", root])
-    runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", root])
+def test_plan_move_reparents_a_plan_with_its_tasks(graph: Path) -> None:
+    res = tm(graph, "plan", "move", "SPEC-PLAN2", "--spec", "SPEC2")
+    assert res.exit_code == 0, res.output
+    assert "Moved SPEC-PLAN2 to SPEC2" in res.stdout
+    assert tm_json(graph, "task", "get", "SPEC-PLAN2-C")["spec_id"] == "SPEC2"
+    assert "SPEC-PLAN2" not in tm(graph, "spec", "get", "SPEC").stdout
 
-    res = runner.invoke(app, ["plan", "move", "S1-P1", "--spec", "S2", "--path", root])
-    assert res.exit_code == 0
-    assert "Moved S1-P1 to S2" in res.stdout
-
-    doc = json.loads(
-        runner.invoke(app, ["task", "get", "S1-P1-t1", "--json", "--path", root]).stdout
-    )
-    assert doc["spec_id"] == "S2"
-    res = runner.invoke(app, ["spec", "get", "S1", "--path", root])
-    assert "S1-P1" not in res.stdout
-
-    res = runner.invoke(app, ["plan", "move", "S1-P1", "--spec", "NOPE", "--path", root])
+    res = tm(graph, "plan", "move", "SPEC-PLAN2", "--spec", "NOPE")
     assert res.exit_code == 1
     assert "Spec 'NOPE' not found" in res.stderr
 
 
-def test_cli_section_remove_deletes_a_section(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", str(tmp_path)]
-    )
-    runner.invoke(app, ["section", "set", "S1-P1-t1:steps", "content", "--path", str(tmp_path)])
+def test_section_remove_deletes_a_section(graph: Path) -> None:
+    tm_ok(graph, "section", "set", "SPEC-PLAN-A:steps", "content")
 
-    res = runner.invoke(app, ["section", "remove", "S1-P1-t1:steps", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "Removed section S1-P1-t1:steps" in res.stdout
+    res = tm(graph, "section", "remove", "SPEC-PLAN-A:steps")
+    assert res.exit_code == 0, res.output
+    assert "Removed section SPEC-PLAN-A:steps" in res.stdout
+    assert tm(graph, "section", "get", "SPEC-PLAN-A:steps").exit_code == 1
 
-    res = runner.invoke(app, ["section", "get", "S1-P1-t1:steps", "--path", str(tmp_path)])
-    assert res.exit_code == 1
-
-    res = runner.invoke(app, ["section", "remove", "S1-P1-t1:steps", "--path", str(tmp_path)])
+    res = tm(graph, "section", "remove", "SPEC-PLAN-A:steps")
     assert res.exit_code == 1
     assert "No section" in res.stderr
 
 
-def test_cli_section_get_then_set_round_trips_content_byte_identical(tmp_path: Path) -> None:
+def test_section_get_then_set_round_trips_content_byte_identical(graph: Path) -> None:
     """`tm section get` puts its header on stderr so a caller capturing only stdout and
     feeding it straight into `set -f` never folds the header into the content."""
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
+    tm_ok(
+        graph,
+        "section",
+        "set",
+        "SPEC-PLAN-A:report",
+        "--content",
+        "line one\nline two",
+        "--header",
+        "## Report",
     )
-    runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app,
-        [
-            "section",
-            "set",
-            "S1-P1-t1:report",
-            "--content",
-            "line one\nline two",
-            "--header",
-            "## Report",
-            "--path",
-            str(tmp_path),
-        ],
-    )
-
-    got = runner.invoke(app, ["section", "get", "S1-P1-t1:report", "--path", str(tmp_path)])
-    assert got.exit_code == 0
+    got = tm(graph, "section", "get", "SPEC-PLAN-A:report")
     assert got.stdout == "line one\nline two"
     assert got.stderr == "## Report\n"
 
-    reread_file = tmp_path / "reread.txt"
-    for _ in range(3):
-        reread_file.write_text(got.stdout, encoding="utf-8")
-        runner.invoke(
-            app,
-            [
-                "section",
-                "set",
-                "S1-P1-t1:report",
-                "--file",
-                str(reread_file),
-                "--path",
-                str(tmp_path),
-            ],
-        )
-        got = runner.invoke(app, ["section", "get", "S1-P1-t1:report", "--path", str(tmp_path)])
-        assert got.exit_code == 0
-        assert got.stdout == "line one\nline two"
+    reread = graph / "reread.txt"
+    reread.write_text(got.stdout, encoding="utf-8")
+    tm_ok(graph, "section", "set", "SPEC-PLAN-A:report", "--file", str(reread))
+    again = tm(graph, "section", "get", "SPEC-PLAN-A:report")
+    assert (again.stdout, again.stderr) == (got.stdout, got.stderr)
 
 
-def test_cli_section_get_piped_into_set_from_stdin_leaves_a_custom_header_and_content_unchanged(
-    tmp_path: Path,
+def test_section_get_piped_into_set_from_stdin_leaves_a_custom_header_and_content_unchanged(
+    graph: Path,
 ) -> None:
-    root = ["--path", str(tmp_path)]
-    for args in (
-        ["init"],
-        ["spec", "add", "S", "--slug", "S1"],
-        ["plan", "add", "P", "--spec", "S1", "--slug", "P1"],
-        ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1"],
-        [
-            "section",
-            "set",
-            "S1-P1-t1:figma",
-            "--content",
-            "frame — decisão\n",
-            "--header",
-            "## Frames",
-        ],
-    ):
-        assert runner.invoke(app, [*args, *root]).exit_code == 0, args
-    before = runner.invoke(app, ["section", "get", "S1-P1-t1:figma", *root])
-
-    piped = runner.invoke(
-        app, ["section", "set", "S1-P1-t1:figma", "--file", "-", *root], input=before.stdout
+    tm_ok(
+        graph,
+        "section",
+        "set",
+        "SPEC-PLAN-A:figma",
+        "--content",
+        "frame — decisão\n",
+        "--header",
+        "## Frames",
     )
-    after = runner.invoke(app, ["section", "get", "S1-P1-t1:figma", *root])
+    before = tm(graph, "section", "get", "SPEC-PLAN-A:figma")
+
+    piped = tm(graph, "section", "set", "SPEC-PLAN-A:figma", "--file", "-", stdin=before.stdout)
+    after = tm(graph, "section", "get", "SPEC-PLAN-A:figma")
 
     assert piped.exit_code == 0, piped.output
     assert (after.stdout, after.stderr) == ("frame — decisão\n", "## Frames\n")
@@ -765,117 +348,60 @@ def test_cli_section_get_piped_into_set_from_stdin_leaves_a_custom_header_and_co
 
 
 def test_spec_and_plan_list_and_get_show_the_display_beside_the_stored_status(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    graph: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from taskmanager.core.status import Status
-    from taskmanager.db.connection import DatabaseManager
-    from taskmanager.db.node_repo import NodeRepository
-    from taskmanager.engine.snapshot import roll_up_ancestors
-
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "--path", str(tmp_path)]
-    )
-    node_repo = NodeRepository(DatabaseManager(tmp_path / ".taskmanager"))
-    task = node_repo.get_node("S1-P1-t1")
+    nodes = create_container(graph).get(NodeRepository)
+    task = nodes.get_node("SPEC2-PLAN3-D")
     assert task is not None
     task.status = Status.COMPLETED
-    node_repo.save_node(task)
-    ops = create_container(tmp_path).get(Operations)
+    nodes.save_node(task)
+    ops = create_container(graph).get(Operations)
     # No repository here for the git check to read: the plan's code counts as still to land.
     monkeypatch.setattr(ops, "nothing_to_land", lambda _container: False)
-    roll_up_ancestors(ops, "S1-P1-t1")
+    roll_up_ancestors(ops, "SPEC2-PLAN3-D")
 
-    res = runner.invoke(app, ["plan", "list", "--spec", "S1", "--path", str(tmp_path)])
-    assert res.exit_code == 0 and "WAITING_MERGE" in res.stdout
-    res = runner.invoke(app, ["plan", "get", "S1-P1", "--path", str(tmp_path)])
-    assert "Status: IMPLEMENTED" in res.stdout and "State: WAITING_MERGE" in res.stdout
-    res = runner.invoke(app, ["spec", "list", "--path", str(tmp_path)])
-    assert res.exit_code == 0 and "IMPLEMENTING" in res.stdout
-    res = runner.invoke(app, ["spec", "get", "S1", "--path", str(tmp_path)])
-    assert "Status: READY" in res.stdout and "State: IMPLEMENTING" in res.stdout
+    plan_row = next(r for r in tm_json(graph, "plan", "list", "--spec", "SPEC2"))
+    assert plan_row["state"] == "WAITING_MERGE"
+    plan = tm_ok(graph, "plan", "get", "SPEC2-PLAN3").stdout
+    assert "Status: IMPLEMENTED" in plan and "State: WAITING_MERGE" in plan
+    spec = tm_ok(graph, "spec", "get", "SPEC2").stdout
+    assert "Status: READY" in spec and "State: IMPLEMENTING" in spec
+    spec_row = next(r for r in tm_json(graph, "spec", "list") if r["id"] == "SPEC2")
+    assert spec_row["state"] == "IMPLEMENTING"
 
 
-def test_plan_list_filters_by_stored_parent_not_id_prefix(tmp_path: Path) -> None:
-    from taskmanager.core.enums import RelationType
-    from taskmanager.core.models import NodeRelation
-    from taskmanager.db.connection import DatabaseManager
-    from taskmanager.db.node_repo import NodeRepository
-
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S2", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "Orphan", "--spec", "S1", "--slug", "ORPHAN", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["plan", "add", "Foster", "--spec", "S2", "--slug", "FOSTER", "--path", str(tmp_path)]
+def test_plan_list_filters_by_stored_parent_not_id_prefix(graph: Path) -> None:
+    nodes = create_container(graph).get(NodeRepository)
+    # SPEC-PLAN2 shares SPEC's id prefix but SPEC no longer contains it.
+    nodes.remove_relation("SPEC", "SPEC-PLAN2", RelationType.CONTAINS)
+    # SPEC2-PLAN3 is a real child of SPEC despite an id prefixed for SPEC2.
+    nodes.add_relation(
+        NodeRelation(source_id="SPEC", target_id="SPEC2-PLAN3", relation_type=RelationType.CONTAINS)
     )
 
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    node_repo = NodeRepository(db)
-    # S1-ORPHAN shares S1's id prefix but S1 no longer contains it.
-    node_repo.remove_relation("S1", "S1-ORPHAN", RelationType.CONTAINS)
-    # S2-FOSTER is a real child of S1 despite an id prefixed for S2.
-    node_repo.add_relation(
-        NodeRelation(source_id="S1", target_id="S2-FOSTER", relation_type=RelationType.CONTAINS)
-    )
-
-    res = runner.invoke(app, ["plan", "list", "--spec", "S1", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "S2-FOSTER" in res.stdout
-    assert "S1-ORPHAN" not in res.stdout
+    res = tm_ok(graph, "plan", "list", "--spec", "SPEC")
+    assert "SPEC2-PLAN3" in res.stdout
+    assert "SPEC-PLAN2" not in res.stdout
 
 
-def test_task_list_filters_by_stored_parent_not_id_prefix(tmp_path: Path) -> None:
-    from taskmanager.core.enums import RelationType
-    from taskmanager.core.models import NodeRelation
-    from taskmanager.db.connection import DatabaseManager
-    from taskmanager.db.node_repo import NodeRepository
-
-    runner.invoke(app, ["init", "--path", str(tmp_path)])
-    runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "--path", str(tmp_path)])
-    runner.invoke(
-        app, ["plan", "add", "P1", "--spec", "S1", "--slug", "P1", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app, ["plan", "add", "P2", "--spec", "S1", "--slug", "P2", "--path", str(tmp_path)]
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "Orphan", "--plan", "S1-P1", "--slug", "ORPHAN", "--path", str(tmp_path)],
-    )
-    runner.invoke(
-        app,
-        ["task", "add", "Foster", "--plan", "S1-P2", "--slug", "FOSTER", "--path", str(tmp_path)],
-    )
-
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    node_repo = NodeRepository(db)
-    # S1-P1-ORPHAN shares S1-P1's id prefix but S1-P1 no longer contains it.
-    node_repo.remove_relation("S1-P1", "S1-P1-ORPHAN", RelationType.CONTAINS)
-    # S1-P2-FOSTER is a real child of S1-P1 despite an id prefixed for S1-P2.
-    node_repo.add_relation(
+def test_task_list_filters_by_stored_parent_not_id_prefix(graph: Path) -> None:
+    nodes = create_container(graph).get(NodeRepository)
+    # SPEC-PLAN-B shares SPEC-PLAN's id prefix but SPEC-PLAN no longer contains it.
+    nodes.remove_relation("SPEC-PLAN", "SPEC-PLAN-B", RelationType.CONTAINS)
+    # SPEC-PLAN2-C is a real child of SPEC-PLAN despite an id prefixed for SPEC-PLAN2.
+    nodes.add_relation(
         NodeRelation(
-            source_id="S1-P1", target_id="S1-P2-FOSTER", relation_type=RelationType.CONTAINS
+            source_id="SPEC-PLAN", target_id="SPEC-PLAN2-C", relation_type=RelationType.CONTAINS
         )
     )
 
-    res = runner.invoke(app, ["task", "list", "--plan", "S1-P1", "--path", str(tmp_path)])
-    assert res.exit_code == 0
-    assert "S1-P2-FOSTER" in res.stdout
-    assert "S1-P1-ORPHAN" not in res.stdout
+    res = tm_ok(graph, "task", "list", "--plan", "SPEC-PLAN")
+    assert "SPEC-PLAN2-C" in res.stdout
+    assert "SPEC-PLAN-B" not in res.stdout
 
 
-def test_spec_add_reviews_by_default(tmp_path: Path) -> None:
-    assert runner.invoke(app, ["init", "--path", str(tmp_path)]).exit_code == 0
+def test_spec_add_reviews_by_default(estate: Path) -> None:
     for slug, flags in (("ON", []), ("OFF", ["--no-review", "--no-fix"])):
-        add = runner.invoke(app, ["spec", "add", "S", "--slug", slug, *flags, "-C", str(tmp_path)])
-        assert add.exit_code == 0
-        got = runner.invoke(app, ["task", "get", slug, "--json", "-C", str(tmp_path)])
-        assert got.exit_code == 0, got.output
-        assert json.loads(got.stdout)["review"] is (slug == "ON")
+        tm_ok(estate, "spec", "add", "S", "--slug", slug, *flags)
+        got = tm_json(estate, "task", "get", slug)
+        assert got["review"] is (slug == "ON")

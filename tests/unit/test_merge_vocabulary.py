@@ -9,6 +9,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.models import Node
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.renderers.importers import BulkImporter
 from taskmanager.web.app import create_app
 
 REFUSAL = "merge is parent or spec; main is now spec"
@@ -26,12 +27,12 @@ def stored(root: Path, node_id: str) -> Node | None:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert tm(tmp_path, "init")[0] == 0
+def root(estate: Path) -> Path:
     plan = {"id": "S-P", "title": "P", "tasks": [{"id": "S-P-a", "title": "a"}]}
-    code, output = tm(tmp_path, "import", stdin=json.dumps({"spec": SPEC, "plans": [plan]}))
-    assert code == 0, output
-    return tmp_path
+    BulkImporter(NodeRepository(DatabaseManager(estate / ".taskmanager"))).import_dict(
+        {"spec": SPEC, "plans": [plan]}
+    )
+    return estate
 
 
 @pytest.fixture

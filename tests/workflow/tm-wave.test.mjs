@@ -605,6 +605,22 @@ test('a claim whose output reached the runner one byte short is dispatched from 
   assert.ok(work[0].prompt.includes('Worktree: /wt/core-T1 — branch tm/T1'), work[0].prompt)
 })
 
+for (const action of ['implement', 'fix']) {
+  test(action === 'fix' ? 'a fix claim rebuilt from a lease with no worktree is not dispatched and not released' : 'a claim rebuilt from an implement lease with no worktree is not dispatched and not released', async () => {
+    const tm = makeTm({
+      chosen: [T1],
+      nodes: { T1: node('READY', action, { lease: { ...LEASE, action, worktree_path: '' } }) },
+      start: { T1: [() => claim(action, { worktree: '/wt/core-T1' })] },
+      reshape: dropAByte,
+    })
+    const { ops, work, result } = await runWave({ args: ARGS, tm })
+    assert.equal(starts(ops).length, 1)
+    assert.deepEqual(releases(ops), [])
+    assert.deepEqual(work, [])
+    assert.ok(JSON.stringify(result).includes('its claim could not be read; the lease it holds lapses unless an agent takes the step over'), JSON.stringify(result))
+  })
+}
+
 const SPEC_LEASE = { ...LEASE, agent_id: 'wf-s1-S1', token: 'k9', branch_name: 'tm/S1', repos: ['a', 'b'], bases: { a: 'main', b: 'main' }, remotes: { a: null, b: null } }
 
 test('a landed container review rebuilt from its lease reads each squashed repository through its squash', async () => {
@@ -1041,7 +1057,17 @@ test('a task review still runs one reviewer', async () => {
   assert.equal(work.length, 1)
   assert.equal(work[0].opts.agentType, 'task-reviewer')
   assert.ok(work[0].prompt.includes('git -C /wt/core-T1-review-k1 diff origin/main...HEAD'), work[0].prompt)
-  assert.ok(work[0].prompt.includes('worktree add --detach /wt/core-T1-review-k1 tm/T1'), work[0].prompt)
+})
+
+test('a review prompt cuts each worktree with --no-checkout and then reset --hard', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('IMPLEMENTED', 'review') },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review'))] },
+  })
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
+  assert.ok(!/worktree add --detach/.test(work[0].prompt), work[0].prompt)
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/core-T1-review-k1 tm/T1, then git -C /wt/core-T1-review-k1 reset --hard -q'), work[0].prompt)
 })
 
 test('no review prompt sends the reviewer to the brief', async () => {
@@ -1118,8 +1144,8 @@ test("a review reads the spec's target on each repository's own remote, and loca
   const tm = landedSpec(['core', 'web'], { bases: { core: 'trunk', web: 'main' }, remotes: { core: null, web: 'upstream' } })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
   const seam = work.at(-1).prompt
-  assert.ok(seam.includes('core at /wt/core-S1-review-seam-k1, cut with git -C /est/core worktree add --detach /wt/core-S1-review-seam-k1 trunk'), seam)
-  assert.ok(seam.includes('web at /wt/web-S1-review-seam-k1, cut with git -C /est/web worktree add --detach /wt/web-S1-review-seam-k1 upstream/main'), seam)
+  assert.ok(seam.includes('core at /wt/core-S1-review-seam-k1, cut with git -C /est/core worktree add --no-checkout --detach /wt/core-S1-review-seam-k1 trunk, then git -C /wt/core-S1-review-seam-k1 reset --hard -q'), seam)
+  assert.ok(seam.includes('web at /wt/web-S1-review-seam-k1, cut with git -C /est/web worktree add --no-checkout --detach /wt/web-S1-review-seam-k1 upstream/main, then git -C /wt/web-S1-review-seam-k1 reset --hard -q'), seam)
 })
 
 // The reviewer's worktree is cut at the target, so HEAD there is the target; the test reads the same
@@ -1540,8 +1566,68 @@ test("a review's scratch worktree path is unique to the claim, so a dead reviewe
       start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review', { token }))] },
     })
     const { work } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
-    return work[0].prompt.match(/worktree add --detach (\S+) /)[1]
+    return work[0].prompt.match(/worktree add --no-checkout --detach (\S+) /)[1]
   }
   assert.equal(await scratchFor('k1'), '/wt/core-T1-review-k1')
   assert.equal(await scratchFor('k2'), '/wt/core-T1-review-k2')
+})
+
+test('a review of a sparse repository sets the claimed cone between the add and the reset', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('IMPLEMENTED', 'review') },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review', { sparse: { core: ['cobertura/A', 'schema'] } }))] },
+  })
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/core-T1-review-k1 tm/T1, then git -C /wt/core-T1-review-k1 sparse-checkout set --cone -- cobertura/A schema, then git -C /wt/core-T1-review-k1 reset --hard -q'), work[0].prompt)
+})
+
+test('a claim rebuilt from its lease keeps the sparse map', async () => {
+  const lease = { ...LEASE, sparse: { core: ['cobertura/A'] } }
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease }) },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
+  assert.ok(work[0].prompt.includes('Sparse checkout in core: cobertura/A.'), work[0].prompt)
+})
+
+const WIDEN = (tree, repo, dirs) => `Sparse checkout in ${repo}: ${dirs}. Before reading or writing a path outside it, run git -C ${tree} sparse-checkout add <dir>; resolve a conflict outside it with git add --sparse <path>.`
+
+test('implement, fix and land prompts name the cone of each sparse repository and how to widen it', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: {
+      T1: [
+        () => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1', sparse: { core: ['cobertura/A', 'schema'] } })),
+        () => (tm.set('T1', { status: 'FIXING', next_action: null }), claim('fix', { worktree: '/wt/core-T1', sparse: { core: [] } })),
+        () => (tm.set('T1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1' })),
+        () => (tm.set('T1', { next_action: null }), claim('merge', { job: 'J1', token: 'k2', sparse: { core: ['cobertura/A'] } })),
+      ],
+    },
+    job: {
+      J1: [
+        () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', { step: 'build', result: 'conflict' })),
+        jobAt('needs_agent', { step: 'build', result: 'conflict' }),
+        jobAt('running'),
+        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+      ],
+    },
+  })
+  const agents = (prompt, opts) => {
+    if (opts.label === 'merge-agent:T1') tm.resume('J1')
+    if (opts.label === 'implement:T1') tm.set('T1', { status: 'IMPLEMENTED', next_action: 'fix', outcome: 'reject' })
+    if (opts.label === 'fix:T1') tm.set('T1', { status: 'REVIEWED', next_action: 'merge', outcome: 'approve' })
+    return 'done'
+  }
+  const work = []
+  for (let i = 0; i < 4; i++) work.push(...(await runWave({ args: ARGS, tm, agents })).work)
+  const byLabel = Object.fromEntries(work.map(w => [w.opts.label, w.prompt]))
+  assert.ok(byLabel['implement:T1'].includes(WIDEN('/wt/core-T1', 'core', 'cobertura/A, schema')), byLabel['implement:T1'])
+  assert.ok(byLabel['fix:T1'].includes(WIDEN('/wt/core-T1', 'core', 'only the files at its root')), byLabel['fix:T1'])
+  assert.ok(byLabel['merge-agent:T1'].includes(`${'Worktree: /est/.worktrees/land-T1'}`), byLabel['merge-agent:T1'])
+  assert.ok(byLabel['merge-agent:T1'].includes(WIDEN('/est/.worktrees/land-T1', 'core', 'cobertura/A')), byLabel['merge-agent:T1'])
 })

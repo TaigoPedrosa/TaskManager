@@ -5,10 +5,10 @@ touches origin/main."""
 
 import json
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -29,6 +29,7 @@ from lifecycle_estate import (
     make_estate,
     on_branch,
     stored,
+    unsynced,  # noqa: F401
 )
 
 RELEASE = "release/x"
@@ -77,6 +78,8 @@ DEFAULTED: dict[str, Any] = {
 
 Estate = tuple[Claims, Landing]
 
+pytestmark = pytest.mark.usefixtures("unsynced")
+
 
 def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
     result = CliRunner().invoke(cli_app, [*args, "-C", str(root)], input=stdin)
@@ -90,7 +93,7 @@ def estate(tmp_path: Path) -> Estate:
                 push=True, default_branch="trunk", gates={"main": junit_gate(tmp_path)}
             )
         },
-        condition_ttl=1,
+        condition_ttl=0,
     )
     claims = make_estate(tmp_path, config=config)
     api = claims.root / "api"
@@ -165,7 +168,6 @@ def test_each_spec_lands_on_its_own_target_and_main_never_moves(tmp_path: Path) 
     assert claims.start("S1-R", "lander", "s1").action == Action.BLOCKED
     on_branch(api, RELEASE, "failing.txt", None)
     git(api, "push", "-q", "origin", f"{RELEASE}:{RELEASE}")
-    time.sleep(1.1)
     assert land(landed, "S1-R") == JobState.SUCCEEDED
     assert claims.nodes.get_conditions("S1-R") == []
     assert git(api, "show", f"origin/{RELEASE}:r.py") == "S1-R"

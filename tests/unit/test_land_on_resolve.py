@@ -3,7 +3,16 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, branch_at, git, make_estate, on_branch, push_main, stored
+from lifecycle_estate import (
+    add,
+    branch_at,
+    git,
+    make_estate,
+    on_branch,
+    push_main,
+    stored,
+    unsynced,  # noqa: F401
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -12,6 +21,8 @@ from taskmanager.core.status import Action, Merge, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def tm(claims: Claims, *args: str) -> tuple[int, str]:
@@ -29,7 +40,9 @@ def push_branch(repo: Path, branch: str, base: str = "origin/main") -> str:
 def estate(tmp_path: Path, default: str | None = None) -> Claims:
     """S > P > (T, C): T lands where its spec lands, C on P's branch."""
     repo = RepoConfig(
-        push=True, default_branch=default or "main", gates={"main": Gate(command="true")}
+        push=True,
+        default_branch=default or "main",
+        gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")},
     )
     claims = make_estate(tmp_path, config=ProjectConfig(repos={"api": repo}))
     add(claims, "S", NodeKind.SPEC)

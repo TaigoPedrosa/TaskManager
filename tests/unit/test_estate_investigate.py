@@ -1,24 +1,18 @@
 """`build_estate` over the `full` seed: the investigations a failed node owes and runs."""
 
-import importlib.util
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
+from support.seeds import variant_dir
 
 
 @pytest.fixture(scope="module")
-def nodes(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    root = tmp_path_factory.mktemp("full")
-    module.seed(root, "full")
-    doc: dict[str, Any] = module.document(root)
-    return doc["estate"]["nodes"]
+def nodes(seed_cache: Path) -> dict[str, Any]:
+    document = json.loads((variant_dir("full", seed_cache) / "seed.json").read_text())
+    nodes: dict[str, Any] = document["estate"]["nodes"]
+    return nodes
 
 
 def test_a_failed_node_owing_an_investigation_plans_the_step(nodes: dict[str, Any]) -> None:

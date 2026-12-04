@@ -2,27 +2,37 @@
 
     uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
 
-Everything is written through the real CLI; the only other writers are `archive_due` and `lapse`. The estate
-document, every event and every body print as the `STATIC_DATA` shape.
+Everything is written through the real CLI; the only other writers are `Seed._write_declared` and
+`ConfigStore.set` (straight through the store, so the seeded history holds no extra event), the
+landing jobs `Seed.settled` runs in this process, `archive_due` and `lapse`. The estate document,
+every event and every body print as the `STATIC_DATA` shape.
+
+The estate is built on tmpfs: every tm write commits SQLite and git objects, which costs several
+times more on a journaling disk.
 """
 
 import argparse
+import copy
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+import typer.main
 import yaml
+from click.testing import CliRunner, Result
 from dishka import make_container
-from typer.testing import CliRunner, Result
 
 from taskmanager.cli.main import app
+from taskmanager.core.status import JobState
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
@@ -31,6 +41,7 @@ from taskmanager.db.utils import to_db_timestamp
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_due
 from taskmanager.engine.config import ConfigStore
+from taskmanager.engine.landing import Landing
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
 from taskmanager.web.bodies import BodyRepos
@@ -44,6 +55,34 @@ LEASE_SECONDS = 600
 LANDED_OVERFLOW = 22
 
 runner = CliRunner()
+# Typer's own runner rebuilds the click command tree on every `invoke`.
+command = typer.main.get_command(app)
+
+
+@contextmanager
+def building() -> Iterator[None]:
+    """What a build runs inside. A landing job runs in `Seed.settled`, in this process: a
+    detached one is an interpreter importing taskmanager per landing, and the last one outlives
+    the build. A CLI call reads `config.yaml` about 21 times, so the parse is kept while the
+    file's inode, size and times stand; every write replaces the file."""
+    parsed: dict[Path, tuple[tuple[int, int, int, int], dict[str, Any]]] = {}
+    load = ConfigStore._load
+
+    def cached(self: ConfigStore) -> dict[str, Any]:
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return load(self)
+        stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        if self.path not in parsed or parsed[self.path][0] != stamp:
+            parsed[self.path] = (stamp, load(self))
+        return copy.deepcopy(parsed[self.path][1])
+
+    with (
+        patch.object(Landing, "_launch", lambda self, job: None),
+        patch.object(ConfigStore, "_load", cached),
+    ):
+        yield
 
 
 class Seed:
@@ -52,7 +91,7 @@ class Seed:
         self.declared_before: dict[str, list[str] | None] = {}
 
     def tm(self, *args: str, code: int = 0) -> Result:
-        res = runner.invoke(app, [*args, "-C", str(self.root)])
+        res = runner.invoke(command, [*args, "-C", str(self.root)])
         assert res.exit_code == code, f"tm {' '.join(args)}: {res.output} {res.exception!r}"
         return res
 
@@ -123,8 +162,14 @@ class Seed:
     def land(self, node: str) -> dict[str, Any]:
         merge = self.claim(node, "merger")
         assert merge["action"] == "merge", merge
-        self.tm("job", "status", merge["job"], "--wait", "120")
+        self.settled(merge["job"])
         return merge
+
+    def settled(self, job: str) -> None:
+        """Runs the landing `job` to the state it stops in."""
+        Landing.open(self.root).run(job)
+        found = make_container(TaskManagerProvider(self.root)).get(JobRepository).get(job)
+        assert found is not None and found.state != JobState.RUNNING, job
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -147,6 +192,11 @@ def base(s: Seed, *, review: bool = True) -> Path:
     core = repository(s.root)
     s.tm("init")
     s.tm("config", "set", "repos.core.gates.main.command", "true")
+    # Straight through the store, so the seeded history holds no extra event: the gate only
+    # names its failures, and codegraph is a call each claim would otherwise wait on.
+    store = ConfigStore(s.root)
+    store.set("repos.core.gates.main.failing_pattern", r"^(FAIL \S+)$")
+    store.set("repos.core.codegraph", "false")
     s.tm("config", "set", "worktree_dir", str(s.root / "worktrees"))
     flags = ("--review", "--fix") if review else ("--no-review", "--no-fix")
     s.tm("spec", "add", "Seeded estate", "--slug", "S1", *flags)
@@ -302,6 +352,7 @@ def containers(s: Seed) -> None:
     # The landing job waits on a gate that never opens, so the plan is still landing when the
     # document is built.
     s.tm("config", "set", "repos.core.gates.parent.command", "sleep 300")
+    ConfigStore(s.root).set("repos.core.gates.parent.failing_pattern", r"^(FAIL \S+)$")
     s.claim("S1-P3", "merger")
 
 
@@ -352,14 +403,15 @@ def seed(root: Path, variant: str) -> None:
         os.environ.setdefault(f"GIT_AUTHOR_{key}", value)
         os.environ.setdefault(f"GIT_COMMITTER_{key}", value)
     s = Seed(root)
-    BUILDERS[variant](s)
-    if variant == "full":
-        archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
-        s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
-        # Wide enough that the steps running here leave the ready ones a slot in the wave now.
-        s.tm("config", "set", "dispatch.slots", "37")
-        s.tm("task", "heartbeat", "S1-P1-implementing")
-        lapse(root, "S1-P1-held", 2 * LEASE_SECONDS)
+    with building():
+        BUILDERS[variant](s)
+        if variant == "full":
+            archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
+            s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
+            # Wide enough that the steps running here leave the ready ones a slot in the wave now.
+            s.tm("config", "set", "dispatch.slots", "37")
+            s.tm("task", "heartbeat", "S1-P1-implementing")
+            lapse(root, "S1-P1-held", 2 * LEASE_SECONDS)
 
 
 def lapse(root: Path, node: str, seconds: int) -> None:
@@ -392,12 +444,19 @@ def document(root: Path) -> dict[str, Any]:
     }
 
 
+def scratch() -> Path:
+    """A new directory on tmpfs when there is one, else under the temp directory, inside
+    `$TM_SEED_SCRATCH` when it is set."""
+    shm = Path(os.environ.get("TM_SEED_SCRATCH", "/dev/shm"))
+    return Path(tempfile.mkdtemp(prefix="tm-seed-", dir=shm if os.access(shm, os.W_OK) else None))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("variant", choices=VARIANTS)
     parser.add_argument("--root", type=Path)
     args = parser.parse_args()
-    root = args.root or Path(tempfile.mkdtemp(prefix="tm-seed-"))
+    root = args.root or scratch()
     root.mkdir(parents=True, exist_ok=True)
     try:
         seed(root, args.variant)

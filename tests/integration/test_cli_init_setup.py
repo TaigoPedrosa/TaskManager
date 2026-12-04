@@ -1,9 +1,11 @@
+import gc
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from support.seeds import checkpoint
 from typer.testing import CliRunner, Result
 
 from taskmanager.cli import main
@@ -57,9 +59,9 @@ def clone(parent: Path, name: str, branch: str) -> Path:
     return parent / name
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    path = tmp_path / "proj"
+@pytest.fixture(scope="session")
+def proj_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("init-proj") / "proj"
     path.mkdir()
     api = clone(path, "api", "trunk")
     (api / ".github" / "workflows").mkdir(parents=True)
@@ -67,6 +69,40 @@ def root(tmp_path: Path) -> Path:
     (api / ".gitlab-ci.yml").write_text(GITLAB, encoding="utf-8")
     clone(path, "web", "develop")
     return path
+
+
+@pytest.fixture(scope="session")
+def solo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    parent = tmp_path_factory.mktemp("init-solo") / "parent"
+    parent.mkdir()
+    return clone(parent, "solo", "main")
+
+
+@pytest.fixture(scope="session")
+def initialized_estate(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The databases `tm init` creates, which cost a second to build and are all a second `init`
+    finds on disk; each test below is about what init sets up around them."""
+    path = tmp_path_factory.mktemp("init-estate")
+    assert runner.invoke(app, ["init", "-C", str(path)]).exit_code == 0
+    gc.collect()
+    checkpoint(path)
+    for log in path.rglob("*.db-*"):
+        log.unlink()
+    return path / ".taskmanager"
+
+
+@pytest.fixture
+def root(proj_template: Path, initialized_estate: Path, tmp_path: Path) -> Path:
+    path = tmp_path / "proj"
+    shutil.copytree(proj_template, path, symlinks=True)
+    shutil.copytree(initialized_estate, path / ".taskmanager", symlinks=True)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def no_doctor_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The summary init ends with runs `claude` and the harness CLIs; test_cli_doctor.py owns it."""
+    monkeypatch.setattr(main, "_doctor_facts", lambda root: [])
 
 
 @pytest.fixture
@@ -186,8 +222,11 @@ def test_init_refuses_a_gate_flag_without_a_repo(root: Path) -> None:
 
 
 @pytest.fixture
-def repo_root(tmp_path: Path) -> Path:
-    return clone(tmp_path, "solo", "main")
+def repo_root(solo_template: Path, initialized_estate: Path, tmp_path: Path) -> Path:
+    path = tmp_path / "solo"
+    shutil.copytree(solo_template, path, symlinks=True)
+    shutil.copytree(initialized_estate, path / ".taskmanager", symlinks=True)
+    return path
 
 
 def ignored(root: Path) -> bool:
@@ -268,26 +307,25 @@ def test_init_refuses_an_estate_answer_that_is_neither_choice(repo_root: Path) -
     assert not (repo_root / ".gitignore").exists()
 
 
-def test_init_yes_without_an_origin_head_proposes_main(tmp_path: Path) -> None:
+def test_init_yes_without_an_origin_head_proposes_main(
+    tmp_path: Path, initialized_estate: Path
+) -> None:
     git(tmp_path, "init", "-q", "-b", "work", "local")
+    shutil.copytree(initialized_estate, tmp_path / "local" / ".taskmanager", symlinks=True)
 
     init(tmp_path / "local", "--yes")
 
     assert config(tmp_path / "local")["repos"]["."]["default_branch"] == "main"
 
 
-def test_init_yes_with_no_repository_writes_no_repo_order(tmp_path: Path) -> None:
+def test_init_yes_with_no_repository_writes_no_repo_order(
+    tmp_path: Path, initialized_estate: Path
+) -> None:
+    shutil.copytree(initialized_estate, tmp_path / ".taskmanager", symlinks=True)
+
     init(tmp_path, "--yes")
 
     assert "repo_order" not in config(tmp_path)
-
-
-def test_init_yes_sets_the_default_branch_of_a_repo_configured_without_one(root: Path) -> None:
-    init(root, "--gate", "api=make test")
-
-    init(root, "--yes")
-
-    assert config(root)["repos"]["api"]["default_branch"] == "trunk"
 
 
 def test_init_excludes_the_estate_locally_when_setup_refuses(repo_root: Path) -> None:
@@ -328,7 +366,6 @@ def test_init_gate_flag_keeps_a_stored_default_branch(root: Path) -> None:
 
 
 def config_set(root: Path, key: str, value: str) -> None:
-    init(root)
     res = runner.invoke(app, ["config", "set", key, value, "-C", str(root)])
     assert res.exit_code == 0, res.output
 

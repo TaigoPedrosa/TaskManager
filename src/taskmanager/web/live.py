@@ -25,6 +25,7 @@ from taskmanager.db.graph_reader import GraphData
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import parse_db_datetime
 from taskmanager.engine.archive import (
     ArchiveSchedule,
@@ -105,13 +106,15 @@ def _next_deadline(
     condition_ttl: int,
     archive_boundary: datetime | None,
     now: datetime,
+    reservation_expiry: datetime | None = None,
 ) -> datetime | None:
     """The earliest instant after `now` a display could flip on its own, with no write to
     trigger a rebuild: a live lease going stale, a cached condition result ageing out of its
-    TTL, or a completed spec crossing into the archive. An instant already past has flipped in
+    TTL, a completed spec crossing into the archive, or a reservation lapsing out of the timeline's
+    first wave. An instant already past has flipped in
     the rebuild that asks, and the rows behind it (an expired result is never deleted) would
     otherwise keep the deadline in the past and rebuild on every tick."""
-    deadlines = [] if archive_boundary is None else [archive_boundary]
+    deadlines = [d for d in (archive_boundary, reservation_expiry) if d is not None]
     deadlines += [
         lease.last_heartbeat + timedelta(seconds=lease.ttl_seconds)
         for lease in leases.values()
@@ -516,12 +519,21 @@ class LiveHub:
             conn.execute("PRAGMA data_version").fetchone()[0]
             for conn in (self._state_conn, self._cache_conn, self._ledger_conn)
         )
+        # The width keys come from config.yaml, which no database version moves.
+        versions += self._config_stamp()
         changed = versions != self._last_versions
         due = self._deadline is not None and self._clock() >= self._deadline
         if not changed and not due:
             return False
         self._last_versions = versions
         return True
+
+    def _config_stamp(self) -> tuple[int, ...]:
+        try:
+            stat = self._config.path.stat()
+        except FileNotFoundError:
+            return (0, 0)
+        return (stat.st_mtime_ns, stat.st_size)
 
     def _archive_version(self) -> int:
         """Moves when another connection commits to archive.db, as the other databases' versions
@@ -588,6 +600,11 @@ class LiveHub:
             bodies[node_id] = {**bodies[node_id], **parts, **relations.get(node_id, {})}
 
         self._deadline = _next_deadline(
-            data.leases, self._cache_conn, self._condition_ttl(), next_boundary, now
+            data.leases,
+            self._cache_conn,
+            self._condition_ttl(),
+            next_boundary,
+            now,
+            RuntimeRepository(repos.node_repo.db).next_reservation_expiry(now),
         )
         return _Built(document, index, bodies, source, fresh, newest, archive)

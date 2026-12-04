@@ -1,14 +1,27 @@
 import json
+import math
+import os
+import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
+
+import yaml
 
 from taskmanager import __version__
-from taskmanager.engine import harnesses
-from taskmanager.engine.config import ConfigStore
+from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.engine import gates, harnesses
+from taskmanager.engine.config import ConfigStore, Gate
+from taskmanager.engine.cuts import cut_alive, parse_cut_reason
+from taskmanager.engine.git import WorktreeEntry, worktree_entries
+from taskmanager.engine.reap import is_trash
 
 PYTHON_MIN: Final = (3, 14)
 GIT_INSTALL: Final = "https://git-scm.com/downloads"
@@ -143,10 +156,265 @@ def _harnesses(root: Path, git: bool) -> list[Fact]:
     ]
 
 
+def _run_lines(node: Any) -> Iterator[str]:
+    """Every `run:` value a workflow document holds, however deep."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "run" and isinstance(value, str):
+                yield value
+            else:
+                yield from _run_lines(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _run_lines(item)
+
+
+def _ci_runs(repo_dir: Path) -> list[str]:
+    runs: list[str] = []
+    for workflow in sorted((repo_dir / ".github" / "workflows").glob("*.yml")):
+        try:
+            runs += _run_lines(yaml.safe_load(workflow.read_text(encoding="utf-8")))
+        except yaml.YAMLError, OSError:
+            continue
+    return runs
+
+
+def _parity(root: Path, repo: str, gate: Gate) -> Fact | None:
+    """Warns when CI never runs what the main gate runs: the first word of its command that is
+    a path in the repository, the script both are meant to share."""
+    repo_dir = root / repo
+    try:
+        words = shlex.split(gate.command)
+    except ValueError:
+        return None
+    script = next(
+        (w for w in words if not Path(w).is_absolute() and (repo_dir / w).is_file()), None
+    )
+    if script is None or any(script in line for line in _ci_runs(repo_dir)):
+        return None
+    return Fact(
+        f"repos.{repo}.gates.main CI parity",
+        False,
+        False,
+        f"no .github/workflows/*.yml run: line names {script}",
+        f"run {script} in CI, as the gate does",
+    )
+
+
+def _gate_facts(root: Path, git: bool) -> list[Fact]:
+    """Per gate: one that names no failing test, the latest green tip's seconds and tests
+    against its budget, and the main gate's parity with CI. A repository with no gate has none."""
+    if not git:
+        # Reading the configuration validates the repositories' branch names with git.
+        return []
+    store = ConfigStore(root)
+    repos = store.branches().repos
+    estate = root / ".taskmanager"
+    cache = CacheRepository(DatabaseManager(estate)) if (estate / "cache.db").is_file() else None
+    found: list[Fact] = []
+    for repo, config in repos.items():
+        for name, gate in config.gates.items():
+            key = f"repos.{repo}.gates.{name}"
+            if not gate.names_failures():
+                found.append(
+                    Fact(
+                        key,
+                        False,
+                        False,
+                        "declares neither junit nor failing_pattern",
+                        f'tm config set {key}.failing_pattern "<a pattern whose one group '
+                        "captures a failing test's id>\"",
+                    )
+                )
+            times = cache.latest_green_tip(repo, gates.template_hash(gate)) if cache else None
+            if times is not None:
+                ok = times.seconds <= gate.budget
+                found.append(
+                    Fact(
+                        f"{key} time",
+                        False,
+                        ok,
+                        f"{times.seconds:.1f} s, {times.tests_ran} tests against budget "
+                        f"{gate.budget} s",
+                        None
+                        if ok
+                        else f"cut the slowest tests, or tm config set {key}.budget "
+                        f"{math.ceil(times.seconds)}",
+                    )
+                )
+            if name == "main" and (parity := _parity(root, repo, gate)) is not None:
+                found.append(parity)
+    return found
+
+
 def facts(root: Path) -> list[Fact]:
     git = _tool("git", True, GIT_INSTALL)
-    return [git, _python(), _plugin(), *_codegraph(root, git.ok), *_harnesses(root, git.ok)]
+    return [
+        git,
+        _python(),
+        _plugin(),
+        *_codegraph(root, git.ok),
+        *_harnesses(root, git.ok),
+        *_gate_facts(root, git.ok),
+    ]
 
 
 def exit_code(found: list[Fact]) -> int:
     return 1 if any(f.required and not f.ok for f in found) else 0
+
+
+@dataclass(frozen=True)
+class Leftover:
+    kind: str
+    path: str
+    bytes: int
+    reason: str | None
+    partial: bool
+
+
+@dataclass(frozen=True)
+class WorktreeReport:
+    dir: str
+    leftovers: list[Leftover]
+    kept: list[Leftover]
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(item.bytes for item in self.leftovers)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "dir": self.dir,
+            "total_bytes": self.total_bytes,
+            "leftovers": [asdict(item) for item in self.leftovers],
+            "kept": [asdict(item) for item in self.kept],
+        }
+
+    def lines(self) -> list[str]:
+        if not self.leftovers:
+            lines = [f"worktree leftovers in {self.dir}: none"]
+        else:
+            total = format_size(self.total_bytes)
+            lines = [f"worktree leftovers in {self.dir}: {len(self.leftovers)}, {total} in all"]
+            for item in self.leftovers:
+                reason = f"  ({item.reason})" if item.reason is not None else ""
+                lines.append(f"  {item.kind}  {format_size(item.bytes)}  {item.path}{reason}")
+        lines += [
+            f"worktree kept: {format_size(item.bytes)}  {item.path}  (locked: {item.reason})"
+            for item in self.kept
+        ]
+        return lines
+
+
+def format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KiB", "MiB", "GiB"):
+        value /= 1024
+        if value < 1024:
+            break
+    return f"{value:.1f} {unit}"
+
+
+def _tree_bytes(path: Path) -> tuple[int, bool]:
+    """Disk blocks under `path` as `du` counts them, and whether part of it could not be read."""
+    total, partial = 0, False
+    pending = [path]
+    try:
+        total += os.lstat(path).st_blocks * 512
+    except OSError:
+        return 0, True
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as scan:
+                for entry in scan:
+                    try:
+                        total += entry.stat(follow_symlinks=False).st_blocks * 512
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                    except OSError:
+                        partial = True
+        except OSError:
+            partial = True
+    return total, partial
+
+
+def _owners(root: Path) -> tuple[set[str], dict[str, int | None]] | None:
+    """The lease tokens and the RUNNING jobs' pids by id, read without migrating, sweeping or
+    writing. None when state.db is unreadable or holds another schema: the report then cannot
+    tell a dead owner from a live one."""
+    path = root / ".taskmanager" / "state.db"
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            tokens = {row[0] for row in conn.execute("SELECT token FROM leases")}
+            running = {
+                row[0]: row[1]
+                for row in conn.execute("SELECT id, pid FROM jobs WHERE state = 'running'")
+            }
+    except sqlite3.Error:
+        return None
+    return tokens, running
+
+
+def _is_empty(path: Path) -> bool:
+    try:
+        with os.scandir(path) as scan:
+            return next(scan, None) is None
+    except OSError:
+        return False
+
+
+def worktree_report(root: Path) -> WorktreeReport | None:
+    """What tm left under `worktree_dir`: the folders git does not register, the empty ones, the
+    trash a drop renamed aside, and the cuts whose owner is gone; and the trees kept by a hand
+    lock or a live owner. None with no estate or no git. Reads only."""
+    if not (root / ".taskmanager" / "state.db").is_file() or shutil.which("git") is None:
+        return None
+    base = root / ConfigStore(root).resolve("worktree_dir").value
+    registered: dict[Path, WorktreeEntry] = {}
+    for repo in _repos(root):
+        for entry in worktree_entries(root / repo):
+            registered[entry.path] = entry
+    owners = _owners(root)
+    leftovers: list[Leftover] = []
+    kept: list[Leftover] = []
+
+    def record(into: list[Leftover], kind: str, path: Path, reason: str | None) -> None:
+        size, partial = _tree_bytes(path)
+        into.append(Leftover(kind, str(path), size, reason, partial))
+
+    def classify(path: Path) -> None:
+        if is_trash(path.name):
+            record(leftovers, "trash", path, None)
+            return
+        entry = registered.get(path.resolve())
+        if entry is not None:
+            if entry.locked is None:
+                return
+            owner = parse_cut_reason(entry.locked)
+            if owner is not None and owners is not None and not cut_alive(owner, *owners):
+                record(leftovers, "dead cut", path, entry.locked)
+            else:
+                record(kept, "kept", path, entry.locked)
+            return
+        resolved = path.resolve()
+        if any(resolved in other.parents for other in registered):
+            walk(path)
+        elif _is_empty(path):
+            record(leftovers, "empty", path, None)
+        else:
+            record(leftovers, "unregistered", path, None)
+
+    def walk(folder: Path) -> None:
+        try:
+            with os.scandir(folder) as scan:
+                children = sorted(Path(e.path) for e in scan if e.is_dir(follow_symlinks=False))
+        except OSError:
+            return
+        for child in children:
+            classify(child)
+
+    walk(base)
+    return WorktreeReport(str(base), leftovers, kept)

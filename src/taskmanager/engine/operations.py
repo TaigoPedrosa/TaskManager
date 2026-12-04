@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
@@ -32,6 +32,7 @@ from taskmanager.core.status import (
     ConditionStage,
     DecisionEffect,
     DecisionStatus,
+    JobState,
     Merge,
     Status,
 )
@@ -50,6 +51,7 @@ from taskmanager.engine.assets import (
 from taskmanager.engine.chains import TOP, landing_target
 from taskmanager.engine.conditions import is_executable
 from taskmanager.engine.config import ConfigStore, ProjectConfig, moved_defaults
+from taskmanager.engine.cuts import CutOwner, cut_alive
 from taskmanager.engine.decisions import (
     DecisionAnswer,
     DecisionData,
@@ -275,6 +277,23 @@ def validated_write(
             raise OperationError(prefix + "; ".join(r.message for r in refusals), code)
 
 
+@dataclass(frozen=True)
+class VerifiedSet:
+    """One task's rows as `verify_all` ran them, and the seconds the set took."""
+
+    node_id: str
+    results: list[VerificationResult]
+    seconds: float
+
+    @property
+    def passed(self) -> bool:
+        return all(r.passed for r in self.results)
+
+    @property
+    def cached(self) -> int:
+        return sum(r.cached for r in self.results)
+
+
 class Operations:
     def __init__(
         self,
@@ -470,20 +489,39 @@ class Operations:
                 repos.add(node.target_repo)
             frontier.extend(self.node_repo.get_children(current))
         branch, root = self.branch_of(node_id), self._project_root()
+        top = self.node_repo.get_node(node_id)
+        container = top is not None and top.kind in CONTAINERS
         # ponytail: one `git worktree list` per completed node and repository; list each
         # repository once per commit if restoring a large estate into clones gets slow.
         for repo in sorted(repos):
             # A restored estate need not have every repository cloned.
             if not (root / repo / ".git").exists():
                 continue
-            manager = GitManager(root / repo)
             try:
-                worktree = manager.find_worktree(branch)
-                if worktree is not None:
-                    manager.remove_worktree(worktree, force=gitops.holds_only_its_index(worktree))
+                worktree = GitManager(root / repo).find_worktree(branch)
+                if worktree is None:
+                    continue
+                dropped = gitops.drop_worktree(
+                    root / repo,
+                    worktree,
+                    keep_work=True,
+                    alive=self.cut_alive,
+                    rmdir_parent=container,
+                )
             except (subprocess.CalledProcessError, OSError) as exc:
                 detail = getattr(exc, "stderr", None) or exc
                 _log.warning("kept the worktree of %s in %s: %s", node_id, repo, detail)
+                continue
+            if dropped.startswith("kept: "):
+                _log.warning(
+                    "kept the worktree of %s in %s: %s", node_id, repo, dropped[len("kept: ") :]
+                )
+
+    def cut_alive(self, owner: CutOwner) -> bool:
+        """Whether the lease or running landing job that cut a worktree still exists."""
+        tokens = {lease.token for lease in self.runtime_repo.list_leases()}
+        running = {j.id: j.pid for j in self.job_repo.list_jobs(states={JobState.RUNNING})}
+        return cut_alive(owner, tokens, running)
 
     def _ledger(
         self,
@@ -1031,6 +1069,11 @@ class Operations:
     def run_verifications(
         self, task_id: str | None, ref: str | None = None
     ) -> tuple[bool, list[VerificationResult]]:
+        sets = self.verify_sets(task_id, ref)
+        return all(s.passed for s in sets), [r for s in sets for r in s.results]
+
+    def verify_sets(self, task_id: str | None, ref: str | None = None) -> list[VerifiedSet]:
+        """Each task's rows run as one set under its own `verify_budget`, in task order."""
         if ref is not None and not task_id:
             raise OperationError("--ref checks one task's repo; pass a task id", 400)
 
@@ -1056,33 +1099,45 @@ class Operations:
 
         # With no ref asked for, each task is read on its own branch until it lands, then where
         # its chain lands at the top.
-        nodes = {v.node_id for v in vers}
-        branches = {n: self.landing_branch(n, repo_for_node[n]) for n in nodes}
-        refs = {n: ref if ref is not None else self._own_branch_ref(n, branches[n]) for n in nodes}
-        timeout = ConfigStore(self._project_root()).project().verify_timeout
-        results = [
-            self.verification_engine.verify_assertion(
-                v,
-                target_repo=repo_for_node[v.node_id],
-                ref=refs[v.node_id],
-                branch=branches[v.node_id],
-                timeout=timeout,
+        by_node: dict[str, list[NodeVerification]] = {}
+        for v in vers:
+            by_node.setdefault(v.node_id, []).append(v)
+        branches = {n: self.landing_branch(n, repo_for_node[n]) for n in by_node}
+        refs = {
+            n: ref if ref is not None else self._own_branch_ref(n, branches[n]) for n in by_node
+        }
+        config = ConfigStore(self._project_root()).project()
+        engine = self.verification_engine
+        sets: list[VerifiedSet] = []
+        for n, rows in by_node.items():
+            began = engine.clock.monotonic()
+            results = engine.verify_all(
+                rows,
+                repo_for_node,
+                branch_for_node=branches,
+                timeout=config.verify_timeout,
+                jobs=config.verify_jobs,
+                budget=config.verify_budget,
+                ref_for_node=refs,
             )
-            for v in vers
-        ]
-        for i, (v, r) in enumerate(zip(vers, results, strict=True)):
-            n = v.node_id
-            if r.passed or refs[n] is not None:
-                continue
-            if why := self._unread(n, repo_for_node[n], branches[n]):
-                results[i] = replace(r, message=f"{r.message}; {why}")
-        all_passed = all(r.passed for r in results)
+            if refs[n] is None and not all(r.passed for r in results):
+                why = self._unread(n, repo_for_node[n], branches[n])
+                results = [
+                    r if r.passed or why is None else replace(r, message=f"{r.message}; {why}")
+                    for r in results
+                ]
+            sets.append(VerifiedSet(n, results, engine.clock.monotonic() - began))
         self._ledger(
             LedgerCommand.VERIFICATION_RUN,
             target_id=task_id,
-            payload={"passed": all_passed, "count": len(results)},
+            payload={
+                "passed": all(s.passed for s in sets),
+                "count": sum(len(s.results) for s in sets),
+                "cached": sum(r.cached for s in sets for r in s.results),
+                "seconds": round(sum(s.seconds for s in sets), 1),
+            },
         )
-        return all_passed, results
+        return sets
 
     def _own_branch_ref(self, node_id: str, landing: str) -> str | None:
         """`node_id`'s own branch, in its repository or a container's first; None while it does

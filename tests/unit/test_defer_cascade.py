@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lifecycle_estate import add, make_estate, stored
+from lifecycle_estate import add, stored
+from test_estate import fast_templates, make_estate  # noqa: F401
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, Status

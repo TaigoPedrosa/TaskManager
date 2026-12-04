@@ -26,13 +26,7 @@ jobs:
         with:
           node-version: 22
       - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run mypy
-      - run: uv run pytest -n auto --dist loadgroup
-      # Node 22 reads a directory argument to --test as a module path; the quoted glob runs the
-      # same files on every Node version.
-      - run: node --test 'tests/**/*.test.mjs'
+      - run: scripts/gate --workers auto
 
   install:
     runs-on: ubuntu-latest

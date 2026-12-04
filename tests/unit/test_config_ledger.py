@@ -16,9 +16,12 @@ RETIRED = "dispatch.tick_min and dispatch.tick_max are removed: tm monitor wakes
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert runner.invoke(app, ["init", "-C", str(tmp_path)]).exit_code == 0
-    return tmp_path
+def root(estate: Path) -> Path:
+    """An initialised estate holding no config file and no config ledger row."""
+    ConfigStore(estate).path.unlink()
+    with closing(sqlite3.connect(estate / ".taskmanager" / "audit.db")) as conn, conn:
+        conn.execute("DELETE FROM ledger_events WHERE command LIKE 'config %'")
+    return estate
 
 
 def tm(root: Path, *args: str) -> tuple[int, str]:

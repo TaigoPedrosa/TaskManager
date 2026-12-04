@@ -1,20 +1,26 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
+from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Protocol
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
+from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import DEFAULT_BRANCH, VERIFY_TIMEOUT, ConfigStore
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL, codegraph_index
@@ -29,6 +35,61 @@ class VerificationResult:
     message: str
     # Ran out of time, which says nothing about the code under test.
     timed_out: bool = False
+    seconds: float | None = None
+    # The pass on this commit was recorded by an earlier run, which took `seconds`.
+    cached: bool = False
+
+
+def result_line(r: VerificationResult) -> str:
+    """`PASS test_command <label> (cached, 4.2 s): <message>`; a result that holds no seconds
+    shows none."""
+    took = "" if r.seconds is None else f"{r.seconds:.1f} s"
+    timing = f" ({'cached, ' if r.cached else ''}{took})" if took or r.cached else ""
+    status = "PASS" if r.passed else "FAIL"
+    return f"{status} {r.verification_type} {r.target_path}{timing}: {r.message}"
+
+
+def row_key(ver: NodeVerification) -> str:
+    """What makes two rows the same check: its type, target, pattern and every option."""
+    parts = [
+        ver.verification_type.value,
+        ver.target_path,
+        ver.expected_pattern,
+        ver.codegraph_query_json,
+    ]
+    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+
+
+class Clock(Protocol):
+    def monotonic(self) -> float: ...
+
+
+# Seconds the pool waits for a row to end before it reads the clock again.
+_POLL: float = 0.05
+
+
+class _Pool:
+    """What the rows of one `verify_all` share: how many run, and the switch that kills them once
+    the node's seconds are spent."""
+
+    def __init__(self, budget: int | None) -> None:
+        self.budget = budget
+        self.cond = threading.Condition()
+        self.running = 0
+        self.spent = False
+        self.procs: dict[int, subprocess.Popen[str]] = {}
+
+    def spend(self) -> None:
+        """Called under `cond`."""
+        self.spent = True
+        for proc in self.procs.values():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+
+    def spent_message(self, started: bool) -> str:
+        return (
+            f"{'timed out' if started else 'not run'}: verification budget of {self.budget} s spent"
+        )
 
 
 # Types that parsed Python only. No write accepts them; a stored one, read from an older estate
@@ -221,8 +282,16 @@ def indexed_tree(root: Path, repo_root: Path, sha: str, timeout: float | None = 
 
 
 class VerificationEngine:
-    def __init__(self, target_root: Path) -> None:
+    def __init__(
+        self,
+        target_root: Path,
+        cache: CacheRepository | None = None,
+        clock: Clock = time,
+    ) -> None:
         self.root = Path(target_root)
+        # With none, every row runs.
+        self.cache = cache
+        self.clock = clock
 
     def verify_assertion(
         self,
@@ -440,68 +509,72 @@ class VerificationEngine:
                 message=f"File {ver.target_path} still exists",
             )
 
-        if ver.verification_type == VerificationType.TEST_COMMAND:
-            command = ver.expected_pattern or ver.target_path
-            if not command:
-                return VerificationResult(
-                    verification_id=ver.id,
-                    target_path=ver.target_path,
-                    verification_type=ver.verification_type,
-                    passed=False,
-                    message="No test command specified",
-                )
-            # A stored command string has no placeholder to rewrite, so the ref reaches it
-            # through the environment; unset when there is none to hand it.
-            env = None if ref is None else {**os.environ, "TM_VERIFY_REF": ref}
-            # Its own process group, so a timeout kills what the shell started and not only the
-            # shell, which would leave a child holding the pipes.
-            proc = subprocess.Popen(
-                command,
-                cwd=self.root,
-                env=env,
-                shell=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                start_new_session=True,
-            )
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.communicate()
-                return VerificationResult(
-                    verification_id=ver.id,
-                    target_path=ver.target_path,
-                    verification_type=ver.verification_type,
-                    passed=False,
-                    message=f"Test command timed out after {timeout}s",
-                    timed_out=True,
-                )
-            passed = proc.returncode == 0
-            msg = (
-                stdout.strip()
-                or stderr.strip()
-                or (
-                    "Test command passed"
-                    if passed
-                    else f"Test command failed with exit code {proc.returncode}"
-                )
-            )
+        return self._run_test_command(ver, ref, timeout)
+
+    def _run_test_command(
+        self,
+        ver: NodeVerification,
+        ref: str | None,
+        timeout: int,
+        pool: _Pool | None = None,
+    ) -> VerificationResult:
+        command = ver.expected_pattern or ver.target_path
+
+        def result(passed: bool, message: str, timed_out: bool = False) -> VerificationResult:
             return VerificationResult(
                 verification_id=ver.id,
                 target_path=ver.target_path,
                 verification_type=ver.verification_type,
                 passed=passed,
-                message=msg,
+                message=message,
+                timed_out=timed_out,
             )
 
-        return VerificationResult(
-            verification_id=ver.id,
-            target_path=ver.target_path,
-            verification_type=ver.verification_type,
-            passed=True,
-            message="Verification passed",
+        if not command:
+            return result(False, "No test command specified")
+        # A stored command string has no placeholder to rewrite, so the ref reaches it
+        # through the environment; unset when there is none to hand it.
+        env = None if ref is None else {**os.environ, "TM_VERIFY_REF": ref}
+        # Its own process group, so a timeout kills what the shell started and not only the
+        # shell, which would leave a child holding the pipes.
+        proc = subprocess.Popen(
+            [*ConfigStore(self.root).wrapper(), "sh", "-c", command],
+            cwd=self.root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        if pool is not None:
+            with pool.cond:
+                pool.procs[proc.pid] = proc
+                if pool.spent:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            return result(False, f"Test command timed out after {timeout}s", timed_out=True)
+        finally:
+            if pool is not None:
+                with pool.cond:
+                    pool.procs.pop(proc.pid, None)
+        if pool is not None and pool.spent and proc.returncode == -signal.SIGKILL:
+            return result(False, pool.spent_message(started=True), timed_out=True)
+        passed = proc.returncode == 0
+        return result(
+            passed,
+            stdout.strip()
+            or stderr.strip()
+            or (
+                "Test command passed"
+                if passed
+                else f"Test command failed with exit code {proc.returncode}"
+            ),
         )
 
     def verify_all(
@@ -511,15 +584,148 @@ class VerificationEngine:
         ref: str | None = None,
         branch_for_node: Mapping[str, str] | None = None,
         timeout: int = VERIFY_TIMEOUT,
+        jobs: int = 1,
+        budget: int | None = None,
+        clock: Clock | None = None,
+        ref_for_node: Mapping[str, str | None] | None = None,
     ) -> list[VerificationResult]:
-        repos, branches = repo_for_node or {}, branch_for_node or {}
-        return [
-            self.verify_assertion(
-                v,
-                target_repo=repos.get(v.node_id),
-                ref=ref,
-                branch=branches.get(v.node_id),
-                timeout=timeout,
-            )
-            for v in verifications
-        ]
+        """Each row's result, in row order. Path and codegraph rows run first, one after the
+        other, since `indexed_tree` builds and evicts its cache with no lock; the `test_command`
+        rows then run `jobs` at a time. A row that passed on its commit is reported from the
+        cache instead of run. With `budget`, the seconds the whole set may take, rows still
+        running when they are spent are killed and rows not yet started do not run; both count
+        as timed out."""
+        clock = clock or self.clock
+        repos, branches, refs = repo_for_node or {}, branch_for_node or {}, ref_for_node or {}
+        started = clock.monotonic()
+        results: dict[int, VerificationResult] = {}
+        landings: dict[tuple[str | None, str], str] = {}
+        pooled: list[tuple[int, NodeVerification, str | None, str | None]] = []
+        for i, v in enumerate(verifications):
+            repo, branch = repos.get(v.node_id), branches.get(v.node_id)
+            at = refs.get(v.node_id, ref)
+            if v.verification_type != VerificationType.TEST_COMMAND:
+                began = clock.monotonic()
+                done = self.verify_assertion(v, repo, at, branch, timeout)
+                results[i] = replace(done, seconds=clock.monotonic() - began)
+                continue
+            if at is None and branch is not None:
+                at = landings.setdefault((repo, branch), self.landing_ref(repo, branch))
+            sha = self._commit(repo, at)
+            seconds = self._passed_seconds(repo, sha, v)
+            if seconds is not None:
+                results[i] = VerificationResult(
+                    v.id,
+                    v.target_path,
+                    v.verification_type,
+                    True,
+                    "Test command passed",
+                    seconds=seconds,
+                    cached=True,
+                )
+                continue
+            pooled.append((i, v, at, sha))
+        pool = _Pool(budget)
+        ran = self._run_pool(pooled, pool, jobs, timeout, clock, started)
+        for (i, v, _, sha), done in zip(pooled, ran, strict=True):
+            results[i] = done
+            if (
+                done.passed
+                and self.cache is not None
+                and sha is not None
+                and done.seconds is not None
+            ):
+                self._record_pass(self.cache, repos.get(v.node_id), sha, v, done.seconds)
+        return [results[i] for i in range(len(verifications))]
+
+    def _run_pool(
+        self,
+        work: list[tuple[int, NodeVerification, str | None, str | None]],
+        pool: _Pool,
+        jobs: int,
+        timeout: int,
+        clock: Clock,
+        started: float,
+    ) -> list[VerificationResult]:
+        """Runs `work`, at most `jobs` rows at once, each on its own thread; every thread is
+        joined before this returns."""
+        done: dict[int, VerificationResult] = {}
+        pending = deque(range(len(work)))
+        threads: list[threading.Thread] = []
+        failures: list[BaseException] = []
+
+        def run(n: int) -> None:
+            _, v, at, _ = work[n]
+            began = clock.monotonic()
+            try:
+                row = self._run_test_command(v, at, timeout, pool)
+                seconds = clock.monotonic() - began
+            except Exception as exc:  # noqa: BLE001 -- re-raised on the caller's thread
+                with pool.cond:
+                    failures.append(exc)
+                    pool.running -= 1
+                    pool.cond.notify_all()
+                return
+            with pool.cond:
+                done[n] = replace(row, seconds=seconds)
+                pool.running -= 1
+                pool.cond.notify_all()
+
+        with pool.cond:
+            while pending or pool.running:
+                if (
+                    pool.budget is not None
+                    and not pool.spent
+                    and clock.monotonic() - started >= pool.budget
+                ):
+                    pool.spend()
+                if pool.spent:
+                    for n in pending:
+                        v = work[n][1]
+                        done[n] = VerificationResult(
+                            v.id,
+                            v.target_path,
+                            v.verification_type,
+                            False,
+                            pool.spent_message(started=False),
+                            timed_out=True,
+                        )
+                    pending.clear()
+                while pending and pool.running < jobs:
+                    pool.running += 1
+                    thread = threading.Thread(target=run, args=(pending.popleft(),))
+                    threads.append(thread)
+                    thread.start()
+                pool.cond.wait(timeout=_POLL)
+        for thread in threads:
+            thread.join()
+        if failures:
+            raise failures[0]
+        return [done[n] for n in range(len(work))]
+
+    def _commit(self, repo: str | None, ref: str | None) -> str | None:
+        """The commit `ref` resolves to, the one a pass is recorded against; None when there is
+        no cache to record in, or no ref."""
+        if self.cache is None or ref is None:
+            return None
+        return gitops.rev_parse(self.root / (repo or "."), ref) or None
+
+    def _passed_seconds(
+        self, repo: str | None, sha: str | None, ver: NodeVerification
+    ) -> float | None:
+        if self.cache is None or sha is None:
+            return None
+        with contextlib.suppress(sqlite3.Error, OSError):
+            return self.cache.get_verify_run(repo or ".", sha, row_key(ver))
+        return None
+
+    def _record_pass(
+        self,
+        cache: CacheRepository,
+        repo: str | None,
+        sha: str,
+        ver: NodeVerification,
+        seconds: float,
+    ) -> None:
+        with contextlib.suppress(sqlite3.Error, OSError):
+            cache.put_verify_run(repo or ".", sha, row_key(ver), seconds)

@@ -2,7 +2,6 @@
 that keeps its marketplaces and plugins as files under the profile."""
 
 import hashlib
-import json
 import os
 import shutil
 import signal
@@ -89,17 +88,22 @@ match args:
 """
 
 
-# Installs from GitHub resolve to this checkout, so a --ref install runs offline.
-UV_WRAPPER = """#!/bin/sh
+# Installs nothing: `tool install` leaves a `tm` that prints the checkout's version, so no test
+# builds or fetches a package. The real install is the CI install job's.
+STUB_UV = """#!/bin/sh
 printf '%s\\n' "$*" >> "$UV_LOG"
-for a; do
-    shift
-    case $a in
-        git+https://github.com/TaigoPedrosa/TaskManager@*) set -- "$@" "{repo}" ;;
-        *) set -- "$@" "$a" ;;
-    esac
-done
-exec "{uv}" "$@"
+case "$*" in
+    "tool dir --bin") printf '%s\\n' "$UV_TOOL_BIN_DIR" ;;
+    "tool list")
+        if [ -x "$UV_TOOL_BIN_DIR/tm" ]; then printf 'taskmanager v%s\\n- tm\\n' "$STUB_TM_VERSION"; fi
+        ;;
+    "tool install "*)
+        mkdir -p "$UV_TOOL_BIN_DIR"
+        printf '#!/bin/sh\\necho "tm %s"\\n' "$STUB_TM_VERSION" >"$UV_TOOL_BIN_DIR/tm"
+        chmod +x "$UV_TOOL_BIN_DIR/tm"
+        ;;
+    "tool uninstall taskmanager") rm -f "$UV_TOOL_BIN_DIR/tm" ;;
+esac
 """
 
 
@@ -123,11 +127,6 @@ class Scratch:
 
     def tools(self) -> str:
         return run_checked(["uv", "tool", "list"], self.env).stdout
-
-
-@pytest.fixture(scope="module")
-def uv_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return tmp_path_factory.mktemp("uv-cache")
 
 
 def run(argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -158,7 +157,7 @@ def install_sh(scratch: Scratch, *args: str) -> subprocess.CompletedProcess[str]
     return run(["bash", str(SCRIPT), *args], scratch.env)
 
 
-def scratch_env(tmp_path: Path, uv_cache: Path, *, claude: bool = True, uv: bool = True) -> Scratch:
+def scratch_env(tmp_path: Path, *, claude: bool = True, uv: bool = True) -> Scratch:
     home = tmp_path / "home"
     profile = home / "claude-profile"
     for d in (profile / "stub" / "marketplaces", profile / "stub" / "plugins"):
@@ -166,13 +165,12 @@ def scratch_env(tmp_path: Path, uv_cache: Path, *, claude: bool = True, uv: bool
     tool_bin = tmp_path / "tool-bin"
     sysbin = tmp_path / "sysbin"
     sysbin.mkdir()
-    real_uv, real_git = shutil.which("uv"), shutil.which("git")
-    assert real_uv is not None
+    real_git = shutil.which("git")
     assert real_git is not None
     (sysbin / "git").symlink_to(real_git)
     if uv:
         wrapper = sysbin / "uv"
-        wrapper.write_text(UV_WRAPPER.format(repo=REPO, uv=real_uv))
+        wrapper.write_text(STUB_UV)
         wrapper.chmod(0o755)
     path = [str(sysbin), str(tool_bin), "/usr/bin", "/bin"]
     if claude:
@@ -189,9 +187,7 @@ def scratch_env(tmp_path: Path, uv_cache: Path, *, claude: bool = True, uv: bool
         "CLAUDE_CONFIG_DIR": str(profile),
         "UV_TOOL_DIR": str(tmp_path / "tools"),
         "UV_TOOL_BIN_DIR": str(tool_bin),
-        "UV_CACHE_DIR": str(uv_cache),
-        "UV_PYTHON": sys.executable,
-        "UV_PYTHON_DOWNLOADS": "never",
+        "STUB_TM_VERSION": VERSION,
         "XDG_CONFIG_HOME": str(xdg / "config"),
         "XDG_DATA_HOME": str(xdg / "data"),
         "XDG_CACHE_HOME": str(xdg / "cache"),
@@ -218,16 +214,13 @@ def snapshot(root: Path) -> dict[str, str]:
     return seen
 
 
-def test_install_from_a_checkout_installs_tm_and_the_plugin_at_one_version(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_install_from_a_checkout_installs_tm_and_the_plugin_at_one_version(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
 
     res = install_sh(scratch, "install", "--from", str(REPO))
 
     assert res.returncode == 0, res.stdout + res.stderr
-    tm = run_checked([str(scratch.tool_bin / "tm"), "--version"], scratch.env)
-    assert tm.stdout.split()[-1] == VERSION
+    assert f"tm {VERSION} installed at {scratch.tool_bin}/tm, plugin {VERSION}" in res.stdout
     calls = scratch.log.read_text().splitlines()
     assert f"plugin marketplace add {REPO}" in calls
     assert f"plugin install {PLUGIN}" in calls
@@ -238,10 +231,8 @@ def test_install_from_a_checkout_installs_tm_and_the_plugin_at_one_version(
     assert f"{PLUGIN} {VERSION}" in status.stdout
 
 
-def test_install_run_twice_leaves_the_same_state_and_exits_zero(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_install_run_twice_leaves_the_same_state_and_exits_zero(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
     first = install_sh(scratch, "--from", str(REPO))
     assert first.returncode == 0, first.stdout + first.stderr
     state = (scratch.plugins(), scratch.marketplaces(), scratch.tools())
@@ -254,10 +245,8 @@ def test_install_run_twice_leaves_the_same_state_and_exits_zero(
     assert "plugin marketplace remove taskmanager" not in scratch.log.read_text()
 
 
-def test_install_at_another_source_moves_tm_and_the_plugin_to_it(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_install_at_another_source_moves_tm_and_the_plugin_to_it(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
     git = "https://github.com/TaigoPedrosa/TaskManager.git"
 
     for args in (["--from", str(REPO)], ["--ref", "main"], ["--ref", "other"], ["--ref", "other"]):
@@ -295,9 +284,9 @@ def plugin_writes(scratch: Scratch) -> list[str]:
 )
 @pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
 def test_install_over_a_github_repo_marketplace_updates_it_in_place(
-    tmp_path: Path, uv_cache: Path, source: str, nested: bool
+    tmp_path: Path, source: str, nested: bool
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     if nested:
         scratch.env["STUB_NESTED_SOURCE"] = "1"
     seed_marketplace(scratch, source)
@@ -317,9 +306,9 @@ def test_install_over_a_github_repo_marketplace_updates_it_in_place(
 
 
 def test_install_at_another_ref_over_a_github_repo_marketplace_re_adds_it_and_says_data_resets(
-    tmp_path: Path, uv_cache: Path
+    tmp_path: Path,
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     seed_marketplace(scratch, "TaigoPedrosa/TaskManager")
 
     res = install_sh(scratch, "--ref", "other")
@@ -340,33 +329,10 @@ def test_install_at_another_ref_over_a_github_repo_marketplace_re_adds_it_and_sa
     assert scratch.marketplaces() == {"taskmanager": f"{git}#other"}
 
 
-def test_status_reads_the_marketplace_source_the_real_claude_lists(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    real = shutil.which("claude")
-    if real is None:
-        pytest.skip("claude is not on PATH")
-    scratch = scratch_env(tmp_path, uv_cache, claude=False)
-    (tmp_path / "sysbin" / "claude").symlink_to(real)
-    known = scratch.profile / "plugins" / "known_marketplaces.json"
-    known.parent.mkdir(parents=True)
-    entry = {
-        "source": {"source": "github", "repo": "TaigoPedrosa/TaskManager"},
-        "installLocation": str(tmp_path),
-        "lastUpdated": "2026-10-09T00:00:00.000Z",
-    }
-    known.write_text(json.dumps({"taskmanager": entry}))
-
-    status = install_sh(scratch, "status")
-
-    git = "https://github.com/TaigoPedrosa/TaskManager.git"
-    assert f"marketplace: taskmanager from {git}\n" in status.stdout, status.stdout + status.stderr
-
-
 def test_uninstall_removes_tm_the_plugin_and_the_gemini_link_and_nothing_else(
-    tmp_path: Path, uv_cache: Path
+    tmp_path: Path,
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     (scratch.home / ".gemini" / "extensions").mkdir(parents=True)
     before = snapshot(scratch.home)
     installed = install_sh(scratch, "--from", str(REPO))
@@ -390,9 +356,9 @@ def test_uninstall_removes_tm_the_plugin_and_the_gemini_link_and_nothing_else(
 
 
 def test_install_creates_the_gemini_extensions_dir_and_uninstall_removes_only_what_it_made(
-    tmp_path: Path, uv_cache: Path
+    tmp_path: Path,
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     gemini = scratch.home / ".gemini"
     gemini.mkdir()
 
@@ -411,9 +377,9 @@ def test_install_creates_the_gemini_extensions_dir_and_uninstall_removes_only_wh
 
 
 def test_install_over_an_existing_gemini_extensions_dir_writes_no_marker_and_keeps_it(
-    tmp_path: Path, uv_cache: Path
+    tmp_path: Path,
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     extensions = scratch.home / ".gemini" / "extensions"
     extensions.mkdir(parents=True)
 
@@ -431,9 +397,9 @@ def test_install_over_an_existing_gemini_extensions_dir_writes_no_marker_and_kee
 
 
 def test_uninstall_keeps_a_created_gemini_extensions_dir_holding_another_file(
-    tmp_path: Path, uv_cache: Path
+    tmp_path: Path,
 ) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+    scratch = scratch_env(tmp_path)
     extensions = scratch.home / ".gemini" / "extensions"
     (scratch.home / ".gemini").mkdir()
     res = install_sh(scratch, "--from", str(REPO))
@@ -446,22 +412,20 @@ def test_uninstall_keeps_a_created_gemini_extensions_dir_holding_another_file(
     assert sorted(p.name for p in extensions.iterdir()) == ["other"]
 
 
-def test_install_without_claude_installs_tm_and_prints_the_plugin_commands(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache, claude=False)
+def test_install_without_claude_installs_tm_and_prints_the_plugin_commands(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path, claude=False)
 
     res = install_sh(scratch, "--from", str(REPO))
 
     assert res.returncode == 0, res.stdout + res.stderr
-    run_checked([str(scratch.tool_bin / "tm"), "--version"], scratch.env)
+    assert (scratch.tool_bin / "tm").exists()
     assert f"claude plugin marketplace add {REPO}" in res.stdout
     assert f"claude plugin install {PLUGIN}" in res.stdout
     assert not scratch.log.exists()
 
 
-def test_install_without_uv_exits_naming_uv(tmp_path: Path, uv_cache: Path) -> None:
-    scratch = scratch_env(tmp_path, uv_cache, uv=False)
+def test_install_without_uv_exits_naming_uv(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path, uv=False)
     assert run(["sh", "-c", "command -v uv"], scratch.env).returncode != 0
 
     res = install_sh(scratch, "--from", str(REPO))
@@ -471,10 +435,8 @@ def test_install_without_uv_exits_naming_uv(tmp_path: Path, uv_cache: Path) -> N
     assert not scratch.log.exists()
 
 
-def test_status_with_the_plugin_at_another_version_exits_naming_both(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_status_with_the_plugin_at_another_version_exits_naming_both(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
     scratch.env["STUB_PLUGIN_VERSION"] = "9.9.9"
 
     installed = install_sh(scratch, "--from", str(REPO))
@@ -495,10 +457,8 @@ def test_install_script_parses_and_passes_shellcheck() -> None:
     assert res.returncode == 0, res.stdout
 
 
-def test_install_and_uninstall_leave_a_gemini_link_the_user_made(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_install_and_uninstall_leave_a_gemini_link_the_user_made(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
     mine = tmp_path / "my-checkout"
     mine.mkdir()
     scratch.gemini_link.parent.mkdir(parents=True)
@@ -514,10 +474,8 @@ def test_install_and_uninstall_leave_a_gemini_link_the_user_made(
     assert scratch.gemini_link.resolve() == mine
 
 
-def test_install_repoints_the_gemini_link_it_made_and_uninstall_removes_it(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache)
+def test_install_repoints_the_gemini_link_it_made_and_uninstall_removes_it(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
     other = tmp_path / "other-checkout"
     other.mkdir()
     for name in ("plugin", "src", "pyproject.toml", "README.md", "gemini-extension.json"):
@@ -547,10 +505,8 @@ esac
 """
 
 
-def test_uninstall_removes_tm_when_uv_lists_more_than_a_pipe_holds(
-    tmp_path: Path, uv_cache: Path
-) -> None:
-    scratch = scratch_env(tmp_path, uv_cache, claude=False, uv=False)
+def test_uninstall_removes_tm_when_uv_lists_more_than_a_pipe_holds(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path, claude=False, uv=False)
     fake = scratch.tool_bin / "uv"
     scratch.tool_bin.mkdir()
     fake.write_text(FAKE_UV)

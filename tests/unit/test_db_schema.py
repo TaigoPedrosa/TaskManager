@@ -7,9 +7,8 @@ from taskmanager.core.status import EXITS, IN_STEP, SET_ASIDE, STABLE, DisplaySt
 from taskmanager.db.connection import DatabaseManager
 
 
-def test_wal_mode_and_pragmas(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         journal_mode = conn.execute("PRAGMA journal_mode;").fetchone()[0]
@@ -72,9 +71,8 @@ def test_vec_nodes_virtual_table(tmp_path: Path) -> None:
         assert pytest.approx(row[3], abs=1e-4) == 0.0
 
 
-def test_fts5_virtual_table(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_fts5_virtual_table(memory_estate: DatabaseManager) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute(
@@ -103,9 +101,8 @@ def test_fts5_virtual_table(tmp_path: Path) -> None:
         assert row[1] == "Implement authentication"
 
 
-def test_foreign_key_cascade_deletion(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_foreign_key_cascade_deletion(memory_estate: DatabaseManager) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute(
@@ -168,9 +165,8 @@ def test_foreign_key_cascade_deletion(tmp_path: Path) -> None:
         assert lock_after is None
 
 
-def test_foreign_key_violation_raises(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_foreign_key_violation_raises(memory_estate: DatabaseManager) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(
@@ -190,9 +186,10 @@ def test_landed_is_stable_and_neither_an_exit_in_step_nor_set_aside() -> None:
     assert DisplayStatus.LANDED == "LANDED"
 
 
-def test_fresh_estate_accepts_a_landed_node_and_a_review_claimed_from_it(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_fresh_estate_accepts_a_landed_node_and_a_review_claimed_from_it(
+    memory_estate: DatabaseManager,
+) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute(
@@ -207,9 +204,10 @@ def test_fresh_estate_accepts_a_landed_node_and_a_review_claimed_from_it(tmp_pat
     assert rows == [("T1", "LANDED", None), ("T2", "REVIEWING", "LANDED")]
 
 
-def test_fresh_estate_defaults_merge_to_spec_and_refuses_main(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_fresh_estate_defaults_merge_to_spec_and_refuses_main(
+    memory_estate: DatabaseManager,
+) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T1', 'task', 'T')")
@@ -234,10 +232,9 @@ def test_fresh_estate_defaults_merge_to_spec_and_refuses_main(tmp_path: Path) ->
     ],
 )
 def test_a_check_row_holds_a_deletion_and_a_test_exactly_when_red(
-    tmp_path: Path, values: str
+    memory_estate: DatabaseManager, values: str
 ) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T1', 'task', 'T')")
@@ -252,9 +249,10 @@ def test_a_check_row_holds_a_deletion_and_a_test_exactly_when_red(
 
 
 @pytest.mark.parametrize("values", ["('T1', 1, ' ')", "('T1', 0, 'x')"])
-def test_a_note_row_holds_text_and_a_positive_number(tmp_path: Path, values: str) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+def test_a_note_row_holds_text_and_a_positive_number(
+    memory_estate: DatabaseManager, values: str
+) -> None:
+    db_mgr = memory_estate
 
     with db_mgr.get_state_connection() as conn:
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T1', 'task', 'T')")
@@ -265,10 +263,9 @@ def test_a_note_row_holds_text_and_a_positive_number(tmp_path: Path, values: str
 
 @pytest.mark.parametrize("table", ["node_checks", "node_notes"])
 def test_inserting_updating_or_deleting_a_check_or_note_moves_its_nodes_rev(
-    tmp_path: Path, table: str
+    memory_estate: DatabaseManager, table: str
 ) -> None:
-    db_mgr = DatabaseManager(tmp_path)
-    db_mgr.init_all()
+    db_mgr = memory_estate
     row = (
         "(node_id, number, deleted, result) VALUES ('T1', 1, 'a.py:g', 'green')"
         if table == "node_checks"

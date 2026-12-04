@@ -7,9 +7,10 @@ caller with no live check available (the wave simulator, run ahead of any real c
 `cached_conditions`, the same condition-result cache `DisplayView` reads once per view, instead.
 """
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Self
 
 from taskmanager.core.enums import CONTAINERS, NodeKind
 from taskmanager.core.lifecycle import LifecycleError, claim, fix_round, next_action
@@ -169,6 +170,9 @@ def blocked_reason_after_condition(
     `node`."""
     if action is None:
         return f"{node.status} has no next action"
+    held_row = snap.nodes[node.id].row_break if node.id in snap.nodes else None
+    if held_row is not None:
+        return held_row
     if action == Action.IMPLEMENT and not node.target_repo:
         return "no target_repo: a task is cut and landed in its target repository"
     if action == Action.MERGE and not repos_of(snap, node.id, repo_order):
@@ -230,16 +234,40 @@ def blocked_reason(
     return blocked_reason_after_condition(node, snap, action, repo_order=repo_order)
 
 
-def gated_repos(config: ProjectConfig) -> frozenset[str]:
-    return frozenset(repo for repo, found in config.repos.items() if "main" in found.gates)
+class Gated(frozenset[str]):
+    """The repositories whose main gate names its failures; `bare` holds each whose main gate
+    declares neither junit nor failing_pattern, which counts as no gate."""
+
+    bare: frozenset[str]
+
+    def __new__(cls, gated: Iterable[str] = (), bare: Iterable[str] = ()) -> Self:
+        made = super().__new__(cls, gated)
+        made.bare = frozenset(bare)
+        return made
+
+
+def gated_repos(config: ProjectConfig) -> Gated:
+    mains = {
+        repo: found.gates["main"] for repo, found in config.repos.items() if "main" in found.gates
+    }
+    return Gated(
+        (repo for repo, gate in mains.items() if gate.names_failures()),
+        (repo for repo, gate in mains.items() if not gate.names_failures()),
+    )
 
 
 def ungated_reason(repos: Sequence[str], gated: Collection[str]) -> str | None:
-    """Why a node landing in `repos` is held when only `gated` have a main gate: its chain
-    could only stop at its landing."""
+    """Why a node landing in `repos` is held when only `gated` have a main gate that names its
+    failures: its chain could only stop at its landing."""
     repo = next((r for r in repos if r not in gated), None)
     if repo is None:
         return None
+    if isinstance(gated, Gated) and repo in gated.bare:
+        return (
+            f"repos.{repo}.gates.main declares neither junit nor failing_pattern, so nothing "
+            f"lands in {repo}; set one with `tm config set repos.{repo}.gates.main.failing_pattern "
+            '"<a pattern whose one group captures a failing test\'s id>"`'
+        )
     return (
         f"repos.{repo}.gates.main is not configured, so nothing lands in {repo}; set it with "
         f'`tm config set repos.{repo}.gates.main.command "<your test command>"`'

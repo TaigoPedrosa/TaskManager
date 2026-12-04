@@ -1,13 +1,21 @@
 """A COMPLETED spec or plan reopens to take new work, a plan moves with its tasks to another spec
 that lands on the same branch, and an import never leaves a stored node under two parents."""
 
+import shutil
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, git, make_estate, on_branch, stored
-from typer.testing import CliRunner
+from claims_estate import archive_template
+from lifecycle_estate import (
+    add,
+    git,
+    make_estate,
+    on_branch,
+    section,
+    stored,
+    unsynced,  # noqa: F401
+)
 
-from taskmanager.cli.main import app
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Cycle, LifecycleError
@@ -17,10 +25,12 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.operations import OperationError
 from taskmanager.renderers.importers import BulkImporter
 
+pytestmark = pytest.mark.usefixtures("unsynced")
 
-def completed_spec(tmp_path: Path) -> Claims:
-    """Spec S, COMPLETED, over plan P1, COMPLETED, over task T1, with S's own branch on api;
-    spec B, READY, over plan P2 holding task T2."""
+
+def completed_spec(tmp_path: Path, *, branch: bool = False) -> Claims:
+    """Spec S, COMPLETED, over plan P1, COMPLETED, over task T1, with S's own branch on api when
+    `branch`; spec B, READY, over plan P2 holding task T2."""
     claims = make_estate(tmp_path)
     add(claims, "S", NodeKind.SPEC, status=Status.COMPLETED)
     add(claims, "P1", NodeKind.PLAN, parent="S", status=Status.COMPLETED)
@@ -28,7 +38,8 @@ def completed_spec(tmp_path: Path) -> Claims:
     add(claims, "B", NodeKind.SPEC)
     add(claims, "P2", NodeKind.PLAN, parent="B")
     add(claims, "T2", parent="P2", merge=Merge.PARENT)
-    on_branch(claims.root / "api", "tm/S", "s.txt", "s\n")
+    if branch:
+        on_branch(claims.root / "api", "tm/S", "s.txt", "s\n")
     return claims
 
 
@@ -41,9 +52,7 @@ def heads(claims: Claims) -> set[str]:
 
 
 def merge_note(claims: Claims, node_id: str) -> str:
-    result = CliRunner().invoke(app, ["section", "get", f"{node_id}:merge", "-C", str(claims.root)])
-    assert result.exit_code == 0, result.output
-    return result.output
+    return section(claims, node_id, "merge")
 
 
 def commands(claims: Claims, node_id: str) -> list[str]:
@@ -72,7 +81,7 @@ def test_a_failed_container_with_every_child_completed_still_reopens_to_implemen
 def test_reopening_a_completed_spec_whose_branch_never_landed_sets_it_aside(
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path)
+    claims = completed_spec(tmp_path, branch=True)
 
     assert claims.reopen("S", "ring 1 lands under the dossier") == Status.READY
 
@@ -115,34 +124,34 @@ def test_a_plan_imported_under_a_reopened_spec_lands_under_it(tmp_path: Path) ->
     )
 
 
-def test_reopening_an_archived_spec_names_the_unarchive(tmp_path: Path) -> None:
+def test_reopening_an_archived_spec_names_the_unarchive(
+    tmp_path: Path, estate_template: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     claims = completed_spec(tmp_path)
+    shutil.copy(
+        archive_template(estate_template, tmp_path_factory) / ".taskmanager" / "archive.db",
+        claims.root / ".taskmanager" / "archive.db",
+    )
     archive_spec(claims.root, "S")
 
     with pytest.raises(OperationError, match="'S' is archived: run tm spec unarchive S"):
         claims.reopen("S", "ring 1 lands under the dossier")
 
 
-def test_a_plan_moves_to_a_reopened_spec_with_its_tasks(tmp_path: Path) -> None:
-    claims = completed_spec(tmp_path)
-    claims.reopen("S", "ring 1 lands under the dossier")
-
-    claims.ops.move_plan("P2", "S")
-
-    assert (parents(claims, "P2"), parents(claims, "T2")) == (["S"], ["P2"])
-    assert claims.nodes.get_children("B") == []
-    assert stored(claims, "S").status == Status.READY
-    event = claims.ops.ledger_repo.list_events("P2")[0]
-    assert (event.command, event.payload) == ("plan_move", {"from": "B", "to": "S"})
-
-
-def test_a_plan_moved_out_rolls_its_old_spec_up(tmp_path: Path) -> None:
+def test_a_plan_moves_to_a_reopened_spec_with_its_tasks_and_rolls_its_old_spec_up(
+    tmp_path: Path,
+) -> None:
     claims = completed_spec(tmp_path)
     add(claims, "P4", NodeKind.PLAN, parent="B", status=Status.COMPLETED)
     claims.reopen("S", "ring 1 lands under the dossier")
 
     claims.ops.move_plan("P2", "S")
 
+    assert (parents(claims, "P2"), parents(claims, "T2")) == (["S"], ["P2"])
+    assert claims.nodes.get_children("B") == ["P4"]
+    assert stored(claims, "S").status == Status.READY
+    event = claims.ops.ledger_repo.list_events("P2")[0]
+    assert (event.command, event.payload) == ("plan_move", {"from": "B", "to": "S"})
     assert commands(claims, "B")[0] == "rollup"
 
 
@@ -169,22 +178,18 @@ def test_a_plan_moved_to_a_spec_landing_elsewhere_is_refused_and_nothing_moves(
     assert "plan_move" not in commands(claims, "P2")
 
 
-@pytest.mark.parametrize(
-    ("node_id", "parent_id", "error"),
-    [
+def test_a_plan_move_names_a_wrong_or_missing_end(tmp_path: Path) -> None:
+    claims = completed_spec(tmp_path)
+    ends = [
         ("T2", "S", "'T2' is not a plan"),
         ("P2", "P1", "'P1' is not a spec"),
         ("NOPE", "S", "Plan 'NOPE' not found"),
         ("P2", "NOPE", "Spec 'NOPE' not found"),
-    ],
-)
-def test_a_plan_move_names_a_wrong_or_missing_end(
-    tmp_path: Path, node_id: str, parent_id: str, error: str
-) -> None:
-    claims = completed_spec(tmp_path)
+    ]
 
-    with pytest.raises(OperationError, match=error):
-        claims.ops.move_plan(node_id, parent_id)
+    for node_id, parent_id, error in ends:
+        with pytest.raises(OperationError, match=error):
+            claims.ops.move_plan(node_id, parent_id)
     assert parents(claims, "P2") == ["B"]
 
 

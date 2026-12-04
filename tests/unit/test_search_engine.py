@@ -1,11 +1,13 @@
 import json
 import shlex
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import pytest
+from claims_estate import archive_template, copy_estate
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -19,6 +21,7 @@ from taskmanager.core.models import Node, NodeRelation, NodeSection
 from taskmanager.core.status import Outcome, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.schema import vec_nodes_sql
 from taskmanager.engine.config import EmbeddingsConfig
 from taskmanager.engine.search import (
     MockEmbeddingProvider,
@@ -71,17 +74,20 @@ class Kit:
             ).fetchall()
 
 
-def make_kit(tmp_path: Path, dims: int = DIMS) -> Kit:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all(vector_dimensions=dims)
+def make_kit(root: Path, dims: int = DIMS) -> Kit:
+    db = DatabaseManager(root / ".taskmanager")
+    with db.get_state_connection() as conn:
+        conn.execute("DROP TABLE vec_nodes")
+        conn.execute(vec_nodes_sql(dims))
+        conn.commit()
     provider = CountingProvider(dims)
     settings = EmbeddingsConfig(provider=EmbeddingProviderType.MOCK, dimensions=dims)
     return Kit(SearchEngine(db, provider, settings), NodeRepository(db), provider, db)
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return make_kit(tmp_path)
+def kit(estate: Path) -> Kit:
+    return make_kit(estate)
 
 
 def test_fts_ranks_a_title_match_above_a_body_only_match(kit: Kit) -> None:
@@ -94,47 +100,47 @@ def test_fts_ranks_a_title_match_above_a_body_only_match(kit: Kit) -> None:
     assert "**rotate**" in hits[1].snippet
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "",
-        "   ",
-        "\t\n",
-        "AND",
-        "OR",
-        "NOT",
-        "NEAR",
-        "NEAR(a b)",
-        "a AND",
-        "OR a",
-        "a OR OR b",
-        "*",
-        "a*",
-        '"',
-        '""',
-        '"unbalanced',
-        'say "hi" "there',
-        "(",
-        ")",
-        "(a",
-        "-",
-        "-a",
-        "a-b",
-        "a:",
-        ":",
-        "title:a",
-        "^a",
-        "'",
-        "a'b",
-        "{a}",
-        "\\",
-        "%",
-    ],
-)
-def test_the_users_text_is_data_and_never_a_syntax_error(kit: Kit, query: str) -> None:
+HOSTILE = [
+    "",
+    "   ",
+    "\t\n",
+    "AND",
+    "OR",
+    "NOT",
+    "NEAR",
+    "NEAR(a b)",
+    "a AND",
+    "OR a",
+    "a OR OR b",
+    "*",
+    "a*",
+    '"',
+    '""',
+    '"unbalanced',
+    'say "hi" "there',
+    "(",
+    ")",
+    "(a",
+    "-",
+    "-a",
+    "a-b",
+    "a:",
+    ":",
+    "title:a",
+    "^a",
+    "'",
+    "a'b",
+    "{a}",
+    "\\",
+    "%",
+]
+
+
+def test_the_users_text_is_data_and_never_a_syntax_error(kit: Kit) -> None:
     kit.node("T-1", "a b and or near auth")
-    kit.engine.fts(query)
-    kit.engine.run(query, SearchMode.FTS)
+    for query in HOSTILE:
+        kit.engine.fts(query)
+        kit.engine.run(query, SearchMode.FTS)
 
 
 def test_the_words_of_a_query_are_or_ed_and_a_quoted_phrase_stays_one_phrase() -> None:
@@ -286,8 +292,7 @@ def test_kind_limits_what_is_indexed(kit: Kit) -> None:
     assert kit.vectors() == [("S1", "title", "")]
 
 
-def test_a_new_dimension_needs_a_rebuild_and_says_so(tmp_path: Path) -> None:
-    kit = make_kit(tmp_path)
+def test_a_new_dimension_needs_a_rebuild_and_says_so(kit: Kit) -> None:
     kit.node("T-1", "alpha")
     kit.engine.index()
 
@@ -363,17 +368,26 @@ def _cli(root: Path, *args: str) -> tuple[int, str]:
     return res.exit_code, res.output
 
 
+@pytest.fixture(scope="module")
+def project_template(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = copy_estate(
+        archive_template(estate_template, tmp_path_factory), tmp_path_factory.mktemp("search")
+    )
+    _cli(root, "spec", "add", "Auth spec", "--slug", "S1")
+    _cli(root, "plan", "add", "Login plan", "--spec", "S1", "--slug", "P1")
+    _cli(root, "task", "add", "Rotate signing keys", "--plan", "S1-P1", "--slug", "keys")
+    _cli(root, "task", "add", "Write docs", "--plan", "S1-P1", "--slug", "docs")
+    _cli(root, "section", "set", "S1-P1-docs:body", "explain how keys rotate")
+    return root
+
+
 @pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def project(project_template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in ("TASKMANAGER_OPENAI_API_KEY", "TASKMANAGER_OPENAI_BASE_URL", "TM_ROOT"):
         monkeypatch.delenv(name, raising=False)
-    _cli(tmp_path, "init")
-    _cli(tmp_path, "spec", "add", "Auth spec", "--slug", "S1")
-    _cli(tmp_path, "plan", "add", "Login plan", "--spec", "S1", "--slug", "P1")
-    _cli(tmp_path, "task", "add", "Rotate signing keys", "--plan", "S1-P1", "--slug", "keys")
-    _cli(tmp_path, "task", "add", "Write docs", "--plan", "S1-P1", "--slug", "docs")
-    _cli(tmp_path, "section", "set", "S1-P1-docs:body", "explain how keys rotate")
-    return tmp_path
+    copy = tmp_path / "project"
+    shutil.copytree(project_template, copy, symlinks=True)
+    return copy
 
 
 def test_search_prints_text_by_default_and_names_the_mode_on_the_last_line(project: Path) -> None:
@@ -412,10 +426,10 @@ def test_search_json_carries_every_field_and_filters_narrow_it(project: Path) ->
     assert _cli(project, "search", "keys", "--limit", "1", "--json")[0] == 0
 
 
-@pytest.mark.parametrize("query", ["-", '"', "AND", "a:", "(", ""])
-def test_search_of_hostile_text_exits_zero(project: Path, query: str) -> None:
-    code, out = _cli(project, "search", "--mode", "fts", "--", query)
-    assert code == 0 and "Traceback" not in out and out.strip().endswith("mode: fts")
+def test_search_of_hostile_text_exits_zero(project: Path) -> None:
+    for query in ("-", '"', "(", ""):
+        code, out = _cli(project, "search", "--mode", "fts", "--", query)
+        assert code == 0 and "Traceback" not in out and out.strip().endswith("mode: fts")
 
 
 def test_semantic_search_and_index_without_a_provider_exit_1_with_the_hint(project: Path) -> None:

@@ -15,12 +15,14 @@ PRIVATE = re.compile(r"(?i:socialsrc)|/Users/")
 ABSOLUTE_PATH_FIXTURES = {"tests/web/decisions_read.test.mjs"}
 # What running the suite in an exported tree writes beside the exported files.
 RUN_OUTPUT = {".venv", "__pycache__", ".pytest_cache"}
-GATES = [
-    "uv run ruff check .",
-    "uv run ruff format --check .",
-    "uv run mypy",
-    "uv run pytest",
-    "node --test 'tests/**/*.test.mjs'",
+GATE = "scripts/gate"
+GATE_STEPS = [
+    '"ruff", "check"',
+    '"ruff", "format", "--check"',
+    '"mypy"',
+    '"pytest"',
+    "scripts/coverage_floor.py",
+    "tests/**/*.test.mjs",
 ]
 
 
@@ -87,42 +89,44 @@ def test_the_changelog_names_the_first_run_docs_and_what_the_tm_command_grants()
 
 def test_ci_runs_every_gate() -> None:
     workflow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    runs = [step.get("run", "") for job in workflow["jobs"].values() for step in job["steps"]]
-    assert [gate for gate in GATES if not any(gate in run for run in runs)] == []
+    runs = [step.get("run", "") for step in workflow["jobs"]["gates"]["steps"]]
+    script = (REPO / GATE).read_text(encoding="utf-8")
+    assert [run for run in runs if run.startswith(GATE)] == ["scripts/gate --workers auto"]
+    assert [step for step in GATE_STEPS if step not in script] == []
 
 
-def test_the_docs_run_the_script_tests_with_the_ci_command() -> None:
+def test_the_docs_give_the_gate_script_as_the_command_that_runs_the_suite() -> None:
     stale = [
         f"{name}: {line.strip()}"
         for name in ("CONTRIBUTING.md", "README.md")
         for line in (REPO / name).read_text(encoding="utf-8").splitlines()
-        if "node --test" in line and GATES[-1] not in line
+        if "node --test" in line or line.strip() in {"uv run pytest", "uv run mypy"}
     ]
-    assert stale == []
+    missing = [
+        name
+        for name in ("CONTRIBUTING.md", "README.md")
+        if GATE not in (REPO / name).read_text(encoding="utf-8")
+    ]
+    assert (stale, missing) == ([], [])
 
 
-@pytest.mark.parametrize("variable", ["GITHUB_ACTIONS", "PY_COLORS"])
-def test_the_suite_reads_plain_usage_text_under_a_variable_that_forces_a_terminal(
-    variable: str,
-) -> None:
+def test_the_suite_reads_plain_usage_text_under_variables_that_force_a_terminal() -> None:
+    probe = (
+        "import conftest\n"
+        "from typer.testing import CliRunner\n"
+        "from taskmanager.cli.main import app\n"
+        "out = CliRunner().invoke(app, ['db', 'migrate', '--help']).output\n"
+        "assert '\\x1b' not in out and 'Usage' in out, out\n"
+    )
     run = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "pytest",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "tests/unit/test_db_migrate_command.py::test_migrate_help_names_the_backup_path",
-            "tests/integration/test_cli_lifecycle.py::test_review_needs_exactly_one_of_approve_and_reject",
-        ],
-        cwd=REPO,
-        env={**os.environ, variable: "true"},
+        [sys.executable, "-c", probe],
+        cwd=REPO / "tests",
+        env={**os.environ, "GITHUB_ACTIONS": "true", "PY_COLORS": "1", "FORCE_COLOR": "1"},
         capture_output=True,
         text=True,
         check=False,
     )
-    assert run.returncode == 0, run.stdout
+    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def test_local_tool_output_is_git_ignored_and_docs_images_are_not(tmp_path: Path) -> None:

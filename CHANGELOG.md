@@ -5,6 +5,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.29] - 2026-12-04
+
+### Added
+
+- `run_wrapper` in config wraps every command tm runs for a check, a gate, a gate rerun, an
+  `after_land` hook and `tm task heartbeat … --`. A command carries no wrapper of its own.
+- Test-time limits: `verify_jobs` (rows at once, default 2) and `verify_budget` (seconds for one
+  node's rows, default 300). A gate gains `budget` (default 180 s), `test_budget` (default 5 s for
+  one test) and `rerun`, a template holding `{failing}` that reruns only the failed tests.
+- A green gate run over its `budget` opens a decision listing the 20 slowest tests. A check's
+  ledger event says how many checks were cached and how long the run took.
+- `repos.<repo>.sparse` makes a repository's step worktrees sparse checkouts of the listed cone
+  directories. A `{key}` placeholder in an entry is filled from the node's frontmatter.
+- `tm doctor` lists worktree folders that git no longer registers, with each one's size and a
+  total, and deletes nothing.
+
+### Changed
+
+- `state.db` and `archive.db` move to schema 12. `tm db migrate` takes every `timeout` and
+  `systemd-run` out of stored checks and gate commands, moves the wrapper they carried into
+  `run_wrapper`, and clamps each stored limit to 600 s.
+- `verify_timeout` defaults to 60 s and a gate's `timeout` to 600 s, and neither may exceed 600 s.
+- A check is refused, naming the rule it breaks and the token, when it names a test path outside
+  its task's `declared_files` or a directory or glob of tests, runs tests in parallel (`-n`,
+  `--numprocesses`, `--dist`, `--test-concurrency` above 1), carries `timeout` or `systemd-run`, or
+  substitutes anything but `$(mktemp -d)`.
+- A gate that declares neither `junit` nor `failing_pattern` counts as no gate: its repository's
+  nodes are held until one is set. `tm config set` refuses a gate command or rerun holding
+  `systemd-run`.
+- A worktree tm drops or replaces leaves no folder behind, and a cut killed mid-checkout is cut
+  again by the next claim.
+
+### Fixed
+
+- The web copy buttons copy on a page served over plain http, and say Copied only when they did.
+- `tm doctor` reports on a `state.db` with an older or foreign schema instead of ending in a
+  traceback.
+- `tm task reopen --new-branch` no longer collides with a folder set aside under the same `@<n>`
+  name.
+
 ## [0.3.28] - 2026-12-03
 
 ### Added
@@ -13,11 +53,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- One dispatch width per estate: `dispatch.slots` and `dispatch.max_strong` in config replace
-  `dispatch.tick_budget`. `tm wave discover` refuses `--slots` and `--max-strong`, and `tm-wave`
-  refuses its `slots` and `maxStrong` args, each naming the config key. Discovery counts every
-  session's leases and reservations against the width, and the timeline projects at it and shows
-  it.
+- One dispatch width per estate: `dispatch.slots` (default 10) and `dispatch.max_strong` (default
+  5) in config, read by `tm wave discover`, tm-wave and `tm web`'s timeline, and counted across
+  every session of the estate. `dispatch.tick_budget` is replaced by `dispatch.slots`: a tick fills
+  the estate's free slots; run `tm config set dispatch.slots <n>`. `dispatch.wave_size` must not
+  exceed `dispatch.slots`.
+- `tm wave discover --slots` and `--max-strong`, and tm-wave's `slots` and `maxStrong` args, are
+  refused, each naming the `tm config set` line that replaces it. The top bar shows `slots N`.
+- A downgrade below 0.3.28 first removes `dispatch.slots` and `dispatch.max_strong` from
+  `.taskmanager/config.yaml`: an older tm stops on an unknown key.
+- A session whose tm-wave `scriptPath` points at an older plugin cache fails "discovery failed
+  three times" with no reason logged. Point `scriptPath` at the current plugin, or run the workflow
+  by name.
 - `tm db migrate` runs with leases live and keeps them, so a step in flight reruns its refused
   command after the migration. It refuses while a land or sync job runs, with nothing written.
 - A `tm web` started before a migration stops itself, and `tm db migrate` names the web server it
@@ -954,7 +1001,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...HEAD
+[0.3.29]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...v0.3.29
 [0.3.28]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...v0.3.28
 [0.3.27]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.26...v0.3.27
 [0.3.26]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.25...v0.3.26

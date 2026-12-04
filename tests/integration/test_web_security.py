@@ -4,6 +4,7 @@ a non-loopback host only when told to with `--expose`."""
 
 import base64
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -33,15 +34,17 @@ FOREIGN = pytest.mark.parametrize(
 )
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
-    NodeRepository(db).save_node(Node(id="S1", kind=NodeKind.SPEC, title="S1"))
-    return tmp_path
+@pytest.fixture(scope="module")
+def root(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("security") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    NodeRepository(DatabaseManager(root / ".taskmanager")).save_node(
+        Node(id="S1", kind=NodeKind.SPEC, title="S1")
+    )
+    return root
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def client(root: Path) -> Iterator[TestClient]:
     # Bound the way `tm web` binds it, so Host is pinned; `with` runs the lifespan that builds
     # the hub's first snapshot.

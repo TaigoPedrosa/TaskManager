@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import (
+    Templates,
     add,
     attach_landing,
     gated,
@@ -14,7 +15,9 @@ from lifecycle_estate import (
     make_estate,
     on_branch,
     push_main,
+    section,
     stored,
+    unsynced,  # noqa: F401
 )
 from typer.testing import CliRunner
 
@@ -27,12 +30,14 @@ from taskmanager.engine.operations import OperationError
 
 TARGET = "origin/main"
 
+pytestmark = pytest.mark.usefixtures("unsynced")
 
-def completed_spec(tmp_path: Path, lands_in: tuple[str, ...], *others: str) -> Claims:
+
+def build_completed(root: Path, lands_in: tuple[str, ...], others: tuple[str, ...]) -> Claims:
     """S landed on main in each of `lands_in` as one squash recorded in its `:merge`, then main
     moved there; `others` are cloned repositories S does not land in."""
     repos = (*lands_in, *others)
-    claims = make_estate(tmp_path, repos, gated(*repos))
+    claims = make_estate(root, repos, gated(*repos))
     landing = attach_landing(claims)
     add(claims, "S", NodeKind.SPEC, review=False, fix=False, status=Status.IMPLEMENTED)
     for repo in lands_in:
@@ -48,6 +53,21 @@ def completed_spec(tmp_path: Path, lands_in: tuple[str, ...], *others: str) -> C
     return claims
 
 
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
+    return Templates(tmp_path_factory.mktemp("templates"))
+
+
+def completed_spec(
+    templates: Templates, tmp_path: Path, lands_in: tuple[str, ...], *others: str
+) -> Claims:
+    return templates.copy(
+        (lands_in, others),
+        lambda root: build_completed(root, lands_in, others),
+        tmp_path / "copy",
+    )
+
+
 def deferred_child_on(claims: Claims, repo: str) -> str:
     """A child of S that landed on `tm/S` in `repo`, a repository S does not land in, and was
     deferred after: its commit stays on `tm/S` and never reached main."""
@@ -61,15 +81,11 @@ def tm(claims: Claims, *args: str) -> tuple[int, str]:
 
 
 def merge_note(claims: Claims) -> str:
-    code, output = tm(claims, "section", "get", "S:merge")
-    assert code == 0, output
-    return output
+    return section(claims, "S", "merge")
 
 
 def status_of(claims: Claims, node_id: str) -> str:
-    code, output = tm(claims, "task", "get", node_id, "--json")
-    assert code == 0, output
-    return str(json.loads(output)["status"])
+    return stored(claims, node_id).status.value
 
 
 def tip(claims: Claims, repo: str, branch: str = "tm/S") -> str:
@@ -89,15 +105,18 @@ def leftover(claims: Claims, repo: str) -> Path:
 
 
 def test_reopening_a_completed_spec_continues_its_branch_with_the_target_merged_in(
+    templates: Templates,
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api",), "web")
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     api = claims.root / "api"
     old, head = tip(claims, "api"), git(api, "rev-parse", TARGET)
 
     code, output = tm(claims, "task", "reopen", "S", "--note", "ring 1 lands under the dossier")
 
     assert code == 0, output
+    code, output = tm(claims, "task", "get", "S", "--json")
+    assert code == 0 and json.loads(output)["status"] == "READY", output
     assert (status_of(claims, "S"), status_of(claims, "T-api")) == ("READY", "COMPLETED")
     assert set_aside(claims, "api") == ""
     new = tip(claims, "api")
@@ -108,8 +127,10 @@ def test_reopening_a_completed_spec_continues_its_branch_with_the_target_merged_
     assert (tip(claims, "web"), set_aside(claims, "web")) == ("", "")
 
 
-def test_reopen_continues_a_branch_whose_target_edited_its_line_again(tmp_path: Path) -> None:
-    claims = completed_spec(tmp_path, ("api",))
+def test_reopen_continues_a_branch_whose_target_edited_its_line_again(
+    templates: Templates, tmp_path: Path
+) -> None:
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     api = claims.root / "api"
     push_main(api, "f.py", "edited again\n")
     old = tip(claims, "api")
@@ -121,8 +142,10 @@ def test_reopen_continues_a_branch_whose_target_edited_its_line_again(tmp_path: 
     assert git(api, "show", "tm/S:f.py") == "edited again"
 
 
-def test_a_reopen_that_moves_no_branch_adds_nothing_to_merge(tmp_path: Path) -> None:
-    claims = completed_spec(tmp_path, ("api",))
+def test_a_reopen_that_moves_no_branch_adds_nothing_to_merge(
+    templates: Templates, tmp_path: Path
+) -> None:
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     git(claims.root / "api", "branch", "-q", "-D", "tm/S")
     note = merge_note(claims)
 
@@ -132,9 +155,10 @@ def test_a_reopen_that_moves_no_branch_adds_nothing_to_merge(tmp_path: Path) -> 
 
 
 def test_a_reopen_refused_in_a_later_repository_moves_the_earlier_ones_back(
+    templates: Templates,
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api", "lib"))
+    claims = completed_spec(templates, tmp_path, ("api", "lib", "doc"), "web")
     (leftover(claims, "lib") / "later.py").write_text("mine\n")
     old, note = tip(claims, "api"), merge_note(claims)
 
@@ -147,9 +171,12 @@ def test_a_reopen_refused_in_a_later_repository_moves_the_earlier_ones_back(
 
 
 def test_a_refused_reopen_whose_branches_cannot_be_put_back_warns_and_raises_the_refusal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    templates: Templates,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api", "lib"))
+    claims = completed_spec(templates, tmp_path, ("api", "lib", "doc"), "web")
     clean = leftover(claims, "lib")
     elsewhere = git(claims.root / "api", "rev-parse", TARGET)
 
@@ -169,29 +196,29 @@ def test_a_refused_reopen_whose_branches_cannot_be_put_back_warns_and_raises_the
 
 
 def test_reopen_on_a_new_branch_still_sets_a_completed_containers_branch_aside(
+    templates: Templates,
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api",))
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     old = tip(claims, "api")
 
-    code, output = tm(claims, "task", "reopen", "S", "--new-branch", "--note", "start over")
+    assert claims.reopen("S", "start over", new_branch=True) == Status.READY
 
-    assert code == 0, output
     assert tip(claims, "api", "tm/S@1") == old
     assert tip(claims, "api") == ""
     assert "retired: tm/S@1" in merge_note(claims)
 
 
 def test_reopen_sets_aside_only_the_repository_whose_branch_holds_commits_its_base_lacks(
+    templates: Templates,
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api",), "web")
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     held = deferred_child_on(claims, "web")
     old = tip(claims, "api")
 
-    code, output = tm(claims, "task", "reopen", "S", "--note", "ring 1 lands under the dossier")
+    claims.reopen("S", "ring 1 lands under the dossier")
 
-    assert code == 0, output
     assert (tip(claims, "web"), tip(claims, "web", "tm/S@1")) == ("", held)
     assert set_aside(claims, "api") == ""
     new = tip(claims, "api")
@@ -202,14 +229,13 @@ def test_reopen_sets_aside_only_the_repository_whose_branch_holds_commits_its_ba
     assert "retired:" not in note
 
 
-@pytest.mark.parametrize("new_branch", [False, True])
 def test_a_refused_reopen_leaves_every_branch_at_its_old_tip_and_writes_no_merge_line(
+    templates: Templates,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    new_branch: bool,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api", "lib", "doc"), "web")
+    claims = completed_spec(templates, tmp_path, ("api", "lib", "doc"), "web")
     deferred_child_on(claims, "web")
     clean, dirty, kept = leftover(claims, "lib"), leftover(claims, "doc"), leftover(claims, "web")
     (dirty / "f.py").write_text("half done\n")
@@ -224,45 +250,47 @@ def test_a_refused_reopen_leaves_every_branch_at_its_old_tip_and_writes_no_merge
 
     monkeypatch.setattr(claims, "_rewrite", refused)
 
-    with pytest.raises(OperationError, match="refused"):
-        claims.reopen("S", "ring 1 lands under the dossier", new_branch=new_branch)
+    for new_branch in (False, True):
+        during.clear()
+        with pytest.raises(OperationError, match="refused"):
+            claims.reopen("S", "ring 1 lands under the dossier", new_branch=new_branch)
 
-    assert all(during[repo] != old[repo] for repo in repos), during
-    assert {repo: tip(claims, repo) for repo in repos} == old
-    assert [set_aside(claims, repo) for repo in repos] == ["", "", "", ""]
-    for path in (clean, dirty, kept):
-        assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "tm/S"
-        assert not path.with_name(f"{path.name}@1").exists()
-    assert git(clean, "rev-parse", "HEAD") == old["lib"]
-    assert git(clean, "status", "--porcelain", "--untracked-files=no") == ""
-    assert (dirty / "f.py").read_text() == "half done\n"
-    assert merge_note(claims) == note
+        assert all(during[repo] != old[repo] for repo in repos), during
+        assert {repo: tip(claims, repo) for repo in repos} == old
+        assert [set_aside(claims, repo) for repo in repos] == ["", "", "", ""]
+        for path in (clean, dirty, kept):
+            assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "tm/S"
+            assert not path.with_name(f"{path.name}@1").exists()
+        assert git(clean, "rev-parse", "HEAD") == old["lib"]
+        assert git(clean, "status", "--porcelain", "--untracked-files=no") == ""
+        assert (dirty / "f.py").read_text() == "half done\n"
+        assert merge_note(claims) == note
     assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
 
 
-def test_a_reset_to_completed_right_after_a_reopen_is_proven_landed(tmp_path: Path) -> None:
-    claims = completed_spec(tmp_path, ("api",))
-    assert tm(claims, "task", "reopen", "S", "--note", "ring 1 lands under the dossier")[0] == 0
+def test_a_reset_to_completed_right_after_a_reopen_is_proven_landed(
+    templates: Templates, tmp_path: Path
+) -> None:
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
+    claims.reopen("S", "ring 1 lands under the dossier")
 
-    code, output = tm(claims, "task", "reset", "S", "--to", "COMPLETED", "--note", "nothing new")
-
-    assert code == 0, output
-    assert status_of(claims, "S") == "COMPLETED"
+    assert claims.reset("S", Status.COMPLETED, "nothing new") == Status.COMPLETED
 
 
 def test_a_reopened_container_refuses_a_retarget_naming_reopen_with_new_branch(
+    templates: Templates,
     tmp_path: Path,
 ) -> None:
-    claims = completed_spec(tmp_path, ("api",))
+    claims = completed_spec(templates, tmp_path, ("api",), "web")
     api = claims.root / "api"
     git(api, "push", "-q", "origin", f"{TARGET}~2:refs/heads/release")
     git(api, "fetch", "-q", "origin")
-    assert tm(claims, "task", "reopen", "S", "--note", "ring 1 lands under the dossier")[0] == 0
+    claims.reopen("S", "ring 1 lands under the dossier")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release")
+    with pytest.raises(OperationError) as refused:
+        claims.ops.update_node("S", frontmatter_set={"land_on": "release"})
 
-    said = " ".join(output.split())
-    assert code != 0
+    said = " ".join(str(refused.value).split())
     assert "S: its branch exists and was not cut from release" in said
     assert "reopen it with --new-branch" in said
     assert stored(claims, "S").frontmatter.get("land_on") is None
@@ -280,7 +308,7 @@ def test_a_reopen_of_a_spec_that_never_completed_keeps_its_branch_where_it_stand
     assert claims.reopen("S", "ring 1 lands under the dossier") != Status.DEFERRED
 
     assert (tip(claims, "api"), set_aside(claims, "api")) == (held, "")
-    assert tm(claims, "section", "get", "S:merge") == (1, "Section 'merge' not found on node 'S'\n")
+    assert section(claims, "S", "merge") == ""
 
 
 def test_a_tasks_reopen_on_a_new_branch_writes_no_retired_line(tmp_path: Path) -> None:
@@ -292,7 +320,7 @@ def test_a_tasks_reopen_on_a_new_branch_writes_no_retired_line(tmp_path: Path) -
 
     assert tip(claims, "api", "tm/T@1") == held
     assert stored(claims, "T").status == Status.READY
-    assert tm(claims, "section", "get", "T:merge") == (1, "Section 'merge' not found on node 'T'\n")
+    assert section(claims, "T", "merge") == ""
 
 
 def test_a_refused_reopen_of_a_spec_that_never_completed_raises_the_refusal(

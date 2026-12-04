@@ -1,5 +1,5 @@
-"""Gate commands, the failing set a JUnit report or a failing_pattern names, whether a green run ran any test, and the
-attribution of a red tip."""
+"""Gate commands, the failing set a JUnit report or a failing_pattern names, whether a green run ran any test, the
+reruns of failing ids, and the attribution of a red tip."""
 
 import argparse
 import glob
@@ -10,12 +10,14 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
 
-from taskmanager.core.models import GateRun
+from taskmanager.core.models import GateCase, GateRun
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
@@ -23,11 +25,22 @@ from taskmanager.engine import git as gitops
 from taskmanager.engine.config import DEFAULT_REMOTE, ConfigStore, Gate
 
 # The baseline cache stores this type; re-exported so callers share the one definition.
-__all__ = ["GateRun"]
+__all__ = ["GateCase", "GateRun"]
 
 RED_TARGET = "red-target"
 TAIL_CHARS = 4000
 TIMEOUT_EXIT = 124
+# The version of the id a junit testcase is read as; a baseline stored under another form is
+# never read again, since its ids would never match.
+FAILING_ID_FORM = 2
+# More failing ids than this and a rerun would cost about what the full base run does.
+RERUN_MAX = 100
+FAILING_FILE = Path(".gate") / "failing.txt"
+SLOWEST_KEPT = 50
+# A coverage floor failure judges the tip's suite against a floor the base meets by
+# construction, and `scripts/gate --rerun` reports it failing without running anything: at the
+# base it reads as absent.
+TIP_ONLY = "COVERAGE "
 
 Attribution = Literal["push", "own_defect", "red_target", "unattributed"]
 
@@ -44,10 +57,20 @@ def render(template: str, **values: str) -> str:
 
 
 def template_hash(gate: Gate) -> str:
-    """The baseline cache key: every gate field a run's result is read with, unrendered, so every
-    node shares one baseline per sha and a changed report, count or pattern runs it again."""
+    """The baseline cache key: every gate field a run's result is read with, unrendered, and the
+    form its ids are read in, so every node shares one baseline per sha and a changed report,
+    count, pattern or id form runs it again."""
     fields = gate.model_dump_json(include={"command", "junit", "tests_ran", "failing_pattern"})
-    return hashlib.sha256(fields.encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{FAILING_ID_FORM}:{fields}".encode()).hexdigest()[:16]
+
+
+def baseline_key(gate: Gate, cone: tuple[str, ...] | None) -> str:
+    """`template_hash` for a full checkout; for a cone, that and the cone's directories, since a
+    base run in one cone says nothing about another's file set."""
+    if cone is None:
+        return template_hash(gate)
+    text = template_hash(gate) + "\n" + "\n".join(sorted(cone))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _reports(cwd: Path, junit_glob: str | None) -> list[Path]:
@@ -57,13 +80,35 @@ def _reports(cwd: Path, junit_glob: str | None) -> list[Path]:
     return sorted(cwd / p for p in glob.glob(junit_glob, root_dir=cwd, recursive=True))
 
 
-def _failing(reports: list[Path]) -> frozenset[str]:
-    failing: set[str] = set()
+def case_id(cwd: Path, classname: str, name: str, file: str | None) -> str:
+    """`<file>::<Class>::<name>`, the form a runner reruns, when the testcase names its file,
+    the class parts being the classname's segments past the file's module path; otherwise
+    `<classname>::<name>`. A file named absolutely under `cwd` reads relative to it, so a tip and
+    a base run in two worktrees name one test alike."""
+    if not file:
+        return f"{classname}::{name}"
+    path = Path(file)
+    if path.is_absolute() and path.is_relative_to(cwd):
+        path = path.relative_to(cwd)
+    module = ".".join(path.with_suffix("").parts)
+    # A classname that is not the module's own path (node names its suite) carries no class.
+    past = classname.removeprefix(f"{module}.") if classname.startswith(f"{module}.") else ""
+    return "::".join([path.as_posix(), *([past.replace(".", "::")] if past else []), name])
+
+
+def _cases(cwd: Path, reports: list[Path]) -> list[GateCase]:
+    cases: list[GateCase] = []
     for report in reports:
         for case in ET.parse(report).getroot().iter("testcase"):
-            if case.find("failure") is not None or case.find("error") is not None:
-                failing.add(f"{case.get('classname', '')}::{case.get('name', '')}")
-    return frozenset(failing)
+            name = case.get("name", "")
+            try:
+                seconds = float(case.get("time") or 0)
+            except ValueError:
+                seconds = 0.0
+            failed = case.find("failure") is not None or case.find("error") is not None
+            ident = case_id(cwd, case.get("classname", ""), name, case.get("file"))
+            cases.append(GateCase(ident, name, seconds, failed))
+    return cases
 
 
 def _matched(output: str, failing_pattern: str | None) -> frozenset[str]:
@@ -72,22 +117,22 @@ def _matched(output: str, failing_pattern: str | None) -> frozenset[str]:
     return frozenset(m[1] for m in re.finditer(failing_pattern, output, re.MULTILINE) if m[1])
 
 
-def _count(reports: list[Path]) -> int:
-    return sum(1 for report in reports for _ in ET.parse(report).getroot().iter("testcase"))
-
-
 def _no_tests(
-    cwd: Path, output: str, reports: list[Path], junit_glob: str | None, tests_ran: str | None
+    cwd: Path,
+    output: str,
+    reports: list[Path],
+    cases: list[GateCase] | None,
+    junit_glob: str | None,
+    tests_ran: str | None,
 ) -> str | None:
     if junit_glob:
         if not reports:
             return f"no test report matches {junit_glob}"
         names = ", ".join(str(report.relative_to(cwd)) for report in reports)
-        try:
-            if _count(reports) == 0:
-                return f"test report {names} holds 0 tests"
-        except ET.ParseError:
+        if cases is None:
             return f"test report {names} could not be read"
+        if not cases:
+            return f"test report {names} holds 0 tests"
     if tests_ran:
         found = re.search(tests_ran, output)
         if found is None or not found[1].isdigit():
@@ -114,15 +159,16 @@ def run_gate(
     failing_pattern: str | None = None,
     log: Path | None = None,
     label: str = "",
+    wrapper: Sequence[str] = (),
 ) -> GateRun:
-    """A red run appends its whole output to `log` under a `label` header; `GateRun.tail` keeps
-    only the end of it."""
+    """`command` runs as `wrapper` followed by `sh -c command`. A red run appends its whole
+    output to `log` under a `label` header; `GateRun.tail` keeps only the end of it."""
     # A report an earlier run left in this worktree would be read as this run's.
     for stale in _reports(cwd, junit_glob):
         stale.unlink()
+    started = time.monotonic()
     proc = subprocess.Popen(
-        command,
-        shell=True,
+        [*wrapper, "sh", "-c", command],
         cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -136,21 +182,31 @@ def run_gate(
         os.killpg(proc.pid, signal.SIGKILL)
         output, _ = proc.communicate()
         keep_output(log, label, f"{output}\ntimed out after {timeout}s")
-        return GateRun(TIMEOUT_EXIT, None, f"{output}\ntimed out after {timeout}s"[-TAIL_CHARS:])
+        return GateRun(
+            TIMEOUT_EXIT,
+            None,
+            f"{output}\ntimed out after {timeout}s"[-TAIL_CHARS:],
+            seconds=time.monotonic() - started,
+            timed_out=True,
+        )
     except BaseException:
         # The gate is a session of its own, so the signal that stops the landing never reaches it.
         with suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         raise
+    seconds = time.monotonic() - started
     if proc.returncode != 0:
         keep_output(log, label, output)
     reports = _reports(cwd, junit_glob)
-    failing: frozenset[str] | None
+    cases: list[GateCase] | None
     try:
-        failing = _failing(reports) if reports else None
+        cases = _cases(cwd, reports)
     except ET.ParseError:
-        failing = None
+        cases = None
+    failing: frozenset[str] | None = None
+    if reports and cases is not None:
+        failing = frozenset(c.id for c in cases if c.failed)
     matched = _matched(output, failing_pattern)
     if matched:
         failing = (failing or frozenset()) | matched
@@ -159,9 +215,48 @@ def run_gate(
         # build, a crash), so its set says nothing about which tests broke.
         failing = None
     no_tests = (
-        _no_tests(cwd, output, reports, junit_glob, tests_ran) if proc.returncode == 0 else None
+        _no_tests(cwd, output, reports, cases, junit_glob, tests_ran)
+        if proc.returncode == 0
+        else None
     )
-    return GateRun(proc.returncode, failing, output[-TAIL_CHARS:], no_tests)
+    return GateRun(
+        proc.returncode,
+        failing,
+        output[-TAIL_CHARS:],
+        no_tests,
+        seconds=seconds,
+        cases=tuple(cases or ()),
+    )
+
+
+def write_failing(worktree: Path, ids: Iterable[str]) -> Path:
+    """The file `{failing}` names: one id per line, so no id rides in the command line."""
+    path = worktree / FAILING_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{i}\n" for i in sorted(ids)), encoding="utf-8")
+    return path
+
+
+def outcomes(run: GateRun, ids: Iterable[str]) -> dict[str, bool]:
+    """Whether each of `ids` failed in a rerun, read from its testcase, or from the gate's
+    pattern for an id it prints; an id the rerun reported nothing for is left out, absent."""
+    found: dict[str, bool] = {}
+    for case in run.cases:
+        # A step's id (`GATE <step>`) comes back as a testcase's name, not its file form.
+        for key in (case.id, case.name):
+            found[key] = found.get(key, False) or case.failed
+    named = run.failing or frozenset()
+    return {i: (i in named or found[i]) for i in ids if i in named or i in found}
+
+
+def could_not_run(run: GateRun) -> bool:
+    """A red rerun that reported no testcase and named no failure never ran the ids."""
+    return run.exit_code != 0 and not run.cases and not run.failing
+
+
+def slowest(run: GateRun, count: int = SLOWEST_KEPT) -> list[tuple[str, float]]:
+    ranked = sorted(run.cases, key=lambda c: (-c.seconds, c.id))[:count]
+    return [(c.id, c.seconds) for c in ranked]
 
 
 def attribute(tip: GateRun, base: GateRun) -> Attribution:

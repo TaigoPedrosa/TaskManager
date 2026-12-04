@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lifecycle_estate import add, gated, make_estate, stored
+from claims_estate import archive_template, copy_estate, make_estate
+from lifecycle_estate import add, gated, stored
 from test_discovery import hold, waiting_job
 from typer.testing import CliRunner
 
@@ -60,9 +61,9 @@ def ahead(seconds: int = 300) -> datetime:
 
 
 def test_a_reserving_discover_holds_each_chosen_id_for_its_session_600_seconds_ahead(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
     add(claims, "T3", priority=70)
@@ -79,8 +80,8 @@ def test_a_reserving_discover_holds_each_chosen_id_for_its_session_600_seconds_a
         assert before + timedelta(seconds=600) <= expires_at <= after + timedelta(seconds=600)
 
 
-def test_a_discover_without_reserve_writes_no_reservation(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_discover_without_reserve_writes_no_reservation(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
 
     assert chosen(batch(claims)) == ["T1"]
@@ -88,9 +89,9 @@ def test_a_discover_without_reserve_writes_no_reservation(tmp_path: Path) -> Non
 
 
 def test_leases_and_reservations_are_read_and_the_reservations_written_in_one_immediate_transaction(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1")
     statements: list[str] = []
     with claims.runtime.db.get_state_connection() as conn:
@@ -118,9 +119,9 @@ def test_leases_and_reservations_are_read_and_the_reservations_written_in_one_im
 
 
 def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = make_estate(tmp_path)
+    first = make_estate(estate)
     add(first, "T1", priority=90)
     add(first, "T2", priority=80)
     second = Claims.open(first.root, first.config)
@@ -150,9 +151,9 @@ def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserv
 
 
 def test_a_second_discover_of_one_run_replaces_its_reservations_and_leaves_another_runs(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
     add(claims, "T3", priority=70)
@@ -168,9 +169,9 @@ def test_a_second_discover_of_one_run_replaces_its_reservations_and_leaves_anoth
 
 @pytest.mark.parametrize("session", ["s1", "s2"])
 def test_a_second_discover_in_any_session_never_chooses_a_reserved_id(
-    tmp_path: Path, session: str
+    estate: Path, session: str
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
     assert chosen(batch(claims, slots=1, reserve="r1")) == ["T1"]
@@ -179,9 +180,9 @@ def test_a_second_discover_in_any_session_never_chooses_a_reserved_id(
 
 
 def test_a_reserved_id_takes_its_declared_files_from_the_batch_and_is_not_held_as_excluded(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", files=["api/a.py"], priority=90)
     add(claims, "T2", files=["api/a.py"], priority=80)
     add(claims, "T3", priority=70)
@@ -193,10 +194,15 @@ def test_a_reserved_id_takes_its_declared_files_from_the_batch_and_is_not_held_a
     assert data["held"] == ["T2: declared_files overlap a node chosen this wave"]
 
 
+@pytest.fixture(scope="module")
+def archived_template(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return archive_template(estate_template, tmp_path_factory)
+
+
 def test_a_reservation_on_a_node_archived_since_still_fills_its_sessions_slot(
-    tmp_path: Path,
+    archived_template: Path, tmp_path: Path
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(copy_estate(archived_template, tmp_path))
     add(claims, "S", NodeKind.SPEC, status=Status.COMPLETED)
     add(claims, "S-T", parent="S", status=Status.COMPLETED)
     claims.runtime.reserve(["S-T"], "s1", "r1", ahead())
@@ -207,16 +213,16 @@ def test_a_reservation_on_a_node_archived_since_still_fills_its_sessions_slot(
     assert chosen(batch(claims, slots=2)) == ["T1"]
 
 
-def test_an_expired_reservation_neither_hides_its_node_nor_fills_a_slot(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_an_expired_reservation_neither_hides_its_node_nor_fills_a_slot(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
     claims.runtime.reserve(["T1"], "s1", "r1", datetime.now(tz=UTC) - timedelta(seconds=1))
 
     assert chosen(batch(claims, slots=1)) == ["T1"]
 
 
-def test_a_sweep_deletes_every_expired_reservation_and_keeps_the_live_ones(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_sweep_deletes_every_expired_reservation_and_keeps_the_live_ones(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
     add(claims, "T2")
     claims.runtime.reserve(["T1"], "s1", "r1", datetime.now(tz=UTC) - timedelta(seconds=1))
@@ -228,9 +234,9 @@ def test_a_sweep_deletes_every_expired_reservation_and_keeps_the_live_ones(tmp_p
 
 
 def test_a_sessions_reservation_on_a_node_it_holds_no_lease_on_fills_one_of_its_slots(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1")
     add(claims, "T2")
     claims.runtime.reserve(["T1"], "s1", "r1", ahead())
@@ -240,8 +246,8 @@ def test_a_sessions_reservation_on_a_node_it_holds_no_lease_on_fills_one_of_its_
     assert (chosen(data), data["waiting_for_slot"]) == ([], 1)
 
 
-def test_another_sessions_reservation_fills_a_slot_of_the_estate(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_another_sessions_reservation_fills_a_slot_of_the_estate(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
     add(claims, "T2")
     claims.runtime.reserve(["T1"], "s2", "r1", ahead())
@@ -253,9 +259,9 @@ def test_another_sessions_reservation_fills_a_slot_of_the_estate(tmp_path: Path)
 
 
 def test_a_reservation_on_a_node_the_session_holds_a_lease_on_fills_no_second_slot(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T0")
     node = stored(claims, "T0")
     lease = Lease(
@@ -274,8 +280,8 @@ def test_a_reservation_on_a_node_the_session_holds_a_lease_on_fills_no_second_sl
     assert chosen(batch(claims, slots=2)) == ["T1"]
 
 
-def test_a_reservation_on_a_strong_model_node_fills_one_strong_slot(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_reservation_on_a_strong_model_node_fills_one_strong_slot(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1", models=[STRONG], priority=90)
     add(claims, "T2", models=[STRONG], priority=80)
     add(claims, "T3", priority=70)
@@ -287,8 +293,8 @@ def test_a_reservation_on_a_strong_model_node_fills_one_strong_slot(tmp_path: Pa
     assert "T2: no free strong-model slot" in data["held"]
 
 
-def test_a_claim_that_succeeds_deletes_the_nodes_reservation(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_claim_that_succeeds_deletes_the_nodes_reservation(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
     claims.runtime.reserve(["T1"], "s1", "r1", ahead())
 
@@ -296,8 +302,8 @@ def test_a_claim_that_succeeds_deletes_the_nodes_reservation(tmp_path: Path) -> 
     assert reservations(claims) == {}
 
 
-def test_a_blocked_claim_deletes_the_nodes_reservation(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_blocked_claim_deletes_the_nodes_reservation(estate: Path) -> None:
+    claims = make_estate(estate)
     add(claims, "T2")
     add(claims, "T1", depends=("T2",))
     claims.runtime.reserve(["T1"], "s1", "r1", ahead())
@@ -306,8 +312,8 @@ def test_a_blocked_claim_deletes_the_nodes_reservation(tmp_path: Path) -> None:
     assert reservations(claims) == {}
 
 
-def test_a_refused_claim_deletes_the_nodes_reservation(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_refused_claim_deletes_the_nodes_reservation(estate: Path) -> None:
+    claims = make_estate(estate)
     claims.nodes.save_node(
         Node(id="D1", kind=NodeKind.DECISION, title="d", status=DecisionStatus.OPEN)
     )
@@ -337,9 +343,9 @@ def _last_ledger_id(root: Path) -> int:
 
 
 def test_tm_wave_discover_records_its_sweep_red_target_decision_and_condition_flip_as_the_session(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api").model_copy(update={"condition_ttl": 0}))
+    claims = make_estate(estate, config=gated("api").model_copy(update={"condition_ttl": 0}))
     root = claims.root
     add(claims, "T0")
     node = stored(claims, "T0")
@@ -401,9 +407,9 @@ def test_tm_wave_discover_records_its_sweep_red_target_decision_and_condition_fl
 
 
 def test_tm_wave_discover_with_reserve_reserves_what_it_chose_for_the_session(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1")
 
     result = runner.invoke(
@@ -417,10 +423,8 @@ def test_tm_wave_discover_with_reserve_reserves_what_it_chose_for_the_session(
 
 
 @pytest.mark.parametrize("run", ["-r", ".r", "r/1", "r 1", "r;x"])
-def test_tm_wave_discover_refuses_a_run_id_that_is_not_a_plain_name(
-    tmp_path: Path, run: str
-) -> None:
-    claims = make_estate(tmp_path)
+def test_tm_wave_discover_refuses_a_run_id_that_is_not_a_plain_name(estate: Path, run: str) -> None:
+    claims = make_estate(estate)
     add(claims, "T1")
 
     result = runner.invoke(
@@ -444,9 +448,9 @@ def _after_candidates(monkeypatch: pytest.MonkeyPatch, between: Callable[[], Non
 
 
 def test_a_claim_another_session_commits_after_candidates_keeps_its_node_out_of_the_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
     other = Claims.open(claims.root, claims.config)
@@ -461,9 +465,9 @@ def test_a_claim_another_session_commits_after_candidates_keeps_its_node_out_of_
 
 
 def test_a_lease_parked_after_candidates_on_a_node_with_no_waiting_job_keeps_it_out(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
 
@@ -477,9 +481,9 @@ def test_a_lease_parked_after_candidates_on_a_node_with_no_waiting_job_keeps_it_
 
 
 def test_a_stopped_landing_whose_parked_lease_is_untouched_is_still_offered_for_hand_over(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "s2", Status.MERGING, Action.MERGE)
     job = waiting_job(claims, "T1", JobKind.LAND)
@@ -490,9 +494,9 @@ def test_a_stopped_landing_whose_parked_lease_is_untouched_is_still_offered_for_
 
 
 def test_a_stopped_landing_another_session_takes_over_after_candidates_is_not_offered(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "s2", Status.MERGING, Action.MERGE)
     waiting_job(claims, "T1", JobKind.LAND)
@@ -506,9 +510,9 @@ def test_a_stopped_landing_another_session_takes_over_after_candidates_is_not_of
 
 
 def test_a_lease_already_expired_when_the_transaction_reads_it_holds_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     add(claims, "T1")
 
     def lapsed_claim() -> None:
@@ -532,9 +536,9 @@ def test_a_lease_already_expired_when_the_transaction_reads_it_holds_nothing(
 
 
 def test_tm_wave_unreserve_deletes_only_the_sessions_reservations_on_the_ids_it_names(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate)
     claims.runtime.reserve(["T1", "T2"], "S", "r1", ahead())
     claims.runtime.reserve(["T3"], "S2", "r1", ahead())
 
@@ -549,8 +553,8 @@ def test_tm_wave_unreserve_deletes_only_the_sessions_reservations_on_the_ids_it_
     }
 
 
-def test_tm_wave_unreserve_with_nothing_reserved_exits_0(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_tm_wave_unreserve_with_nothing_reserved_exits_0(estate: Path) -> None:
+    claims = make_estate(estate)
 
     result = runner.invoke(
         app, ["wave", "unreserve", "--session", "S", "T1", "-C", str(claims.root)]

@@ -1,20 +1,24 @@
-"""Integration tests for `GET /api/estate` and `GET /api/events` over the hot and archive stores."""
-
+import shutil
 import sqlite3
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.clock import START
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
+from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.models import LedgerEvent, Node, NodeRelation
 from taskmanager.core.status import Status
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.ledger_repo import LedgerRepository
+from taskmanager.db.node_repo import NodeRepository
 from taskmanager.web.app import create_app
 
-from .test_web_archive import Estate
-
 runner = CliRunner()
+DAY = timedelta(days=1)
 
 
 def tm(root: Path, *args: str) -> None:
@@ -22,20 +26,76 @@ def tm(root: Path, *args: str) -> None:
     assert res.exit_code == 0, res.output
 
 
-@pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    built = Estate(tmp_path)
-    built.spec("LIVE", Status.READY)
-    built.completed("LIVE", datetime.now(tz=UTC))
-    built.spec("OLD", Status.COMPLETED)
-    built.completed("OLD", datetime.now(tz=UTC) - timedelta(days=4))
-    tm(tmp_path, "spec", "archive", "OLD")
-    return built
+def add_spec(db: DatabaseManager, spec_id: str, status: Status, completed_at: object) -> None:
+    nodes, ledger = NodeRepository(db), LedgerRepository(db)
+    parent: str | None = None
+    for node_id, kind in (
+        (spec_id, NodeKind.SPEC),
+        (f"{spec_id}-plan", NodeKind.PLAN),
+        (f"{spec_id}-task", NodeKind.TASK),
+    ):
+        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=status))
+        if parent is not None:
+            nodes.add_relation(
+                NodeRelation(
+                    source_id=parent, target_id=node_id, relation_type=RelationType.CONTAINS
+                )
+            )
+        parent = node_id
+    ledger.append(
+        LedgerEvent(
+            timestamp=completed_at,  # type: ignore[arg-type]
+            actor_id="tm",
+            command="rollup",
+            target_id=spec_id,
+            payload={"from": "READY", "to": "COMPLETED"},
+        )
+    )
+
+
+@pytest.fixture(scope="module")
+def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("stores") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    db = DatabaseManager(root / ".taskmanager")
+    add_spec(db, "LIVE", Status.READY, START)
+    add_spec(db, "OLD", Status.COMPLETED, START - 4 * DAY)
+    tm(root, "spec", "archive", "OLD")
+    for slug in ("again", "never", "old"):
+        tm(
+            root,
+            "decision",
+            "add",
+            slug,
+            "--slug",
+            slug,
+            "--option",
+            "a|A|x|none",
+            "--option",
+            "b|B|y|none",
+        )
+    tm(
+        root,
+        "decision",
+        "answer",
+        "decision-again",
+        "--option",
+        "a",
+        "--rationale",
+        "because",
+        "--by",
+        "ana",
+    )
+    tm(root, "decision", "answer", "decision-never", "--option", "a")
+    tm(root, "decision", "answer", "decision-old", "--option", "a", "--by", "ana")
+    return root
 
 
 @pytest.fixture
-def client(estate: Estate) -> TestClient:
-    return TestClient(create_app(estate.root))
+def client(stored: Path, tmp_path: Path) -> TestClient:
+    root = tmp_path / "copy"
+    shutil.copytree(stored, root, symlinks=True)
+    return TestClient(create_app(root))
 
 
 def test_estate_answers_the_document_over_both_stores(client: TestClient) -> None:
@@ -50,13 +110,17 @@ def test_a_hot_and_an_archived_id_with_one_number_answer_different_events(
     client: TestClient,
 ) -> None:
     events = client.get("/api/events").json()["events"]
-    by_node = {e["node"]: e["id"] for e in events if e["cmd"] == "rollup"}
-    assert by_node["LIVE"].startswith("h") and by_node["OLD"].startswith("a")
-    hot = client.get("/api/events", params={"id": by_node["LIVE"]}).json()
-    cold = client.get("/api/events", params={"id": by_node["OLD"]}).json()
-    assert (hot["id"], hot["node"]) == (by_node["LIVE"], "LIVE")
-    assert (cold["id"], cold["node"]) == (by_node["OLD"], "OLD")
-    assert by_node["LIVE"][1:] == by_node["OLD"][1:]
+    cold = next(e["id"] for e in events if e["cmd"] == "rollup" and e["node"] == "OLD")
+    hot = next(e["id"] for e in events if e["cmd"] == "rollup" and e["node"] == "LIVE")
+    assert cold.startswith("a") and hot.startswith("h")
+
+    same_number = client.get("/api/events", params={"id": f"h{cold[1:]}"}).json()
+    archived = client.get("/api/events", params={"id": cold}).json()
+    live = client.get("/api/events", params={"id": hot}).json()
+    assert (archived["id"], archived["node"]) == (cold, "OLD")
+    assert (live["id"], live["node"]) == (hot, "LIVE")
+    assert same_number["id"] == f"h{cold[1:]}"
+    assert same_number["node"] != "OLD"
 
 
 def test_an_unknown_event_id_answers_404(client: TestClient) -> None:
@@ -74,9 +138,7 @@ def test_a_window_answers_events_newest_first_with_a_total(client: TestClient) -
     assert {e["node"] for e in only_old["events"]} == {"OLD"}
     only_live = client.get("/api/events", params={"specs": "LIVE"}).json()
     assert {e["node"] for e in only_live["events"]} == {"LIVE"}
-    recent = client.get(
-        "/api/events", params={"from": (datetime.now(tz=UTC) - timedelta(days=1)).isoformat()}
-    ).json()
+    recent = client.get("/api/events", params={"from": (START - DAY).isoformat()}).json()
     assert {e["node"] for e in recent["events"]} == {"LIVE"}
     assert client.get("/api/events", params={"types": "steps"}).json()["total"] == 2
     assert client.get("/api/events", params={"types": "notes"}).json()["total"] == 0
@@ -102,44 +164,19 @@ def test_both_routes_refuse_a_foreign_origin(client: TestClient, path: str) -> N
 
 
 def test_a_reopened_decision_carries_the_answer_it_held_and_a_fresh_one_carries_none(
-    tmp_path: Path,
+    stored: Path, tmp_path: Path
 ) -> None:
-    tm(tmp_path, "init")
-    for slug in ("again", "never"):
-        tm(
-            tmp_path,
-            "decision",
-            "add",
-            slug,
-            "--slug",
-            slug,
-            "--option",
-            "a|A|x|none",
-            "--option",
-            "b|B|y|none",
-        )
+    root = tmp_path / "copy"
+    shutil.copytree(stored, root, symlinks=True)
     first, second = "decision-again", "decision-never"
-    tm(
-        tmp_path,
-        "decision",
-        "answer",
-        first,
-        "--option",
-        "a",
-        "--rationale",
-        "because",
-        "--by",
-        "ana",
-    )
-    tm(tmp_path, "decision", "answer", second, "--option", "a")
-    client = TestClient(create_app(tmp_path))
+    client = TestClient(create_app(root))
 
     def previous(decision_id: str) -> dict | None:
         found = {d["id"]: d for d in client.get("/api/estate").json()["decisions"]}
         return found[decision_id]["previous"]
 
     assert previous(first) is None
-    tm(tmp_path, "decision", "reopen", first)
+    tm(root, "decision", "reopen", first)
     held = previous(first)
     assert held is not None
     assert (held["chosen"], held["rationale"], held["by"], held["text"]) == (
@@ -149,29 +186,29 @@ def test_a_reopened_decision_carries_the_answer_it_held_and_a_fresh_one_carries_
         "",
     )
     assert held["at"]
-    tm(tmp_path, "decision", "answer", first, "--option", "b", "--by", "bia")
+    tm(root, "decision", "answer", first, "--option", "b", "--by", "bia")
     assert previous(first) == held
     assert previous(second) is None
 
 
 def test_an_answer_event_from_before_the_answer_was_recorded_still_reads_as_previous(
-    tmp_path: Path,
+    stored: Path, tmp_path: Path
 ) -> None:
-    tm(tmp_path, "init")
-    tm(tmp_path, "decision", "add", "old", "--slug", "old", "--option", "a|A|x|none")
-    tm(tmp_path, "decision", "answer", "decision-old", "--option", "a", "--by", "ana")
-    with sqlite3.connect(tmp_path / ".taskmanager" / "audit.db") as conn:
+    root = tmp_path / "copy"
+    shutil.copytree(stored, root, symlinks=True)
+    with sqlite3.connect(root / ".taskmanager" / "audit.db") as conn:
         conn.execute(
             "UPDATE ledger_events SET diff_json = '{}', "
             'payload_json = \'{"option": "a", "effect": "none", "affected": []}\' '
-            "WHERE command = 'decision_answer'"
+            "WHERE command = 'decision_answer' AND target_id = 'decision-old'"
         )
         actor = conn.execute(
-            "SELECT actor_id FROM ledger_events WHERE command = 'decision_answer'"
+            "SELECT actor_id FROM ledger_events "
+            "WHERE command = 'decision_answer' AND target_id = 'decision-old'"
         ).fetchone()[0]
-    tm(tmp_path, "decision", "reopen", "decision-old")
+    tm(root, "decision", "reopen", "decision-old")
     found = {
-        d["id"]: d for d in TestClient(create_app(tmp_path)).get("/api/estate").json()["decisions"]
+        d["id"]: d for d in TestClient(create_app(root)).get("/api/estate").json()["decisions"]
     }
     held = found["decision-old"]["previous"]
     assert (held["chosen"], held["text"], held["rationale"], held["by"]) == ("a", "", "", actor)

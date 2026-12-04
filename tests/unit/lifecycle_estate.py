@@ -3,12 +3,23 @@
 Nothing here touches the network: every `origin` is a bare repository under the test's tmp_path.
 """
 
+import atexit
+import gc
+import shutil
+import sqlite3
 import subprocess
 import sys
+import tempfile
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
+from typing import Any
 
+import pytest
 import yaml
 from fastapi.testclient import TestClient
+from support.repos import copy_repo
+from support.seeds import checkpoint, relocate
 
 from taskmanager.core.enums import CONTAINERS, NodeKind, RelationType
 from taskmanager.core.models import Node, NodeRelation
@@ -41,23 +52,7 @@ def commit(worktree: Path, path: str, content: str | None, message: str) -> str:
 
 
 def make_repo(root: Path, name: str) -> Path:
-    origin = root.parent / "origins" / f"{name}.git"
-    origin.parent.mkdir(parents=True, exist_ok=True)
-    git(origin.parent, "init", "-q", "--bare", "-b", "main", str(origin))
-    clone = root / name
-    git(root, "clone", "-q", str(origin), str(clone))
-    git(clone, "symbolic-ref", "HEAD", "refs/heads/main")
-    for key, value in (
-        ("user.email", "tm@example.com"),
-        ("user.name", "tm"),
-        ("commit.gpgsign", "false"),
-        ("tag.gpgsign", "false"),
-    ):
-        git(clone, "config", key, value)
-    commit(clone, "README.md", "readme\n", "init")
-    git(clone, "push", "-q", "origin", "HEAD:main")
-    git(clone, "fetch", "-q", "origin")
-    return clone
+    return copy_repo(root.parent / "origins" / f"{name}.git", root / name)
 
 
 def _scratch(repo: Path, label: str) -> Path:
@@ -103,6 +98,63 @@ def branch_at(repo: Path, branch: str, ref: str = "origin/main") -> None:
     git(repo, "branch", "-q", "--no-track", branch, ref)
 
 
+@pytest.fixture
+def unsynced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Connections skip the fsync each commit waits on, which on a loaded disk is most of a
+    test's wall clock; nothing here outlives its process."""
+    opened = DatabaseManager._create_connection
+
+    def create(self: DatabaseManager, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = opened(self, *args, **kwargs)
+        conn.execute("PRAGMA synchronous = OFF")
+        return conn
+
+    monkeypatch.setattr(DatabaseManager, "_create_connection", create)
+
+
+class Templates:
+    """Estates a build made once, each copied per test at a path of its own: a landing or a
+    reopen that every test of a file starts from costs a few hundred milliseconds."""
+
+    def __init__(self, base: Path) -> None:
+        self._base = base
+        self._built: dict[object, tuple[Path, ProjectConfig]] = {}
+
+    def copy(self, key: object, build: Callable[[Path], Claims], dest: Path) -> Claims:
+        """The estate `build` made under `key`, moved to `dest` with every path in it
+        rewritten, opened as claims."""
+        if key not in self._built:
+            root = self._base / f"template-{len(self._built)}"
+            root.mkdir()
+            claims = build(root)
+            claims.nodes.db.close()
+            checkpoint(root)
+            # git's sample hooks are over a third of the files a copy moves, and none runs.
+            for hooks in list(root.rglob("hooks")):
+                if hooks.parent.name == ".git" or hooks.parent.name.endswith(".git"):
+                    shutil.rmtree(hooks)
+            self._built[key] = (root, claims.config)
+        root, config = self._built[key]
+        moved = relocate(root, dest, str(root))
+        return Claims.open(moved / "estate", config)
+
+
+@cache
+def _databases() -> Path:
+    """`.taskmanager` with its schemas applied, built once per process: running them takes over a
+    second, and a test only needs a copy."""
+    root = Path(tempfile.mkdtemp(prefix="tm-databases-template-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    tm_dir = root / ".taskmanager"
+    tm_dir.mkdir()
+    DatabaseManager(tm_dir).init_all()
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return tm_dir
+
+
 def make_estate(
     tmp_path: Path, repos: tuple[str, ...] = ("api",), config: ProjectConfig | None = None
 ) -> Claims:
@@ -112,18 +164,22 @@ def make_estate(
         make_repo(root, name)
     cfg = config or gated(*repos)
     tm_dir = root / ".taskmanager"
-    tm_dir.mkdir()
+    shutil.copytree(_databases(), tm_dir)
     (tm_dir / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    DatabaseManager(tm_dir).init_all()
     return Claims.open(root, cfg)
 
 
 def gated(*repos: str) -> ProjectConfig:
     """A config giving each repository a main gate, so discovery offers the nodes in it."""
     return ProjectConfig(
-        repos={r: RepoConfig(push=True, gates={"main": Gate(command="true")}) for r in repos}
+        repos={
+            r: RepoConfig(
+                push=True, gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")}
+            )
+            for r in repos
+        }
     )
 
 

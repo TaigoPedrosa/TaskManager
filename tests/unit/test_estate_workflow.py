@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_estate import copy_stores, fast_templates  # noqa: F401
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -27,6 +28,10 @@ def ops_with_code_to_land(root: Path, monkeypatch: pytest.MonkeyPatch) -> Operat
     return ops
 
 
+def init(root: Path | str) -> None:
+    copy_stores(Path(root) / ".taskmanager")
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True
@@ -43,9 +48,8 @@ def init_repo(path: Path) -> None:
 
 @pytest.fixture
 def db(tmp_path: Path) -> DatabaseManager:
-    manager = DatabaseManager(tmp_path / "db")
-    manager.init_all()
-    return manager
+    copy_stores(tmp_path / "db")
+    return DatabaseManager(tmp_path / "db")
 
 
 def task(node_repo: NodeRepository, task_id: str, **kw: object) -> Node:
@@ -143,7 +147,7 @@ def test_the_root_is_found_from_a_subdirectory_and_from_a_worktree_outside_it(
 ) -> None:
     root = tmp_path / "estate"
     root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    init(root)
     init_repo(root / "web")
     git(root / "web", "update-ref", "refs/remotes/origin/main", "HEAD")
     outside = tmp_path / "elsewhere" / "wt"
@@ -175,7 +179,7 @@ def test_a_command_outside_any_root_is_an_error_and_creates_nothing(
 def test_tm_root_selects_the_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "estate"
     root.mkdir()
-    runner.invoke(app, ["init", "-C", str(root)])
+    init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(root)])
     other = tmp_path / "other"
     other.mkdir()
@@ -186,7 +190,7 @@ def test_tm_root_selects_the_database(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_task_update_changes_only_what_it_is_given(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(tmp_path)])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(tmp_path)])
     runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "-C", str(tmp_path)])
@@ -215,7 +219,7 @@ def test_task_update_changes_only_what_it_is_given(tmp_path: Path) -> None:
 
 
 def test_two_exports_of_one_state_are_byte_identical(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(tmp_path)])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(tmp_path)])
     runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "-C", str(tmp_path)])
@@ -237,7 +241,7 @@ def test_two_exports_of_one_state_are_byte_identical(tmp_path: Path) -> None:
 def test_an_export_restores_into_a_fresh_root_and_exports_identically(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    runner.invoke(app, ["init", "-C", str(source)])
+    init(source)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(source)])
     for plan in ("P1", "P2"):
         runner.invoke(app, ["plan", "add", plan, "--spec", "S1", "--slug", plan, "-C", str(source)])
@@ -315,7 +319,7 @@ def test_an_export_restores_into_a_fresh_root_and_exports_identically(tmp_path: 
 def test_a_directory_without_a_config_file_restores_with_defaults(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    runner.invoke(app, ["init", "-C", str(source)])
+    init(source)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(source)])
     assert runner.invoke(app, ["export", str(tmp_path / "e1"), "-C", str(source)]).exit_code == 0
     assert not (tmp_path / "e1" / "_config.json").exists()
@@ -331,7 +335,7 @@ def test_a_directory_without_a_config_file_restores_with_defaults(tmp_path: Path
 def test_decision_and_attachment_export_restore_round_trip(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
-    runner.invoke(app, ["init", "-C", str(source)])
+    init(source)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(source)])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(source)])
     runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "-C", str(source)])
@@ -385,7 +389,7 @@ def test_decision_and_attachment_export_restore_round_trip(tmp_path: Path) -> No
 
 
 def test_a_decision_does_not_crash_task_list_next_or_plan_rollups(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(tmp_path)])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(tmp_path)])
     runner.invoke(app, ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "-C", str(tmp_path)])
@@ -403,7 +407,7 @@ def test_a_decision_does_not_crash_task_list_next_or_plan_rollups(tmp_path: Path
 
 
 def _seed_estate(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", str(tmp_path)])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(tmp_path)])
     for slug in ("a", "b"):
@@ -484,7 +488,7 @@ def test_yaml_keeps_multiline_text_readable(capsys: pytest.CaptureFixture[str]) 
 
 
 def test_guide_serves_the_builtin_text_then_the_project_addendum(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     listed = runner.invoke(app, ["guide", "-C", str(tmp_path)])
     assert listed.exit_code == 0 and "overview:" in listed.stdout
     plain = runner.invoke(app, ["guide", "overview", "-C", str(tmp_path)])
@@ -504,7 +508,7 @@ def test_guide_serves_the_builtin_text_then_the_project_addendum(tmp_path: Path)
 
 
 def test_guide_lists_a_project_only_topic(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     runner.invoke(app, ["spec", "add", "Project guide", "--slug", "guide", "-C", str(tmp_path)])
     runner.invoke(
         app, ["section", "set", "guide:frontend", "Use the design system.", "-C", str(tmp_path)]
@@ -526,7 +530,7 @@ def test_an_empty_check_set_and_an_unknown_render_are_refusals(tmp_path: Path) -
 
 
 def test_root_prints_the_project_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     sub = tmp_path / "a" / "b"
     sub.mkdir(parents=True)
     monkeypatch.chdir(sub)
@@ -595,7 +599,7 @@ def test_a_section_needs_its_node_and_a_frontmatter_key_can_be_set(tmp_path: Pat
 
 
 def test_next_returns_a_batch_whose_tasks_share_no_file(tmp_path: Path) -> None:
-    runner.invoke(app, ["init", "-C", str(tmp_path)])
+    init(tmp_path)
     doc = {
         "spec": {"id": "S", "title": "S"},
         "plans": [
@@ -750,7 +754,7 @@ def test_a_document_that_states_checks_replaces_them_and_verify_can_list_and_rem
     tmp_path: Path,
 ) -> None:
     root = str(tmp_path)
-    runner.invoke(app, ["init", "-C", root])
+    init(root)
 
     def doc(pattern: str) -> Path:
         f = tmp_path / "d.json"
@@ -833,7 +837,7 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
     from taskmanager.engine.snapshot import roll_up_ancestors
 
     root = str(tmp_path)
-    runner.invoke(app, ["init", "-C", root])
+    init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", root])
     runner.invoke(app, ["plan", "add", "P1", "--spec", "S1", "--slug", "P1", "-C", root])
     runner.invoke(app, ["plan", "add", "P2", "--spec", "S1", "--slug", "P2", "-C", root])
@@ -869,7 +873,7 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
 
 def test_render_recursive_walks_spec_to_plans_to_tasks_in_order(tmp_path: Path) -> None:
     root = str(tmp_path)
-    runner.invoke(app, ["init", "-C", root])
+    init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", root])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", root])
     runner.invoke(app, ["task", "add", "a", "--plan", "S1-P1", "--slug", "a", "-C", root])
@@ -914,7 +918,7 @@ def test_render_recursive_survives_a_relation_cycle(tmp_path: Path) -> None:
     from taskmanager.db.node_repo import NodeRepository
 
     root = str(tmp_path)
-    runner.invoke(app, ["init", "-C", root])
+    init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", root])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", root])
     repo = NodeRepository(DatabaseManager(Path(root) / ".taskmanager"))

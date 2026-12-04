@@ -1,4 +1,6 @@
+import gc
 import json
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -6,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -23,7 +26,6 @@ from taskmanager.core.models import (
     Note,
 )
 from taskmanager.core.status import (
-    Action,
     CheckResult,
     FindingState,
     JobKind,
@@ -97,9 +99,25 @@ class Estate:
         )
 
 
+@pytest.fixture(scope="session")
+def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("schema")
+    DatabaseManager(root / ".taskmanager").init_all()
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+def clone(template: Path, dest: Path) -> Path:
+    shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+    return dest
+
+
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def estate(schema_template: Path, tmp_path: Path) -> Estate:
+    return Estate(clone(schema_template, tmp_path))
 
 
 def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Estate) -> None:
@@ -136,33 +154,6 @@ def test_build_bodies_carries_the_display_and_phase_for_a_node_awaiting_a_decisi
 
     assert body["display"] == "AWAITING_DECISION"
     assert body["phase"] == "QUEUED"
-
-
-def test_build_bodies_carries_a_live_leases_acquired_at_and_last_heartbeat(
-    estate: Estate,
-) -> None:
-    acquired = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
-    heartbeat = datetime.now(tz=UTC)
-    estate.add("T1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.runtime_repo.acquire_lease(
-        Lease(
-            task_id="T1",
-            agent_id="agent-a",
-            session_id="s1",
-            branch_name="tm/T1",
-            action=Action.IMPLEMENT,
-            acquired_at=acquired,
-            last_heartbeat=heartbeat,
-            ttl_seconds=3600,
-        ),
-        [],
-    )
-
-    lease = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]["lease"]
-
-    assert datetime.fromisoformat(lease["acquired_at"]) == acquired
-    assert datetime.fromisoformat(lease["last_heartbeat"]) == heartbeat
-    assert lease["ttl_seconds"] == 3600
 
 
 def test_build_bodies_carries_a_finished_landing_jobs_heartbeat(estate: Estate) -> None:

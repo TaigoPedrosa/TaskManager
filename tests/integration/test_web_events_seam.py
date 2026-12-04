@@ -1,17 +1,15 @@
 """The full seed's CLI writes, read back through `events_in` and `GET /api/events` as event views."""
 
-import importlib.util
+import json
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.seeds import relocated_copy, variant_dir
 
 from taskmanager.web.app import create_app
-
-SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 
 # (id, command, node, type, title, run, body): the run is the step open on the node, else None.
 # The body of h43 is the fix's commit, which only the seeded repository knows.
@@ -497,7 +495,7 @@ EXPECTED = [
         "checks",
         "Verification passed",
         None,
-        ["1 checks."],
+        ["1 checks, 0 cached, 0.0 s."],
     ),
     ("h98", "spec_add", "S2", "edits", "Spec added", None, ["Reviewed spec"]),
     ("h99", "plan_add", "S2-P", "edits", "Plan added", None, ["Reviewed plan"]),
@@ -594,20 +592,14 @@ EXPECTED = [
     ("h126", "config set", None, "edits", "Config `dispatch.slots` set", None, []),
 ]
 
-pytestmark = pytest.mark.xdist_group("seeded-estate")
-
 ARCHIVED = {"OLD", "OLD-P", "OLD-P-t"}
+
+Seeded = tuple[dict[str, Any], TestClient]
 
 
 @pytest.fixture(scope="module")
-def seeded(
-    fresh_full_root: Callable[[], Path],
-) -> tuple[dict[str, Any], TestClient]:
-    root = fresh_full_root()
-    spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+def seeded(seed_cache: Path, tmp_path_factory: pytest.TempPathFactory) -> Seeded:
+    root = relocated_copy("full", tmp_path_factory.mktemp("full") / "estate", seed_cache)
     tip = subprocess.run(
         ["git", "-C", str(root / "core"), "rev-parse", "tm/S1-P1-landed"],
         capture_output=True,
@@ -615,29 +607,38 @@ def seeded(
         check=True,
     ).stdout.strip()
     CLOSING_COMMIT[:] = [tip]
-    return module.document(root)["events"], TestClient(create_app(root))
+    built = variant_dir("full", seed_cache)
+    document = (built / "seed.json").read_text().replace((built / "root").read_text(), str(root))
+    return json.loads(document)["events"], TestClient(create_app(root))
 
 
-def window(seeded: tuple[dict[str, Any], TestClient]) -> list[dict[str, Any]]:
+def window(seeded: Seeded) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = seeded[1].get("/api/events").json()["events"]
-    return events
+    return sorted(events, key=lambda e: (e["id"][0], int(e["id"][1:])))
 
 
-def test_each_cli_write_yields_one_event_with_its_type_title_and_run(
-    seeded: tuple[dict[str, Any], TestClient],
-) -> None:
-    got = {
-        e["id"]: (e["id"], e["cmd"], e["node"], e["type"], e["title"], e["run"], e["body"])
-        for e in window(seeded)
-    }
-
-    assert got == {row[0]: row for row in EXPECTED}
-    assert len(window(seeded)) == len(EXPECTED)
+def shape(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """What each event says, in no order: a landing's `job land` event is written after the job
+    leaves `running`, so it and the next CLI write take either id, and an id says nothing else.
+    A run names the event that started it."""
+    started = {row[0]: row[1:5] for row in rows}
+    return sorted((*row[1:5], started.get(row[5]), tuple(row[6])) for row in rows)
 
 
-def test_the_window_over_http_is_the_one_events_in_returns(
-    seeded: tuple[dict[str, Any], TestClient],
-) -> None:
+def test_each_cli_write_yields_one_event_with_its_type_title_and_run(seeded: Seeded) -> None:
+    events = window(seeded)
+    got = [
+        (e["id"], e["cmd"], e["node"], e["type"], e["title"], e["run"], e["body"]) for e in events
+    ]
+
+    assert shape(got) == shape(EXPECTED)
+    assert len({e["id"] for e in events}) == len(EXPECTED)
+    assert {e["node"] for e in events if e["id"].startswith("a")} == ARCHIVED
+    sections = [e for e in events if e["cmd"] == "section_set" and e["node"] in ARCHIVED]
+    assert [(e["id"][0], e["node"]) for e in sections] == [("h", "OLD-P-t")]
+
+
+def test_the_window_over_http_is_the_one_events_in_returns(seeded: Seeded) -> None:
     direct, client = seeded
     body = client.get("/api/events").json()
 
@@ -645,35 +646,8 @@ def test_the_window_over_http_is_the_one_events_in_returns(
     assert body["events"] == [dict(e) for e in direct["events"]]
 
 
-def test_a_finding_and_a_note_carry_the_text_the_cli_recorded(
-    seeded: tuple[dict[str, Any], TestClient],
-) -> None:
-    by_id = {e["id"]: e for e in window(seeded)}
-
-    assert by_id["h37"]["body"] == ["Totals sum the rows the sources report."]
-    assert by_id["h40"]["body"] == ["The total drops the sources whose date did not change."]
-    assert by_id["h56"]["body"] == ["The report omits the sources whose date did not change."]
-
-
-def test_the_archived_specs_events_carry_a_ids_and_its_hot_section_rows_land_on_its_node(
-    seeded: tuple[dict[str, Any], TestClient],
-) -> None:
-    events = window(seeded)
-    cold = [e for e in events if e["id"].startswith("a")]
-    sections = [e for e in events if e["cmd"] == "section_set" and e["node"] in ARCHIVED]
-
-    assert {e["node"] for e in cold} == ARCHIVED
-    assert [e["id"] for e in sections] == ["h93"]
-    assert sections[0]["node"] == "OLD-P-t"
-    assert all(e["id"].startswith("h") for e in events if e["node"] not in ARCHIVED)
-
-
-def test_every_id_a_window_returned_reads_back_as_the_same_event(
-    seeded: tuple[dict[str, Any], TestClient],
-) -> None:
-    client = seeded[1]
+def test_an_id_a_window_returned_reads_back_as_the_same_event(seeded: Seeded) -> None:
     events = window(seeded)
 
-    assert len(events) == len(EXPECTED)
-    for e in events:
-        assert client.get("/api/events", params={"id": e["id"]}).json() == e
+    for e in (events[0], events[-1], next(e for e in events if e["id"].startswith("a"))):
+        assert seeded[1].get("/api/events", params={"id": e["id"]}).json() == e

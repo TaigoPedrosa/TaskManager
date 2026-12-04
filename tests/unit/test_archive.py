@@ -1,10 +1,13 @@
+import gc
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli import main as cli_main
@@ -90,9 +93,25 @@ class Estate:
         return archive_schedule(specs, self.ledger, NOW, hours)
 
 
+@pytest.fixture(scope="session")
+def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("schema")
+    DatabaseManager(root / ".taskmanager").init_all()
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+def clone(template: Path, dest: Path) -> Path:
+    shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+    return dest
+
+
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def estate(schema_template: Path, tmp_path: Path) -> Estate:
+    return Estate(clone(schema_template, tmp_path))
 
 
 def test_archived_specs_completed_past_the_window_archives_and_within_it_does_not(
@@ -613,11 +632,12 @@ def test_archive_due_hands_each_failure_to_the_caller_and_carries_on(estate: Est
 
 
 def test_a_restored_archive_keeps_its_audit_trail_and_verifications_when_a_spec_is_unarchived(
+    schema_template: Path,
     tmp_path: Path,
 ) -> None:
     source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
     for directory in (source, dest):
-        directory.mkdir()
+        clone(schema_template, directory)
     rich_spec(Estate(source))
     assert tm(source, "spec", "archive", "S").exit_code == 0
     assert tm(source, "export", str(export)).exit_code == 0
@@ -669,10 +689,12 @@ def test_an_import_naming_an_archived_id_is_refused(estate: Estate, tmp_path: Pa
     assert estate.nodes.get_node("S1") is None
 
 
-def test_restore_merges_the_exported_archive_into_the_destination_archive(tmp_path: Path) -> None:
+def test_restore_merges_the_exported_archive_into_the_destination_archive(
+    schema_template: Path, tmp_path: Path
+) -> None:
     source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
     for directory in (source, dest):
-        directory.mkdir()
+        clone(schema_template, directory)
     rich_spec(Estate(source), "FROM")
     assert tm(source, "spec", "archive", "FROM").exit_code == 0
     assert tm(source, "export", str(export)).exit_code == 0
@@ -690,11 +712,12 @@ def test_restore_merges_the_exported_archive_into_the_destination_archive(tmp_pa
 
 
 def test_restore_refuses_an_archived_node_that_names_a_different_node_of_another_spec(
+    schema_template: Path,
     tmp_path: Path,
 ) -> None:
     source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
     for directory in (source, dest):
-        directory.mkdir()
+        clone(schema_template, directory)
     rich_spec(Estate(source))
     assert tm(source, "spec", "archive", "S").exit_code == 0
     assert tm(source, "export", str(export)).exit_code == 0
@@ -717,11 +740,12 @@ def test_restore_refuses_an_archived_node_that_names_a_different_node_of_another
 
 
 def test_restore_refuses_an_archived_spec_that_names_a_different_spec_before_writing(
+    schema_template: Path,
     tmp_path: Path,
 ) -> None:
     source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
     for directory in (source, dest):
-        directory.mkdir()
+        clone(schema_template, directory)
     rich_spec(Estate(source))
     assert tm(source, "spec", "archive", "S").exit_code == 0
     assert tm(source, "export", str(export)).exit_code == 0

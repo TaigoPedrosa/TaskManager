@@ -1,9 +1,11 @@
 import hashlib
 import json
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 from taskmanager.core.models import GateRun
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.schema import GATE_RUNS_SQL, VERIFY_RUNS_SQL
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 
 
@@ -11,9 +13,16 @@ def _command_hash(command: str) -> str:
     return hashlib.sha256(command.encode("utf-8")).hexdigest()
 
 
+class GateTimes(NamedTuple):
+    seconds: float
+    tests_ran: int
+    slowest: list[tuple[str, float]]
+
+
 class CacheRepository:
-    """Results worth reusing across commands: gate baselines per target sha, and condition exit
-    codes. Every write commits at once; nothing here joins a `state.db` transaction."""
+    """Results worth reusing across commands: gate baselines per target sha, condition exit
+    codes, rows passed per commit, and the times of gate runs. Every write commits at once;
+    nothing here joins a `state.db` transaction."""
 
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr
@@ -47,6 +56,77 @@ class CacheRepository:
                 (repo, sha, template_hash, run.exit_code, failing, run.tail, to_db_timestamp(None)),
             )
             conn.commit()
+
+    def get_verify_run(self, repo: str, commit_sha: str, row_key: str) -> float | None:
+        """The seconds the row last took when it passed on this commit; None when it has not."""
+        with self.db.get_cache_connection() as conn:
+            conn.execute(VERIFY_RUNS_SQL)
+            row = conn.execute(
+                "SELECT seconds FROM verify_runs WHERE repo = ? AND commit_sha = ? AND row_key = ?",
+                (repo, commit_sha, row_key),
+            ).fetchone()
+        return None if row is None else float(row[0])
+
+    def put_verify_run(self, repo: str, commit_sha: str, row_key: str, seconds: float) -> None:
+        with self.db.get_cache_connection() as conn:
+            conn.execute(VERIFY_RUNS_SQL)
+            conn.execute(
+                "INSERT INTO verify_runs (repo, commit_sha, row_key, seconds) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(repo, commit_sha, row_key) DO UPDATE SET seconds = excluded.seconds",
+                (repo, commit_sha, row_key, seconds),
+            )
+            conn.commit()
+
+    def put_gate_run(
+        self,
+        repo: str,
+        tree_sha: str,
+        template_hash: str,
+        which: str,
+        run: GateRun,
+        slowest: list[tuple[str, float]],
+    ) -> None:
+        """Records a gate run's times, the latest per (repo, tree, gate, which) kept."""
+        with self.db.get_cache_connection() as conn:
+            conn.execute(GATE_RUNS_SQL)
+            conn.execute(
+                """
+                INSERT INTO gate_runs (repo, tree_sha, template_hash, which, exit_code, seconds,
+                    tests_ran, slowest_json, ran_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(repo, tree_sha, template_hash, which) DO UPDATE SET
+                    exit_code = excluded.exit_code,
+                    seconds = excluded.seconds,
+                    tests_ran = excluded.tests_ran,
+                    slowest_json = excluded.slowest_json,
+                    ran_at = excluded.ran_at
+                """,
+                (
+                    repo,
+                    tree_sha,
+                    template_hash,
+                    which,
+                    run.exit_code,
+                    run.seconds,
+                    len(run.cases),
+                    json.dumps(slowest),
+                    to_db_timestamp(None),
+                ),
+            )
+            conn.commit()
+
+    def latest_green_tip(self, repo: str, template_hash: str) -> GateTimes | None:
+        with self.db.get_cache_connection() as conn:
+            conn.execute(GATE_RUNS_SQL)
+            row = conn.execute(
+                "SELECT seconds, tests_ran, slowest_json FROM gate_runs "
+                "WHERE repo = ? AND template_hash = ? AND which = 'tip' AND exit_code = 0 "
+                "ORDER BY ran_at DESC, rowid DESC LIMIT 1",
+                (repo, template_hash),
+            ).fetchone()
+        if row is None:
+            return None
+        return GateTimes(float(row[0]), int(row[1]), [(i, float(s)) for i, s in json.loads(row[2])])
 
     def get_condition(self, node_id: str, idx: int, command: str, max_age: int) -> int | None:
         """The exit code last recorded for this condition, while it is at most `max_age` seconds

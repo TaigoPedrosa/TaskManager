@@ -201,3 +201,29 @@ def test_replace_that_would_break_the_wave_bound_is_refused_and_writes_nothing(r
     with pytest.raises(ConfigError):
         store.replace({"dispatch": {"wave_size": 50, "slots": 20}})
     assert not store.path.exists()
+
+
+def test_a_stored_wave_size_above_the_default_slots_reads_with_slots_that_hold_it(
+    root: Path,
+) -> None:
+    ConfigStore(root).path.write_text("dispatch:\n  wave_size: 20\n", encoding="utf-8")
+    assert tm(root, "config", "get", "dispatch.slots") == (0, "20\n")
+
+
+def test_an_export_of_an_estate_storing_wave_size_above_the_default_slots_restores(
+    root: Path, tmp_path: Path
+) -> None:
+    ConfigStore(root).path.write_text("dispatch:\n  wave_size: 20\n", encoding="utf-8")
+    _export_of_a_spec(root, tmp_path / "out")
+    target = _fresh(tmp_path)
+
+    res = runner.invoke(app, ["restore", str(tmp_path / "out"), "-C", str(target)])
+
+    assert res.exit_code == 0, res.output
+    assert tm(target, "config", "get", "dispatch.wave_size") == (0, "20\n")
+    assert tm(target, "config", "get", "dispatch.slots") == (0, "20\n")
+
+
+def test_a_stored_slots_is_kept_when_wave_size_is_set(root: Path) -> None:
+    ConfigStore(root).path.write_text("dispatch:\n  slots: 30\n  wave_size: 20\n", encoding="utf-8")
+    assert tm(root, "config", "get", "dispatch.slots") == (0, "30\n")

@@ -2,7 +2,8 @@ import json
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, gated, make_estate
+from claims_estate import make_estate
+from lifecycle_estate import add, gated
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
@@ -94,10 +95,10 @@ def test_the_model_keys_are_set_through_config(tmp_path: Path) -> None:
 
 
 def test_an_id_listed_in_models_strong_counts_against_max_strong_and_another_does_not(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
     config = gated("api").model_copy(update={"models": ModelsConfig(strong=["gemini-3-pro"])})
-    claims = make_estate(tmp_path, config=config)
+    claims = make_estate(estate, config=config)
     add(claims, "T1", models=["gemini-3-pro"], priority=90)
     add(claims, "T2", models=["strong"], priority=80)
 
@@ -108,9 +109,9 @@ def test_an_id_listed_in_models_strong_counts_against_max_strong_and_another_doe
     assert "T1: no free strong-model slot" in data["held"]
 
 
-def test_a_claim_and_a_simulated_wave_name_the_configured_default(tmp_path: Path) -> None:
+def test_a_claim_and_a_simulated_wave_name_the_configured_default(estate: Path) -> None:
     models = ModelsConfig(default="gemini-3-flash")
-    claims = make_estate(tmp_path, config=gated("api").model_copy(update={"models": models}))
+    claims = make_estate(estate, config=gated("api").model_copy(update={"models": models}))
     add(claims, "T1")
     add(claims, "T2")
 

@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -58,9 +57,8 @@ def from_snapshot(builder: SnapshotBuilder, node: Node) -> Cycle:
 
 
 @pytest.fixture
-def builder(tmp_path: Path) -> SnapshotBuilder:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
+def builder(memory_estate: DatabaseManager) -> SnapshotBuilder:
+    db = memory_estate
     nodes = NodeRepository(db)
     for node_id, kind, parent, fields in TREE:
         nodes.save_node(

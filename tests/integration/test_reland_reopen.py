@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -18,14 +19,33 @@ from taskmanager.engine.landing import Landing
 
 # The estate helpers sit beside the unit tests, with no __init__.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, declare, git, make_estate, push_main, stored
+from lifecycle_estate import (
+    Templates,
+    attach_landing,
+    commit,
+    declare,
+    git,
+    make_estate,
+    push_main,
+    stored,
+    unsynced,  # noqa: F401
+)
 
 CONFIG = ProjectConfig(
     repos={
-        "api": RepoConfig(push=True, gates={"main": Gate(command="true", junit=None, timeout=60)})
+        "api": RepoConfig(
+            push=True,
+            gates={
+                "main": Gate(
+                    failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60
+                )
+            },
+        )
     }
 )
 UNREVIEWED: dict[str, Any] = {"review": False, "fix": False}
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
@@ -77,19 +97,29 @@ def build(claims: Claims, landing: Landing, plan: str, task: str, path: str) -> 
     return worktree
 
 
-def landed_spec(tmp_path: Path) -> tuple[Claims, Landing, Path, Path]:
-    """S, completed with one plan landed under it, and its branch pushed to a bare remote."""
-    claims = make_estate(tmp_path, config=CONFIG)
+def build_landed_spec(root: Path) -> Claims:
+    claims = make_estate(root, config=CONFIG)
     code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P1", "S-P1-T")))
     assert code == 0, output
     landing = attach_landing(claims)
-    api = claims.root / "api"
     build(claims, landing, "S-P1", "S-P1-T", "one.py")
     land(claims, landing, "S")
+    return claims
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
+    return Templates(tmp_path_factory.mktemp("templates"))
+
+
+def landed_spec(templates: Templates, tmp_path: Path) -> tuple[Claims, Landing, Path, Path]:
+    """S, completed with one plan landed under it, and its branch pushed to a bare remote."""
+    claims = templates.copy("landed", build_landed_spec, tmp_path / "copy")
+    api = claims.root / "api"
     remote = tmp_path / "pushed.git"
     git(tmp_path, "init", "-q", "--bare", str(remote))
     git(api, "push", "-q", str(remote), "tm/S")
-    return claims, landing, api, remote
+    return claims, attach_landing(claims), api, remote
 
 
 def reopen_and_reland(claims: Claims, landing: Landing, *flags: str) -> Path:
@@ -106,9 +136,9 @@ def reopen_and_reland(claims: Claims, landing: Landing, *flags: str) -> Path:
 
 
 def test_a_reopened_spec_lands_its_new_child_as_one_more_commit_and_the_branch_pushes_fast_forward(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api, remote = landed_spec(tmp_path)
+    claims, landing, api, remote = landed_spec(templates, tmp_path)
     pushed = git(remote, "rev-parse", "tm/S")
     moved = push_main(api, "other.py", "other\n")
 
@@ -140,9 +170,9 @@ def test_a_reopened_spec_lands_its_new_child_as_one_more_commit_and_the_branch_p
 
 
 def test_a_spec_reopened_on_a_new_branch_names_its_set_aside_branch_as_backup_once_it_lands_again(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api, _ = landed_spec(tmp_path)
+    claims, landing, api, _ = landed_spec(templates, tmp_path)
     code, output = tm(claims.root, "task", "get", "S", "--json")
     assert code == 0 and json.loads(output)["backup"] == "tm/S", output
     old = git(api, "rev-parse", "tm/S")

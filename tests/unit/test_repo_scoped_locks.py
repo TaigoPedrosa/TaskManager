@@ -2,7 +2,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lifecycle_estate import add, gated, make_estate, stored
+from lifecycle_estate import add, gated, stored
+from test_estate import fast_templates, make_estate  # noqa: F401
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, DisplayStatus

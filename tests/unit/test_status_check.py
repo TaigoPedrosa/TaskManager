@@ -1,7 +1,6 @@
 """A stored status the node's kind cannot hold is refused by SQLite and by the model."""
 
 import sqlite3
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -13,10 +12,8 @@ from taskmanager.db.connection import DatabaseManager
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> DatabaseManager:
-    manager = DatabaseManager(tmp_path / ".taskmanager")
-    manager.init_all()
-    return manager
+def db(memory_estate: DatabaseManager) -> DatabaseManager:
+    return memory_estate
 
 
 def insert(db: DatabaseManager, kind: str, status: str) -> None:

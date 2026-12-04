@@ -1,18 +1,21 @@
 """The page is served at every view path the router writes, and nothing else is shadowed."""
 
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from taskmanager.db.connection import DatabaseManager
 from taskmanager.web.app import create_app
 
 
-@pytest.fixture
-def client(tmp_path: Path) -> TestClient:
-    DatabaseManager(tmp_path / ".taskmanager").init_all()
-    return TestClient(create_app(tmp_path))
+@pytest.fixture(scope="module")
+def client(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    root = tmp_path_factory.mktemp("routes") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    with TestClient(create_app(root)) as shared:
+        yield shared
 
 
 @pytest.mark.parametrize(

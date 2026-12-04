@@ -2,6 +2,7 @@
 under this tm without changing what the owner has to answer."""
 
 import json
+import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner, Result
 
+from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
 from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 
@@ -96,6 +98,8 @@ def downgrade_to_schema_10(db_file: Path) -> None:
     far as schema 10 has a column for it: the shape 0.3.26 leaves on disk."""
     old = db_file.with_name("schema10.db")
     conn = sqlite3.connect(old)
+    # Each statement of a script is its own transaction: syncing them dominates the build.
+    conn.execute("PRAGMA synchronous = OFF")
     try:
         conn.executescript(_FIXTURE.read_text(encoding="utf-8"))
         for version in range(2, 10):
@@ -131,15 +135,11 @@ def downgrade_to_schema_10(db_file: Path) -> None:
     old.rename(db_file)
 
 
-@pytest.fixture
-def estate(tmp_path: Path) -> Path:
+def build(root: Path) -> None:
     """A spec of two tasks failed under the owner's old rule: the first failure opened the failed
     decision. One decision is answered `investigate`, so its task is back at READY; the other is
     still open on a FAILED task."""
-    core_repo(tmp_path)
-    ok(tmp_path, "init")
-    ok(tmp_path, "config", "set", "repos.core.gates.main.command", "true")
-    ok(tmp_path, "config", "set", "max_investigations", "0")
+    ok(root, "config", "set", "max_investigations", "0")
     doc = {
         "spec": {"id": "S1", "title": "S1"},
         "plans": [
@@ -150,22 +150,28 @@ def estate(tmp_path: Path) -> Path:
             }
         ],
     }
-    (tmp_path / "S1.json").write_text(json.dumps(doc), encoding="utf-8")
-    ok(tmp_path, "import", "--file", str(tmp_path / "S1.json"))
+    (root / "S1.json").write_text(json.dumps(doc), encoding="utf-8")
+    ok(root, "import", "--file", str(root / "S1.json"))
     for node_id in (REOPENED, FAILED):
-        ok(tmp_path, "task", "update", node_id, "--repo", "core")
-        fail_step(tmp_path, node_id)
+        ok(root, "task", "update", node_id, "--repo", "core")
+        fail_step(root, node_id)
     ok(
-        tmp_path,
+        root,
         "decision",
         "answer",
-        decision_of(tmp_path, REOPENED)["id"],
+        decision_of(root, REOPENED)["id"],
         "--option",
         "investigate",
     )
-    ok(tmp_path, "config", "unset", "max_investigations")
-    downgrade_to_schema_10(tmp_path / ".taskmanager" / "state.db")
-    return tmp_path
+    ok(root, "config", "unset", "max_investigations")
+    downgrade_to_schema_10(root / ".taskmanager" / "state.db")
+    shutil.rmtree(root / "wt")
+    git(root / "core", "worktree", "prune")
+
+
+@pytest.fixture
+def estate(tmp_path: Path) -> Path:
+    return copied("investigate-upgrade", build, tmp_path / "estate")
 
 
 def stored(root: Path, node_id: str) -> tuple[Any, ...]:
@@ -176,34 +182,27 @@ def stored(root: Path, node_id: str) -> tuple[Any, ...]:
     return row
 
 
-def test_a_schema_10_estate_is_refused_until_migrated_then_counts_the_reopened_failure(
-    estate: Path,
+def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_and_both_fields(
+    estate: Path, tmp_path: Path
 ) -> None:
     state_db = estate / ".taskmanager" / "state.db"
     assert rows(state_db, "PRAGMA user_version") == [(10,)]
     refused = tm(estate, "task", "list")
     assert refused.exit_code == 1
     assert "tm db migrate" in str(refused.exception)
-
-    ok(estate, "db", "migrate")
-
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(11,)]
-    assert stored(estate, REOPENED) == ("READY", 1, None)
-    assert stored(estate, FAILED) == ("FAILED", 0, None)
-
-
-def test_the_failed_node_keeps_its_open_decision_and_discovery_offers_no_investigation(
-    estate: Path,
-) -> None:
     query = (
         "SELECT id, status, title FROM nodes WHERE kind = 'decision' "
         f"AND title = '{FAILED} {FAILED_DECISION}'"
     )
-    before = rows(estate / ".taskmanager" / "state.db", query)
+    before = rows(state_db, query)
     assert len(before) == 1
+
     ok(estate, "db", "migrate")
 
-    assert rows(estate / ".taskmanager" / "state.db", query) == before
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(12,)]
+    assert stored(estate, REOPENED) == ("READY", 1, None)
+    assert stored(estate, FAILED) == ("FAILED", 0, None)
+    assert rows(state_db, query) == before
     assert before[0][1] == "OPEN"
     assert decision_of(estate, FAILED)["id"] == before[0][0]
     found = ok(estate, "wave", "discover", "--spec", "S1", "--session", "sess-2")
@@ -211,28 +210,18 @@ def test_the_failed_node_keeps_its_open_decision_and_discovery_offers_no_investi
     assert FAILED not in found.stdout
     assert "investigate" not in found.stdout
 
+    out = tmp_path / "export"
+    ok(estate, "export", str(out))
+    tasks = {t["id"]: t for t in json.loads((out / "S1-P.json").read_text())["plans"][0]["tasks"]}
+    assert (tasks[REOPENED]["investigations"], tasks[REOPENED]["resume_at"]) == (1, None)
+    assert (tasks[FAILED]["investigations"], tasks[FAILED]["resume_at"]) == (0, None)
+    dest = based(tmp_path / "restored")
+    ok(dest, "restore", str(out))
+    assert stored(dest, REOPENED) == ("READY", 1, None)
+    assert stored(dest, FAILED) == ("FAILED", 0, None)
 
-def test_the_reopened_nodes_next_failure_opens_the_failed_decision(estate: Path) -> None:
-    ok(estate, "db", "migrate")
     fail_step(estate, REOPENED)
 
     assert stored(estate, REOPENED) == ("FAILED", 1, None)
     assert decision_of(estate, REOPENED)["status"] == "OPEN"
     assert len(open_decisions(estate)) == 2
-
-
-def test_export_then_restore_of_the_upgraded_estate_keeps_both_fields(
-    estate: Path, tmp_path_factory: pytest.TempPathFactory
-) -> None:
-    ok(estate, "db", "migrate")
-    out = tmp_path_factory.mktemp("export")
-    ok(estate, "export", str(out))
-    tasks = {t["id"]: t for t in json.loads((out / "S1-P.json").read_text())["plans"][0]["tasks"]}
-    assert (tasks[REOPENED]["investigations"], tasks[REOPENED]["resume_at"]) == (1, None)
-    assert (tasks[FAILED]["investigations"], tasks[FAILED]["resume_at"]) == (0, None)
-
-    dest = tmp_path_factory.mktemp("restored")
-    core_repo(dest)
-    ok(dest, "restore", str(out))
-    assert stored(dest, REOPENED) == ("READY", 1, None)
-    assert stored(dest, FAILED) == ("FAILED", 0, None)

@@ -1,6 +1,7 @@
 """The web API on the lifecycle model: stored status beside the derived display and phase,
 flags and conditions, verbs instead of a status setter, and job state."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -20,15 +21,23 @@ JSON = {"content-type": "application/json"}
 Web = tuple[TestClient, Path]
 
 
-@pytest.fixture
-def web(tmp_path: Path) -> Web:
-    DatabaseManager(tmp_path / ".taskmanager").init_all()
-    ops = create_container(tmp_path).get(Operations)
+@pytest.fixture(scope="module")
+def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("lifecycle") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    ops = create_container(root).get(Operations)
     spec = ops.add_spec("S", slug="S1")
     plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True)
     a = ops.add_task("a", plan, slug="a", review=True, fix=True, merge=Merge.SPEC)
     ops.add_task("b", plan, slug="b", depends_on=[a], review=True, fix=True, merge=Merge.SPEC)
-    return TestClient(create_app(tmp_path)), tmp_path
+    return root
+
+
+@pytest.fixture
+def web(stored: Path, tmp_path: Path) -> Web:
+    root = tmp_path / "copy"
+    shutil.copytree(stored, root, symlinks=True)
+    return TestClient(create_app(root)), root
 
 
 def repo(root: Path) -> NodeRepository:
@@ -188,7 +197,7 @@ def test_deleting_a_lease_gives_the_step_back_as_a_transient_release(web: Web) -
         ttl_seconds=3600,
     )
     assert RuntimeRepository(node_repo.db).claim(lease, [], node)
-    assert client.get("/api/nodes/S1-P1-a").json()["lease"]["action"] == "implement"
+    assert client.get("/api/nodes/S1-P1-a").json()["lease"]["agent_id"] == "a"
     assert client.delete("/api/nodes/S1-P1-a/lease", headers=JSON).status_code == 200
     after = node_repo.get_node("S1-P1-a")
     assert after is not None and (after.status, after.step_failures) == (Status.READY, 1)

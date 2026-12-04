@@ -253,6 +253,12 @@ class RuntimeRepository:
                 if parse_db_datetime(expires_at) > now
             }
 
+    def next_reservation_expiry(self, now: datetime) -> datetime | None:
+        """The earliest instant after `now` a reservation lapses."""
+        with self.db.get_state_connection() as conn:
+            rows = conn.execute("SELECT expires_at FROM reservations").fetchall()
+        return min((e for (raw,) in rows if (e := parse_db_datetime(raw)) > now), default=None)
+
     def reserve(self, node_ids: list[str], session: str, run: str, expires_at: datetime) -> None:
         with self.db.get_state_connection() as conn:
             conn.executemany(

@@ -20,6 +20,7 @@ base: main
 bases: {backend: main}
 worktree: <dir>/backend-<task-id>
 worktrees: {backend: <dir>/backend-<task-id>}
+sparse: {}
 token: <token>
 ```
 
@@ -45,6 +46,8 @@ An instruction about a third-party artifact's structure (which layers a style ho
 ## 3. Work in that worktree and nowhere else
 
 Every read, edit, command and commit happens under the printed worktree path. Check the prefix of each path you edit, not just its basename: the same file exists in the project's own checkout. Commit on the branch with an explicit pathspec. Do not merge and do not push: tm lands the branch. You may rewrite your own branch until its first review, never after.
+
+The worktree may be sparse: `sparse` in the claim names each repository's cone, and `git sparse-checkout list` run in the worktree prints it. A path outside the cone is not on disk, and `git add` of it exits 1. Before reading or writing there, widen the tree with `git sparse-checkout add <dir>`; never run `git sparse-checkout set` or `git sparse-checkout disable`, which narrow or drop what the claim cut.
 
 Create, modify or delete nothing outside `declared_files`. Before touching another file, read the locks in `tm run list --yaml`. When another live node holds the file, release blocked and name that node (below). Otherwise add the file with `tm task update <task-id> --set declared_files='[...]'` before the edit, and name it in a note. That update locks the file for your lease, and tm refuses it, naming the holder, when another live node took the file first: release blocked then.
 

@@ -10,6 +10,7 @@ from taskmanager.core.models import Node
 from taskmanager.core.status import Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.schema import vec_nodes_sql
 from taskmanager.engine.config import EmbeddingsConfig
 from taskmanager.engine.search import (
     MockEmbeddingProvider,
@@ -18,6 +19,15 @@ from taskmanager.engine.search import (
     SearchError,
     build_provider,
 )
+
+
+def narrow_vectors(root: Path) -> DatabaseManager:
+    db = DatabaseManager(root / ".taskmanager")
+    with db.get_state_connection() as conn:
+        conn.execute("DROP TABLE vec_nodes")
+        conn.execute(vec_nodes_sql(4))
+        conn.commit()
+    return db
 
 
 def test_vector_serialization() -> None:
@@ -46,9 +56,8 @@ def test_mock_embedding_provider_deterministic() -> None:
     assert vec1 != vec3
 
 
-def test_sqlite_vec_knn_matching_with_mock_provider(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all(vector_dimensions=4)
+def test_sqlite_vec_knn_matching_with_mock_provider(estate: Path) -> None:
+    db = narrow_vectors(estate)
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="AUTH-T01", kind=NodeKind.TASK, title="JWT Auth", status=Status.READY))
@@ -80,9 +89,8 @@ def test_sqlite_vec_knn_matching_with_mock_provider(tmp_path: Path) -> None:
     assert "distance" in text_results[0]
 
 
-def test_index_node_upsert_replaces_vector(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all(vector_dimensions=4)
+def test_index_node_upsert_replaces_vector(estate: Path) -> None:
+    db = narrow_vectors(estate)
     repo = NodeRepository(db)
 
     repo.save_node(
@@ -105,9 +113,8 @@ def test_index_node_upsert_replaces_vector(tmp_path: Path) -> None:
     assert pytest.approx(results_after[0]["distance"], abs=1e-4) == 0.0
 
 
-def test_vector_search_kind_and_status_filtering(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all(vector_dimensions=4)
+def test_vector_search_kind_and_status_filtering(estate: Path) -> None:
+    db = narrow_vectors(estate)
     repo = NodeRepository(db)
 
     nodes = [

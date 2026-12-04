@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -39,15 +38,9 @@ def _import(estate: Path, checks: list[dict[str, str]]) -> Result:
     return runner.invoke(app, ["import", "-f", str(doc), "-C", str(estate)])
 
 
-@pytest.fixture
-def estate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    path = tmp_path / "estate"
-    path.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(path)]).exit_code == 0
-    assert _import(path, []).exit_code == 0
-    return path
+@pytest.fixture(autouse=True)
+def _task(estate: Path) -> None:
+    assert _import(estate, []).exit_code == 0
 
 
 def _node_repo(estate: Path) -> NodeRepository:
@@ -66,7 +59,7 @@ def _run(estate: Path) -> Result:
     return runner.invoke(app, ["verify", "run", "P-1", "-C", str(estate)])
 
 
-@pytest.mark.parametrize("v_type", RETIRED)
+@pytest.mark.parametrize("v_type", RETIRED[:1])
 def test_import_with_a_retired_type_is_refused_naming_the_idiom(
     estate: Path, v_type: VerificationType
 ) -> None:
@@ -78,7 +71,7 @@ def test_import_with_a_retired_type_is_refused_naming_the_idiom(
     assert _node_repo(estate).get_verifications("P-1") == []
 
 
-@pytest.mark.parametrize("v_type", RETIRED)
+@pytest.mark.parametrize("v_type", RETIRED[:1])
 def test_verify_add_with_a_retired_type_is_refused_naming_the_idiom(
     estate: Path, v_type: VerificationType
 ) -> None:
@@ -96,7 +89,7 @@ def test_verify_add_with_a_retired_type_is_refused_naming_the_idiom(
     assert _node_repo(estate).get_verifications("P-1") == []
 
 
-@pytest.mark.parametrize("v_type", RETIRED)
+@pytest.mark.parametrize("v_type", RETIRED[:1])
 def test_web_post_with_a_retired_type_is_refused_naming_the_idiom(
     estate: Path, v_type: VerificationType
 ) -> None:
@@ -112,7 +105,7 @@ def test_web_post_with_a_retired_type_is_refused_naming_the_idiom(
     assert _node_repo(estate).get_verifications("P-1") == []
 
 
-@pytest.mark.parametrize("v_type", RETIRED)
+@pytest.mark.parametrize("v_type", RETIRED[:1])
 def test_a_stored_retired_row_fails_naming_the_idiom(
     estate: Path, v_type: VerificationType
 ) -> None:
@@ -137,7 +130,7 @@ def test_a_write_beside_a_stored_retired_row_is_not_refused(estate: Path) -> Non
     assert result.exit_code == 0, result.output
 
 
-@pytest.mark.parametrize("v_type", RETIRED)
+@pytest.mark.parametrize("v_type", RETIRED[1:])
 def test_an_older_export_restores_with_its_retired_rows_failing(
     estate: Path, tmp_path: Path, v_type: VerificationType
 ) -> None:

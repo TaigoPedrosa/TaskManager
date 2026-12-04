@@ -22,15 +22,16 @@ from taskmanager.web.app import create_app
 
 
 @pytest.fixture
-def ops_setup(tmp_path: Path) -> tuple[NodeRepository, Operations, str]:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
+def ops_setup(
+    estate: Path, memory_estate: DatabaseManager
+) -> tuple[NodeRepository, Operations, str]:
+    db = memory_estate
     node_repo = NodeRepository(db)
     ops = Operations(
         node_repo,
         RuntimeRepository(db),
         LedgerRepository(db),
-        VerificationEngine(tmp_path),
+        VerificationEngine(estate),
         JobRepository(db),
         actor="tester",
     )
@@ -68,12 +69,10 @@ def test_append_section_also_refuses_owed(
 
 
 @pytest.fixture
-def api(tmp_path: Path) -> tuple[TestClient, NodeRepository]:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+def api(estate: Path) -> tuple[TestClient, NodeRepository]:
+    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
     node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task", status=Status.READY))
-    return TestClient(create_app(tmp_path)), node_repo
+    return TestClient(create_app(estate)), node_repo
 
 
 def test_put_section_owed_answers_400_and_writes_nothing(
@@ -107,21 +106,19 @@ def _doc(*, plan_owed: bool = False, task_owed: bool = False) -> dict[str, Any]:
 
 
 def test_import_refuses_a_document_with_an_owed_section_before_writing_anything(
-    tmp_path: Path,
+    memory_estate: DatabaseManager,
 ) -> None:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
-    node_repo = NodeRepository(db)
+    node_repo = NodeRepository(memory_estate)
     with pytest.raises(ValueError, match="nothing written") as exc:
         BulkImporter(node_repo).import_dict(_doc(task_owed=True))
     assert "S-P-a" in str(exc.value)
     assert node_repo.list_nodes() == []
 
 
-def test_import_names_every_node_carrying_an_owed_section(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
-    node_repo = NodeRepository(db)
+def test_import_names_every_node_carrying_an_owed_section(
+    memory_estate: DatabaseManager,
+) -> None:
+    node_repo = NodeRepository(memory_estate)
     with pytest.raises(ValueError) as exc:
         BulkImporter(node_repo).import_dict(_doc(plan_owed=True, task_owed=True))
     assert "S-P" in str(exc.value)
@@ -129,9 +126,7 @@ def test_import_names_every_node_carrying_an_owed_section(tmp_path: Path) -> Non
     assert node_repo.list_nodes() == []
 
 
-def test_import_without_an_owed_section_is_unaffected(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
-    node_repo = NodeRepository(db)
+def test_import_without_an_owed_section_is_unaffected(memory_estate: DatabaseManager) -> None:
+    node_repo = NodeRepository(memory_estate)
     BulkImporter(node_repo).import_dict(_doc())
     assert {n.id for n in node_repo.list_nodes()} == {"S", "S-P", "S-P-a"}

@@ -1,4 +1,3 @@
-import time
 from pathlib import Path
 
 import pytest
@@ -41,7 +40,6 @@ class Kit:
     def __init__(self, root: Path) -> None:
         self.root = root
         db = DatabaseManager(root / ".taskmanager")
-        db.init_all()
         self.nodes = NodeRepository(db)
         self.cache = CacheRepository(db)
         self.ledger = LedgerRepository(db)
@@ -59,8 +57,8 @@ class Kit:
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return Kit(tmp_path)
+def kit(estate: Path) -> Kit:
+    return Kit(estate)
 
 
 def test_only_the_failing_conditions_of_the_asked_stage_are_unmet(kit: Kit) -> None:
@@ -97,10 +95,8 @@ def test_a_result_is_reused_for_the_ttl_and_rerun_after_it(kit: Kit) -> None:
 
 
 def test_a_command_cut_off_at_the_timeout_is_unmet(kit: Kit) -> None:
-    slow = kit.condition("sleep 5; true")
-    started = time.monotonic()
-    assert kit.runner(timeout=1).unmet("T1", ConditionStage.CLAIM) == [slow]
-    assert time.monotonic() - started < 4
+    slow = kit.condition("exec tail -f /dev/null")
+    assert kit.runner(timeout=0).unmet("T1", ConditionStage.CLAIM) == [slow]
 
 
 def test_conditions_refuse_to_run_inside_an_open_transaction(kit: Kit) -> None:

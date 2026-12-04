@@ -1,7 +1,8 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, commit, make_estate, on_branch, stored
+from lifecycle_estate import add, commit, on_branch, stored
+from template_claims import claims_on
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
@@ -36,27 +37,25 @@ class FakeLanding:
         raise AssertionError("no sync is expected here")
 
 
-def estate(tmp_path: Path, repo: RepoConfig | None = None, **project: object) -> Claims:
-    gate = {"main": Gate(command="true")}
+def build(root: Path, repo: RepoConfig | None = None, **project: object) -> Claims:
+    gate = {"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")}
     api = (repo or RepoConfig()).model_copy(update={"gates": gate})
-    return make_estate(
-        tmp_path, config=ProjectConfig.model_validate({"repos": {"api": api}, **project})
-    )
+    return claims_on(root, config=ProjectConfig.model_validate({"repos": {"api": api}, **project}))
 
 
 def locks(claims: Claims, node_id: str) -> list[str]:
     return SnapshotBuilder.lock_set(node_id, claims.snapshots.build())
 
 
-def test_lock_set_of_a_package_json_task_leaves_package_json_unlocked(tmp_path: Path) -> None:
-    claims = estate(tmp_path)
+def test_lock_set_of_a_package_json_task_leaves_package_json_unlocked(estate: Path) -> None:
+    claims = build(estate)
     add(claims, "T1", files=["package.json", "src/app.ts"])
 
     assert locks(claims, "T1") == ["api:src/app.ts"]
 
 
-def test_lock_set_with_configured_unlocked_files_locks_package_json(tmp_path: Path) -> None:
-    claims = estate(tmp_path, RepoConfig(unlocked_files=["deps.lock"]))
+def test_lock_set_with_configured_unlocked_files_locks_package_json(estate: Path) -> None:
+    claims = build(estate, RepoConfig(unlocked_files=["deps.lock"]))
     add(claims, "T1", files=["package.json", "deps.lock"])
 
     assert locks(claims, "T1") == ["api:package.json"]
@@ -68,9 +67,9 @@ def test_lock_set_with_configured_unlocked_files_locks_package_json(tmp_path: Pa
     ids=["default", "nothing-unlocked"],
 )
 def test_next_tasks_batch_shares_an_unlocked_package_json(
-    tmp_path: Path, repo: RepoConfig | None, batch: list[str]
+    estate: Path, repo: RepoConfig | None, batch: list[str]
 ) -> None:
-    claims = estate(tmp_path, repo)
+    claims = build(estate, repo)
     add(claims, "T1", files=["package.json", "a.ts"], priority=2)
     add(claims, "T2", files=["package.json", "b.ts"], priority=1)
     engine = RecommendationEngine(claims.nodes, claims.runtime, claims.snapshots)
@@ -80,9 +79,9 @@ def test_next_tasks_batch_shares_an_unlocked_package_json(
 
 @pytest.mark.parametrize("path", [PRISMA, RAILS], ids=["prisma", "rails"])
 def test_migration_path_marks_the_task_sensitive_and_joins_the_chain(
-    tmp_path: Path, path: str
+    estate: Path, path: str
 ) -> None:
-    claims = estate(tmp_path)
+    claims = build(estate)
     add(claims, "T1", files=[path])
     add(claims, "T2", files=[path.replace("2024", "2025")])
     add(claims, "PLAIN", files=["src/app.ts"])
@@ -94,8 +93,8 @@ def test_migration_path_marks_the_task_sensitive_and_joins_the_chain(
     assert migration_holders(snap, "api") == {"T2": "T1"}
 
 
-def test_configured_migrations_replace_the_default_globs(tmp_path: Path) -> None:
-    claims = estate(tmp_path, RepoConfig(migrations=["schema/*.sql"]))
+def test_configured_migrations_replace_the_default_globs(estate: Path) -> None:
+    claims = build(estate, RepoConfig(migrations=["schema/*.sql"]))
     add(claims, "RAILS", files=[RAILS])
     add(claims, "SQL", files=["schema/0002.sql"])
     snap = claims.snapshots.build()
@@ -119,8 +118,8 @@ def test_child_defaults_under_a_reviewed_plan_reviews_a_migration_writer(
     assert child_defaults(task, plan, config=ProjectConfig()).review is own
 
 
-def test_sensitive_with_a_configured_extra_area_is_accepted(tmp_path: Path) -> None:
-    claims = estate(tmp_path, sensitive_areas=[*SENSITIVE_AREAS, "payments"])
+def test_sensitive_with_a_configured_extra_area_is_accepted(estate: Path) -> None:
+    claims = build(estate, sensitive_areas=[*SENSITIVE_AREAS, "payments"])
     add(claims, "T1")
 
     claims.ops.update_node("T1", frontmatter_set={"sensitive": ["payments", "rls"]})
@@ -129,25 +128,25 @@ def test_sensitive_with_a_configured_extra_area_is_accepted(tmp_path: Path) -> N
 
 
 def test_sensitive_with_a_typo_area_is_refused_naming_the_configured_areas(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = estate(tmp_path, sensitive_areas=[*SENSITIVE_AREAS, "payments"])
+    claims = build(estate, sensitive_areas=[*SENSITIVE_AREAS, "payments"])
     add(claims, "T1")
 
     with pytest.raises(OperationError, match="'paymnets'; it takes .*payments"):
         claims.ops.update_node("T1", frontmatter_set={"sensitive": "paymnets"})
 
 
-def test_sensitive_with_an_extra_area_is_refused_by_default(tmp_path: Path) -> None:
-    claims = estate(tmp_path)
+def test_sensitive_with_an_extra_area_is_refused_by_default(estate: Path) -> None:
+    claims = build(estate)
     add(claims, "T1")
 
     with pytest.raises(OperationError, match="'payments'"):
         claims.ops.update_node("T1", frontmatter_set={"sensitive": "payments"})
 
 
-def test_config_set_stores_each_key_as_a_list(tmp_path: Path) -> None:
-    store = ConfigStore(tmp_path)
+def test_config_set_stores_each_key_as_a_list(estate: Path) -> None:
+    store = ConfigStore(estate)
     store.set("repos.api.migrations", "[schema/*.sql]")
     store.set("repos.api.unlocked_files", "[deps.lock]")
     store.set("sensitive_areas", "[tenant, payments]")
@@ -191,9 +190,9 @@ def test_defaults_cover_each_ecosystem() -> None:
     ids=["migration", "plain"],
 )
 def test_complete_of_a_fix_that_adds_a_migration_owes_a_re_review(
-    tmp_path: Path, path: str, action: Action
+    estate: Path, path: str, action: Action
 ) -> None:
-    claims = estate(tmp_path)
+    claims = build(estate)
     claims.landing = FakeLanding()
     add(
         claims,
@@ -214,9 +213,9 @@ def test_complete_of_a_fix_that_adds_a_migration_owes_a_re_review(
 
 
 def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = estate(tmp_path)
+    claims = build(estate)
     claims.nodes.save_node(
         Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"land_on": "release"})
     )
@@ -245,9 +244,9 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
     ids=["default", "nothing-unlocked"],
 )
 def test_select_wave_shares_an_unlocked_package_json(
-    tmp_path: Path, repo: RepoConfig | None, chosen: list[str]
+    estate: Path, repo: RepoConfig | None, chosen: list[str]
 ) -> None:
-    claims = estate(tmp_path, repo)
+    claims = build(estate, repo)
     add(claims, "T1", files=["package.json", "a.ts"], priority=2)
     add(claims, "T2", files=["package.json", "b.ts"], priority=1)
     snap = claims.snapshots.build()
@@ -258,8 +257,8 @@ def test_select_wave_shares_an_unlocked_package_json(
     ] == chosen
 
 
-def test_simulate_later_wave_reads_the_configured_unlocked_files(tmp_path: Path) -> None:
-    claims = estate(tmp_path, RepoConfig(unlocked_files=[]))
+def test_simulate_later_wave_reads_the_configured_unlocked_files(estate: Path) -> None:
+    claims = build(estate, RepoConfig(unlocked_files=[]))
     for n, task in enumerate(("T1", "T2", "T3")):
         add(claims, task, files=["package.json", f"{task}.ts"], priority=3 - n)
 
@@ -272,8 +271,8 @@ def test_simulate_later_wave_reads_the_configured_unlocked_files(tmp_path: Path)
     ]
 
 
-def configured(tmp_path: Path) -> Claims:
-    claims = estate(tmp_path, RepoConfig(migrations=["schema/*.sql"]))
+def configured(estate: Path) -> Claims:
+    claims = build(estate, RepoConfig(migrations=["schema/*.sql"]))
     (claims.root / ".taskmanager" / "config.yaml").write_text(
         "repos:\n  api:\n    migrations: ['schema/*.sql']\n"
     )
@@ -281,9 +280,9 @@ def configured(tmp_path: Path) -> Claims:
 
 
 def test_add_task_under_a_reviewed_plan_reviews_a_configured_migration_writer(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    ops = configured(tmp_path).ops
+    ops = configured(estate).ops
     spec = ops.add_spec("S", slug="S")
     plan = ops.add_plan("P", spec, slug="P", review=True, fix=True)
 
@@ -294,9 +293,9 @@ def test_add_task_under_a_reviewed_plan_reviews_a_configured_migration_writer(
 
 
 def test_import_under_a_reviewed_plan_reviews_a_configured_migration_writer(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = configured(tmp_path)
+    claims = configured(estate)
     tasks = [
         {
             "id": "T",

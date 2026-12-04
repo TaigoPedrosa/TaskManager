@@ -6,6 +6,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from integration.flow_estate import initialised, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import claim, next_action
@@ -49,7 +50,7 @@ def in_step(root: Path, node_id: str, claimed_from: Status) -> None:
 
 
 def seeded(root: Path) -> None:
-    tm("init", "-C", str(root))
+    initialised(root)
     ops = create_container(root).get(Operations)
     spec = ops.add_spec("S", slug="S", order=3)
     first = ops.add_plan("first", spec, slug="P1", order=2)
@@ -136,7 +137,7 @@ def test_restore_keeps_the_restoring_roots_worktree_dir_over_a_version_1_exports
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
-    tm("init", "-C", str(source))
+    initialised(source)
     create_container(source).get(Operations).add_spec("S", slug="S")
     export = tmp_path / "e"
     tm("export", str(export), "-C", str(source))
@@ -147,7 +148,7 @@ def test_restore_keeps_the_restoring_roots_worktree_dir_over_a_version_1_exports
         json.dumps({"worktree_dir": "/elsewhere/worktrees", "max_merge_attempts": 5}),
         encoding="utf-8",
     )
-    tm("init", "-C", str(target))
+    initialised(target)
     tm("config", "set", "worktree_dir", str(target / "worktrees"), "-C", str(target))
 
     tm("restore", str(export), "-C", str(target))
@@ -165,12 +166,12 @@ def test_restore_of_an_export_holding_only_machine_local_config_clears_the_targe
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     target.mkdir()
-    tm("init", "-C", str(source))
+    initialised(source)
     create_container(source).get(Operations).add_spec("S", slug="S")
     tm("config", "set", "worktree_dir", str(source / "worktrees"), "-C", str(source))
     export = tmp_path / "e"
     tm("export", str(export), "-C", str(source))
-    tm("init", "-C", str(target))
+    initialised(target)
     tm("config", "set", "worktree_dir", str(target / "worktrees"), "-C", str(target))
     tm("config", "set", "max_merge_attempts", "9", "-C", str(target))
 
@@ -183,7 +184,7 @@ def test_restore_of_an_export_holding_only_machine_local_config_clears_the_targe
 def landed_and_rejected(root: Path) -> None:
     """Plan P landed on its target and its review rejected it: on its target at REVIEWED, which
     its status alone cannot tell."""
-    tm("init", "-C", str(root))
+    initialised(root)
     ops = create_container(root).get(Operations)
     plan = ops.add_plan("P", ops.add_spec("S", slug="S"), slug="P", review=True, fix=True)
     child = ops.add_task("C", plan, slug="C", merge="parent")
@@ -247,7 +248,7 @@ def test_export_and_restore_carry_the_archive(tmp_path: Path) -> None:
     source, fresh, out = tmp_path / "source", tmp_path / "fresh", tmp_path / "out"
     source.mkdir()
     fresh.mkdir()
-    tm("init", "-C", str(source))
+    initialised(source)
     ops = create_container(source).get(Operations)
     spec = ops.add_spec("Finished", slug="DONE")
     plan = ops.add_plan("p", spec, slug="P", review=False, fix=False)

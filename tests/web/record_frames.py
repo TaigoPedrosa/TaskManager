@@ -13,13 +13,12 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from dishka import make_container
-from seed_estate import LEASE_SECONDS, Seed, full
+from seed_estate import LEASE_SECONDS, Seed, building, full, scratch
 from typer.testing import Result
 
 from taskmanager.db.cache_repo import CacheRepository
@@ -122,6 +121,11 @@ def subscribe(req_id: int) -> str:
 
 
 def record(root: Path) -> dict[str, Any]:
+    with building():
+        return recorded(root)
+
+
+def recorded(root: Path) -> dict[str, Any]:
     s = Recorder(root)
     full(s)
     archive_due(s.root, datetime.now(tz=UTC) + timedelta(days=30))
@@ -147,7 +151,7 @@ def main() -> None:
     for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
         os.environ.setdefault(f"GIT_AUTHOR_{key}", value)
         os.environ.setdefault(f"GIT_COMMITTER_{key}", value)
-    root = Path(tempfile.mkdtemp(prefix="tm-record-"))
+    root = scratch()
     try:
         json.dump(record(root), sys.stdout)
     finally:

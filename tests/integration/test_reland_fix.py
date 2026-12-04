@@ -5,6 +5,8 @@ already pushed to a bare remote."""
 import sys
 from pathlib import Path
 
+import pytest
+
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, FindingState, JobState, Merge, Severity, Status
 from taskmanager.engine.claims import Claims
@@ -14,6 +16,7 @@ from taskmanager.engine.landing import Landing
 # The estate helpers sit beside the unit tests, with no __init__.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
 from lifecycle_estate import (
+    Templates,
     add,
     attach_landing,
     commit,
@@ -23,10 +26,13 @@ from lifecycle_estate import (
     push_main,
     section,
     stored,
+    unsynced,  # noqa: F401
 )
 
-TRUE = Gate(command="true", junit=None, timeout=60)
+TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60)
 SPEC_FILE = "f.py"
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def spec_estate(tmp_path: Path, push: bool, content: str = "f\n") -> tuple[Claims, Landing, Path]:
@@ -51,6 +57,27 @@ def land(claims: Claims, landing: Landing, node_id: str) -> tuple[str, JobState]
     assert result.action == Action.MERGE, result.reason
     assert result.job is not None
     return result.job, landing.run(result.job)
+
+
+def build_landed(root: Path, push: bool, content: str) -> Claims:
+    claims, landing, _api = spec_estate(root, push, content)
+    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    return claims
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
+    return Templates(tmp_path_factory.mktemp("templates"))
+
+
+def landed_spec(
+    templates: Templates, tmp_path: Path, push: bool, content: str = "f\n"
+) -> tuple[Claims, Landing, Path]:
+    """S landed once on the target, its review still owed."""
+    claims = templates.copy(
+        (push, content), lambda root: build_landed(root, push, content), tmp_path / "copy"
+    )
+    return claims, attach_landing(claims), claims.root / "api"
 
 
 def reject(claims: Claims, node_id: str) -> None:
@@ -88,26 +115,23 @@ def assert_fast_forward_push(api: Path, remote: Path, branch: str, landed: str) 
 
 def reland_after_a_fix(
     tmp_path: Path, claims: Claims, landing: Landing, api: Path, name: str = "fix.py"
-) -> tuple[Path, str]:
-    """Lands S, has its review reject, and lands its fix; returns the bare remote that held the
-    branch before the fix and the first landing's squash."""
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
-    first = git(api, "rev-parse", "main")
+) -> Path:
+    """Has the landed S's review reject and lands its fix; returns the bare remote that held the
+    branch before the fix."""
     remote = remote_holding(tmp_path, api, "tm/S")
     reject(claims, "S")
     fixed = commit(claim_fix(claims, "S"), name, f"{name}\n", "fix")
     finish_fix(claims, "S", fixed)
     assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
-    return remote, first
+    return remote
 
 
 def test_a_fix_landing_with_push_on_adds_one_commit_on_the_earlier_squash_and_the_branch_pushes_fast_forward(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=True)
-    base = git(api, "rev-parse", "origin/main")
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    claims, landing, api = landed_spec(templates, tmp_path, push=True)
     first = git(api, "rev-parse", "origin/main")
+    base = git(api, "rev-parse", f"{first}^")
     remote = remote_holding(tmp_path, api, "tm/S")
     reject(claims, "S")
     fixed = commit(claim_fix(claims, "S"), "fix.py", "fix\n", "fix")
@@ -123,12 +147,11 @@ def test_a_fix_landing_with_push_on_adds_one_commit_on_the_earlier_squash_and_th
 
 
 def test_a_fix_landing_where_the_remote_holds_the_range_lands_on_top_and_the_branch_pushes_fast_forward(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=False)
-    base = git(api, "rev-parse", "main")
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    claims, landing, api = landed_spec(templates, tmp_path, push=False)
     first = git(api, "rev-parse", "main")
+    base = git(api, "rev-parse", f"{first}^")
     git(api, "push", "-q", "origin", "refs/heads/*:refs/heads/*")
     remote = remote_holding(tmp_path, api, "tm/S")
     reject(claims, "S")
@@ -145,12 +168,13 @@ def test_a_fix_landing_where_the_remote_holds_the_range_lands_on_top_and_the_bra
 
 
 def test_a_folded_fix_landing_keeps_one_commit_of_the_spec_and_the_branch_pushes_fast_forward(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=False)
-    base = git(api, "rev-parse", "main")
+    claims, landing, api = landed_spec(templates, tmp_path, push=False)
+    first = git(api, "rev-parse", "main")
+    base = git(api, "rev-parse", f"{first}^")
 
-    remote, first = reland_after_a_fix(tmp_path, claims, landing, api)
+    remote = reland_after_a_fix(tmp_path, claims, landing, api)
 
     assert "fold skipped" not in section(claims, "S", "merge")
     assert git(api, "rev-list", "--count", f"{base}..main") == "1"
@@ -161,10 +185,9 @@ def test_a_folded_fix_landing_keeps_one_commit_of_the_spec_and_the_branch_pushes
 
 
 def test_a_continued_branch_lands_clean_after_the_target_edits_its_line_again(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=True, content="a\nb\nc\nd\ne\n")
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    claims, landing, api = landed_spec(templates, tmp_path, push=True, content="a\nb\nc\nd\ne\n")
     push_main(api, SPEC_FILE, "a\nb1\nc\nd\ne\n")
     reject(claims, "S")
     worktree = claim_fix(claims, "S")
@@ -179,10 +202,9 @@ def test_a_continued_branch_lands_clean_after_the_target_edits_its_line_again(
 
 
 def test_a_fix_that_commits_nothing_after_the_target_moved_lands_as_already_landed(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=True)
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    claims, landing, api = landed_spec(templates, tmp_path, push=True)
     reject(claims, "S")
     worktree = claim_fix(claims, "S")
     moved = push_main(api, "other.py", "other\n")
@@ -197,10 +219,9 @@ def test_a_fix_that_commits_nothing_after_the_target_moved_lands_as_already_land
 
 
 def test_a_fix_whose_change_the_target_already_holds_lands_as_already_landed(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, landing, api = spec_estate(tmp_path, push=True)
-    assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
+    claims, landing, api = landed_spec(templates, tmp_path, push=True)
     reject(claims, "S")
     worktree = claim_fix(claims, "S")
     fixed = commit(worktree, "fix.py", "fix\n", "fix")

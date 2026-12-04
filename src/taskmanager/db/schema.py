@@ -13,13 +13,14 @@ from taskmanager.core.status import (
     Severity,
     Status,
 )
+from taskmanager.db.strip import Rewrite, migration_12
 
 # audit.db and cache.db: neither has moved past its first shape yet.
 SCHEMA_VERSION = 1
 
 # state.db: bumped and migrated separately, since it changes far more often than the ledger
 # or the cache.
-STATE_SCHEMA_VERSION = 11
+STATE_SCHEMA_VERSION = 12
 
 
 def _values(enum: type[StrEnum]) -> str:
@@ -429,7 +430,8 @@ END;
 """
 
 # Applied in order to an estate below STATE_SCHEMA_VERSION, each key the version it produces: a
-# script, or a rewrite run on the migrating connection where the change needs Python.
+# script, or a rewrite run on the migrating connection where the change needs Python, which may
+# return a `Rewrite`: one line per stored value it changed, and the wrappers it took out.
 #
 # Schemas 3 and 4 rebuild `nodes`, the way SQLite changes a CHECK. `rowid` is copied because
 # `nodes_fts` rows are keyed by it. `legacy_alter_table` stops the rename from re-parsing the
@@ -565,7 +567,7 @@ def claude_ids_as_tiers_in_nodes(conn: sqlite3.Connection, among: str = "nodes")
 # leaves `last_heartbeat` where it was: `tm db migrate` runs with steps in flight, and each closes
 # after it with the agent and token it claimed with. tests/integration/test_migrate_held_lease.py
 # holds it.
-STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
+STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]] = {
     2: "ALTER TABLE nodes ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;\n" + NODE_REV_TRIGGERS_SQL,
     3: _rebuild_nodes(_NODES_BODY_SQL_V3, _NODE_COLUMNS_V2),
     4: _rebuild_nodes(
@@ -593,10 +595,40 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], None]] = {
     9: _RESERVATIONS_SQL,
     10: claude_ids_as_tiers_in_nodes,
     11: _MIGRATION_11,
+    12: migration_12,
 }
 
+# cache.db is never migrated, so a reader or writer runs this statement itself before it touches
+# the table.
+VERIFY_RUNS_SQL = """
+CREATE TABLE IF NOT EXISTS verify_runs (
+    repo TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    row_key TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    PRIMARY KEY (repo, commit_sha, row_key)
+)
+"""
+
+# A record of each gate run's times: no landing reads it as a gate result. Created on use, as
+# verify_runs is.
+GATE_RUNS_SQL = """
+CREATE TABLE IF NOT EXISTS gate_runs (
+    repo TEXT NOT NULL,
+    tree_sha TEXT NOT NULL,
+    template_hash TEXT NOT NULL,
+    which TEXT NOT NULL,
+    exit_code INTEGER NOT NULL,
+    seconds REAL NOT NULL,
+    tests_ran INTEGER NOT NULL,
+    slowest_json TEXT NOT NULL,
+    ran_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (repo, tree_sha, template_hash, which)
+)
+"""
+
 # Derived results only: dropping this database loses time, never state.
-CACHE_SCHEMA_SQL = """
+CACHE_SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS gate_baselines (
     repo TEXT NOT NULL,
     target_sha TEXT NOT NULL,
@@ -616,6 +648,10 @@ CREATE TABLE IF NOT EXISTS condition_results (
     checked_at TIMESTAMP NOT NULL,
     PRIMARY KEY (node_id, idx)
 );
+
+{VERIFY_RUNS_SQL};
+
+{GATE_RUNS_SQL};
 """
 
 

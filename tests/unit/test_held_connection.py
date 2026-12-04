@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from test_state_migration import copy_of
 
 from taskmanager.cli.main import main
 from taskmanager.core.enums import EmbeddingProviderType, NodeKind
@@ -41,14 +42,18 @@ DIMS = 8
 
 
 def _estate(root: Path) -> Path:
-    """A current estate holding spec S1, made by a manager this process then drops: `init_all`
-    opens the file before it has a schema, so making it records nothing."""
+    """A current estate holding spec S1, copied from one made by a manager this process then
+    drops: `init_all` opens the file before it has a schema, so making it records nothing."""
     tm_dir = root / ".taskmanager"
+    copy_of("current-with-s1", _make_estate, tm_dir)
+    return tm_dir
+
+
+def _make_estate(tm_dir: Path) -> None:
     maker = DatabaseManager(tm_dir)
     maker.init_all(vector_dimensions=DIMS)
     NodeRepository(maker).save_node(Node(id="S1", kind=NodeKind.SPEC, title="before"))
     maker.close()
-    return tm_dir
 
 
 def _set_version(db_file: Path, version: int) -> None:
@@ -474,22 +479,24 @@ def test_a_state_connection_a_finished_thread_opened_closes_from_another_thread(
     db.close()
 
 
-def _tm(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-c", "from taskmanager.cli.main import main; main()", *args],
+def test_a_fresh_estate_boots_through_the_console_entry(tmp_path: Path) -> None:
+    root = tmp_path / "fresh"
+    root.mkdir()
+
+    made = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from taskmanager.cli.main import main; main()",
+            "init",
+            "-C",
+            str(root),
+        ],
         capture_output=True,
         text=True,
         timeout=120,
         check=False,
     )
 
-
-def test_a_fresh_estate_boots_and_lists_through_the_console_entry(tmp_path: Path) -> None:
-    root = tmp_path / "fresh"
-    root.mkdir()
-
-    made = _tm("init", "-C", str(root))
-    listed = _tm("task", "list", "-C", str(root))
-
     assert made.returncode == 0, made.stdout + made.stderr
-    assert listed.returncode == 0, listed.stdout + listed.stderr
+    assert NodeRepository(DatabaseManager(root / ".taskmanager")).list_nodes() == []

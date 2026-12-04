@@ -3,6 +3,8 @@
 import base64
 import json
 import re
+import shutil
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,10 +37,8 @@ _PNG_1PX = base64.b64decode(
 )
 
 
-def test_web_api_endpoints_and_ui(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+def test_web_api_endpoints_and_ui(estate: Path) -> None:
+    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
 
     # Add sample spec, plan, task
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Authentication Spec"))
@@ -70,13 +70,13 @@ def test_web_api_endpoints_and_ui(tmp_path: Path) -> None:
         )
     )
 
-    fastapi_app = create_app(tmp_path)
+    fastapi_app = create_app(estate)
     client = TestClient(fastapi_app)
 
     # 1. Index HTML
     res_index = client.get("/")
     assert res_index.status_code == 200
-    assert f"<title>{tmp_path.name}</title>" in res_index.text
+    assert f"<title>{estate.name}</title>" in res_index.text
 
     # 2. /api/estate
     estate = client.get("/api/estate").json()
@@ -103,30 +103,26 @@ def test_web_api_endpoints_and_ui(tmp_path: Path) -> None:
         assert ws is not None
 
 
-def test_static_html_export(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+def test_static_html_export(estate: Path) -> None:
+    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
 
-    out_file = tmp_path / "dashboard.html"
-    result_path = export_static_html(tmp_path, out_file)
+    out_file = estate / "dashboard.html"
+    result_path = export_static_html(estate, out_file)
     assert result_path.exists()
     content = result_path.read_text(encoding="utf-8")
     assert "window.STATIC_DATA" in content
     assert "AUTH" in content
 
 
-def test_static_export_embeds_a_sections_own_markdown_image(tmp_path: Path) -> None:
+def test_static_export_embeds_a_sections_own_markdown_image(estate: Path) -> None:
     # ![capture](evidence/x.png) renders client-side from the raw markdown (marked.parse), so
     # a relative path resolves against nothing once the file is opened from anywhere but the
     # exact export location -- the static export has no server left to serve it either.
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
-    (tmp_path / "evidence").mkdir()
-    (tmp_path / "evidence" / "x.png").write_bytes(_PNG_1PX)
+    (estate / "evidence").mkdir()
+    (estate / "evidence" / "x.png").write_bytes(_PNG_1PX)
     node_repo.save_section(
         NodeSection(
             node_id="AUTH",
@@ -137,8 +133,8 @@ def test_static_export_embeds_a_sections_own_markdown_image(tmp_path: Path) -> N
         )
     )
 
-    out_file = tmp_path / "dashboard.html"
-    content = export_static_html(tmp_path, out_file).read_text(encoding="utf-8")
+    out_file = estate / "dashboard.html"
+    content = export_static_html(estate, out_file).read_text(encoding="utf-8")
 
     # The section's own content is what tree.js/detail.js render as markdown client side.
     static_match = re.search(r"window.STATIC_DATA = (\{.*?\});</script>", content)
@@ -157,13 +153,9 @@ def test_find_available_port() -> None:
     assert port >= 6701
 
 
-def test_cli_web_export_command(tmp_path: Path) -> None:
-    # Initialize repo
-    res_init = runner.invoke(app, ["init", "--path", str(tmp_path)])
-    assert res_init.exit_code == 0
-
-    out_file = tmp_path / "exported.html"
-    res_export = runner.invoke(app, ["web", "export", "-o", str(out_file), "--path", str(tmp_path)])
+def test_cli_web_export_command(estate: Path) -> None:
+    out_file = estate / "exported.html"
+    res_export = runner.invoke(app, ["web", "export", "-o", str(out_file), "--path", str(estate)])
     assert res_export.exit_code == 0
     assert "Exported static HTML visualizer" in res_export.stdout
     assert out_file.exists()
@@ -195,10 +187,11 @@ SEEDED_DISPLAY = {
 }
 
 
-@pytest.fixture
-def every_display_project(tmp_path: Path) -> Path:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
+@pytest.fixture(scope="module")
+def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("display") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    db_mgr = DatabaseManager(root / ".taskmanager")
     node_repo = NodeRepository(db_mgr)
     for node_id, kind in (("SPEC", NodeKind.SPEC), ("PLAN", NodeKind.PLAN)):
         node_repo.save_node(
@@ -287,38 +280,24 @@ def every_display_project(tmp_path: Path) -> Path:
         action=Action.IMPLEMENT,
         acquired_at=datetime.now(tz=UTC),
         last_heartbeat=datetime.now(tz=UTC),
-        ttl_seconds=300,
+        ttl_seconds=86400,
     )
     assert RuntimeRepository(db_mgr).claim(
         lease,
         [FileLock(file_path=locked_key("web", shared_path), task_id="T-IMPLEMENTING")],
         claimed,
     )
-    return tmp_path
+    _add_container_graphs(node_repo)
+    return root
 
 
-def test_a_plan_reads_the_display_of_its_started_descendant(
-    every_display_project: Path,
-) -> None:
-    plan = TestClient(create_app(every_display_project)).get("/api/nodes/PLAN").json()
-    # Nothing re-derived the stored rollup, so the display reads the started descendant.
-    assert (plan["node"]["status"], plan["display"]) == ("READY", "IMPLEMENTING")
+@pytest.fixture(scope="module")
+def client(every_display_project: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(every_display_project)) as shared:
+        yield shared
 
 
-@pytest.mark.parametrize(("task_id", "display"), sorted(SEEDED_DISPLAY.items()))
-def test_every_seeded_task_reads_its_display_status(
-    every_display_project: Path, task_id: str, display: str
-) -> None:
-    detail = TestClient(create_app(every_display_project)).get(f"/api/nodes/{task_id}").json()
-    assert detail["display"] == display
-
-
-def test_a_container_shows_its_stored_status_beside_its_display(
-    tmp_path: Path,
-) -> None:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+def _add_container_graphs(node_repo: NodeRepository) -> None:
     node_repo.save_node(Node(id="S", kind=NodeKind.SPEC, title="Spec", status=Status.READY))
     node_repo.save_node(Node(id="S-P1", kind=NodeKind.PLAN, title="Plan", status=Status.READY))
     node_repo.add_relation(
@@ -330,25 +309,16 @@ def test_a_container_shows_its_stored_status_beside_its_display(
     node_repo.add_relation(
         NodeRelation(source_id="S-P1", target_id="S-P1-T1", relation_type=RelationType.CONTAINS)
     )
-
-    spec = TestClient(create_app(tmp_path)).get("/api/nodes/S").json()
-    # Nothing re-derived the stored rollup, so the display reads the started descendant.
-    assert (spec["node"]["status"], spec["display"]) == ("READY", "IMPLEMENTING")
-
-
-def test_standalone_plans_and_a_specs_children_all_reach_the_root(tmp_path: Path) -> None:
-    # A DB can hold specs and, separately, plans with no spec parent at all --
-    # both must reach the root, not just whichever the (now-removed)
-    # `if specs / else` split happened to pick.
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
-    node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
-    node_repo.save_node(Node(id="SPEC-PLAN", kind=NodeKind.PLAN, title="Spec-parented plan"))
+    # A DB can hold specs and, separately, plans with no spec parent at all: both must reach the
+    # root, not just whichever an `if specs / else` split happened to pick.
+    node_repo.save_node(Node(id="ROOT-SPEC", kind=NodeKind.SPEC, title="Spec"))
+    node_repo.save_node(Node(id="ROOT-SPEC-PLAN", kind=NodeKind.PLAN, title="Spec-parented plan"))
     node_repo.save_node(Node(id="STANDALONE-PLAN", kind=NodeKind.PLAN, title="Standalone plan"))
     node_repo.save_node(Node(id="STANDALONE-TASK", kind=NodeKind.TASK, title="Standalone task"))
     node_repo.add_relation(
-        NodeRelation(source_id="SPEC", target_id="SPEC-PLAN", relation_type=RelationType.CONTAINS)
+        NodeRelation(
+            source_id="ROOT-SPEC", target_id="ROOT-SPEC-PLAN", relation_type=RelationType.CONTAINS
+        )
     )
     node_repo.add_relation(
         NodeRelation(
@@ -357,23 +327,53 @@ def test_standalone_plans_and_a_specs_children_all_reach_the_root(tmp_path: Path
             relation_type=RelationType.CONTAINS,
         )
     )
+    # The page shows Open/Answered/Withdrawn for a decision dependency rather than the stored
+    # NOT_STARTED/COMPLETED/ABANDONED, so the detail carries the dependency's own kind.
+    node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task"))
+    node_repo.save_node(
+        Node(
+            id="decision-D1", kind=NodeKind.DECISION, title="Which way?", status=DecisionStatus.OPEN
+        )
+    )
+    node_repo.add_relation(
+        NodeRelation(source_id="T1", target_id="decision-D1", relation_type=RelationType.DEPENDS_ON)
+    )
 
-    nodes = TestClient(create_app(tmp_path)).get("/api/estate").json()["nodes"]
-    assert {i for i, n in nodes.items() if n["parent"] is None} >= {"STANDALONE-PLAN", "SPEC"}
+
+def test_a_plan_reads_the_display_of_its_started_descendant(client: TestClient) -> None:
+    plan = client.get("/api/nodes/PLAN").json()
+    # Nothing re-derived the stored rollup, so the display reads the started descendant.
+    assert (plan["node"]["status"], plan["display"]) == ("READY", "IMPLEMENTING")
+
+
+@pytest.mark.parametrize(("task_id", "display"), sorted(SEEDED_DISPLAY.items()))
+def test_every_seeded_task_reads_its_display_status(
+    client: TestClient, task_id: str, display: str
+) -> None:
+    assert client.get(f"/api/nodes/{task_id}").json()["display"] == display
+
+
+def test_a_container_shows_its_stored_status_beside_its_display(client: TestClient) -> None:
+    spec = client.get("/api/nodes/S").json()
+    # Nothing re-derived the stored rollup, so the display reads the started descendant.
+    assert (spec["node"]["status"], spec["display"]) == ("READY", "IMPLEMENTING")
+
+
+def test_standalone_plans_and_a_specs_children_all_reach_the_root(client: TestClient) -> None:
+    nodes = client.get("/api/estate").json()["nodes"]
+    assert {i for i, n in nodes.items() if n["parent"] is None} >= {"STANDALONE-PLAN", "ROOT-SPEC"}
     assert nodes["STANDALONE-PLAN"]["children"] == ["STANDALONE-TASK"]
-    assert nodes["SPEC"]["children"] == ["SPEC-PLAN"]
+    assert nodes["ROOT-SPEC"]["children"] == ["ROOT-SPEC-PLAN"]
 
 
-def test_a_task_body_carries_its_dependents(every_display_project: Path) -> None:
-    client = TestClient(create_app(every_display_project))
-
+def test_a_task_body_carries_its_dependents(client: TestClient) -> None:
     assert client.get("/api/nodes/T-BLOCKED").json()["dependent_details"] == []
     implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
     assert [d["id"] for d in implementing["dependent_details"]] == ["T-BLOCKED"]
 
 
-def test_a_task_lists_its_dependencies_with_their_own_status(every_display_project: Path) -> None:
-    blocked = TestClient(create_app(every_display_project)).get("/api/nodes/T-BLOCKED").json()
+def test_a_task_lists_its_dependencies_with_their_own_status(client: TestClient) -> None:
+    blocked = client.get("/api/nodes/T-BLOCKED").json()
 
     assert blocked["display"] == "BLOCKED_BY_TASK"
     assert blocked["dependency_details"] == [
@@ -392,30 +392,15 @@ def test_a_task_lists_its_dependencies_with_their_own_status(every_display_proje
             "finished": True,
         },
     ]
+    assert [d["id"] for d in blocked["dependency_details"] if not d["finished"]] == [
+        "T-IMPLEMENTING"
+    ]
 
 
 def test_dependency_details_carry_kind_so_the_page_can_tell_a_decision_apart(
-    tmp_path: Path,
+    client: TestClient,
 ) -> None:
-    # The page shows Open/Answered/Withdrawn for a decision dependency rather than the
-    # NOT_STARTED/COMPLETED/ABANDONED it reuses in storage; it needs the node's own kind to
-    # tell a decision dependency apart from a task one to do that.
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
-    node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task"))
-    node_repo.save_node(
-        Node(
-            id="decision-D1", kind=NodeKind.DECISION, title="Which way?", status=DecisionStatus.OPEN
-        )
-    )
-    node_repo.add_relation(
-        NodeRelation(source_id="T1", target_id="decision-D1", relation_type=RelationType.DEPENDS_ON)
-    )
-
-    detail = TestClient(create_app(tmp_path)).get("/api/nodes/T1").json()
-
-    assert detail["dependency_details"] == [
+    assert client.get("/api/nodes/T1").json()["dependency_details"] == [
         {
             "id": "decision-D1",
             "title": "Which way?",
@@ -426,20 +411,14 @@ def test_dependency_details_carry_kind_so_the_page_can_tell_a_decision_apart(
     ]
 
 
-def test_node_detail_lists_dependencies_and_every_section(every_display_project: Path) -> None:
-    client = TestClient(create_app(every_display_project))
-    blocked = client.get("/api/nodes/T-BLOCKED").json()
+def test_node_detail_lists_every_section(client: TestClient) -> None:
     deferred = client.get("/api/nodes/T-DEFERRED").json()
 
-    assert [d["id"] for d in blocked["dependency_details"] if not d["finished"]] == [
-        "T-IMPLEMENTING"
-    ]
     assert deferred["display"] == "DEFERRED"
     assert deferred["sections"][0]["content"] == "line one\nline two"
 
 
-def test_node_bodies_carry_repo_and_models_for_filtering(every_display_project: Path) -> None:
-    client = TestClient(create_app(every_display_project))
+def test_node_bodies_carry_repo_and_models_for_filtering(client: TestClient) -> None:
     completed = client.get("/api/nodes/T-COMPLETED").json()
     implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
 
@@ -464,10 +443,9 @@ def test_static_export_embeds_every_seeded_node_and_the_shell(
     assert '<main id="main">' in html
 
 
-def test_index_names_the_project_from_config(tmp_path: Path) -> None:
-    (tmp_path / ".taskmanager").mkdir()
-    (tmp_path / ".taskmanager" / "config.yaml").write_text("name: Billing\n", encoding="utf-8")
+def test_index_names_the_project_from_config(estate: Path) -> None:
+    (estate / ".taskmanager" / "config.yaml").write_text("name: Billing\n", encoding="utf-8")
 
-    res = TestClient(create_app(tmp_path)).get("/")
+    res = TestClient(create_app(estate)).get("/")
 
     assert "<title>Billing</title>" in res.text

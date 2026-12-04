@@ -1,22 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { loadPage, jsonResponse } from './dom.mjs';
+import { recorded } from './estates.mjs';
 
-const root = fileURLToPath(new URL('../..', import.meta.url));
 let produced = null;
 
-// The real LiveHub's frames over real CLI writes (`live_frames.py`), run once per process.
+// The real LiveHub's frames over real CLI writes (`live_frames.py`), cached by the seed cache.
 function liveFrames() {
-  produced ??= JSON.parse(
-    execFileSync('uv', ['run', 'python', 'tests/web/live_frames.py'], {
-      cwd: root,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 300_000,
-    }),
-  );
+  produced ??= recorded('live_frames.py');
   return produced;
 }
 

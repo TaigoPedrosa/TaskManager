@@ -8,10 +8,17 @@ line with escape codes and turn every plain-text assertion on rich output red.
 
 import os
 import shutil
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+
+pytest_plugins = [
+    "support.clock",
+    "support.durations",
+    "support.estates",
+    "support.repos",
+    "support.seeds",
+]
 
 for name in ("FORCE_COLOR", "GITHUB_ACTIONS", "PY_COLORS"):
     os.environ.pop(name, None)
@@ -24,6 +31,23 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 os.environ["GIT_CONFIG_COUNT"] = "1"
 os.environ["GIT_CONFIG_KEY_0"] = "user.useConfigOnly"
 os.environ["GIT_CONFIG_VALUE_0"] = "true"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--scale", action="store_true", help="run the tests marked `scale`")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "scale: a scale property at its real size; needs --scale")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if config.getoption("--scale"):
+        return
+    kept = [item for item in items if item.get_closest_marker("scale") is None]
+    if len(kept) != len(items):
+        config.hook.pytest_deselected(items=[i for i in items if i not in kept])
+        items[:] = kept
 
 
 @pytest.fixture(autouse=True)
@@ -62,28 +86,3 @@ def _no_codegraph_but_the_tests_own(
         return found if Path(found).resolve().is_relative_to(own) else None
 
     monkeypatch.setattr(shutil, "which", tests_own_codegraph)
-
-
-def _seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> Path:
-    import importlib.util
-
-    script = Path(__file__).parent / "web" / "seed_estate.py"
-    spec = importlib.util.spec_from_file_location("seed_estate", script)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    root = tmp_path_factory.mktemp(f"seeded-{variant}")
-    module.seed(root, variant)
-    return root
-
-
-@pytest.fixture(scope="session")
-def seeded_overflow_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return _seeded(tmp_path_factory, "overflow")
-
-
-@pytest.fixture(scope="session")
-def fresh_full_root(tmp_path_factory: pytest.TempPathFactory) -> Callable[[], Path]:
-    """Seeds a `full` estate of the caller's own: a copy of one keeps the absolute paths
-    (worktree_dir, origin, worktree gitdirs) of the root it came from, so writes would reach it."""
-    return lambda: _seeded(tmp_path_factory, "full")

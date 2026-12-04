@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 from click.testing import Result
+from support.clock import FakeClock
+from support.repos import copy_repo
+from test_claims_codegraph import FakeCodegraph, indexed, install_codegraph
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -15,15 +18,10 @@ from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.engine import doctor
 from taskmanager.engine.config import ConfigError, ConfigStore
-from taskmanager.engine.verification import VerificationEngine
+from taskmanager.engine.verification import TreeIndexError, VerificationEngine, indexed_tree
 
 runner = CliRunner()
 
-# `init` marks the exported tree indexed and `query` answers for any search.
-STUB = """#!/bin/sh
-if [ "$1" = init ]; then for arg; do dir=$arg; done; mkdir -p "$dir/.codegraph"; fi
-echo '[]'
-"""
 NOT_AN_OBJECT = "has codegraph_query_json '[\"kind\"]', which is not a JSON object of query flags"
 
 
@@ -42,17 +40,15 @@ def _tool(bin_dir: Path, script: str) -> Path:
 
 
 @pytest.fixture
-def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A tm root whose target repo `app` has a codegraph index, with a stub codegraph on PATH."""
-    _tool(tmp_path / "bin", STUB)
-    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
-    repo = tmp_path / "root" / "app"
-    repo.mkdir(parents=True)
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    (repo / ".codegraph").mkdir()
-    (repo / ".codegraph" / "codegraph.db").touch()
+def codegraph(clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeCodegraph:
+    return install_codegraph(clock, monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def root(tmp_path: Path, codegraph: FakeCodegraph) -> Path:
+    """A tm root whose target repo `app` has a codegraph index."""
+    repo = copy_repo(tmp_path / "origin.git", tmp_path / "root" / "app")
+    indexed(repo)
     return tmp_path / "root"
 
 
@@ -117,17 +113,37 @@ def test_a_cache_of_no_commits_is_refused(tmp_path: Path) -> None:
         ConfigStore(tmp_path).set("codegraph.cache_commits", "0")
 
 
-# -- query flags on `tm verify add` ------------------------------------------------------------
+def test_an_init_that_fails_leaves_the_commit_unindexed_and_names_what_codegraph_said(
+    root: Path, codegraph: FakeCodegraph
+) -> None:
+    (sha,) = _commits(root, 1)
+    codegraph.answers["fails"] = "init"
+
+    with pytest.raises(
+        TreeIndexError, match="`codegraph init` failed with exit code 1: init broke"
+    ):
+        indexed_tree(root, root / "app", sha)
+
+    assert _cached(root) == set()
+
+
+def test_an_init_past_its_timeout_leaves_the_commit_unindexed(
+    root: Path, codegraph: FakeCodegraph
+) -> None:
+    (sha,) = _commits(root, 1)
+    codegraph.answers["blocks"] = "init"
+
+    with pytest.raises(TreeIndexError, match="`codegraph init` timed out after 0.5 seconds"):
+        indexed_tree(root, root / "app", sha, 0.5)
+
+    assert _cached(root) == set()
 
 
 @pytest.fixture
-def estate(tmp_path: Path) -> Path:
-    """An estate holding task P-1 with no verifications."""
-    path = tmp_path / "estate"
-    path.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(path)]).exit_code == 0
-    assert _import(path, []).exit_code == 0
-    return path
+def task_estate(estate: Path) -> Path:
+    """The template estate holding task P-1 with no verifications."""
+    assert _import(estate, []).exit_code == 0
+    return estate
 
 
 def _import(estate: Path, checks: list[dict[str, str]]) -> Result:
@@ -160,8 +176,9 @@ def _add(estate: Path, query_json: str) -> list[str]:
 
 
 def test_verify_add_refuses_query_flags_that_are_not_an_object_as_import_does(
-    estate: Path,
+    task_estate: Path,
 ) -> None:
+    estate = task_estate
     check = {"type": "codegraph_query", "target_path": "x", "expected_pattern": "x"}
     imported = _import(estate, [{**check, "codegraph_query_json": '["kind"]'}])
     added = runner.invoke(app, _add(estate, '["kind"]'))
@@ -173,37 +190,31 @@ def test_verify_add_refuses_query_flags_that_are_not_an_object_as_import_does(
     assert _listed(estate) == []
 
 
-def test_verify_add_refuses_query_flags_that_are_not_json(estate: Path) -> None:
-    added = runner.invoke(app, _add(estate, '{"kind"'))
+def test_verify_add_refuses_query_flags_that_are_not_json(task_estate: Path) -> None:
+    added = runner.invoke(app, _add(task_estate, '{"kind"'))
 
     assert added.exit_code == 1
     assert "which is not a JSON object of query flags" in " ".join(added.output.split())
-    assert _listed(estate) == []
+    assert _listed(task_estate) == []
 
 
-def test_verify_add_stores_query_flags_that_list_reads_back(estate: Path) -> None:
+def test_query_flags_are_stored_read_back_and_survive_an_export_and_a_restore(
+    task_estate: Path, tmp_path: Path
+) -> None:
     flags = '{"kind": "function", "limit": 20}'
 
-    added = runner.invoke(app, _add(estate, flags))
+    added = runner.invoke(app, _add(task_estate, flags))
 
     assert added.exit_code == 0, added.output
-    assert [r["codegraph_query_json"] for r in _listed(estate)] == [flags]
-
-
-def test_query_flags_survive_an_export_and_a_restore(estate: Path, tmp_path: Path) -> None:
-    flags = '{"kind": "function"}'
-    assert runner.invoke(app, _add(estate, flags)).exit_code == 0
+    assert [r["codegraph_query_json"] for r in _listed(task_estate)] == [flags]
     exported = tmp_path / "export"
-    assert runner.invoke(app, ["export", str(exported), "-C", str(estate)]).exit_code == 0
+    assert runner.invoke(app, ["export", str(exported), "-C", str(task_estate)]).exit_code == 0
     restored = tmp_path / "restored"
 
     res = runner.invoke(app, ["restore", str(exported), "-C", str(restored)])
 
     assert res.exit_code == 0, res.output
     assert [r["codegraph_query_json"] for r in _listed(restored)] == [flags]
-
-
-# -- the suite's own codegraph -----------------------------------------------------------------
 
 
 def test_a_codegraph_the_test_did_not_put_on_path_is_never_found_or_run(

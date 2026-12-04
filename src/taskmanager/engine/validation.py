@@ -11,10 +11,11 @@ from typing import Final, Protocol
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.lifecycle import REOPENABLE
 from taskmanager.core.status import EXITS, IN_STEP, ON_TARGET, Merge, Status
-from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.node_repo import NodeRepository, declared_files_of
 from taskmanager.engine.chains import TOP, landing_target, target
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.git import tracking, valid_branch
+from taskmanager.engine.rows import row_refusal
 from taskmanager.engine.snapshot import ORIGIN_MAIN
 from taskmanager.engine.stepgraph import (
     SnapNode,
@@ -345,6 +346,17 @@ def _new_verifications(
                 refusals.append(
                     Refusal(node_id, 14, f"{node_id}: {retired_verification(v.verification_type)}")
                 )
+            continue
+        if v.verification_type == VerificationType.TEST_COMMAND and not restoring:
+            refusal = row_refusal(
+                v.target_path,
+                v.expected_pattern or "",
+                declared_files_of(
+                    after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
+                ),
+            )
+            if refusal is not None:
+                refusals.append(Refusal(node_id, 14, refusal))
             continue
         if v.verification_type != VerificationType.CODEGRAPH_QUERY:
             continue

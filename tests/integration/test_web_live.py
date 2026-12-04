@@ -5,13 +5,14 @@ import asyncio
 import functools
 import json
 import logging
+import shutil
 import socket
 import sqlite3
 import sys
 import threading
-import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime, timedelta
+from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -42,6 +43,7 @@ from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.engine.archive import archive_path, archived_repo
 from taskmanager.engine.config import LEASE_TTL_DEFAULTS
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web import live
@@ -52,7 +54,9 @@ from taskmanager.web.live import LiveHub, Session
 # directory is on sys.path -- true already when a full run collects it first, not when this
 # file's own suite runs alone.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "perf"))
-from estate import built, copy_of, open_repo
+from estate import LARGE, SCALE, SMALL
+from estate import seed as seed_nodes
+from support.clock import START
 
 
 def run_async[**P](fn: Callable[P, Awaitable[None]]) -> Callable[P, None]:
@@ -85,11 +89,9 @@ class Estate:
         self.builder = SnapshotBuilder(self.node_repo, self.runtime_repo, self.job_repo)
         self.assets_dir = db.taskmanager_dir / "assets"
 
-    @classmethod
-    def fresh(cls, root: Path) -> Estate:
-        db = DatabaseManager(root / ".taskmanager")
-        db.init_all()
-        return cls(db)
+    @property
+    def root(self) -> Path:
+        return self.db.taskmanager_dir.parent
 
     def add(
         self,
@@ -139,7 +141,7 @@ class Estate:
                 branch_name=f"tm/{node_id}",
                 action=Action.IMPLEMENT,
                 ttl_seconds=ttl_seconds,
-                last_heartbeat=last_heartbeat or datetime.now(tz=UTC),
+                last_heartbeat=last_heartbeat or START,
             ),
             [FileLock(file_path=f"src/{node_id}.py", task_id=node_id)],
         )
@@ -161,9 +163,24 @@ class Estate:
         )
 
 
+@pytest.fixture(scope="module")
+def archive_template(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An empty `archive.db`, which the first read of an archive builds and syncs to disk."""
+    root = tmp_path_factory.mktemp("archive") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    archived_repo(root)
+    return archive_path(root)
+
+
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate.fresh(tmp_path)
+def estate(estate: Path, archive_template: Path) -> Estate:
+    """The template estate with the ledger `tm init` and `tm config set` wrote emptied, so a
+    test's first event is its own."""
+    shutil.copy(archive_template, archive_path(estate))
+    db = DatabaseManager(estate / ".taskmanager")
+    with closing(sqlite3.connect(db.ledger_db)) as conn, conn:
+        conn.execute("DELETE FROM ledger_events")
+    return Estate(db)
 
 
 def _socket(session: Session) -> FakeSocket:
@@ -363,7 +380,7 @@ async def test_a_tick_with_no_change_sends_nothing_to_any_session(estate: Estate
 async def test_a_lease_going_stale_with_no_write_sends_its_run_as_held(estate: Estate) -> None:
     estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
     ttl = LEASE_TTL_DEFAULTS[Action.IMPLEMENT]
-    beat = datetime.now(tz=UTC)
+    beat = START
     estate.lease("T1", ttl_seconds=ttl, last_heartbeat=beat)
     estate.start("T1")
     clock = {"now": beat}
@@ -406,8 +423,8 @@ async def test_a_stale_lease_does_not_keep_the_hub_rebuilding(
     estate: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     estate.add("T1", NodeKind.TASK, status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.lease("T1", ttl_seconds=1, last_heartbeat=datetime.now(tz=UTC) - timedelta(hours=1))
-    hub = estate.hub()
+    estate.lease("T1", ttl_seconds=1, last_heartbeat=START - timedelta(hours=1))
+    hub = estate.hub(clock=lambda: START)
     builds: list[None] = []
     original = hub._build
     monkeypatch.setattr(hub, "_build", lambda w: (builds.append(None), original(w))[1])
@@ -466,7 +483,7 @@ async def test_a_new_ledger_row_reaches_each_live_window_it_matches_in_one_event
     estate.add("T1", NodeKind.TASK)
     estate.add("T2", NodeKind.TASK)
     # Set, but still ahead: the row falls inside it, and only the null `to` makes a window live.
-    bounded = {"from": None, "to": (datetime.now(tz=UTC) + timedelta(days=1)).isoformat()}
+    bounded = {"from": None, "to": (START + timedelta(days=1)).isoformat()}
     hub, session = await started(estate, windows={"timeline": LIVE, "item": {**LIVE, "node": "T1"}})
     elsewhere = hub.open_session(FakeSocket())
     await subscribe(
@@ -851,7 +868,7 @@ async def test_a_build_that_raises_is_logged_with_its_traceback_and_retried_afte
     estate: Estate, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     estate.add("S1", NodeKind.SPEC)
-    clock = {"now": datetime.now(tz=UTC)}
+    clock = {"now": START}
     hub = estate.hub(clock=lambda: clock["now"])
     await hub.refresh()
     session = hub.open_session(FakeSocket())
@@ -1054,10 +1071,8 @@ async def test_a_refresh_that_raises_anything_else_keeps_the_document_and_never_
 
 
 def test_the_live_loop_survives_a_refresh_that_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
     calls: list[int] = []
     recovered = threading.Event()
 
@@ -1070,18 +1085,16 @@ def test_the_live_loop_survives_a_refresh_that_raises(
 
     monkeypatch.setattr(LiveHub, "refresh", flaky_refresh)
 
-    with TestClient(create_app(tmp_path)):
+    with TestClient(create_app(estate.root)):
         assert recovered.wait(timeout=10)
 
 
-def test_the_real_app_answers_ws_with_the_protocol(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
-    NodeRepository(db).save_node(Node(id="S1", kind=NodeKind.SPEC, title="S1"))
+def test_the_real_app_answers_ws_with_the_protocol(estate: Estate) -> None:
+    estate.add("S1", NodeKind.SPEC)
 
     # `with` runs the app's lifespan (uvicorn always does; a client built without it never
     # sends the ASGI startup message, so the hub would never have built at all).
-    with TestClient(create_app(tmp_path)) as client, client.websocket_connect("/ws") as ws:
+    with TestClient(create_app(estate.root)) as client, client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "subscribe", "id": 1, "watch": [], "windows": {}, "reset": True})
         message = ws.receive_json()
 
@@ -1089,21 +1102,20 @@ def test_the_real_app_answers_ws_with_the_protocol(tmp_path: Path) -> None:
     assert list(message["estate"]["nodes"]) == ["S1"]
 
 
-# -- budgets on the 1,000-node, 5,000-run estate ------------------------------------------------
+# -- budgets by estate size ------------------------------------------------
 
 
 def _seed_runs(db: DatabaseManager, runs: int) -> None:
     """`runs` claims, each released, spread round robin over the estate's tasks."""
     with sqlite3.connect(db.state_db) as conn:
         tasks = [r[0] for r in conn.execute("SELECT id FROM nodes WHERE kind = 'task'")]
-    start = datetime(2026, 1, 1, tzinfo=UTC)
     rows = []
     for i in range(runs):
         for offset, command, payload in (
             (0, "task start", {"action": "implement", "agent": "a1", "from": "READY"}),
             (1, "task release", {"from": "IMPLEMENTING", "to": "READY", "event": "release"}),
         ):
-            at = start + timedelta(seconds=2 * i + offset)
+            at = START + timedelta(seconds=2 * i + offset)
             rows.append(
                 (
                     at.strftime("%Y-%m-%d %H:%M:%S.%f"),
@@ -1126,6 +1138,7 @@ def _seed_runs(db: DatabaseManager, runs: int) -> None:
 def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
     """The reset snapshot as `tm web`'s uvicorn sends it to a client that negotiates
     permessage-deflate, with the bytes that carried it on the wire and the extensions in force."""
+    # The listener is already accepting, so the connect below queues until the server starts.
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
@@ -1137,16 +1150,13 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
             extensions=[ClientPerMessageDeflateFactory()],
             max_size=None,
         )
-        deadline = time.monotonic() + 300
-        while not server.started:
-            assert thread.is_alive(), "the server stopped before it started"
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
-        with socket.create_connection(("127.0.0.1", port), timeout=300) as conn:
+        with socket.create_connection(("127.0.0.1", port), timeout=60) as conn:
             client.send_request(client.connect())
             conn.sendall(b"".join(client.data_to_send()))
             while not client.events_received():
-                client.receive_data(conn.recv(65536))
+                data = conn.recv(65536)
+                assert data, "the server closed before the handshake"
+                client.receive_data(data)
 
             client.send_text(
                 json.dumps(
@@ -1169,25 +1179,32 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
         thread.join(timeout=10)
 
 
-@pytest.fixture(scope="session")
-def built_1000() -> Path:
-    return built(111)
+WIRE_BYTES_PER_ITEM = 100
 
 
-@pytest.mark.xdist_group("perf-estate")
-def test_budgets_on_the_1000_node_estate(tmp_path: Path, built_1000: Path) -> None:
-    node_repo = open_repo(copy_of(111, tmp_path))
-    estate = Estate(node_repo.db)
-    _seed_runs(estate.db, 5000)
+@pytest.fixture
+def sized(
+    estate_template: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[[dict[str, int], int], Estate]:
+    """`sized(size, runs)`: a new estate of that many nodes and released claims."""
 
-    snapshot, wire, extensions = _wire_snapshot(create_app(tmp_path))
+    def make(size: dict[str, int], runs: int) -> Estate:
+        root = tmp_path_factory.mktemp("sized") / "estate"
+        shutil.copytree(estate_template, root, symlinks=True)
+        estate = Estate(seed_nodes(root, **size).db)
+        _seed_runs(estate.db, runs)
+        return estate
 
+    return make
+
+
+def _wire_bytes_and_ops(estate: Estate) -> tuple[int, int]:
+    """The wire bytes of the reset snapshot and the item count it carries; the same estate's
+    idle refresh sends nothing and one write sends one node op."""
+    snapshot, wire, extensions = _wire_snapshot(create_app(estate.root))
     assert [type(e) for e in extensions] == [PerMessageDeflate]
     assert snapshot["type"] == "snapshot"
-    assert len(snapshot["estate"]["nodes"]) == 1000
-    assert len(snapshot["estate"]["runs"]) == 5000
     assert snapshot["windows"] == {}
-    assert wire <= 600_000
 
     async def run() -> tuple[FakeSocket, list[dict[str, Any]]]:
         hub = estate.hub()
@@ -1207,3 +1224,29 @@ def test_budgets_on_the_1000_node_estate(tmp_path: Path, built_1000: Path) -> No
     assert idle == []
     [write] = fake.sent[1:]
     assert [(i["op"], i["node"]["id"]) for i in write["items"]] == [("node", "P0-T0")]
+    return wire, len(snapshot["estate"]["nodes"]) + len(snapshot["estate"]["runs"])
+
+
+def _assert_wire_grows_within_budget(
+    sized: Callable[[dict[str, int], int], Estate],
+    small: tuple[dict[str, int], int],
+    large: tuple[dict[str, int], int],
+) -> None:
+    (small_wire, small_items), (large_wire, large_items) = (
+        _wire_bytes_and_ops(sized(*case)) for case in (small, large)
+    )
+    assert large_items > small_items
+    assert large_wire - small_wire <= WIRE_BYTES_PER_ITEM * (large_items - small_items)
+
+
+def test_the_snapshot_wire_grows_within_its_per_item_budget_from_a_small_to_a_larger_estate(
+    sized: Callable[[dict[str, int], int], Estate],
+) -> None:
+    _assert_wire_grows_within_budget(sized, (SMALL, 10), (LARGE, 100))
+
+
+@pytest.mark.scale
+def test_the_snapshot_wire_grows_within_its_per_item_budget_to_1000_nodes_and_5000_runs(
+    sized: Callable[[dict[str, int], int], Estate],
+) -> None:
+    _assert_wire_grows_within_budget(sized, (LARGE, 100), (SCALE, 5000))

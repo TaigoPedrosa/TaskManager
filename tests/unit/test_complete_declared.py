@@ -1,7 +1,8 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, commit, declare, gated, make_estate, stored
+from lifecycle_estate import add, commit, declare, gated, stored
+from template_claims import claims_on
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
@@ -13,8 +14,8 @@ from taskmanager.engine.operations import OperationError
 MIGRATION = "migrations/0001_init.py"
 
 
-def started(tmp_path: Path, config: ProjectConfig | None = None) -> tuple[Claims, Path]:
-    claims = make_estate(tmp_path, config=config or gated("api"))
+def started(estate: Path, config: ProjectConfig | None = None) -> tuple[Claims, Path]:
+    claims = claims_on(estate, config=config or gated("api"))
     add(claims, "T1", files=["src/a.py"])
     worktree = claims.start("T1", "agent", "s1").worktree
     assert worktree is not None
@@ -22,9 +23,9 @@ def started(tmp_path: Path, config: ProjectConfig | None = None) -> tuple[Claims
 
 
 def test_a_step_that_commits_an_undeclared_path_cannot_close_until_it_is_declared_or_removed(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims, worktree = started(tmp_path)
+    claims, worktree = started(estate)
     commit(worktree, "src/a.py", "a = 1\n", "a")
     commit(worktree, "build/out.bin", "x\n", "out")
 
@@ -38,8 +39,8 @@ def test_a_step_that_commits_an_undeclared_path_cannot_close_until_it_is_declare
     assert claims.runtime.get_lease("T1") is not None
 
 
-def test_declaring_the_path_closes_the_step(tmp_path: Path) -> None:
-    claims, worktree = started(tmp_path)
+def test_declaring_the_path_closes_the_step(estate: Path) -> None:
+    claims, worktree = started(estate)
     commit(worktree, "src/a.py", "a = 1\n", "a")
     commit(worktree, "build/out.bin", "x\n", "out")
     declare(claims, "T1", "build/out.bin")
@@ -47,8 +48,8 @@ def test_declaring_the_path_closes_the_step(tmp_path: Path) -> None:
     assert claims.complete("T1") == Status.IMPLEMENTED
 
 
-def test_a_path_locked_by_a_verification_target_counts_as_declared(tmp_path: Path) -> None:
-    claims, worktree = started(tmp_path)
+def test_a_path_locked_by_a_verification_target_counts_as_declared(estate: Path) -> None:
+    claims, worktree = started(estate)
     commit(worktree, "src/a.py", "a = 1\n", "a")
     commit(worktree, "build/out.bin", "x\n", "out")
     claims.nodes.add_verification(
@@ -63,11 +64,11 @@ def test_a_path_locked_by_a_verification_target_counts_as_declared(tmp_path: Pat
 
 
 def test_an_unlocked_file_and_a_migration_the_scan_declares_never_refuse_the_close(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
     config = gated("api")
     config.repos["api"].migrations = ["migrations/*.py"]
-    claims, worktree = started(tmp_path, config)
+    claims, worktree = started(estate, config)
     commit(worktree, "src/a.py", "a = 1\n", "a")
     commit(worktree, "uv.lock", "lock\n", "lock")
     commit(worktree, MIGRATION, "m = 1\n", "migration")
@@ -76,8 +77,8 @@ def test_an_unlocked_file_and_a_migration_the_scan_declares_never_refuse_the_clo
     assert MIGRATION in stored(claims, "T1").frontmatter["declared_files"]
 
 
-def test_a_fix_step_is_checked_like_an_implement_step(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+def test_a_fix_step_is_checked_like_an_implement_step(estate: Path) -> None:
+    claims = claims_on(estate, config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED, files=["src/a.py"])
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.BLOCKING, "src/a.py:1", "wrong")

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from claims_estate import copy_estate, seal
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -20,10 +21,18 @@ def tm(*args: str) -> str:
     return res.output
 
 
+@pytest.fixture(scope="module")
+def root_template(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return seeded(copy_estate(estate_template, tmp_path_factory.mktemp("report")))
+
+
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    tm("init", "-C", str(tmp_path))
-    ops = create_container(tmp_path).get(Operations)
+def root(root_template: Path, tmp_path: Path) -> Path:
+    return copy_estate(root_template, tmp_path)
+
+
+def seeded(root: Path) -> Path:
+    ops = create_container(root).get(Operations)
     ops.add_task("t", ops.add_plan("plan", ops.add_spec("spec", slug="S"), slug="P"), slug="t")
     for ordinal, (key, content) in enumerate(
         [("acceptance", "the acceptance line"), ("report", "the implementer's report")], 1
@@ -45,7 +54,8 @@ def root(tmp_path: Path) -> Path:
         Check(node_id=TASK, deleted="a.py:7", result=CheckResult.WAIVED, test="a log line")
     )
     ops.node_repo.add_note(Note(node_id=TASK, text="the implementer's note"))
-    return tmp_path
+    seal(root)
+    return root
 
 
 CHECKS = (

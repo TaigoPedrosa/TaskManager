@@ -1,20 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { loadPage } from './dom.mjs';
-
-const root = fileURLToPath(new URL('../..', import.meta.url));
+import { recorded as recordedFrames } from './estates.mjs';
 
 // The real LiveHub's frames over the `full` seed's CLI writes (`record_frames.py`).
-const recorded = JSON.parse(
-  execFileSync('uv', ['run', 'python', 'tests/web/record_frames.py'], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: 1 << 30,
-    timeout: 300_000,
-  }),
-);
+const recorded = recordedFrames('record_frames.py');
 
 test('the first snapshot and every recorded update leave store.js equal to a fresh snapshot', () => {
   const { watch, windows, frames, expected } = recorded;

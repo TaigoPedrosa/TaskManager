@@ -20,6 +20,8 @@ tm finding list <node-id> --open
 
 Each names its number, severity, where it is (`at`) and what breaks. A failed landing is one of them, recorded by tm with `at: landing`: a red on the node's own verifications, failures the merged tip added to the gate, a red verification after landing, or what an agent recorded; the latest entry of `tm section get <node-id>:merge` carries its full output. When the node's `outcome` (`tm task get <node-id> --yaml`) is `approve`, the node has landed and the open findings are the minor ones its review left: the fix continues its own branch with its target merged in, on top of what landed.
 
+The worktree may be sparse: `sparse` in the claim names each repository's cone, and `git sparse-checkout list` run in the worktree prints it. A path outside the cone is not on disk, and `git add` of it exits 1. Before reading or writing there, widen the tree with `git sparse-checkout add <dir>`; never run `git sparse-checkout set` or `git sparse-checkout disable`, which narrow or drop what the claim cut.
+
 Read the brief again only where a finding disputes it: `tm render <node-id> --view subagent`.
 
 A fix lands without a re-review unless the node is sensitive: its `sensitive:` frontmatter key names an area, or it writes a migration (`tm guide plan`, §2). A sensitive node's fix of blocking findings gets one re-review, scoped to the findings it answers, and a rejection there makes the node `FAILED`: tm investigates that first failure, and the failed decision after it is the owner's, never a second fix. A fix of minor findings is never re-reviewed. Either way this is the one pass: answer every open finding now, minor ones included.

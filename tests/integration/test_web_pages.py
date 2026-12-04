@@ -1,5 +1,7 @@
 """Non-live HTTP reads: `/api/decisions`, and the page, its item redirect and `/ws` booted the way `tm web` does."""
 
+import shutil
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,10 +18,8 @@ from taskmanager.web.app import create_app
 from taskmanager.web.live import LiveHub
 
 
-def _seed_basic(tmp_path: Path) -> NodeRepository:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+def _seed_basic(root: Path) -> NodeRepository:
+    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
     node_repo.save_node(Node(id="S1", kind=NodeKind.SPEC, title="Spec One"))
     node_repo.save_node(Node(id="S1-P1", kind=NodeKind.PLAN, title="Plan One"))
     node_repo.add_relation(
@@ -53,16 +53,26 @@ def _seed_decisions(node_repo: NodeRepository) -> None:
         )
 
 
+@pytest.fixture(scope="module")
+def seeded(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("pages") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    _seed_decisions(_seed_basic(root))
+    return root
+
+
+@pytest.fixture(scope="module")
+def client(seeded: Path) -> Iterator[TestClient]:
+    with TestClient(create_app(seeded)) as shared:
+        yield shared
+
+
 # -- /api/decisions: newest first, paginated, today's item shape kept ----------------------------
 
 
 def test_decisions_page_newest_first_and_page_through_with_a_stable_cursor(
-    tmp_path: Path,
+    client: TestClient,
 ) -> None:
-    node_repo = _seed_basic(tmp_path)
-    _seed_decisions(node_repo)
-    client = TestClient(create_app(tmp_path))
-
     page1 = client.get("/api/decisions", params={"limit": "2"}).json()
     assert [d["id"] for d in page1["items"]] == ["decision-c", "decision-b"]
     assert page1["next"] is not None
@@ -81,10 +91,9 @@ def test_decisions_page_newest_first_and_page_through_with_a_stable_cursor(
     assert page2["next"] is None
 
 
-def test_decisions_status_filter_keeps_only_that_tab(tmp_path: Path) -> None:
-    node_repo = _seed_basic(tmp_path)
-    _seed_decisions(node_repo)
-    client = TestClient(create_app(tmp_path))
+def test_decisions_status_filter_keeps_only_that_tab(estate: Path) -> None:
+    _seed_decisions(_seed_basic(estate))
+    client = TestClient(create_app(estate))
     client.post("/api/decisions/decision-b/answer", json={"text": "because"})
 
     open_page = client.get("/api/decisions", params={"status": "open"}).json()
@@ -94,11 +103,7 @@ def test_decisions_status_filter_keeps_only_that_tab(tmp_path: Path) -> None:
     assert [d["id"] for d in answered_page["items"]] == ["decision-b"]
 
 
-def test_decisions_cursor_from_a_different_status_filter_is_400(tmp_path: Path) -> None:
-    node_repo = _seed_basic(tmp_path)
-    _seed_decisions(node_repo)
-    client = TestClient(create_app(tmp_path))
-
+def test_decisions_cursor_from_a_different_status_filter_is_400(client: TestClient) -> None:
     page = client.get("/api/decisions", params={"status": "open", "limit": "1"}).json()
     cursor = page["next"]
     assert cursor is not None
@@ -113,9 +118,8 @@ VIEWS = ("/", "/now", "/decisions", "/specs", "/map", "/stats", "/timeline")
 
 
 def test_the_lifespan_builds_the_estate_before_any_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    seeded: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _seed_basic(tmp_path)
     refresh = LiveHub.refresh
     built: list[bool] = []
 
@@ -124,17 +128,17 @@ def test_the_lifespan_builds_the_estate_before_any_request(
         built.append(self.document is not None)
 
     monkeypatch.setattr(LiveHub, "refresh", recording)
-    with TestClient(create_app(tmp_path)):
+    with TestClient(create_app(seeded)):
         # The lifespan awaits its refresh before it creates the loop's task, so the first call is its own.
         assert built
         assert built[0] is True
 
 
-def test_every_view_answers_one_document_with_every_client_file_inlined(tmp_path: Path) -> None:
-    _seed_basic(tmp_path)
+def test_every_view_answers_one_document_with_every_client_file_inlined(
+    client: TestClient,
+) -> None:
     static = Path(ui.__file__).with_name("static")
-    with TestClient(create_app(tmp_path)) as client:
-        pages = {path: client.get(path) for path in VIEWS}
+    pages = {path: client.get(path) for path in VIEWS}
 
     assert {path: res.status_code for path, res in pages.items()} == dict.fromkeys(VIEWS, 200)
     for res in pages.values():
@@ -144,18 +148,15 @@ def test_every_view_answers_one_document_with_every_client_file_inlined(tmp_path
             assert (static / "js" / name).read_text().strip() in res.text
 
 
-def test_an_item_path_redirects_to_its_view_with_the_item_query(tmp_path: Path) -> None:
-    _seed_basic(tmp_path)
-    with TestClient(create_app(tmp_path)) as client:
-        for view in ("now", "decisions", "specs", "map", "stats", "timeline"):
-            res = client.get(f"/{view}/S1-P1-T1", follow_redirects=False)
-            assert res.status_code == 307
-            assert res.headers["location"] == f"/{view}?item=S1-P1-T1"
+def test_an_item_path_redirects_to_its_view_with_the_item_query(client: TestClient) -> None:
+    for view in ("now", "decisions", "specs", "map", "stats", "timeline"):
+        res = client.get(f"/{view}/S1-P1-T1", follow_redirects=False)
+        assert res.status_code == 307
+        assert res.headers["location"] == f"/{view}?item=S1-P1-T1"
 
 
-def test_ws_answers_a_v2_subscribe_with_a_snapshot_holding_the_estate(tmp_path: Path) -> None:
-    _seed_basic(tmp_path)
-    with TestClient(create_app(tmp_path)) as client, client.websocket_connect("/ws") as ws:
+def test_ws_answers_a_v2_subscribe_with_a_snapshot_holding_the_estate(client: TestClient) -> None:
+    with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "subscribe", "id": 7, "reset": True, "watch": [], "windows": {}})
         frame = ws.receive_json()
 

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openPage, waitFor } from './browser.mjs';
+import { openShim, waitFor } from './browser.mjs';
 import { seeded } from './seeded.mjs';
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
 const qa = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})]`;
 
 async function withPage(opts, fn) {
-  const page = await openPage(opts);
+  const page = await openShim(opts);
   try {
     const out = await fn(page);
     assert.deepEqual(page.errors, []);

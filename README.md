@@ -8,7 +8,7 @@ A local task tracker for agents: a SQLite graph of specs, plans and tasks that c
 
 ## Requirements
 
-macOS or Linux; Windows is not supported: tm runs gates, conditions and landings in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm lands into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to land on its local branches with no remote. The plugin runs in Claude Code.
+macOS or Linux; Windows is not supported: tm runs gates, conditions and landings in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm lands into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to land on its local branches with no remote; git 2.37 or later for a repository that sets `repos.<repo>.sparse`. The plugin runs in Claude Code.
 
 Optional: [codegraph](https://www.npmjs.com/package/@colbymchenry/codegraph), a code index that implement, fix, review and plan agents query before reading files, and that `codegraph_query` verifications run against. tm uses codegraph as a CLI only: it indexes a repository on its first implement or fix claim, and it never wires codegraph's MCP server into an agent.
 
@@ -36,7 +36,7 @@ npm install -g @colbymchenry/codegraph
 
 The first implement or fix claim on a repository without an index runs `codegraph init -y <repository>`; `tm guide codegraph` prints how agents use the CLI.
 
-`tm doctor` lists what tm found: the required tools, and codegraph and each repository's index when present.
+`tm doctor` lists what tm found: the required tools, and codegraph and each repository's index when present. It then lists the worktree leftovers tm left under `worktree_dir` with their sizes and a total, and deletes none.
 
 ## Quickstart
 
@@ -214,10 +214,20 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   finds running and says to stop it and start `tm web --bg` again.
 - "with no lease live" in the notes above no longer applies.
 - The dispatch width lives in config: `tm config set dispatch.slots <n>` and
-  `dispatch.max_strong <n>`. `tm config set dispatch.tick_budget` is refused, as are `tm wave discover --slots`
-  and `--max-strong` and tm-wave's `slots` and `maxStrong` args. Point a tm-wave `scriptPath` at
-  the current plugin, or run the workflow by name. A downgrade below 0.3.28 first removes
-  `dispatch.slots` and `dispatch.max_strong` from `.taskmanager/config.yaml`.
+  `dispatch.max_strong <n>`. The older width flags and workflow args are refused. Point a tm-wave
+  `scriptPath` at the current plugin, or run the workflow by name. A downgrade below 0.3.28 first
+  removes `dispatch.slots` and `dispatch.max_strong` from `.taskmanager/config.yaml`.
+
+## Upgrading to 0.3.29
+
+- `state.db` and `archive.db` move to schema 12. Run `tm db migrate` once in each existing
+  project. It takes `timeout` and `systemd-run` out of stored checks and gate commands, puts the
+  wrapper they carried in `run_wrapper`, and clamps every stored limit to 600 s.
+- Each gate declares `junit` or `failing_pattern`; until one is set, the repository's nodes are
+  held.
+- A check row that names tests outside its task's `declared_files`, runs them in parallel, or
+  substitutes anything but `$(mktemp -d)` is refused, and holds its task's next claim. Rewrite it
+  with `tm verify add` and `tm verify remove`.
 
 ## Development
 
@@ -225,8 +235,7 @@ Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script 
 
 ```bash
 uv sync
-uv run pytest
-node --test 'tests/**/*.test.mjs'
+scripts/gate --workers 4
 ```
 
 ## License

@@ -1,120 +1,140 @@
 """A READY container whose unfinished children are all held by work outside it reads
 BLOCKED_BY_TASK and names those holders, in every reader."""
 
-import importlib.util
-from pathlib import Path
-from types import ModuleType
-from typing import Any
-
 import pytest
-import yaml
+from lifecycle_estate import unsynced  # noqa: F401
 
-SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
+from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.models import Node, NodeRelation
+from taskmanager.core.status import DisplayStatus, Status
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine import selection
+from taskmanager.engine.snapshot import (
+    DisplayView,
+    SnapshotBuilder,
+    children_holders,
+    waits_on,
+)
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
-def load() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+class Plans:
+    """Two plans under one spec, their tasks saved straight through the repository."""
 
+    def __init__(self, db: DatabaseManager) -> None:
+        self.nodes = NodeRepository(db)
+        self.builder = SnapshotBuilder(self.nodes, RuntimeRepository(db), JobRepository(db))
+        self.save("S1", NodeKind.SPEC)
+        self.save("P1", NodeKind.PLAN, parent="S1")
 
-def hold(seed: Any, node: str) -> None:
-    seed.tm("decision", "add", "Hold?", "--slug", f"hold-{node.lower()}", "--option", "a|A|A",
-            "--blocks", node)  # fmt: skip
+    def save(
+        self,
+        node_id: str,
+        kind: NodeKind = NodeKind.TASK,
+        *,
+        parent: str | None = None,
+        files: tuple[str, ...] = (),
+        status: Status = Status.READY,
+        depends: tuple[str, ...] = (),
+    ) -> str:
+        task = kind == NodeKind.TASK
+        self.nodes.save_node(
+            Node(
+                id=node_id,
+                kind=kind,
+                title=node_id,
+                status=status,
+                target_repo="api" if task else None,
+                frontmatter={"declared_files": list(files)} if files else {},
+            )
+        )
+        if parent is not None:
+            self.nodes.add_relation(
+                NodeRelation(
+                    source_id=parent, target_id=node_id, relation_type=RelationType.CONTAINS
+                )
+            )
+        for dep in depends:
+            self.nodes.add_relation(
+                NodeRelation(
+                    source_id=node_id, target_id=dep, relation_type=RelationType.DEPENDS_ON
+                )
+            )
+        return node_id
+
+    def outside(self, slug: str, path: str) -> str:
+        """A task in another plan that declares `path` and is implemented but not landed."""
+        self.save(f"O-{slug}", NodeKind.PLAN, parent="S1")
+        return self.save(
+            f"O-{slug}-t", parent=f"O-{slug}", files=(path,), status=Status.IMPLEMENTED
+        )
+
+    def inside(self, slug: str, path: str, **kwargs: object) -> str:
+        return self.save(f"P1-{slug}", parent="P1", files=(path,), **kwargs)  # type: ignore[arg-type]
+
+    def plan(self) -> Node:
+        found = self.nodes.get_node("P1")
+        assert found is not None
+        return found
+
+    def holders(self) -> list[str]:
+        return waits_on(self.builder.build(), self.plan())[0]
+
+    def state(self) -> str:
+        return DisplayView(self.builder).display(self.plan())
 
 
 @pytest.fixture
-def seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
-        monkeypatch.setenv(f"GIT_AUTHOR_{key}", value)
-        monkeypatch.setenv(f"GIT_COMMITTER_{key}", value)
-    module = load()
-    s = module.Seed(tmp_path)
-    module.base(s, review=False)
-    s.build = lambda: module.document(tmp_path)["estate"]["nodes"]
-    return s
+def plans(memory_estate: DatabaseManager) -> Plans:
+    return Plans(memory_estate)
 
 
-def started_outside(seed: Any, slug: str, path: str) -> str:
-    """A task in another plan that declares `path` and is implemented but not landed."""
-    seed.tm("plan", "add", f"Outside {slug}", "--spec", "S1", "--slug", slug)
-    node = seed.add(f"S1-{slug}", "t", "Outside", "--no-review", "--no-fix")
-    seed.tm("task", "update", node, "--set", f'declared_files=["{path}"]')
-    seed.implemented(node)
-    hold(seed, node)
-    return node
+def test_a_plan_whose_tasks_are_each_held_by_outside_work_names_those_holders_and_blocks(
+    plans: Plans,
+) -> None:
+    first = plans.outside("1", "a.py")
+    second = plans.outside("2", "b.py")
+    plans.inside("one", "a.py")
+    plans.inside("two", "b.py")
+    snap = plans.builder.build()
+
+    assert sorted(plans.holders()) == sorted([first, second])
+    assert sorted(children_holders(snap, plans.plan())) == sorted([first, second])
+    assert plans.state() == DisplayStatus.BLOCKED_BY_TASK
+    _, held = selection.candidates(snap, ["S1"])
+    assert any(line.startswith("P1") and first in line for line in held)
 
 
-def inside(seed: Any, slug: str, path: str) -> str:
-    node = seed.add("S1-P1", slug, slug, "--no-review", "--no-fix")
-    seed.tm("task", "update", node, "--set", f'declared_files=["{path}"]')
-    return node
+def test_a_plan_with_one_claimable_task_stays_ready(plans: Plans) -> None:
+    plans.outside("1", "a.py")
+    plans.inside("held", "a.py")
+    plans.inside("free", "free.py")
+
+    assert plans.holders() == []
+    assert plans.state() == DisplayStatus.READY
 
 
-def state(seed: Any, node: str) -> dict[str, Any]:
-    out: dict[str, Any] = yaml.safe_load(seed.tm("task", "get", node, "--yaml").stdout)
-    return out
+def test_a_plan_whose_tasks_wait_only_on_siblings_stays_ready_and_names_no_one(
+    plans: Plans,
+) -> None:
+    first = plans.inside("one", "a.py", status=Status.IMPLEMENTED)
+    plans.inside("two", "a.py")
+
+    assert first not in plans.holders()
+    assert plans.state() != DisplayStatus.BLOCKED_BY_TASK
 
 
-def test_a_plan_whose_tasks_are_each_held_by_outside_work_reads_blocked_by_task(seed: Any) -> None:
-    first = started_outside(seed, "O1", "a.py")
-    second = started_outside(seed, "O2", "b.py")
-    inside(seed, "one", "a.py")
-    inside(seed, "two", "b.py")
+def test_a_landed_task_does_not_lift_the_hold_on_the_plan_and_a_sibling_wait_names_only_the_outside(
+    plans: Plans,
+) -> None:
+    first = plans.outside("1", "a.py")
+    held = plans.inside("held", "a.py")
+    plans.inside("done", "done.py", status=Status.LANDED)
+    plans.inside("after", "after.py", depends=(held,))
 
-    got = state(seed, "S1-P1")
-    node = seed.build()["S1-P1"]
-
-    assert got["state"] == "BLOCKED_BY_TASK"
-    assert sorted(got["blocked_by"]) == sorted([first, second])
-    assert node["state"] == "BLOCKED_BY_TASK"
-    assert sorted(node["blocked_by"]) == sorted([[first, "children"], [second, "children"]])
-
-
-def test_a_plan_with_one_claimable_task_stays_ready(seed: Any) -> None:
-    started_outside(seed, "O1", "a.py")
-    inside(seed, "held", "a.py")
-    inside(seed, "free", "free.py")
-
-    assert state(seed, "S1-P1")["state"] == "READY"
-    assert seed.build()["S1-P1"]["state"] == "READY"
-
-
-def test_a_plan_whose_tasks_are_held_only_by_siblings_stays_ready(seed: Any) -> None:
-    first = inside(seed, "one", "a.py")
-    inside(seed, "two", "a.py")
-    seed.implemented(first)
-    hold(seed, first)
-
-    assert state(seed, "S1-P1")["blocked_by"] == []
-    assert seed.build()["S1-P1"]["state"] != "BLOCKED_BY_TASK"
-
-
-def test_wave_discover_holds_the_blocked_plan_by_its_outside_holders(seed: Any) -> None:
-    first = started_outside(seed, "O1", "a.py")
-    inside(seed, "one", "a.py")
-
-    out = seed.tm("wave", "discover", "--spec", "S1", "--session", "s", "--lines").stdout
-
-    assert any("S1-P1" in line and first in line for line in out.splitlines() if line[0] == "H")
-
-
-def test_a_landed_task_does_not_lift_the_hold_on_the_plan(seed: Any) -> None:
-    first = started_outside(seed, "O1", "a.py")
-    inside(seed, "held", "a.py")
-    done = inside(seed, "done", "done.py")
-    seed.implemented(done)
-    seed.land(done)
-
-    assert state(seed, "S1-P1")["blocked_by"] == [first]
-
-
-def test_a_task_waiting_on_a_held_sibling_names_only_the_outside_holder(seed: Any) -> None:
-    first = started_outside(seed, "O1", "a.py")
-    held = inside(seed, "held", "a.py")
-    after = inside(seed, "after", "after.py")
-    seed.tm("task", "depends", after, "--add", held)
-
-    assert state(seed, "S1-P1")["blocked_by"] == [first]
+    assert plans.holders() == [first]
+    assert plans.state() == DisplayStatus.BLOCKED_BY_TASK

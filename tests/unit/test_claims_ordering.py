@@ -11,6 +11,7 @@ from lifecycle_estate import (
     on_branch,
     push_main,
     stored,
+    unsynced,  # noqa: F401
 )
 
 from taskmanager.core.enums import NodeKind
@@ -20,6 +21,8 @@ from taskmanager.engine import claims as claims_module
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Blocker, Claims, DecisionSpec
 from taskmanager.engine.operations import OperationError
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 class FakeLanding:
@@ -208,7 +211,7 @@ def break_origin(claims: Claims, repo: str) -> None:
     git(claims.root / repo, "remote", "set-url", "origin", str(claims.root / "gone.git"))
 
 
-def test_a_claim_is_refused_when_the_fetch_fails_and_only_a_stale_tracking_ref_remains(
+def test_a_claim_and_a_reset_are_refused_when_the_fetch_fails_and_only_a_stale_tracking_ref_remains(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -217,24 +220,11 @@ def test_a_claim_is_refused_when_the_fetch_fails_and_only_a_stale_tracking_ref_r
 
     with pytest.raises(OperationError, match="could not fetch main"):
         claims.start("T1", "agent", "s1")
-
-    assert stored(claims, "T1").status == Status.READY
-    assert git(claims.root / "api", "branch", "--list", "tm/T1") == ""
-
-
-def test_a_reset_to_landed_is_refused_when_the_target_cannot_be_fetched(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1")
-    break_origin(claims, "api")
-
     with pytest.raises(OperationError, match="could not fetch main"):
         claims.reset("T1", Status.LANDED, "landed by hand")
 
-
-def test_a_failed_fetch_of_a_branch_with_no_tracking_ref_is_not_stale(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-
-    claims._fetch("api", "origin", "tm/never-pushed", fresh=True)
+    assert stored(claims, "T1").status == Status.READY
+    assert git(claims.root / "api", "branch", "--list", "tm/T1") == ""
 
 
 def test_a_land_on_branch_the_remote_deleted_reads_as_the_default_branch(tmp_path: Path) -> None:
@@ -251,15 +241,14 @@ def test_a_land_on_branch_the_remote_deleted_reads_as_the_default_branch(tmp_pat
     assert git(api, "branch", "-r", "--list", "origin/release/2") == ""
 
 
-def test_a_stale_ref_stays_refused_when_the_remote_cannot_say_whether_it_has_the_branch(
-    tmp_path: Path,
-) -> None:
+def test_a_failed_fetch_is_stale_only_for_a_branch_with_a_tracking_ref(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     git(api, "push", "-q", "origin", "main:release/2")
     git(api, "fetch", "-q", "origin", "release/2")
     break_origin(claims, "api")
 
+    claims._fetch("api", "origin", "tm/never-pushed", fresh=True)
     with pytest.raises(OperationError, match="could not fetch release/2"):
         claims._fetch("api", "origin", "release/2", fresh=True)
 
@@ -276,13 +265,20 @@ def test_a_container_claim_refused_by_its_second_repository_cuts_no_worktree_in_
     git(web, "update-ref", "-d", "refs/remotes/origin/main")
 
     with pytest.raises(OperationError, match="web has no"):
-        claims._cut(claims.node("P"), ["api", "web"], None, fix=False)
+        claims._cut(
+            claims.node("P"),
+            ["api", "web"],
+            None,
+            "tok",
+            fix=False,
+            cones={"api": None, "web": None},
+        )
 
     assert not (claims.root / claims.config.worktree_dir / "P" / "api").exists()
     assert git(claims.root / "api", "branch", "--list", "tm/P") == ""
 
 
-def test_complete_after_the_lease_lapsed_without_a_new_claim_is_refused(
+def test_complete_after_the_lease_lapsed_or_was_swept_without_a_new_claim_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -294,20 +290,12 @@ def test_complete_after_the_lease_lapsed_without_a_new_claim_is_refused(
         checks.append(True)
         return len(checks) == 1
 
-    monkeypatch.setattr(Claims, "live", staticmethod(lapses_after_the_first_check))
-
-    with pytest.raises(OperationError, match="holds no live lease"):
-        claims.complete("T1", token=first.token)
-
+    with monkeypatch.context() as lapsing:
+        lapsing.setattr(Claims, "live", staticmethod(lapses_after_the_first_check))
+        with pytest.raises(OperationError, match="holds no live lease"):
+            claims.complete("T1", token=first.token)
     assert stored(claims, "T1").status == Status.IMPLEMENTING
 
-
-def test_complete_after_the_lease_was_swept_without_a_new_claim_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1")
-    first = claims.start("T1", "first", "s1")
     written = Claims._with_written_migrations
 
     def swept(self: Claims, node):  # type: ignore[no-untyped-def]
@@ -429,7 +417,7 @@ def test_only_a_fix_cut_retires_a_branch_that_holds_nothing_its_base_lacks(
     api = claims.root / "api"
     branch_at(api, "tm/T")
 
-    claims._cut(claims.node("T"), ["api"], None, fix=False)
+    claims._cut(claims.node("T"), ["api"], None, "tok", fix=False, cones={"api": None})
     assert git(api, "branch", "--list", "tm/T@*") == ""
 
     git(
@@ -439,5 +427,5 @@ def test_only_a_fix_cut_retires_a_branch_that_holds_nothing_its_base_lacks(
         "--force",
         str(claims.root / claims.config.worktree_dir / "api-T"),
     )
-    claims._cut(claims.node("T"), ["api"], None, fix=True)
+    claims._cut(claims.node("T"), ["api"], None, "tok", fix=True, cones={"api": None})
     assert git(api, "branch", "--list", "tm/T@*").strip() == "tm/T@1"

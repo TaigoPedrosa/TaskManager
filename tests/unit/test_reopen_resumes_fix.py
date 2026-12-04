@@ -3,21 +3,29 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, make_estate, stored
+from lifecycle_estate import add, make_estate, stored, unsynced  # noqa: F401
 
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Action, Cycle
 from taskmanager.core.status import Outcome, Status
+from taskmanager.engine.claims import Claims
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def reopened(
-    tmp_path: Path, *, kind: NodeKind, status: Status, outcome: Outcome | None, fix: bool = True
+    claims: Claims,
+    node_id: str,
+    *,
+    kind: NodeKind,
+    status: Status,
+    outcome: Outcome | None,
+    fix: bool = True,
 ) -> tuple[Status, Outcome | None, Action | None]:
-    claims = make_estate(tmp_path)
     add(
         claims,
-        "N",
+        node_id,
         kind,
         status=status,
         outcome=outcome,
@@ -28,50 +36,40 @@ def reopened(
         step_failures=1,
     )
     if kind == NodeKind.PLAN:
-        add(claims, "C", parent="N", status=Status.COMPLETED)
-    claims.reopen("N", "again")
-    node = stored(claims, "N")
+        add(claims, f"{node_id}-child", parent=node_id, status=Status.COMPLETED)
+    claims.reopen(node_id, "again")
+    node = stored(claims, node_id)
     assert (node.review_cycles, node.merge_attempts, node.step_failures) == (0, 0, 0)
     return node.status, node.outcome, lifecycle.next_action(claims.snapshots.cycle(node))
 
 
-@pytest.mark.parametrize("kind", [NodeKind.TASK, NodeKind.PLAN])
-@pytest.mark.parametrize("outcome", [Outcome.REJECT, Outcome.MERGE_FAILED])
-def test_a_failed_node_with_fix_on_resumes_at_its_fix(
-    tmp_path: Path, kind: NodeKind, outcome: Outcome
-) -> None:
-    assert reopened(tmp_path, kind=kind, status=Status.FAILED, outcome=outcome) == (
-        Status.REVIEWED,
-        outcome,
-        Action.FIX,
-    )
+def test_a_failed_node_with_fix_on_resumes_at_its_fix(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path)
+
+    for kind in (NodeKind.TASK, NodeKind.PLAN):
+        for outcome in (Outcome.REJECT, Outcome.MERGE_FAILED):
+            got = reopened(
+                claims, f"{kind}-{outcome}", kind=kind, status=Status.FAILED, outcome=outcome
+            )
+            assert got == (Status.REVIEWED, outcome, Action.FIX)
 
 
-def test_a_failed_container_with_children_done_is_fixed_not_landed(tmp_path: Path) -> None:
-    status, _, action = reopened(
-        tmp_path, kind=NodeKind.PLAN, status=Status.FAILED, outcome=Outcome.REJECT
-    )
+def test_every_other_reopen_starts_over(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path)
+    cases = [
+        (Status.FAILED, Outcome.REJECT, False),
+        (Status.FAILED, Outcome.MERGE_FAILED, False),
+        (Status.FAILED, None, True),
+        (Status.FAILED, Outcome.APPROVE, True),
+        (Status.DEFERRED, Outcome.REJECT, True),
+        (Status.ABANDONED, Outcome.MERGE_FAILED, True),
+    ]
 
-    assert (status, action) == (Status.REVIEWED, Action.FIX)
-
-
-@pytest.mark.parametrize(
-    ("status", "outcome", "fix", "expected"),
-    [
-        (Status.FAILED, Outcome.REJECT, False, Status.READY),
-        (Status.FAILED, Outcome.MERGE_FAILED, False, Status.READY),
-        (Status.FAILED, None, True, Status.READY),
-        (Status.FAILED, Outcome.APPROVE, True, Status.READY),
-        (Status.DEFERRED, Outcome.REJECT, True, Status.READY),
-        (Status.ABANDONED, Outcome.MERGE_FAILED, True, Status.READY),
-    ],
-)
-def test_every_other_reopen_starts_over(
-    tmp_path: Path, status: Status, outcome: Outcome | None, fix: bool, expected: Status
-) -> None:
-    got, kept, _ = reopened(tmp_path, kind=NodeKind.TASK, status=status, outcome=outcome, fix=fix)
-
-    assert (got, kept) == (expected, None)
+    for number, (status, outcome, fix) in enumerate(cases):
+        got, kept, _ = reopened(
+            claims, f"N{number}", kind=NodeKind.TASK, status=status, outcome=outcome, fix=fix
+        )
+        assert (got, kept) == (Status.READY, None)
 
 
 def test_a_completed_node_does_not_reopen() -> None:

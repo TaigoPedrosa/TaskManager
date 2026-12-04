@@ -92,6 +92,8 @@ class LedgerCommand(StrEnum):
     ATTACHMENT_CHECK = "attachment_check"
     CONDITION_ADD = "condition_add"
     CONDITION_REMOVE = "condition_remove"
+    # Ids a landing's gate failed at the tip and passed when rerun there.
+    GATE_FLAKY = "gate flaky"
 
 
 class SearchTargetType(StrEnum):

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from lifecycle_estate import make_estate
+from claims_estate import make_estate
 
 from taskmanager.cli.main import _REARM
 from taskmanager.core.models import LedgerEvent
@@ -22,8 +22,8 @@ def _names(lines: list[str]) -> list[str]:
     return [line.split(" ")[0] for line in lines]
 
 
-def test_a_sessions_own_decision_events_print_before_every_other_line(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path)
+def test_a_sessions_own_decision_events_print_before_every_other_line(estate: Path) -> None:
+    claims = make_estate(estate)
     ops = claims.ops
     ops.actor = "cli"
     before = 0

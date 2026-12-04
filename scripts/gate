@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Run every gate step, or rerun the failing ids a gate run named.
+
+Without `--rerun` each step runs even when an earlier one failed, so one run names every red
+step. The steps' children share this process's group, which is what lets the caller's timeout
+kill them all.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from pathlib import Path
+
+COVERAGE_JSON = ".gate/coverage.json"
+LINT_STEPS = {
+    "ruff-check": ["uv", "run", "ruff", "check", "."],
+    "ruff-format": ["uv", "run", "ruff", "format", "--check", "."],
+    "mypy": ["uv", "run", "mypy"],
+}
+FLOOR_STEP = ["uv", "run", "python", "scripts/coverage_floor.py", "check", COVERAGE_JSON]
+NODE_GLOB = "tests/**/*.test.mjs"
+ABSENT = "ABSENT"
+
+
+def worker_count(workers: str) -> int:
+    return (os.cpu_count() or 1) if workers == "auto" else int(workers)
+
+
+def run(argv: Sequence[str], env: dict[str, str] | None = None) -> int:
+    return subprocess.run(argv, env=env, check=False).returncode
+
+
+def run_lint(name: str) -> int:
+    code = run(LINT_STEPS[name])
+    if code:
+        print(f"GATE {name}", flush=True)
+    return code
+
+
+def pytest_step(workers: str, junit: Path) -> list[str]:
+    return [
+        "uv", "run", "pytest", "-n", workers, "-q", "-p", "no:cacheprovider",
+        "-o", "junit_family=xunit1", f"--junitxml={junit / 'pytest.xml'}",
+        "--cov=taskmanager", "--cov-branch", f"--cov-report=json:{COVERAGE_JSON}",
+    ]  # fmt: skip
+
+
+def node_step(workers: int, junit: Path) -> list[str]:
+    return [
+        "node", "--test", f"--test-concurrency={workers}",
+        "--test-reporter=spec", "--test-reporter-destination=stdout",
+        "--test-reporter=junit", f"--test-reporter-destination={junit / 'node.xml'}",
+        NODE_GLOB,
+    ]  # fmt: skip
+
+
+def run_all(workers: str, junit: Path) -> int:
+    env = {**os.environ}
+    if "TM_SEED_CACHE" not in env:
+        # Seeded estates hold leases that expire, so a run never reads ones an earlier run built.
+        seeds = junit / "seeds"
+        shutil.rmtree(seeds, ignore_errors=True)
+        seeds.mkdir(parents=True)
+        env["TM_SEED_CACHE"] = str(seeds)
+    Path(COVERAGE_JSON).parent.mkdir(parents=True, exist_ok=True)
+    codes = [
+        run_lint("ruff-check"),
+        run_lint("ruff-format"),
+        run_lint("mypy"),
+        run(pytest_step(workers, junit), env),
+        run(FLOOR_STEP),
+        run(node_step(worker_count(workers), junit), env),
+    ]
+    return next((code for code in codes if code), 0)
+
+
+def testcase(classname: str, name: str, failure: str | None, file: str | None = None) -> ET.Element:
+    case = ET.Element("testcase", {"classname": classname, "name": name})
+    if file:
+        case.set("file", file)
+    if failure is not None:
+        ET.SubElement(case, "failure", {"message": failure})
+    return case
+
+
+def failed(case: ET.Element) -> bool:
+    return case.find("failure") is not None or case.find("error") is not None
+
+
+def read_cases(path: Path) -> list[ET.Element]:
+    return list(ET.parse(path).getroot().iter("testcase")) if path.exists() else []
+
+
+def rerun_pytest(ids: list[str], junit: Path) -> list[ET.Element]:
+    files = sorted({i.split("::", 1)[0] for i in ids if Path(i.split("::", 1)[0]).exists()})
+    collected: set[str] = set()
+    if files:
+        listing = subprocess.run(
+            ["uv", "run", "pytest", "--collect-only", "-q", "-p", "no:xdist",
+             "-p", "no:cacheprovider", *files],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        collected = {line for line in listing.stdout.splitlines() if "::" in line}
+    present = [i for i in ids if i in collected]
+    for missing in ids:
+        if missing not in collected:
+            print(f"{ABSENT} {missing}", flush=True)
+    if not present:
+        return []
+    report = junit / "rerun-pytest.xml"
+    report.unlink(missing_ok=True)
+    run(["uv", "run", "pytest", "-p", "no:xdist", "-q", "-p", "no:cacheprovider",
+         "-o", "junit_family=xunit1", f"--junitxml={report}", *present])  # fmt: skip
+    cases = read_cases(report)
+    return cases
+
+
+def rerun_node(ids: list[str], junit: Path) -> list[ET.Element]:
+    cases: list[ET.Element] = []
+    by_file: dict[str, list[str]] = {}
+    for node_id in ids:
+        file, _, name = node_id.partition("::")
+        by_file.setdefault(file, []).append(name.rsplit("::", 1)[-1])
+    for file, names in by_file.items():
+        report = junit / "rerun-node.xml"
+        report.unlink(missing_ok=True)
+        pattern = [f"--test-name-pattern=^{re.escape(name)}$" for name in names]
+        run(["node", "--test", *pattern, "--test-reporter=junit",
+             f"--test-reporter-destination={report}", file])  # fmt: skip
+        found = {c.get("name"): c for c in read_cases(report)}
+        for name in names:
+            if name in found:
+                found[name].set("file", file)
+                cases.append(found[name])
+            else:
+                print(f"{ABSENT} {file}::{name}", flush=True)
+    return cases
+
+
+def rerun(ids_file: Path, junit: Path) -> int:
+    ids = [line.strip() for line in ids_file.read_text(encoding="utf-8").splitlines()]
+    ids = [i for i in ids if i]
+    cases: list[ET.Element] = []
+    pytest_ids, node_ids = [], []
+    for item in ids:
+        if item.startswith("GATE "):
+            step = item.split(" ", 1)[1]
+            if step not in LINT_STEPS:
+                print(f"{ABSENT} {item}", flush=True)
+                continue
+            code = run(LINT_STEPS[step])
+            cases.append(testcase("gate", item, None if code == 0 else f"exit {code}"))
+        elif item.startswith("COVERAGE "):
+            cases.append(testcase("coverage", item, "the coverage floor is not rerun"))
+        elif item.split("::", 1)[0].endswith(".mjs"):
+            node_ids.append(item)
+        else:
+            pytest_ids.append(item)
+    cases += rerun_pytest(pytest_ids, junit) if pytest_ids else []
+    cases += rerun_node(node_ids, junit) if node_ids else []
+    suite = ET.Element("testsuite", {"name": "rerun", "tests": str(len(cases))})
+    suite.extend(cases)
+    ET.ElementTree(suite).write(junit / "rerun.xml", encoding="utf-8", xml_declaration=True)
+    return 1 if any(failed(case) for case in cases) else 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="gate")
+    parser.add_argument("--workers", default="auto")
+    parser.add_argument("--junit", default=".gate", type=Path)
+    parser.add_argument("--rerun", type=Path)
+    args = parser.parse_args(argv)
+    if args.workers != "auto" and not args.workers.isdigit():
+        parser.error("--workers takes a number or auto")
+    args.junit.mkdir(parents=True, exist_ok=True)
+    if args.rerun:
+        return rerun(args.rerun, args.junit)
+    return run_all(args.workers, args.junit)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

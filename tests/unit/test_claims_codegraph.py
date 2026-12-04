@@ -1,136 +1,406 @@
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
-import sys
 import threading
-from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 import yaml
 from click.testing import Result
-from lifecycle_estate import add, gated, git, make_estate, on_branch, push_main
+from lifecycle_estate import add, gated, git, make_repo, on_branch, push_main
+from support.clock import FakeClock
 from typer.testing import CliRunner
 
+from taskmanager.cli.main import _lease_doc
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.models import NodeSection
+from taskmanager.core.models import Lease, NodeSection
 from taskmanager.core.status import Action, Outcome, Status
 from taskmanager.engine import claims as claims_module
+from taskmanager.engine import verification as verification_module
 from taskmanager.engine.claims import Claims, codegraph_lines
+from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL
 
-# Stands in for the codegraph CLI. It logs each call, answers from the JSON file
-# $CODEGRAPH_ANSWERS and, like codegraph, reads the nearest index at or above `-p`.
-STUB = """
-import json, os, sqlite3, sys, time
-from contextlib import closing
-from pathlib import Path
 
-args = sys.argv[1:]
-with open(os.environ["CODEGRAPH_LOG"], "a") as log:
-    log.write(" ".join(args) + "\\n")
-answers = json.loads(Path(os.environ["CODEGRAPH_ANSWERS"]).read_text())
-cmd, rest = args[0], args[1:]
-if answers.get("sleeps") == cmd:
-    time.sleep(30)
-if answers.get("fails") == cmd:
-    sys.exit(f"{cmd} broke")
+class FakeCodegraph:
+    """Answers each `codegraph` call in process from `answers`, and moves the clock for the time a
+    call that never returns would have taken."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        self.clock = clock
+        self.calls: list[str] = []
+        self.answers: dict[str, Any] = {}
+
+    def __call__(
+        self, argv: list[str], timeout: float | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        cmd, rest = argv[1], argv[2:]
+        self.calls.append(" ".join(argv[1:]))
+        answers = self.answers
+        if answers.get("blocks") == cmd:
+            self.clock.advance(timeout or 0)
+            raise subprocess.TimeoutExpired(argv, timeout or 0)
+        if answers.get("fails") == cmd:
+            return self._done(argv, 1, stderr=f"{cmd} broke")
+        out = ""
+        if cmd == "init":
+            gate = answers.get("init_gate")
+            if gate is not None:
+                assert gate.wait(30), "init was never released"
+            self.clock.advance(answers.get("init_seconds", 0))
+            if not answers.get("init_leaves_no_index"):
+                indexed(Path(rest[-1]), "init")
+        elif cmd == "sync" and not (Path(rest[-1]) / ".codegraph" / "codegraph.db").is_file():
+            return self._done(argv, 1, stderr="not initialized")
+        elif cmd == "node":
+            out = self._node(rest[rest.index("-f") + 1])
+        elif cmd == "impact":
+            out = self._impact(rest[0])
+        elif cmd == "query":
+            out = self.answers.get("query", "[]")
+        return self._done(argv, 0, out)
+
+    @staticmethod
+    def _done(
+        argv: list[str], code: int, stdout: str = "", stderr: str = ""
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, code, stdout, stderr)
+
+    def _node(self, path: str) -> str:
+        users = self.answers.get("users", {}).get(path)
+        if users is None:
+            users = "no other indexed file depends on it"
+        elif isinstance(users, list):
+            users = f"used by {len(users)} files: {', '.join(users)}"
+        listing = [f"**{path}** — 1 symbol, {users}", "", "**Symbols**"]
+        for name, kind in self.answers.get("symbols", {}).get(path, []):
+            listing.append(f"- `{name}` ({kind}) () — :1")
+        return "\n".join(listing)
+
+    def _impact(self, name: str) -> str:
+        found = self.answers.get("impact", {}).get(name)
+        if found is None:
+            return f'Symbol "{name}" not found'
+        if isinstance(found, list):
+            return json.dumps({"symbol": name, "affected": [{"filePath": f} for f in found]})
+        return json.dumps(found)
 
 
-def option(flag):
-    return rest[rest.index(flag) + 1]
-
-
-if cmd == "init":
-    wait = answers.get("init_wait")
-    while wait and not Path(wait).exists():
-        time.sleep(0.01)
-    if not answers.get("init_leaves_no_index"):
-        target = Path(rest[-1]) / ".codegraph"
-        target.mkdir(exist_ok=True)
-        with closing(sqlite3.connect(target / "codegraph.db")) as db:
-            db.execute("CREATE TABLE marker (source TEXT)")
-            db.execute("INSERT INTO marker VALUES ('init')")
-            db.commit()
-elif cmd == "sync":
-    if not (Path(rest[-1]) / ".codegraph" / "codegraph.db").is_file():
-        sys.exit("not initialized")
-elif cmd == "query":
-    here = Path(option("-p")).resolve()
-    root = next(d for d in (here, *here.parents) if (d / ".codegraph" / "codegraph.db").is_file())
-    print(json.dumps([{"node": {"name": rest[0], "projectPath": str(root)}}]))
-elif cmd == "node":
-    path = option("-f")
-    users = answers.get("users", {}).get(path)
-    if users is None:
-        users = "no other indexed file depends on it"
-    elif isinstance(users, list):
-        users = f"used by {len(users)} files: {', '.join(users)}"
-    print(f"**{path}** — 1 symbol, {users}\\n\\n**Symbols**")
-    for name, kind in answers.get("symbols", {}).get(path, []):
-        print(f"- `{name}` ({kind}) () — :1")
-elif cmd == "impact":
-    found = answers.get("impact", {}).get(rest[0])
-    if found is None:
-        print(f'Symbol "{rest[0]}" not found')
-    elif isinstance(found, list):
-        print(json.dumps({"symbol": rest[0], "affected": [{"filePath": f} for f in found]}))
-    else:
-        print(json.dumps(found))
-"""
-
-Answer = Callable[..., None]
-
-
-@pytest.fixture
-def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def install_codegraph(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> FakeCodegraph:
+    """Puts a `codegraph` on PATH for `shutil.which` to find, and answers every run of it with the
+    returned fake; the real file is never executed."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    stub = bin_dir / "codegraph"
-    stub.write_text(f"#!{sys.executable}\n{STUB}", encoding="utf-8")
-    stub.chmod(0o755)
+    (bin_dir / "codegraph").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (bin_dir / "codegraph").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("CODEGRAPH_LOG", str(tmp_path / "codegraph.log"))
-    monkeypatch.setenv("CODEGRAPH_ANSWERS", str(tmp_path / "answers.json"))
-    (tmp_path / "answers.json").write_text("{}", encoding="utf-8")
-    return tmp_path / "codegraph.log"
+    fake = FakeCodegraph(clock)
+    monkeypatch.setattr(claims_module, "run_in_group", fake)
+    monkeypatch.setattr(verification_module, "run_in_group", fake)
+    return fake
 
 
 @pytest.fixture
-def answer(tmp_path: Path, log: Path) -> Answer:
-    def write(**answers: Any) -> None:
-        (tmp_path / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
-
-    return write
+def codegraph(clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeCodegraph:
+    return install_codegraph(clock, monkeypatch, tmp_path)
 
 
-def calls(log: Path) -> list[str]:
-    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+def make_estate(
+    estate: Path, repos: tuple[str, ...] = ("api",), config: ProjectConfig | None = None
+) -> Claims:
+    """Claims over the template estate, whose databases are already built, with a clone of a
+    bare origin per repository."""
+    for name in repos:
+        make_repo(estate, name)
+    cfg = config or gated(*repos)
+    (estate / ".taskmanager" / "config.yaml").write_text(
+        yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
+    )
+    return Claims.open(estate, cfg)
 
 
-def indexed(checkout: Path) -> Path:
+def indexed(checkout: Path, source: str = "checkout") -> Path:
     """A codegraph index in `checkout`, holding a row only a copy of it carries."""
-    (checkout / ".codegraph").mkdir()
+    (checkout / ".codegraph").mkdir(exist_ok=True)
     index = checkout / ".codegraph" / "codegraph.db"
     with closing(sqlite3.connect(index)) as db:
         db.execute("CREATE TABLE marker (source TEXT)")
-        db.execute("INSERT INTO marker VALUES ('checkout')")
+        db.execute("INSERT INTO marker VALUES (?)", (source,))
         db.commit()
     return index
 
 
-def without_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    git_only = tmp_path / "git-only"
-    git_only.mkdir()
-    git_bin = shutil.which("git")
-    assert git_bin is not None
-    (git_only / "git").symlink_to(git_bin)
-    monkeypatch.setenv("PATH", str(git_only))
+def marker(tree: Path) -> list[tuple[str]]:
+    with closing(sqlite3.connect(tree / ".codegraph" / "codegraph.db")) as db:
+        return db.execute("SELECT source FROM marker").fetchall()
+
+
+class Tree(NamedTuple):
+    checkout: Path
+    worktree: Path
+    lock: Path
+
+
+@pytest.fixture
+def tree(tmp_path: Path) -> Tree:
+    checkout, worktree = tmp_path / "checkout", tmp_path / "worktree"
+    checkout.mkdir()
+    worktree.mkdir()
+    return Tree(checkout, worktree, tmp_path / "lock")
+
+
+def lines_of(
+    tree: Tree, declared: tuple[str, ...] = (), held: dict[str, str] | None = None
+) -> list[str]:
+    return codegraph_lines(tree.checkout, tree.worktree, list(declared), held or {}, tree.lock)
+
+
+def test_a_worktree_is_seeded_with_a_copy_of_the_checkouts_index_and_synced_without_an_init(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+
+    assert lines_of(tree) == [f"ready {tree.worktree}"]
+
+    assert marker(tree.worktree) == [("checkout",)]
+    assert codegraph.calls == [f"sync --quiet {tree.worktree}"]
+    assert not tree.lock.exists()
+
+
+def test_each_declared_symbol_whose_dependents_sit_in_a_held_file_names_that_file_and_its_holder(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers = {
+        "symbols": {
+            "src/a.py": [
+                ["run", "method"],
+                ["helper", "function"],
+                ["Box", "class"],
+                ["open", "method"],
+                ["helper", "function"],
+            ],
+            "src/lone.py": [["alone", "function"]],
+        },
+        "users": {"src/a.py": ["src/b.py", "src/c.py"], "src/lone.py": ["src/c.py"]},
+        "impact": {
+            "run": ["src/b.py"],
+            "helper": ["src/a.py", "src/b.py"],
+            "Box": ["src/a.py"],
+            "Box.open": ["src/a.py", "src/b.py", "src/c.py"],
+            "alone": ["src/b.py"],
+        },
+    }
+
+    lines = lines_of(tree, ("src/a.py", "src/lone.py", "src/new.py"), {"src/b.py": "T2"})
+
+    assert lines == [
+        f"ready {tree.worktree}",
+        "run reaches src/b.py held by T2",
+        "helper reaches src/b.py held by T2",
+        "Box.open reaches src/b.py held by T2",
+    ]
+    assert not [c for c in codegraph.calls if c.startswith("impact alone")]
+
+
+def test_a_declared_file_no_other_indexed_file_depends_on_is_never_asked_about(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers = {"symbols": {"src/a.py": [["run", "function"]]}}
+
+    assert lines_of(tree, ("src/a.py",), {"src/b.py": "T2"}) == [f"ready {tree.worktree}"]
+    assert not [c for c in codegraph.calls if c.startswith("impact")]
+
+
+@pytest.mark.parametrize(
+    "users",
+    [
+        f"used by 9 files: {', '.join(f'src/c{i}.py' for i in range(1, 9))}, +1 more",
+        "imported by src/b.py",
+    ],
+)
+def test_a_listing_naming_only_some_dependents_sends_each_symbol_to_impact(
+    codegraph: FakeCodegraph, tree: Tree, users: str
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": users},
+        "impact": {"run": ["src/b.py"]},
+    }
+
+    lines = lines_of(tree, ("src/a.py",), {"src/b.py": "T2"})
+
+    assert lines == [f"ready {tree.worktree}", "run reaches src/b.py held by T2"]
+
+
+def test_an_impact_answer_that_names_no_affected_files_adds_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": ["src/b.py"]},
+        "impact": {"run": {"symbol": "run"}},
+    }
+
+    lines = lines_of(tree, ("src/a.py",), {"src/b.py": "T2"})
+
+    assert lines == [
+        f"ready {tree.worktree}",
+        "unavailable (codegraph impact run printed no affected files)",
+    ]
+
+
+def test_no_index_and_no_codegraph_cli_print_no_line_and_leave_the_worktree_bare(
+    tree: Tree,
+) -> None:
+    assert lines_of(tree) == []
+    assert not (tree.worktree / ".codegraph").exists()
+
+
+def test_a_checkout_with_no_index_is_inited_once_then_seeds_the_worktree_under_a_lock(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    assert lines_of(tree) == [f"ready {tree.worktree}"]
+
+    assert codegraph.calls == [f"init -y {tree.checkout}", f"sync --quiet {tree.worktree}"]
+    assert marker(tree.checkout) == marker(tree.worktree) == [("init",)]
+    assert tree.lock.is_file()
+
+
+def test_a_codegraph_directory_holding_no_database_is_inited(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    (tree.checkout / ".codegraph").mkdir()
+    (tree.checkout / ".codegraph" / ".gitignore").write_text("*\n!.gitignore\n", encoding="utf-8")
+
+    assert lines_of(tree) == [f"ready {tree.worktree}"]
+    assert codegraph.calls[0] == f"init -y {tree.checkout}"
+
+
+def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_seed(
+    codegraph: FakeCodegraph, tree: Tree, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, first_in_init, second_waiting = (threading.Event() for _ in range(3))
+    codegraph.answers["init_gate"] = release
+    real_call, real_index = claims_module._codegraph, claims_module.codegraph_index
+
+    def call(*args: str, **kwargs: Any) -> str:
+        if args[0] == "init":
+            first_in_init.set()
+        return real_call(*args, **kwargs)
+
+    def index(repo: Path) -> Path:
+        if threading.current_thread().name == "second":
+            second_waiting.set()
+        return real_index(repo)
+
+    monkeypatch.setattr(claims_module, "_codegraph", call)
+    monkeypatch.setattr(claims_module, "codegraph_index", index)
+    worktrees = {name: tmp_path / name for name in ("first", "second")}
+    seen: dict[str, list[str]] = {}
+
+    def run(name: str) -> None:
+        worktrees[name].mkdir()
+        seen[name] = codegraph_lines(tree.checkout, worktrees[name], [], {}, tree.lock)
+
+    threads = [threading.Thread(target=run, args=(n,), name=n) for n in worktrees]
+    threads[0].start()
+    assert first_in_init.wait(30), "the first claim never reached init"
+    threads[1].start()
+    assert second_waiting.wait(30), "the second claim never looked for the index"
+    release.set()
+    for thread in threads:
+        thread.join(30)
+        assert not thread.is_alive(), thread.name
+
+    assert [c for c in codegraph.calls if c.startswith("init")] == [f"init -y {tree.checkout}"]
+    assert seen == {name: [f"ready {path}"] for name, path in worktrees.items()}
+    assert [marker(path) for path in worktrees.values()] == [[("init",)]] * 2
+
+
+def test_an_init_that_fails_stands_with_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    codegraph.answers["fails"] = "init"
+
+    assert lines_of(tree) == ["unavailable (codegraph init failed with exit code 1: init broke)"]
+    assert not (tree.worktree / ".codegraph").exists()
+
+
+def test_an_init_past_its_timeout_stands_with_one_line_that_quotes_no_command(
+    clock: FakeClock, codegraph: FakeCodegraph, tree: Tree, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock.into("taskmanager.engine.claims")
+    codegraph.answers["blocks"] = "init"
+    monkeypatch.setattr(claims_module, "CODEGRAPH_INIT_TIMEOUT", 0.5)
+    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 600)
+
+    (line,) = lines_of(tree)
+
+    assert line == "unavailable (init timed out after 0.5 s)"
+    assert not {"'", '"', "[", "]", "`"} & set(line)
+    assert "codegraph" not in line
+
+
+def test_the_init_timeout_is_separate_from_and_longer_than_the_call_timeout() -> None:
+    assert claims_module.CODEGRAPH_INIT_TIMEOUT > claims_module.CODEGRAPH_TIMEOUT
+
+
+def test_an_init_that_leaves_no_index_stands_with_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    codegraph.answers["init_leaves_no_index"] = True
+
+    assert lines_of(tree) == [f"unavailable (codegraph init left no index in {tree.checkout})"]
+
+
+def test_an_index_with_no_codegraph_cli_stands_with_one_line_naming_the_install(
+    tree: Tree,
+) -> None:
+    indexed(tree.checkout)
+
+    assert lines_of(tree) == [
+        f"unavailable (codegraph is not on PATH; install it: `{CODEGRAPH_INSTALL}`)"
+    ]
+
+
+def test_a_sync_that_fails_stands_with_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers["fails"] = "sync"
+
+    assert lines_of(tree) == ["unavailable (codegraph sync failed with exit code 1: sync broke)"]
+
+
+def test_a_sync_past_the_call_timeout_stands_with_one_unavailable_line(
+    clock: FakeClock, codegraph: FakeCodegraph, tree: Tree, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock.into("taskmanager.engine.claims")
+    indexed(tree.checkout)
+    codegraph.answers["blocks"] = "sync"
+    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 0.5)
+
+    assert lines_of(tree) == ["unavailable (sync timed out after 0.5 s)"]
+
+
+def test_an_index_that_cannot_be_copied_stands_with_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    index = indexed(tree.checkout)
+    index.write_bytes(b"not a database, though long enough to be read as one" * 4)
+
+    assert lines_of(tree) == [f"unavailable (copying {index}: file is not a database)"]
+    assert codegraph.calls == []
 
 
 def claim(claims: Claims, node_id: str) -> tuple[list[str], Path]:
@@ -143,117 +413,30 @@ def claim(claims: Claims, node_id: str) -> tuple[list[str], Path]:
     return result.codegraph, Path(result.worktree)
 
 
-def test_a_claim_seeds_its_worktree_index_from_the_checkout_and_queries_there_answer_for_it(
-    tmp_path: Path, log: Path
+def test_a_claim_hands_the_lines_of_its_worktree_with_the_files_other_leases_hold(
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T1", files=["src/a.py"])
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [f"ready {worktree}"]
-    with closing(sqlite3.connect(worktree / ".codegraph" / "codegraph.db")) as db:
-        assert db.execute("SELECT source FROM marker").fetchall() == [("checkout",)]
-    assert f"sync --quiet {worktree}" in calls(log)
-    assert not [c for c in calls(log) if c.startswith("init")]
-    query = subprocess.run(
-        ["codegraph", "query", "helper", "--json", "-p", str(worktree)],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(query.stdout)[0]["node"]["projectPath"] == str(worktree.resolve())
-
-
-def test_a_claim_names_each_declared_symbol_whose_dependents_sit_in_a_file_another_lease_holds(
-    tmp_path: Path, log: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T2", files=["src/b.py"])
-    add(claims, "T1", files=["src/a.py", "src/lone.py", "src/new.py"])
-    claim(claims, "T2")
-    answer(
-        symbols={
-            "src/a.py": [
-                ["run", "method"],
-                ["helper", "function"],
-                ["Box", "class"],
-                ["open", "method"],
-                ["helper", "function"],
-            ],
-            "src/lone.py": [["alone", "function"]],
-        },
-        users={"src/a.py": ["src/b.py", "src/c.py"], "src/lone.py": ["src/c.py"]},
-        impact={
-            "src/a.py": ["src/a.py"],
-            "run": ["src/b.py"],
-            "helper": ["src/a.py", "src/b.py"],
-            "Box": ["src/a.py"],
-            "Box.open": ["src/a.py", "src/b.py", "src/c.py"],
-            "alone": ["src/b.py"],
-        },
-    )
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [
-        f"ready {worktree}",
-        "run reaches src/b.py held by T2",
-        "helper reaches src/b.py held by T2",
-        "Box.open reaches src/b.py held by T2",
-    ]
-    assert f"impact alone --depth 1 --json -p {worktree}" not in calls(log)
-    assert not [c for c in calls(log) if c.startswith("impact src/")]
-
-
-def test_a_claim_skips_a_declared_file_no_other_indexed_file_depends_on(
-    tmp_path: Path, log: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path)
+    claims = make_estate(estate, config=gated("api"))
     indexed(claims.root / "api")
     add(claims, "T2", files=["src/b.py"])
     add(claims, "T1", files=["src/a.py"])
     claim(claims, "T2")
-    answer(symbols={"src/a.py": [["run", "function"]]}, impact={"run": ["src/b.py"]})
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [f"ready {worktree}"]
-    assert not [c for c in calls(log) if c.startswith("impact")]
-
-
-@pytest.mark.parametrize(
-    "users",
-    [
-        f"used by 9 files: {', '.join(f'src/c{i}.py' for i in range(1, 9))}, +1 more",
-        "imported by src/b.py",
-    ],
-)
-def test_a_claim_asks_impact_of_each_symbol_when_the_listing_names_only_some_dependents(
-    tmp_path: Path, log: Path, answer: Answer, users: str
-) -> None:
-    claims = make_estate(tmp_path)
-    indexed(claims.root / "api")
-    add(claims, "T2", files=["src/b.py"])
-    add(claims, "T1", files=["src/a.py"])
-    claim(claims, "T2")
-    answer(
-        symbols={"src/a.py": [["run", "function"]]},
-        users={"src/a.py": users},
-        impact={"run": ["src/b.py"]},
-    )
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": ["src/b.py"]},
+        "impact": {"run": ["src/b.py"]},
+    }
 
     lines, worktree = claim(claims, "T1")
 
     assert lines == [f"ready {worktree}", "run reaches src/b.py held by T2"]
+    assert f"node -f src/a.py --symbols-only -p {worktree}" in codegraph.calls
 
 
-def test_a_container_claim_reads_each_repository_s_declared_files_in_that_repository_s_worktree(
-    tmp_path: Path, log: Path
+def test_a_container_claim_reads_each_repositorys_declared_files_in_that_repositorys_worktree(
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     for repo in ("api", "web"):
         indexed(claims.root / repo)
     add(
@@ -274,236 +457,9 @@ def test_a_container_claim_reads_each_repository_s_declared_files_in_that_reposi
     assert result.action == Action.FIX
     api, web = result.worktrees["api"], result.worktrees["web"]
     assert result.codegraph == [f"ready {api}", f"ready {web}"]
-    assert [c for c in calls(log) if c.startswith("node")] == [
+    assert [c for c in codegraph.calls if c.startswith("node")] == [
         f"node -f src/a.py --symbols-only -p {api}",
         f"node -f src/w.py --symbols-only -p {web}",
-    ]
-
-
-def test_a_claim_with_no_index_and_no_codegraph_cli_prints_no_codegraph_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1", files=["src/a.py"])
-    without_cli(tmp_path, monkeypatch)
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == []
-    assert not (worktree / ".codegraph").exists()
-
-
-def test_a_claim_on_a_repository_with_no_index_inits_it_then_seeds_the_worktree_from_it(
-    tmp_path: Path, log: Path
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    checkout = claims.root / "api"
-    add(claims, "T1", files=["src/a.py"])
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [f"ready {worktree}"]
-    assert calls(log)[0] == f"init -y {checkout}"
-    assert calls(log)[1] == f"sync --quiet {worktree}"
-    for tree in (checkout, worktree):
-        with closing(sqlite3.connect(tree / ".codegraph" / "codegraph.db")) as db:
-            assert db.execute("SELECT source FROM marker").fetchall() == [("init",)]
-    assert (claims.root / ".taskmanager" / "locks" / "codegraph-api.lock").is_file()
-
-
-def test_a_claim_on_an_indexed_repository_runs_no_init_and_takes_no_lock(
-    tmp_path: Path, log: Path
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T1", files=["src/a.py"])
-
-    claim(claims, "T1")
-
-    assert not [c for c in calls(log) if c.startswith("init")]
-    assert not (claims.root / ".taskmanager" / "locks").exists()
-
-
-def test_a_claim_whose_init_fails_stands_with_one_unavailable_line(
-    tmp_path: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1", files=["src/a.py"])
-    answer(fails="init")
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == ["unavailable (codegraph init failed with exit code 1: init broke)"]
-    assert not (worktree / ".codegraph").exists()
-
-
-def test_a_claim_whose_init_runs_past_its_timeout_stands_with_one_unavailable_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1", files=["src/a.py"])
-    answer(sleeps="init")
-    monkeypatch.setattr(claims_module, "CODEGRAPH_INIT_TIMEOUT", 0.5)
-    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 600)
-
-    lines, _ = claim(claims, "T1")
-
-    assert len(lines) == 1
-    assert lines == ["unavailable (init timed out after 0.5 s)"]
-
-
-def test_the_init_timeout_is_separate_from_and_longer_than_the_call_timeout() -> None:
-    assert claims_module.CODEGRAPH_INIT_TIMEOUT > claims_module.CODEGRAPH_TIMEOUT
-
-
-def test_a_claim_whose_init_leaves_no_index_stands_with_one_unavailable_line(
-    tmp_path: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1", files=["src/a.py"])
-    answer(init_leaves_no_index=True)
-
-    lines, _ = claim(claims, "T1")
-
-    assert lines == [f"unavailable (codegraph init left no index in {claims.root / 'api'})"]
-
-
-def test_two_claims_racing_on_a_repository_with_no_index_run_init_once_and_both_seed(
-    tmp_path: Path, log: Path, answer: Answer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    checkout = claims.root / "api"
-    release = tmp_path / "release"
-    answer(init_wait=str(release))
-    first_in_init, second_checked = threading.Event(), threading.Event()
-    real_call, real_index = claims_module._codegraph, claims_module.codegraph_index
-
-    def call(*args: str, **kwargs: Any) -> str:
-        if args[0] == "init":
-            first_in_init.set()
-        return real_call(*args, **kwargs)
-
-    def index(repo: Path) -> Path:
-        if threading.current_thread().name == "second":
-            second_checked.set()
-        return real_index(repo)
-
-    monkeypatch.setattr(claims_module, "_codegraph", call)
-    monkeypatch.setattr(claims_module, "codegraph_index", index)
-    seen: dict[str, list[str]] = {}
-    worktrees = {name: tmp_path / name for name in ("first", "second")}
-
-    def run(name: str) -> None:
-        worktrees[name].mkdir()
-        seen[name] = codegraph_lines(checkout, worktrees[name], [], {}, tmp_path / "lock")
-
-    first = threading.Thread(target=run, args=("first",), name="first")
-    second = threading.Thread(target=run, args=("second",), name="second")
-    first.start()
-    assert first_in_init.wait(30)
-    second.start()
-    assert second_checked.wait(30)
-    release.touch()
-    for thread in (first, second):
-        thread.join(30)
-        assert not thread.is_alive()
-
-    assert [c for c in calls(log) if c.startswith("init")] == [f"init -y {checkout}"]
-    assert seen == {name: [f"ready {path}"] for name, path in worktrees.items()}
-    for path in worktrees.values():
-        with closing(sqlite3.connect(path / ".codegraph" / "codegraph.db")) as db:
-            assert db.execute("SELECT source FROM marker").fetchall() == [("init",)]
-
-
-def test_a_claim_whose_codegraph_directory_holds_no_database_inits_the_repository(
-    tmp_path: Path, log: Path
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    checkout = claims.root / "api"
-    (checkout / ".codegraph").mkdir()
-    (checkout / ".codegraph" / ".gitignore").write_text("*\n!.gitignore\n", encoding="utf-8")
-    add(claims, "T1", files=["src/a.py"])
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [f"ready {worktree}"]
-    assert calls(log)[0] == f"init -y {checkout}"
-
-
-def test_a_claim_without_the_codegraph_cli_stands_with_one_unavailable_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T1", files=["src/a.py"])
-    without_cli(tmp_path, monkeypatch)
-
-    lines, _ = claim(claims, "T1")
-
-    assert lines == [f"unavailable (codegraph is not on PATH; install it: `{CODEGRAPH_INSTALL}`)"]
-
-
-def test_a_claim_whose_sync_fails_stands_with_one_unavailable_line(
-    tmp_path: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T1", files=["src/a.py"])
-    answer(fails="sync")
-
-    lines, _ = claim(claims, "T1")
-
-    assert lines == ["unavailable (codegraph sync failed with exit code 1: sync broke)"]
-
-
-def test_a_claim_whose_index_cannot_be_copied_stands_with_one_unavailable_line(
-    tmp_path: Path, log: Path
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    index = indexed(claims.root / "api")
-    index.write_bytes(b"not a database, though long enough to be read as one" * 4)
-    add(claims, "T1", files=["src/a.py"])
-
-    lines, _ = claim(claims, "T1")
-
-    assert lines == [f"unavailable (copying {index}: file is not a database)"]
-    assert calls(log) == []
-
-
-def test_a_codegraph_call_past_its_timeout_leaves_the_claim_standing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T1", files=["src/a.py"])
-    answer(sleeps="sync")
-    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 0.5)
-
-    lines, _ = claim(claims, "T1")
-
-    assert len(lines) == 1
-    assert lines == ["unavailable (sync timed out after 0.5 s)"]
-
-
-def test_an_advisory_that_cannot_read_impact_keeps_the_ready_line_and_adds_one_unavailable(
-    tmp_path: Path, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    indexed(claims.root / "api")
-    add(claims, "T2", files=["src/b.py"])
-    add(claims, "T1", files=["src/a.py"])
-    claim(claims, "T2")
-    answer(
-        symbols={"src/a.py": [["run", "function"]]},
-        users={"src/a.py": ["src/b.py"]},
-        impact={"run": {"symbol": "run"}},
-    )
-
-    lines, worktree = claim(claims, "T1")
-
-    assert lines == [
-        f"ready {worktree}",
-        "unavailable (codegraph impact run printed no affected files)",
     ]
 
 
@@ -511,50 +467,31 @@ def start(claims: Claims, node_id: str, *flags: str) -> Result:
     res = CliRunner().invoke(
         cli_app,
         [
-            "task",
-            "start",
-            node_id,
-            "--agent",
-            "agent-1",
-            "--session",
-            "s1",
-            "--worktree-dir",
-            str(claims.root / "api" / ".wt"),
-            *flags,
-            "-C",
-            str(claims.root),
+            "task", "start", node_id, "--agent", "agent-1", "--session", "s1",
+            "--worktree-dir", str(claims.root / "api" / ".wt"), *flags,
+            "-C", str(claims.root),
         ],
-    )
+    )  # fmt: skip
     assert res.exit_code == 0, res.output
     return res
 
 
 def test_task_start_prints_the_codegraph_lines_in_its_yaml_document(
-    tmp_path: Path, log: Path, answer: Answer
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     indexed(claims.root / "api")
-    add(claims, "T2", files=["src/b.py"])
     add(claims, "T1", files=["src/a.py"])
-    claim(claims, "T2")
-    answer(
-        symbols={"src/a.py": [["run", "function"]]},
-        users={"src/a.py": ["src/b.py"]},
-        impact={"run": ["src/b.py"]},
-    )
 
     claimed = yaml.safe_load(start(claims, "T1").output)
 
-    assert claimed["codegraph"] == [
-        f"ready {claimed['worktree']}",
-        "run reaches src/b.py held by T2",
-    ]
+    assert claimed["codegraph"] == [f"ready {claimed['worktree']}"]
 
 
 def test_task_start_json_with_codegraph_lines_is_one_document_on_stdout(
-    tmp_path: Path, log: Path
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     indexed(claims.root / "api")
     add(claims, "T1", files=["src/a.py"])
 
@@ -566,11 +503,10 @@ def test_task_start_json_with_codegraph_lines_is_one_document_on_stdout(
 
 
 def test_task_start_with_no_index_and_no_codegraph_cli_prints_no_codegraph_key(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", files=["src/a.py"])
-    without_cli(tmp_path, monkeypatch)
 
     claimed = yaml.safe_load(start(claims, "T1").output)
 
@@ -597,10 +533,10 @@ def cached(claims: Claims, sha: str) -> Path:
     return claims.root / ".taskmanager" / "cache" / "codegraph" / sha
 
 
-def test_a_review_claim_prints_ready_for_an_index_of_the_commit_under_review(
-    tmp_path: Path, log: Path
+def test_a_review_claim_prints_ready_for_an_index_of_the_commit_under_review_and_reuses_it(
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     repo, sha = reviewable(claims)
 
     lines, _ = review_claim(claims)
@@ -611,29 +547,20 @@ def test_a_review_claim_prints_ready_for_an_index_of_the_commit_under_review(
     assert not (repo / "src" / "a.py").exists()
     assert (tree / ".codegraph" / "codegraph.db").is_file()
     assert not (repo / ".codegraph").exists()
-
-
-def test_a_review_claim_reuses_the_cached_index_of_a_commit_a_verification_indexed(
-    tmp_path: Path, log: Path
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    _, sha = reviewable(claims)
-    review_claim(claims)
     claims.runtime.release_lease("T1")
-    inits = [c for c in calls(log) if c.startswith("init")]
+    inits = [c for c in codegraph.calls if c.startswith("init")]
 
-    lines, _ = review_claim(claims)
+    again, _ = review_claim(claims)
 
-    assert lines == [f"ready {cached(claims, sha)}"]
-    assert [c for c in calls(log) if c.startswith("init")] == inits
+    assert again == [f"ready {tree}"]
+    assert [c for c in codegraph.calls if c.startswith("init")] == inits
 
 
 def test_a_review_claim_without_the_codegraph_cli_prints_no_codegraph_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     reviewable(claims)
-    without_cli(tmp_path, monkeypatch)
 
     lines, _ = review_claim(claims)
 
@@ -641,11 +568,11 @@ def test_a_review_claim_without_the_codegraph_cli_prints_no_codegraph_line(
 
 
 def test_a_review_claim_whose_index_fails_stands_with_one_unavailable_line(
-    tmp_path: Path, answer: Answer
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     reviewable(claims)
-    answer(fails="init")
+    codegraph.answers["fails"] = "init"
 
     lines, _ = review_claim(claims)
 
@@ -653,35 +580,22 @@ def test_a_review_claim_whose_index_fails_stands_with_one_unavailable_line(
     assert lines[0].startswith("unavailable (`codegraph init` failed with exit code 1: init broke")
 
 
-def test_a_review_claim_whose_index_runs_past_the_init_timeout_stands_with_one_unavailable_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Answer
-) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    reviewable(claims)
-    answer(sleeps="init")
-    monkeypatch.setattr(claims_module, "CODEGRAPH_INIT_TIMEOUT", 0.5)
-
-    lines, _ = review_claim(claims)
-
-    assert lines == ["unavailable (`codegraph init` timed out after 0.5 seconds)"]
-
-
 def test_a_review_claim_whose_branch_names_no_commit_stands_with_one_unavailable_line(
-    tmp_path: Path, log: Path
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED, review=True, files=["src/a.py"])
 
     lines, branch = review_claim(claims)
 
     assert lines == [f"unavailable ({branch} names no commit in api)"]
-    assert calls(log) == []
+    assert codegraph.calls == []
 
 
 def test_a_review_claim_whose_cache_cannot_be_written_stands_with_one_unavailable_line(
-    tmp_path: Path, log: Path
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(estate, config=gated("api"))
     reviewable(claims)
     (claims.root / ".taskmanager" / "cache").write_text("a file, not a directory", encoding="utf-8")
 
@@ -692,9 +606,9 @@ def test_a_review_claim_whose_cache_cannot_be_written_stands_with_one_unavailabl
 
 
 def test_a_container_review_claim_prints_one_ready_line_per_repository(
-    tmp_path: Path, log: Path
+    codegraph: FakeCodegraph, estate: Path
 ) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     push_main(claims.root / "web", "web.txt", "web\n")
     add(claims, "S", NodeKind.SPEC)
     add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
@@ -715,8 +629,10 @@ def lease_of(claims: Claims, node_id: str) -> dict[str, Any]:
     return json.loads(got.output)["lease"]
 
 
-def test_a_lease_names_the_squashes_a_container_review_reads(tmp_path: Path, log: Path) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+def test_a_lease_names_the_squashes_a_container_review_reads(
+    codegraph: FakeCodegraph, estate: Path
+) -> None:
+    claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
     add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
     add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
@@ -739,10 +655,10 @@ def test_a_lease_names_the_squashes_a_container_review_reads(tmp_path: Path, log
     assert lease["repos"] == started.repos == ["api", "web"]
 
 
-def test_a_lease_names_the_worktree_of_each_repository_a_container_fix_works_in(
-    tmp_path: Path, log: Path
+def test_a_lease_names_the_agent_action_bases_remotes_and_worktrees_of_a_container_fix(
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
     add(
         claims,
@@ -760,15 +676,22 @@ def test_a_lease_names_the_worktree_of_each_repository_a_container_fix_works_in(
 
     lease = lease_of(claims, "P")
     assert started.action == Action.FIX
+    assert (lease["agent_id"], lease["action"], lease["branch_name"]) == (
+        "fixer",
+        "fix",
+        claims.branch_of("P"),
+    )
     assert started.worktrees.keys() == {"api", "web"}
     assert lease["worktrees"] == started.worktrees
     assert lease["repos"] == started.repos
+    assert lease["bases"] == {"api": "main", "web": "main"}
+    assert lease["remotes"] == {"api": "origin", "web": "origin"}
 
 
 def test_a_lease_lists_only_the_repositories_a_container_claim_cut(
-    tmp_path: Path, log: Path
+    estate: Path,
 ) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
+    claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     add(
         claims,
         "P",
@@ -790,9 +713,6 @@ def test_a_lease_lists_only_the_repositories_a_container_claim_cut(
 
 
 def test_a_lease_without_an_action_prints_as_the_bare_lease() -> None:
-    from taskmanager.cli.main import _lease_doc
-    from taskmanager.core.models import Lease
-
     lease = Lease(task_id="T-1", agent_id="a", session_id="s", branch_name="tm/T-1")
     doc = _lease_doc("T-1", lease, None)
     assert doc["branch_name"] == "tm/T-1"

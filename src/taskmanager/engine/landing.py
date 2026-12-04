@@ -10,7 +10,6 @@ import fcntl
 import logging
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -18,12 +17,13 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, Literal
 from urllib.parse import quote
 
-from taskmanager.core.enums import NodeKind
+from taskmanager.core.enums import LedgerCommand, NodeKind
 from taskmanager.core.models import Condition, Job, LedgerEvent
 from taskmanager.core.status import Action, ConditionStage, JobKind, JobState, Outcome, Status
 from taskmanager.db.cache_repo import CacheRepository
@@ -32,6 +32,7 @@ from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
 from taskmanager.engine.config import Gate, ProjectConfig
+from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import GitManager
 from taskmanager.engine.operations import OperationError
@@ -43,6 +44,8 @@ PUSH_LOCK_POLL_SECONDS = 0.2
 PUSH_PAUSE_SECONDS = 5
 PUSH_ERROR_LINES = 5
 LOCK_WAIT_SECONDS = 120
+# The slowest tests a gate-budget decision lists.
+BUDGET_SLOWEST = 20
 # ponytail: one fixed limit for every after_land hook; a repos.<repo> key if a hook needs longer.
 AFTER_LAND_TIMEOUT_SECONDS = 600
 LIVE = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
@@ -287,7 +290,7 @@ class Landing:
             return self._blocked(job, "landing waits on " + "; ".join(c.needs for c in unmet))
         base = gitops.rev_parse(repo_dir, target)
         worktree = self._worktree_path(job)
-        gitops.add_detached_worktree(repo_dir, worktree, base)
+        self._cut(job, repo_dir, worktree, base, self.claims.sparse_dirs(job.node_id, job.repo))
         job.worktree = str(worktree)
         job.result["base_sha"] = base
         # An earlier build's merge is not in this worktree: putting HEAD back on it would squash
@@ -300,9 +303,11 @@ class Landing:
 
     def _gate(self, job: Job) -> str | JobState:
         worktree = Path(self._require_worktree(job))
+        which: Literal["main", "parent"]
         gate: Gate | None
         if self._at_top(job):
-            gate = self._gate_config(job.repo, "main")
+            which = "main"
+            gate = self._gate_config(job.repo, which)
             if gate is None:
                 return self._needs_agent(
                     job,
@@ -323,15 +328,59 @@ class Landing:
                 if timed_out:
                     return self._needs_agent(job, "verify timeout", report=report)
                 return self._own_defect(job, f"own verifications red at the merge:\n{report}")
-            gate = self._gate_config(job.repo, "parent")
+            which = "parent"
+            gate = self._gate_config(job.repo, which)
             if gate is None:
                 return "push"
-        tip = self._run_gate(gate, job, worktree)
+        if not gate.names_failures():
+            return self._needs_agent(
+                job,
+                "no gate",
+                detail=f"repos.{job.repo}.gates.{which} declares neither junit nor "
+                "failing_pattern, so no red it runs can be attributed (set one with `tm config "
+                f'set repos.{job.repo}.gates.{which}.failing_pattern "<pattern>"`, then `tm job '
+                f"resume {job.id}`)",
+            )
+        tip = self._run_gate(gate, job, worktree, "tip")
         if tip.no_tests:
             return self._no_tests(job, tip)
         if tip.exit_code == 0:
-            return "push"
-        base = self._baseline(job, gate)
+            return self._green(job, which, gate, worktree, tip)
+        if tip.timed_out:
+            return self._needs_agent(
+                job,
+                "unattributed",
+                detail=f"the tip ran past {gate.timeout} s; no base run (full output: "
+                f"{self._log(job)})",
+                tip=tip.tail,
+            )
+        return self._attribute(job, gate, worktree, tip)
+
+    def _attribute(self, job: Job, gate: Gate, worktree: Path, tip: GateRun) -> str | JobState:
+        """A red tip's failing ids, rerun where `rerun` is set and few enough failed: a flaky id
+        leaves the set, and the rest rerun at the base; otherwise the full base runs."""
+        base: GateRun | None = None
+        failing = tip.failing or frozenset()
+        if gate.rerun and 0 < len(failing) <= gates.RERUN_MAX:
+            again = self._rerun(job, gate, worktree, failing)
+            if isinstance(again, JobState):
+                return again
+            if again is not None:
+                flaky = sorted(
+                    i for i, failed in gates.outcomes(again, failing).items() if not failed
+                )
+                if flaky:
+                    self._ledger_flaky(job, flaky)
+                    failing = failing - set(flaky)
+                    if not failing:
+                        return "push"
+                    tip = replace(tip, failing=failing)
+            at_base = self._base_rerun(job, gate, failing)
+            if isinstance(at_base, JobState):
+                return at_base
+            base = at_base
+        if base is None:
+            base = self._baseline(job, gate)
         verdict = gates.attribute(tip, base)
         if verdict == "push":
             return "push"
@@ -349,6 +398,113 @@ class Landing:
             detail=f"full gate output of both runs: {self._log(job)}",
             tip=tip.tail,
             base=base.tail,
+        )
+
+    def _green(
+        self,
+        job: Job,
+        which: Literal["main", "parent"],
+        gate: Gate,
+        worktree: Path,
+        tip: GateRun,
+    ) -> str | JobState:
+        """A green tip still answers for its times: a run over `budget` asks the owner, and a
+        test over `test_budget` in a file this landing changes, still over it alone, is the
+        node's own defect."""
+        if tip.seconds > gate.budget:
+            self.claims.gate_over_budget(
+                job.repo,
+                which,
+                gitops.rev_parse(worktree, "HEAD"),
+                tip.seconds,
+                gate.budget,
+                gates.slowest(tip, BUDGET_SLOWEST),
+            )
+        changed = set(gitops.changed_files(worktree, str(job.result["base_sha"]), "HEAD"))
+        slow = {
+            c.id
+            for c in tip.cases
+            if c.seconds > gate.test_budget and c.id.split("::", 1)[0] in changed
+        }
+        if not slow or not gate.rerun:
+            return "push"
+        alone = self._rerun(job, gate, worktree, slow)
+        if isinstance(alone, JobState):
+            return alone
+        if alone is None:
+            return "push"
+        seconds = {key: case.seconds for case in alone.cases for key in (case.id, case.name)}
+        over = sorted((i, seconds[i]) for i in slow if seconds.get(i, 0.0) > gate.test_budget)
+        if not over:
+            return "push"
+        return self._own_defect(
+            job,
+            "\n".join(
+                f"gate green, but {i} ran {s:.1f} s alone, over test_budget {gate.test_budget} s"
+                for i, s in over
+            ),
+        )
+
+    def _rerun(
+        self,
+        job: Job,
+        gate: Gate,
+        worktree: Path,
+        ids: frozenset[str] | set[str],
+        where: Literal["tip", "base"] = "tip",
+    ) -> GateRun | JobState | None:
+        """The gate's `rerun` over `ids` in `worktree`; None when it could not run them."""
+        assert gate.rerun is not None
+        listed = gates.write_failing(worktree, ids)
+        command = gates.render(
+            gate.rerun,
+            worktree=str(worktree),
+            node=job.node_id,
+            repo=job.repo,
+            target=job.target,
+            failing=str(listed),
+        )
+        run = self._run_gate(gate, job, worktree, "rerun", command)
+        if run.timed_out:
+            return self._needs_agent(
+                job,
+                "unattributed",
+                detail=f"the {where} rerun ran past {gate.timeout} s (full output: "
+                f"{self._log(job)})",
+                tip=run.tail,
+            )
+        return None if gates.could_not_run(run) else run
+
+    def _base_rerun(self, job: Job, gate: Gate, ids: frozenset[str]) -> GateRun | JobState | None:
+        """Which of `ids` fail at the untouched target, as a base run reads: an id the rerun
+        reports nothing for is absent there, so it passes. None when the rerun could not run,
+        so the full base runs instead. Never cached: a baseline is a full run."""
+        rerun = frozenset(i for i in ids if not i.startswith(gates.TIP_ONLY))
+        if not rerun:
+            return GateRun(0, frozenset(), "")
+        sha = str(job.result["base_sha"])
+        worktree = self._worktree_path(job, "base")
+        self._cut(
+            job, self._dir(job), worktree, sha, gitops.cone_of(Path(self._require_worktree(job)))
+        )
+        try:
+            run = self._rerun(job, gate, worktree, rerun, "base")
+        finally:
+            self._discard(job, worktree)
+        if not isinstance(run, GateRun):
+            return run
+        failed = frozenset(i for i, red in gates.outcomes(run, rerun).items() if red)
+        return GateRun(1 if failed else 0, failed, run.tail)
+
+    def _ledger_flaky(self, job: Job, ids: list[str]) -> None:
+        ops = self.claims.ops
+        ops.ledger_repo.append(
+            LedgerEvent(
+                actor_id=ops.actor,
+                command=LedgerCommand.GATE_FLAKY,
+                target_id=job.node_id,
+                payload={"job": job.id, "repo": job.repo, "ids": ids},
+            )
         )
 
     def _push(self, job: Job) -> str | JobState:
@@ -467,7 +623,9 @@ class Landing:
             node=job.node_id,
             repo=job.repo,
         )
-        run = gates.run_gate(command, worktree, AFTER_LAND_TIMEOUT_SECONDS, None)
+        run = gates.run_gate(
+            command, worktree, AFTER_LAND_TIMEOUT_SECONDS, None, wrapper=self.config.wrapper()
+        )
         self.claims.note(
             job.node_id,
             "merge",
@@ -691,7 +849,9 @@ class Landing:
         return lines
 
     def _succeed(self, job: Job, report: str) -> JobState:
-        summary = f"{job.repo}: landed on {job.target}\n{report}"
+        summary = "\n".join(
+            [f"{job.repo}: landed on {job.target}", *job.result.get("gate_times", []), report]
+        )
         if self.claims.is_container(self.claims.node(job.node_id)):
             summary += self._container_lines(job)
         if job.result.get("fold_backup"):
@@ -758,7 +918,9 @@ class Landing:
                     return None
                 base = gitops.rev_parse(repo_dir, f"refs/heads/{job.target}")
                 worktree = self._worktree_path(job)
-                gitops.add_detached_worktree(repo_dir, worktree, base)
+                self._cut(
+                    job, repo_dir, worktree, base, self.claims.sparse_dirs(job.node_id, job.repo)
+                )
                 job.worktree = str(worktree)
                 job.result["base_sha"] = base
                 subject = f"merge({job.node_id}): sync {source} into {job.target}"
@@ -850,6 +1012,7 @@ class Landing:
 
     def _park_red_target(self, job: Job, gate: Gate, base: GateRun) -> JobState:
         sha = str(job.result["base_sha"])
+        key = gates.baseline_key(gate, gitops.cone_of(Path(self._require_worktree(job))))
         failing = sorted(base.failing or frozenset())
         remote = self._at_top(job)
         red = job.target
@@ -863,9 +1026,7 @@ class Landing:
                 idx=0,
                 needs=f"{gates.RED_TARGET}: {job.repo} {red} at {sha[:12]} fails the "
                 f"{len(failing)} test(s) this landing fails",
-                command=gates.red_target_command(
-                    self.root, job.repo, sha, gates.template_hash(gate), red, remote=remote
-                ),
+                command=gates.red_target_command(self.root, job.repo, sha, key, red, remote=remote),
                 stage=ConditionStage.LANDING,
             )
         )
@@ -966,7 +1127,8 @@ class Landing:
         """The gate at the untouched target sha, run once per (repo, sha, gate): a landing
         that finds another's run under way waits for its result instead of running its own."""
         sha = str(job.result["base_sha"])
-        key = gates.template_hash(gate)
+        cone = gitops.cone_of(Path(self._require_worktree(job)))
+        key = gates.baseline_key(gate, cone)
         lock = f"baseline/{sha}/{key}"
         deadline = time.monotonic() + gate.timeout + LOCK_WAIT_SECONDS
         while not self.jobs.acquire_branch(job.repo, lock, job.id):
@@ -975,14 +1137,13 @@ class Landing:
                 return self._served(job, sha, cached)
             if time.monotonic() > deadline:
                 break
-            time.sleep(1)
+            self.sleep(1)
         try:
             cached = self.cache.get_baseline(job.repo, sha, key)
             if cached is not None:
                 return self._served(job, sha, cached)
             worktree = self._worktree_path(job, "base")
-            self._discard(job, worktree)
-            gitops.add_detached_worktree(self._dir(job), worktree, sha)
+            self._cut(job, self._dir(job), worktree, sha, cone)
             try:
                 run = self._run_gate(gate, job, worktree, "base")
             finally:
@@ -1034,10 +1195,17 @@ class Landing:
         return self.root / ".taskmanager" / "jobs" / f"{job.id}.log"
 
     def _run_gate(
-        self, gate: Gate, job: Job, worktree: Path, which: Literal["tip", "base"] = "tip"
+        self,
+        gate: Gate,
+        job: Job,
+        worktree: Path,
+        which: Literal["tip", "base", "rerun"] = "tip",
+        command: str | None = None,
     ) -> GateRun:
-        return gates.run_gate(
-            self._render(gate, job, worktree),
+        """Runs the gate, or `command` in its place, and records its seconds and tests in
+        `gate_runs` and the job's `gate_times`, which its `:merge` line reads."""
+        run = gates.run_gate(
+            command or self._render(gate, job, worktree),
             worktree,
             gate.timeout,
             gate.junit,
@@ -1045,7 +1213,20 @@ class Landing:
             gate.failing_pattern,
             self._log(job),
             f"{which} {gitops.rev_parse(worktree, 'HEAD')}",
+            self.config.wrapper(),
         )
+        self.cache.put_gate_run(
+            job.repo,
+            gitops.tree_of(worktree, "HEAD"),
+            gates.template_hash(gate),
+            which,
+            run,
+            gates.slowest(run),
+        )
+        job.result.setdefault("gate_times", []).append(
+            f"gate {which}: {run.seconds:.1f} s, {len(run.cases)} tests"
+        )
+        return run
 
     def _no_tests(self, job: Job, run: GateRun) -> JobState:
         return self._needs_agent(
@@ -1082,17 +1263,33 @@ class Landing:
             self._discard(job, Path(job.worktree))
         job.worktree = None
 
+    def _cut(
+        self, job: Job, repo_dir: Path, worktree: Path, ref: str, sparse: tuple[str, ...] | None
+    ) -> None:
+        """A detached tree at `ref` checking out `sparse`, in place of whatever an earlier run of
+        this job left there."""
+        self._discard(job, worktree)
+        gitops.cut_worktree(
+            repo_dir,
+            worktree,
+            owner=CutOwner("job", job.id),
+            branch=None,
+            base=ref,
+            new_branch=False,
+            detach=True,
+            sparse=sparse,
+        )
+
     def _discard(self, job: Job, path: Path) -> None:
-        """Removes one of this job's worktrees and its registration, whatever state a crash or a
-        hand deletion left it in: git refuses to add a path it still lists, or to remove a
-        directory it no longer owns."""
-        repo_dir = self._dir(job)
-        if path.exists():
-            try:
-                GitManager(repo_dir).remove_worktree(path, force=True)
-            except subprocess.CalledProcessError:
-                shutil.rmtree(path, ignore_errors=True)
-        gitops.prune_worktrees(repo_dir)
+        """Drops one of this job's worktrees whatever state a crash or a hand deletion left it
+        in. A folder git does not list at this path is the landing's own."""
+        gitops.drop_worktree(
+            self._dir(job),
+            path,
+            keep_work=False,
+            alive=self.claims.ops.cut_alive,
+            own=CutOwner("job", job.id),
+        )
 
 
 def _git_failure(run: subprocess.CompletedProcess[str]) -> dict[str, Any]:

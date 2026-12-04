@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import { after } from 'node:test';
 import { accessSync, constants, existsSync, readFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { servedPage } from './dom.mjs';
+import { loadPage, servedPage } from './dom.mjs';
 import { seeded } from './seeded.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -74,37 +75,118 @@ export async function waitFor(fn, what, ms = 15000) {
 
 const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27], ArrowDown: [40], ArrowUp: [38], ArrowLeft: [37], ArrowRight: [39], Backspace: [8] };
 
-export async function openPage({ variant, html, path: route = '/#/now', width = 1440, height = 900 }) {
+const CHROME_FLAGS = (dir) => ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`,
+  '--no-first-run', '--no-sandbox', '--disable-gpu', 'about:blank'];
+// Chrome blocks up to 25 s on a session bus that is absent or unreachable before it opens a page.
+const CHROME_ENV = { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
+
+let shared = null;
+
+// One Chrome per test process: a page costs a browser context, not a launch.
+function sharedChrome(binary) {
+  shared ??= (async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-'));
+    const child = spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV });
+    const stop = () => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    };
+    process.once('exit', stop);
+    try {
+      const port = await waitFor(() => {
+        if (child.exitCode !== null) throw new Error(`Chrome ${binary} exited with ${child.exitCode}`);
+        const file = path.join(dir, 'DevToolsActivePort');
+        return existsSync(file) ? readFileSync(file, 'utf8').split('\n')[0] : null;
+      }, 'DevToolsActivePort');
+      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const ws = new WebSocket(version.webSocketDebuggerUrl);
+      await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('DevTools socket failed')); });
+      const pending = new Map();
+      let seq = 0;
+      ws.onmessage = ({ data }) => {
+        const msg = JSON.parse(data);
+        const p = msg.id && pending.get(msg.id);
+        if (!p) return;
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message)); else p.resolve(msg.result);
+      };
+      const send = (method, params = {}) => new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+      return { port, pid: child.pid, dir, send, stop: () => { ws.close(); stop(); } };
+    } catch (e) {
+      stop();
+      shared = null;
+      throw e;
+    }
+  })();
+  return shared;
+}
+
+after(async () => {
+  if (!shared) return;
+  const chrome = await shared;
+  chrome.stop();
+  shared = null;
+});
+
+async function pageBrowser(binary) {
+  const chrome = await sharedChrome(binary);
+  const { browserContextId } = await chrome.send('Target.createBrowserContext');
+  const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank', browserContextId });
+  return {
+    chrome,
+    port: chrome.port,
+    targetId,
+    release: async () => {
+      await chrome.send('Target.closeTarget', { targetId }).catch(() => {});
+      await chrome.send('Target.disposeBrowserContext', { browserContextId }).catch(() => {});
+    },
+  };
+}
+
+/** `own` launches a Chrome of its own for this page, which `close` ends; otherwise the page is a context of the process's shared Chrome. */
+export async function openPage({ variant, html, path: route = '/#/now', width = 1440, height = 900, own = false }) {
   const binary = chromeBinary();
   const body = html ?? pageWithData(variant);
   const server = await serve(body);
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-'));
-  const child = spawn(binary, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`,
-    '--no-first-run', '--no-sandbox', '--disable-gpu', 'about:blank'], {
-    stdio: 'ignore',
-    detached: true,
-    // Chrome blocks up to 25 s on a session bus that is absent or unreachable before it opens a page.
-    env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' },
-  });
-  const exited = new Promise((resolve) => child.once('exit', resolve));
+  const dir = own ? mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-')) : null;
+  const child = own ? spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV }) : null;
+  const exited = own ? new Promise((resolve) => child.once('exit', resolve)) : null;
   let ws;
+  let context = null;
   const close = async () => {
-    // Chrome's renderer and zygote children keep writing into the profile until the whole group is gone.
-    try { process.kill(-child.pid, 'SIGKILL'); } catch {}
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000).unref())]);
+    try { ws?.close(); } catch {}
+    if (own) {
+      // Chrome's renderer and zygote children keep writing into the profile until the whole group is gone.
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 5000).unref())]);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    } else {
+      await context?.release();
+    }
     server.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   };
   try {
-    const port = await waitFor(() => {
-      if (child.exitCode !== null) throw new Error(`Chrome ${binary} exited with ${child.exitCode}`);
-      const file = path.join(dir, 'DevToolsActivePort');
-      return existsSync(file) ? readFileSync(file, 'utf8').split('\n')[0] : null;
-    }, 'DevToolsActivePort');
-    const target = await waitFor(async () => {
-      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      return list.find((t) => t.type === 'page');
-    }, 'a page target');
+    let port;
+    let target;
+    if (own) {
+      port = await waitFor(() => {
+        if (child.exitCode !== null) throw new Error(`Chrome ${binary} exited with ${child.exitCode}`);
+        const file = path.join(dir, 'DevToolsActivePort');
+        return existsSync(file) ? readFileSync(file, 'utf8').split('\n')[0] : null;
+      }, 'DevToolsActivePort');
+      target = await waitFor(async () => {
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+        return list.find((t) => t.type === 'page');
+      }, 'a page target');
+    } else {
+      context = await pageBrowser(binary);
+      port = context.port;
+      target = { webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/${context.targetId}` };
+    }
     ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('DevTools socket failed')); });
 
@@ -143,9 +225,10 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
     };
     return {
       errors,
-      pid: child.pid,
+      pid: own ? child.pid : context.chrome.pid,
       port: server.address().port,
-      userDataDir: dir,
+      debugPort: own ? port : context.port,
+      userDataDir: own ? dir : context.chrome.dir,
       eval: evaluate,
       async click(selector) {
         const rect = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({block: 'center', inline: 'center'}); const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
@@ -169,4 +252,33 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
     await close();
     throw e;
   }
+}
+
+/** The page the DOM shim runs, behind the calls of a Chrome page that need no layout. */
+export async function openShim({ variant, html, path: route = '/#/now', width = 1440, height = 900 }) {
+  const errors = [];
+  const page = loadPage({
+    html: html ?? pageWithData(variant),
+    url: route,
+    onConsoleError: (...args) => errors.push(args.map(String).join(' ')),
+  });
+  page.window.innerWidth = width;
+  page.window.innerHeight = height;
+  await page.settle();
+  return {
+    errors,
+    eval: async (expression) => {
+      const value = await page.run(expression);
+      await page.settle();
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    },
+    async click(selector) {
+      const el = page.$(selector);
+      if (!el) throw new Error(`no element matches ${selector}`);
+      el.focus();
+      el.dispatchEvent(new page.window.Event('click'));
+      await page.settle();
+    },
+    close: async () => {},
+  };
 }

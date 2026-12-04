@@ -6,6 +6,9 @@ import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const RAW_TEXT = new Set(['script', 'style', 'textarea', 'title']);
@@ -306,6 +309,8 @@ class Element extends Node {
   // A disabled control takes no focus, as in a browser.
   focus() { if (!this.disabled) this.ownerDocument.activeElement = this; }
 
+  select() { this.selected = true; }
+
   blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
 
   click() {
@@ -465,6 +470,8 @@ class Document extends Node {
 
   onMutate(el) { this.mutations.push(el); }
 
+  execCommand() { return false; }
+
   createElement(tag) { return new Element(this, tag); }
 
   createTextNode(text) { return new Text(this, text); }
@@ -497,9 +504,31 @@ let pageHtml = null;
 // The page exactly as `tm web` serves it: index.html with every slot filled, so the scripts
 // run in their shipped order against the markup they ship with.
 export function servedPage() {
-  pageHtml ??= execFileSync('uv', ['run', '--project', REPO_ROOT, '--quiet', 'python', '-c',
-    'from taskmanager.web.ui import get_web_html; print(get_web_html(), end="")'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  pageHtml ??= cachedPage();
   return pageHtml;
+}
+
+function sourceKey(dir, hash) {
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    if (entry.name === '__pycache__') continue;
+    const file = path.join(dir, entry.name);
+    if (entry.isDirectory()) sourceKey(file, hash);
+    else hash.update(path.relative(REPO_ROOT, file)).update(readFileSync(file));
+  }
+  return hash;
+}
+
+// Rendering the page starts Python, so one process per source tree renders it and the rest read it.
+function cachedPage() {
+  const key = sourceKey(path.join(REPO_ROOT, 'src/taskmanager'), createHash('sha256')).digest('hex').slice(0, 16);
+  const file = path.join(os.tmpdir(), `tm-served-page-${key}.html`);
+  if (existsSync(file)) return readFileSync(file, 'utf8');
+  const html = execFileSync('uv', ['run', '--project', REPO_ROOT, '--quiet', 'python', '-c',
+    'from taskmanager.web.ui import get_web_html; print(get_web_html(), end="")'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const staging = `${file}.${process.pid}`;
+  writeFileSync(staging, html);
+  renameSync(staging, file);
+  return html;
 }
 
 export class FakeSocket {
@@ -566,7 +595,7 @@ function sessionHistory(location, fire) {
 // its inline scripts in one vm context. `fetch` answers every request the page makes;
 // `beforeScripts` can seed globals (a static export's window.STATIC_DATA) before the first
 // script runs.
-export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() } = {}) {
+export function loadPage({ fetch, beforeScripts, onConsoleError, url = '/', html = servedPage() } = {}) {
   const doc = new Document();
   const bodyHtml = html.slice(html.indexOf('>', html.indexOf('<body')) + 1, html.lastIndexOf('</body>'));
   const headHtml = html.slice(html.indexOf('>', html.indexOf('<head')) + 1, html.indexOf('</head>'));
@@ -579,7 +608,7 @@ export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() 
   const windowListeners = {};
   const location = { protocol: 'http:', host: 'test', href: new URL(url, 'http://test/').href };
   const sandbox = {
-    console,
+    console: onConsoleError ? { ...console, error: onConsoleError } : console,
     document: doc,
     Event,
     DOMParser,
@@ -587,6 +616,7 @@ export function loadPage({ fetch, beforeScripts, url = '/', html = servedPage() 
     location,
     history: sessionHistory(location, (type) => sandbox.dispatchEvent(new Event(type))),
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    isSecureContext: true,
     navigator: { clipboard: { writeText: async () => {} } },
     requestAnimationFrame: (fn) => rafQueue.push(fn),
     setTimeout, clearTimeout, clearInterval,

@@ -1,6 +1,7 @@
 """A spec's `land_on` is set and shown through the CLI and the web, each route refused at the
 write's own check: a name git rejects, and `land_on` anywhere but on a spec."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,12 +19,6 @@ WIDE = {"COLUMNS": "200"}
 def tm(root: Path, *args: str) -> tuple[int, str]:
     res = runner.invoke(app, [*args, "--path", str(root)], env=WIDE)
     return res.exit_code, res.output
-
-
-@pytest.fixture
-def estate(tmp_path: Path) -> Path:
-    tm(tmp_path, "init")
-    return tmp_path
 
 
 def chain(root: Path, spec_args: list[str]) -> None:
@@ -54,9 +49,8 @@ def test_spec_add_land_on_is_the_branch_task_get_names_for_every_node_under_it(
     assert task_get(estate, "S-P-T")["landing_chain"] == ["S-P-T", "S-P", "S"]
 
 
-def test_without_land_on_task_get_names_the_default_branch(estate: Path) -> None:
-    chain(estate, [])
-    assert task_get(estate, "S-P-T")["lands_on"] == "main"
+def test_without_land_on_task_get_names_the_default_branch(chained: Path) -> None:
+    assert task_get(chained, "S-P-T")["lands_on"] == "main"
 
 
 def test_spec_add_refuses_a_branch_name_git_rejects_and_writes_nothing(estate: Path) -> None:
@@ -74,10 +68,19 @@ def test_merge_help_names_both_targets(estate: Path) -> None:
         assert "Land on the parent's branch, or where the spec lands" in out
 
 
+@pytest.fixture(scope="module")
+def chained(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("chained") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    chain(root, [])
+    return root
+
+
 @pytest.fixture
-def web(estate: Path) -> TestClient:
-    chain(estate, [])
-    return TestClient(create_app(estate))
+def web(chained: Path, tmp_path: Path) -> TestClient:
+    copy = tmp_path / "estate"
+    shutil.copytree(chained, copy, symlinks=True)
+    return TestClient(create_app(copy))
 
 
 def detail(client: TestClient, node_id: str) -> dict[str, object]:

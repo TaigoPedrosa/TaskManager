@@ -14,10 +14,7 @@ from taskmanager.db.runtime_repo import RuntimeRepository
 runner = CliRunner()
 
 
-def _estate(tmp_path: Path) -> Path:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+def _placed(root: Path) -> Path:
     first = {
         "spec": {"id": "S", "title": "S", "review": False, "fix": False},
         "plans": [
@@ -65,9 +62,9 @@ def _tree(root: Path) -> dict[str, list[str]]:
 
 
 def test_move_re_cuts_unclaimed_tasks_under_a_new_plan_with_their_edges_and_flags(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    root = _estate(tmp_path)
+    root = _placed(estate)
 
     code, stderr = _import(root, _recut(), "--move")
 
@@ -84,8 +81,8 @@ def test_move_re_cuts_unclaimed_tasks_under_a_new_plan_with_their_edges_and_flag
     assert repo.get_dependencies("S-P1-b") == ["S-P1-a"]
 
 
-def test_a_plan_listed_under_another_spec_moves_with_move(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_plan_listed_under_another_spec_moves_with_move(estate: Path) -> None:
+    root = _placed(estate)
     assert _import(root, {"spec": {"id": "S2", "title": "S2"}}, "--move")[0] == 0
 
     code, stderr = _import(root, {"spec": {"id": "S2"}, "plans": [{"id": "S-P4"}]}, "--move")
@@ -94,8 +91,8 @@ def test_a_plan_listed_under_another_spec_moves_with_move(tmp_path: Path) -> Non
     assert _repo(root).get_parent_ids("S-P4") == ["S2"]
 
 
-def test_without_move_the_refusal_names_move_beside_task_move(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_without_move_the_refusal_names_move_beside_task_move(estate: Path) -> None:
+    root = _placed(estate)
     before = _tree(root)
 
     code, stderr = _import(root, _recut())
@@ -105,8 +102,8 @@ def test_without_move_the_refusal_names_move_beside_task_move(tmp_path: Path) ->
     assert _tree(root) == before
 
 
-def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(estate: Path) -> None:
+    root = _placed(estate)
     RuntimeRepository(DatabaseManager(root / ".taskmanager")).acquire_lease(
         Lease(task_id="S-P2-c", agent_id="a", session_id="s", branch_name="tm/S-P2-c"), []
     )
@@ -122,8 +119,8 @@ def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(tmp_path: Pat
     assert [_repo(root).get_node(n).merge for n in ("S-P1-a", "S-P1-b", "S-P2-c")] == merges
 
 
-def test_a_move_the_checks_refuse_leaves_every_node_as_it_was(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_move_the_checks_refuse_leaves_every_node_as_it_was(estate: Path) -> None:
+    root = _placed(estate)
     elsewhere = {"id": "S3", "title": "S3", "frontmatter": {"land_on": "release"}}
     assert _import(root, {"spec": elsewhere}, "--move")[0] == 0
     before = _tree(root)
@@ -140,9 +137,9 @@ def test_a_move_the_checks_refuse_leaves_every_node_as_it_was(tmp_path: Path) ->
 
 
 def test_a_node_under_the_parent_it_already_sits_under_is_untouched_by_move(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    root = _estate(tmp_path)
+    root = _placed(estate)
     before = _repo(root).get_node("S-P1-a").model_dump(exclude={"updated_at"})
 
     code, stderr = _import(
@@ -167,8 +164,8 @@ def _commands(root: Path, node_id: str) -> list[str]:
     return [e.command for e in ledger.list_events(node_id) if "move" in e.command]
 
 
-def test_a_task_listed_under_a_spec_is_still_refused_with_move(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_task_listed_under_a_spec_is_still_refused_with_move(estate: Path) -> None:
+    root = _placed(estate)
 
     code, stderr = _import(
         root, {"spec": {"id": "S"}, "tasks": [{"id": "S-P1-a", "title": "a"}]}, "--move"
