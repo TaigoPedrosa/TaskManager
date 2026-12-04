@@ -221,7 +221,7 @@ def test_foreground_exit_removes_only_its_own_record(
     record = web_root / ".taskmanager" / "web.json"
     # The fixture SIGKILLs a record's pid that is still alive, so another server's pid is a child
     # of this test and never a neighbouring pid that may belong to an unrelated process.
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    other = _idle_child()
     pid = os.getpid() if recorded == "own" else other.pid
 
     def serve(*args: Any, **kwargs: Any) -> None:
