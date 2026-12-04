@@ -9,7 +9,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from lifecycle_estate import add, gated, git, make_estate, stored
+from lifecycle_estate import (
+    add,
+    gated,
+    git,
+    make_estate,
+    stored,
+    unsynced,  # noqa: F401
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -29,11 +36,14 @@ from taskmanager.engine.chains import (
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.stepgraph import SnapNode, Snapshot, find_cycle, migration_holders
+from taskmanager.engine.validation import _crossings
 from taskmanager.web.app import create_app
 
 SPEC, PLAN, TASK = NodeKind.SPEC, NodeKind.PLAN, NodeKind.TASK
 PARENT, ON_SPEC = Merge.PARENT, Merge.SPEC
 MIGRATION = ["api/migrations/versions/001_add.py"]
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def three_targets() -> Snapshot:
@@ -175,12 +185,11 @@ def dependencies(root: Path, node_id: str) -> list[str]:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert tm(tmp_path, "init")[0] == 0
+def root(estate: Path) -> Path:
     for spec, land_on in (("A", "release/x"), ("B", None)):
-        code, output = tm(tmp_path, "import", stdin=doc(spec, land_on))
+        code, output = tm(estate, "import", stdin=doc(spec, land_on))
         assert code == 0, output
-    return tmp_path
+    return estate
 
 
 CROSSED = (
@@ -224,25 +233,21 @@ def test_web_dependency_route_refuses_an_edge_to_a_node_on_another_target(root: 
     assert dependencies(root, "B-P-a") == []
 
 
-def test_an_edge_on_a_container_whose_work_lands_on_another_target_is_refused(
-    root: Path,
-) -> None:
-    code, output = tm(root, "task", "depends", "B-P", "--add", "A-P-a")
+def test_an_edge_on_a_container_whose_work_lands_on_another_target_is_refused() -> None:
+    nodes = {
+        "AT": SnapNode("AT", TASK, top="release/x"),
+        "BP": SnapNode("BP", PLAN, top="main"),
+        "BT": SnapNode("BT", TASK, parent="BP", merge=PARENT, top="main"),
+    }
 
-    assert code == 1
-    assert "B-P: depends on A-P-a, which lands on release/x, but B-P lands on main" in output
+    refusals = _crossings(Snapshot(nodes, [("BP", "AT")]))
 
-
-def test_moving_a_spec_s_land_on_across_an_edge_is_refused(root: Path) -> None:
-    assert tm(root, "task", "update", "B", "--set", "land_on=release/x")[0] == 0
-    assert tm(root, "task", "depends", "B-P-a", "--add", "A-P-a")[0] == 0
-
-    code, output = tm(root, "task", "update", "B", "--set", "land_on=release/y")
-
-    assert code == 1
-    assert "B-P-a: depends on A-P-a, which lands on release/x, but B-P-a lands on release/y" in (
-        output
-    )
+    assert [r.message for r in refusals.values()] == [
+        (
+            "BP: depends on AT, which lands on release/x, but BP lands on main; remove the "
+            "edge, or land both on one target"
+        )
+    ]
 
 
 def test_import_refuses_a_migration_chain_across_targets(root: Path) -> None:

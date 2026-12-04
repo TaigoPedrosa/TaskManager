@@ -1,11 +1,14 @@
 import ast
+import gc
 import json
+import shutil
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.seeds import checkpoint
 
 import taskmanager
 from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType
@@ -314,6 +317,14 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         IconState.HELD,
         "Landing parked",
         ["gate red"],
+    ),
+    (
+        "gate flaky",
+        {"job": 3, "repo": "api", "ids": ["tests/test_a.py::test_x", "GATE mypy"]},
+        EventType.LANDINGS,
+        IconState.NOTE,
+        "Gate flaky: 2 tests passed on rerun",
+        ["`tests/test_a.py::test_x`", "`GATE mypy`"],
     ),
     (
         "job stopped again",
@@ -774,9 +785,25 @@ class Estate:
         return events_in(Window(**window), self.hot(), self.cold())
 
 
+@pytest.fixture(scope="session")
+def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("schema")
+    DatabaseManager(root / ".taskmanager").init_all()
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+def clone(template: Path, dest: Path) -> Path:
+    shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+    return dest
+
+
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    found = Estate(tmp_path)
+def estate(schema_template: Path, tmp_path: Path) -> Estate:
+    found = Estate(clone(schema_template, tmp_path))
     found.add("S1", NodeKind.SPEC)
     found.add("P1", NodeKind.PLAN, parent="S1")
     found.add("T1", parent="P1")

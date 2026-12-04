@@ -65,9 +65,8 @@ def test_init_creates_state_and_ledger_at_the_current_schema_version(tmp_path: P
 
 
 @pytest.mark.parametrize("name", ["spec.db", "runtime.db", "ledger.db"])
-def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(tmp_path: Path, name: str) -> None:
-    _fresh(tmp_path)
-    tombstone = tmp_path / ".taskmanager" / name
+def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(estate: Path, name: str) -> None:
+    tombstone = estate / ".taskmanager" / name
     assert f"taskmanager {taskmanager.__version__}" in tombstone.read_text(encoding="utf-8")
     old_binary = sqlite3.connect(tombstone)
     with pytest.raises(sqlite3.DatabaseError, match="file is not a database"):
@@ -75,9 +74,8 @@ def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(tmp_path: Path, nam
     old_binary.close()
 
 
-def test_a_tombstoned_directory_opens_as_the_new_estate(tmp_path: Path) -> None:
-    _fresh(tmp_path)
-    again = DatabaseManager(tmp_path / ".taskmanager")
+def test_a_tombstoned_directory_opens_as_the_new_estate(estate: Path) -> None:
+    again = DatabaseManager(estate / ".taskmanager")
     assert not again.is_pre_lifecycle()
     assert again.is_initialized()
 
@@ -121,15 +119,14 @@ def test_archive_moves_the_old_estate_intact_and_a_fresh_init_follows(tmp_path: 
     assert NodeRepository(db).list_nodes() == []
 
 
-def test_archive_refuses_a_directory_holding_no_pre_lifecycle_estate(tmp_path: Path) -> None:
-    _fresh(tmp_path)
+def test_archive_refuses_a_directory_holding_no_pre_lifecycle_estate(estate: Path) -> None:
     with pytest.raises(ValueError, match="no pre-lifecycle estate"):
-        DatabaseManager.archive_pre_lifecycle(tmp_path)
-    assert [p.name for p in (tmp_path / ".taskmanager").iterdir() if p.is_dir()] == []
+        DatabaseManager.archive_pre_lifecycle(estate)
+    assert [p.name for p in (estate / ".taskmanager").iterdir() if p.is_dir()] == []
 
 
-def test_every_lifecycle_column_round_trips(tmp_path: Path) -> None:
-    repo = NodeRepository(_fresh(tmp_path))
+def test_every_lifecycle_column_round_trips(memory_estate: DatabaseManager) -> None:
+    repo = NodeRepository(memory_estate)
     node = Node(
         id="T1",
         kind=NodeKind.TASK,
@@ -187,10 +184,10 @@ def test_a_container_keeps_the_flags_its_planner_set() -> None:
     ],
 )
 def test_a_stored_status_reads_back_in_its_own_vocabulary(
-    tmp_path: Path, status: Status | DecisionStatus, vocabulary: type
+    memory_estate: DatabaseManager, status: Status | DecisionStatus, vocabulary: type
 ) -> None:
     kind = NodeKind.DECISION if vocabulary is DecisionStatus else NodeKind.TASK
-    repo = NodeRepository(_fresh(tmp_path))
+    repo = NodeRepository(memory_estate)
     repo.save_node(Node(id="N", kind=kind, title="n", status=status))
     loaded = repo.get_node("N")
     assert loaded is not None
@@ -213,16 +210,18 @@ def test_a_stored_status_reads_back_in_its_own_vocabulary(
     ],
 )
 def test_the_schema_refuses_an_out_of_range_lifecycle_value(
-    tmp_path: Path, column: str, value: str
+    memory_estate: DatabaseManager, column: str, value: str
 ) -> None:
-    db = _fresh(tmp_path)
+    db = memory_estate
     NodeRepository(db).save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     with db.get_state_connection() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(f"UPDATE nodes SET {column} = {value} WHERE id = 'T1'")
 
 
-def test_conditions_are_numbered_listed_in_order_and_removed(tmp_path: Path) -> None:
-    repo = NodeRepository(_fresh(tmp_path))
+def test_conditions_are_numbered_listed_in_order_and_removed(
+    memory_estate: DatabaseManager,
+) -> None:
+    repo = NodeRepository(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     first = repo.add_condition(Condition(node_id="T1", needs="staging up", command="true"))
     second = repo.add_condition(
@@ -236,8 +235,8 @@ def test_conditions_are_numbered_listed_in_order_and_removed(tmp_path: Path) -> 
     assert repo.add_condition(Condition(node_id="T1", needs="n", command="true")).idx == 3
 
 
-def test_a_nodes_conditions_go_with_it(tmp_path: Path) -> None:
-    db = _fresh(tmp_path)
+def test_a_nodes_conditions_go_with_it(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     repo.add_condition(Condition(node_id="T1", needs="n", command="true"))
@@ -251,9 +250,9 @@ def test_a_nodes_conditions_go_with_it(tmp_path: Path) -> None:
     ("command", "stage"), [("   ", "claim"), ("true", "later")], ids=["blank", "stage"]
 )
 def test_the_schema_refuses_a_blank_command_or_an_unknown_stage(
-    tmp_path: Path, command: str, stage: str
+    memory_estate: DatabaseManager, command: str, stage: str
 ) -> None:
-    db = _fresh(tmp_path)
+    db = memory_estate
     NodeRepository(db).save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     with db.get_state_connection() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(
@@ -263,8 +262,8 @@ def test_the_schema_refuses_a_blank_command_or_an_unknown_stage(
         )
 
 
-def test_a_lease_write_joins_an_open_node_transaction(tmp_path: Path) -> None:
-    db = _fresh(tmp_path)
+def test_a_lease_write_joins_an_open_node_transaction(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     nodes, leases = NodeRepository(db), RuntimeRepository(db)
     with pytest.raises(RuntimeError), nodes.transaction():
         assert db.in_transaction
@@ -278,10 +277,12 @@ def test_a_lease_write_joins_an_open_node_transaction(tmp_path: Path) -> None:
     assert leases.get_lease("T1") is None
 
 
-def test_saving_a_node_whose_cycle_the_lifecycle_cannot_read_is_refused(tmp_path: Path) -> None:
+def test_saving_a_node_whose_cycle_the_lifecycle_cannot_read_is_refused(
+    memory_estate: DatabaseManager,
+) -> None:
     from pydantic import ValidationError
 
-    repo = NodeRepository(_fresh(tmp_path))
+    repo = NodeRepository(memory_estate)
     bad = Node(id="T", kind=NodeKind.TASK, title="T").model_copy(
         update={"status": Status.IMPLEMENTING}
     )

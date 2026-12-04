@@ -202,12 +202,22 @@ test('the depth switch sits with the filter button and the header follows the sc
       const pinned = await page.eval(`(() => {
         const m = document.querySelector('#map');
         m.scrollTo(37, 61);
-        return new Promise((r) => setTimeout(() => {
+        const read = () => {
           const h = document.querySelector('#mhead').getBoundingClientRect();
           const g = document.querySelector('#mgut').getBoundingClientRect();
           const b = m.getBoundingClientRect();
-          r({ top: h.top - b.top - m.clientTop, left: g.left - b.left - m.clientLeft, st: m.scrollTop, sl: m.scrollLeft, maxLeft: m.scrollWidth - m.clientWidth });
-        }, 50));
+          return { top: h.top - b.top - m.clientTop, left: g.left - b.left - m.clientLeft, st: m.scrollTop, sl: m.scrollLeft, maxLeft: m.scrollWidth - m.clientWidth };
+        };
+        const settled = (v) => v.st === 61 && v.top === 0 && v.left === 0;
+        const deadline = performance.now() + 10000;
+        return new Promise((r) => {
+          const poll = () => {
+            const v = read();
+            if (settled(v) || performance.now() > deadline) r(v);
+            else requestAnimationFrame(poll);
+          };
+          requestAnimationFrame(poll);
+        });
       })()`);
       assert.equal(pinned.st, 61);
       assert.equal(pinned.sl, Math.min(37, pinned.maxLeft));

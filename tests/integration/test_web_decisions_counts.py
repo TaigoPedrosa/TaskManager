@@ -1,5 +1,7 @@
 """Integration tests for `/api/decisions`' `counts`."""
 
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -13,11 +15,11 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.web.app import create_app
 
 
-@pytest.fixture
-def api(tmp_path: Path) -> tuple[TestClient, NodeRepository]:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
+@pytest.fixture(scope="module")
+def client(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    root = tmp_path_factory.mktemp("counts") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
     for i in range(2):
         node_repo.save_node(Node(id=f"decision-open-{i}", kind=NodeKind.DECISION, title="Open"))
     node_repo.save_node(
@@ -37,23 +39,17 @@ def api(tmp_path: Path) -> tuple[TestClient, NodeRepository]:
                 status=DecisionStatus.WITHDRAWN,
             )
         )
-    app = create_app(tmp_path)
-    return TestClient(app), node_repo
+    with TestClient(create_app(root)) as shared:
+        yield shared
 
 
-def test_counts_hold_every_status_with_no_filter(
-    api: tuple[TestClient, NodeRepository],
-) -> None:
-    client, _node_repo = api
+def test_counts_hold_every_status_with_no_filter(client: TestClient) -> None:
     res = client.get("/api/decisions")
     assert res.status_code == 200
     assert res.json()["counts"] == {"open": 2, "answered": 1, "withdrawn": 3}
 
 
-def test_counts_hold_every_status_under_a_status_filter(
-    api: tuple[TestClient, NodeRepository],
-) -> None:
-    client, _node_repo = api
+def test_counts_hold_every_status_under_a_status_filter(client: TestClient) -> None:
     res = client.get("/api/decisions", params={"status": "withdrawn"})
     assert res.status_code == 200
     body = res.json()
@@ -61,10 +57,7 @@ def test_counts_hold_every_status_under_a_status_filter(
     assert body["counts"] == {"open": 2, "answered": 1, "withdrawn": 3}
 
 
-def test_counts_hold_every_status_across_a_page_boundary(
-    api: tuple[TestClient, NodeRepository],
-) -> None:
-    client, _node_repo = api
+def test_counts_hold_every_status_across_a_page_boundary(client: TestClient) -> None:
     res = client.get("/api/decisions", params={"status": "withdrawn", "limit": "1"})
     assert res.status_code == 200
     body = res.json()

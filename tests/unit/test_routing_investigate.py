@@ -1,7 +1,8 @@
 import json
 from pathlib import Path
 
-from lifecycle_estate import add, gated, make_estate, stored
+from claims_estate import make_estate
+from lifecycle_estate import add, gated, stored
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Node
@@ -14,9 +15,9 @@ from taskmanager.engine.routing import model_for
 from taskmanager.engine.simulate import _ACTION_OF_STATUS, _EVENT_OF, simulate
 
 
-def failed_estate(tmp_path: Path, models: ModelsConfig, acceptable: list[str]) -> Claims:
+def failed_estate(estate: Path, models: ModelsConfig, acceptable: list[str]) -> Claims:
     config = gated("api").model_copy(update={"models": models})
-    claims = make_estate(tmp_path, config=config)
+    claims = make_estate(estate, config=config)
     add(claims, "T1", models=acceptable)
     for _ in range(3):
         claims.start("T1", "agent-1", "s1")
@@ -35,9 +36,9 @@ def test_an_investigation_runs_on_the_first_strong_model_whatever_the_node_accep
 
 
 def test_discovery_offers_a_failed_node_its_investigation_and_counts_it_as_strong(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    claims = failed_estate(tmp_path, ModelsConfig(strong=["big-1"]), ["small"])
+    claims = failed_estate(estate, ModelsConfig(strong=["big-1"]), ["small"])
 
     found, _ = selection.candidates(
         claims.snapshots.build(), None, models=claims.config.models, next_step=claims.next_step
@@ -56,8 +57,8 @@ def test_an_investigation_sorts_with_fix() -> None:
     assert selection._STAGE[Action.INVESTIGATE] == selection._STAGE[Action.FIX]
 
 
-def test_simulation_plays_an_investigation_to_its_resume_point(tmp_path: Path) -> None:
-    claims = failed_estate(tmp_path, ModelsConfig(), ["standard"])
+def test_simulation_plays_an_investigation_to_its_resume_point(estate: Path) -> None:
+    claims = failed_estate(estate, ModelsConfig(), ["standard"])
     assert _EVENT_OF[Action.INVESTIGATE] == Event.COMPLETE
     assert _ACTION_OF_STATUS[Status.INVESTIGATING] == Action.INVESTIGATE
 

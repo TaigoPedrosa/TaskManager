@@ -1,9 +1,9 @@
 import json
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
+from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -46,31 +46,19 @@ exit 0
 """
 
 
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
-    ).stdout.strip()
-
-
 def _commit(repo: Path, rel_path: str, content: str) -> None:
     (repo / rel_path).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel_path).write_text(content, encoding="utf-8")
-    _git(repo, "add", rel_path)
-    _git(repo, "commit", "-q", "-m", f"add {rel_path}")
+    git(repo, "add", rel_path)
+    git(repo, "commit", "-q", "-m", f"add {rel_path}")
 
 
-def _make_repo(repo: Path) -> Path:
-    """A checkout with a codegraph index, `src/app.py` defining `on_main` pushed to a bare
-    `origin`."""
-    origin = repo.parent / f"{repo.name}-origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], capture_output=True, check=True)
-    repo.mkdir(parents=True, exist_ok=True)
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "remote", "add", "origin", str(origin))
+def _make_repo(origin: Path, repo: Path) -> Path:
+    """A checkout with a codegraph index, `src/app.py` defining `on_main` pushed to `origin`."""
+    copy_repo(origin, repo)
     _commit(repo, "src/app.py", "def on_main():\n    pass\n")
-    _git(repo, "push", "-q", "-u", "origin", "main")
+    git(repo, "push", "-q", "origin", "HEAD:main")
+    git(repo, "fetch", "-q", "origin")
     (repo / ".codegraph").mkdir()
     (repo / ".codegraph" / "codegraph.db").touch()
     with (repo / ".git" / "info" / "exclude").open("a", encoding="utf-8") as exclude:
@@ -94,11 +82,11 @@ def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
+def root(estate: Path, tmp_path: Path) -> Path:
     """A tm root whose target repo `app` is a git checkout with a codegraph index."""
-    _make_repo(tmp_path / "root" / "app")
-    ConfigStore(tmp_path / "root").set("repos.app.push", "true")
-    return tmp_path / "root"
+    _make_repo(tmp_path / "origins" / "app.git", estate / "app")
+    ConfigStore(estate).set("repos.app.push", "true")
+    return estate
 
 
 def _calls(log: Path, command: str) -> list[str]:
@@ -140,7 +128,7 @@ def test_codegraph_query_whose_output_does_not_match_the_pattern_fails(
 
 def test_codegraph_query_reads_the_ref_and_never_the_working_tree(root: Path, log: Path) -> None:
     repo = root / "app"
-    _git(repo, "checkout", "-q", "-b", "feature")
+    git(repo, "checkout", "-q", "-b", "feature")
     _commit(repo, "src/feature.py", "def on_feature():\n    pass\n")
     (repo / "src" / "disk.py").write_text("def on_disk():\n    pass\n", encoding="utf-8")
     engine = VerificationEngine(root)
@@ -156,7 +144,7 @@ def test_codegraph_query_flags_reach_the_command_line(root: Path, log: Path) -> 
     check = _check(flags='{"kind": "function", "limit": 20}')
     assert VerificationEngine(root).verify_assertion(check, target_repo="app").passed is True
 
-    tree = _cache(root) / _git(root / "app", "rev-parse", "origin/main")
+    tree = _cache(root) / git(root / "app", "rev-parse", "origin/main")
     assert _calls(log, "query") == [f"query --kind function --limit 20 --json -p {tree} -- def on_"]
 
 
@@ -231,7 +219,7 @@ def test_codegraph_query_keeps_the_tree_a_concurrent_run_indexed_first(
     monkeypatch.setenv("CODEGRAPH_INIT_RACES", "1")
     result = VerificationEngine(root).verify_assertion(_check(), target_repo="app")
     assert result.passed is True, result.message
-    sha = _git(root / "app", "rev-parse", "origin/main")
+    sha = git(root / "app", "rev-parse", "origin/main")
     assert (_cache(root) / sha / "won").exists()
     assert sorted(p.name for p in _cache(root).iterdir()) == [".gitignore", sha]
 
@@ -257,7 +245,7 @@ def test_codegraph_query_at_a_ref_that_does_not_resolve_fails(root: Path, log: P
 def test_codegraph_query_whose_fetch_fails_fails_closed(
     root: Path, log: Path, tmp_path: Path
 ) -> None:
-    _git(root / "app", "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    git(root / "app", "remote", "set-url", "origin", str(tmp_path / "missing.git"))
     result = VerificationEngine(root).verify_assertion(_check(), target_repo="app")
     assert result.passed is False
     assert "fetch" in result.message
@@ -267,18 +255,19 @@ def test_codegraph_query_whose_fetch_fails_fails_closed(
 def test_codegraph_query_with_no_target_repo_reads_the_tm_root_and_leaves_git_clean(
     tmp_path: Path, log: Path
 ) -> None:
-    root = _make_repo(tmp_path / "solo")
+    root = _make_repo(tmp_path / "solo.git", tmp_path / "solo")
     result = VerificationEngine(root).verify_assertion(_check())
     assert result.passed is True, result.message
     assert "in ." in result.message
-    assert _git(root, "status", "--porcelain") == ""
+    assert git(root, "status", "--porcelain") == ""
 
 
 # -- the write rule ----------------------------------------------------------------------------
 
 
 def _import(root: Path, tmp_path: Path, checks: list[dict[str, str]]) -> str:
-    subprocess.run(["git", "init", "-q", str(root / "app")], check=True)
+    if not (root / "app").exists():
+        copy_repo(tmp_path / "origins" / "app.git", root / "app")
     doc = tmp_path / "doc.json"
     task = {"id": "P-1", "title": "a", "target_repo": "app", "verifications": checks}
     doc.write_text(
@@ -306,11 +295,9 @@ def _listed(root: Path) -> list[dict[str, str]]:
     [({}, "has no expected_pattern"), ({"expected_pattern": "("}, "not a regex")],
 )
 def test_import_refuses_a_codegraph_query_without_a_usable_pattern(
-    tmp_path: Path, pattern: dict[str, str], problem: str
+    estate: Path, tmp_path: Path, pattern: dict[str, str], problem: str
 ) -> None:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    root = estate
     refused = _import(root, tmp_path, [{"type": "codegraph_query", "target_path": "x", **pattern}])
     assert problem in " ".join(refused.split())
     assert runner.invoke(app, ["verify", "list", "P-1", "-C", str(root)]).exit_code == 1
@@ -320,10 +307,10 @@ def test_import_refuses_a_codegraph_query_without_a_usable_pattern(
     assert [r["type"] for r in _listed(root)] == ["codegraph_query"]
 
 
-def test_verify_add_refuses_a_codegraph_query_without_a_pattern(tmp_path: Path) -> None:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+def test_verify_add_refuses_a_codegraph_query_without_a_pattern(
+    estate: Path, tmp_path: Path
+) -> None:
+    root = estate
     assert _import(root, tmp_path, []) == ""
 
     add = ["verify", "add", "P-1", "--type", "codegraph_query", "--target", "x", "-C", str(root)]
@@ -337,11 +324,9 @@ def test_verify_add_refuses_a_codegraph_query_without_a_pattern(tmp_path: Path) 
 
 
 def test_a_codegraph_query_stored_without_a_pattern_never_blocks_a_later_write(
-    tmp_path: Path,
+    estate: Path, tmp_path: Path
 ) -> None:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    root = estate
     assert _import(root, tmp_path, []) == ""
     create_container(root).get(NodeRepository).add_verification(
         NodeVerification(

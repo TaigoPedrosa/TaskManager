@@ -14,6 +14,8 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.di.container import create_container
 
+pytest_plugins = ["integration.cli_graph"]
+
 runner = CliRunner()
 
 
@@ -21,19 +23,6 @@ def _tm(root: Path, *args: str) -> Any:
     res = runner.invoke(app, [*args, "--path", str(root)])
     assert res.exit_code == 0, res.output
     return res
-
-
-@pytest.fixture
-def estate(tmp_path: Path) -> Path:
-    _tm(tmp_path, "init")
-    _tm(tmp_path, "spec", "add", "Spec", "--slug", "SPEC")
-    _tm(tmp_path, "plan", "add", "Plan", "--spec", "SPEC", "--slug", "PLAN")
-    _tm(tmp_path, "task", "add", "First", "--plan", "SPEC-PLAN", "--slug", "A")
-    _tm(tmp_path, "task", "add", "Second", "--plan", "SPEC-PLAN", "--slug", "B")
-    _tm(tmp_path, "task", "depends", "SPEC-PLAN-B", "--add", "SPEC-PLAN-A")
-    _tm(tmp_path, "verify", "add", "SPEC-PLAN-A", "--type", "file_exists", "--target", "nope.txt")
-    _tm(tmp_path, "decision", "add", "Which?", "--slug", "Q")
-    return tmp_path
 
 
 def _job(root: Path, node_id: str, state: JobState) -> str:
@@ -77,20 +66,20 @@ LISTINGS = [
 
 @pytest.mark.parametrize("command", LISTINGS, ids=" ".join)
 def test_listing_with_json_and_yaml_parses_to_the_same_document(
-    estate: Path, command: tuple[str, ...]
+    graph: Path, command: tuple[str, ...]
 ) -> None:
-    as_json = json.loads(_tm(estate, *command, "--json").stdout)
-    as_yaml = yaml.safe_load(_tm(estate, *command, "--yaml").stdout)
+    as_json = json.loads(_tm(graph, *command, "--json").stdout)
+    as_yaml = yaml.safe_load(_tm(graph, *command, "--yaml").stdout)
     assert as_json == as_yaml
     assert as_json not in (None, "")
 
 
 @pytest.mark.parametrize("flag", ["--json", "--yaml"])
 def test_verify_run_with_machine_flag_parses_and_keeps_the_failing_exit(
-    estate: Path, flag: str
+    graph: Path, flag: str
 ) -> None:
     res = runner.invoke(
-        app, ["verify", "run", "SPEC-PLAN-A", "--ref", "HEAD", flag, "--path", str(estate)]
+        app, ["verify", "run", "SPEC-PLAN-A", "--ref", "HEAD", flag, "--path", str(graph)]
     )
     assert res.exit_code == 1, res.output
     doc = yaml.safe_load(res.stdout)
@@ -99,75 +88,76 @@ def test_verify_run_with_machine_flag_parses_and_keeps_the_failing_exit(
     assert doc["results"][0]["passed"] is False
 
 
-def test_version_prints_the_package_version(tmp_path: Path) -> None:
+def test_version_prints_the_package_version() -> None:
     res = runner.invoke(app, ["--version"])
     assert res.exit_code == 0
     assert res.stdout.strip() == f"tm {__version__}"
 
 
-def test_spec_get_json_names_its_children(estate: Path) -> None:
-    doc = json.loads(_tm(estate, "spec", "get", "SPEC", "--json").stdout)
+def test_spec_get_json_names_its_children(graph: Path) -> None:
+    doc = json.loads(_tm(graph, "spec", "get", "SPEC", "--json").stdout)
     assert doc["id"] == "SPEC"
-    assert doc["children"] == ["SPEC-PLAN"]
+    assert doc["children"] == ["SPEC-PLAN", "SPEC-PLAN2"]
 
 
-def test_task_list_state_filters_on_the_derived_state(estate: Path) -> None:
-    rows = json.loads(_tm(estate, "task", "list", "--state", "BLOCKED_BY_TASK", "--json").stdout)
+def test_task_list_state_filters_on_the_derived_state(graph: Path) -> None:
+    rows = json.loads(_tm(graph, "task", "list", "--state", "BLOCKED_BY_TASK", "--json").stdout)
     assert [r["id"] for r in rows] == ["SPEC-PLAN-B"]
-    ready = json.loads(_tm(estate, "task", "list", "--state", "READY", "--json").stdout)
-    assert [r["id"] for r in ready] == ["SPEC-PLAN-A"]
+    ready = json.loads(_tm(graph, "task", "list", "--state", "READY", "--json").stdout)
+    assert "SPEC-PLAN-A" in [r["id"] for r in ready]
+    assert "SPEC-PLAN-B" not in [r["id"] for r in ready]
 
 
-def test_spec_and_plan_list_state_filter_on_the_derived_state(estate: Path) -> None:
+def test_spec_and_plan_list_state_filter_on_the_derived_state(graph: Path) -> None:
     for kind in ("spec", "plan"):
-        rows = json.loads(_tm(estate, kind, "list", "--state", "STALE", "--json").stdout)
+        rows = json.loads(_tm(graph, kind, "list", "--state", "STALE", "--json").stdout)
         assert rows == []
 
 
-def test_job_list_filters_by_node_and_state(estate: Path) -> None:
-    live = _job(estate, "SPEC-PLAN-A", JobState.NEEDS_AGENT)
-    done = _job(estate, "SPEC-PLAN-A", JobState.SUCCEEDED)
-    other = _job(estate, "SPEC-PLAN-B", JobState.RUNNING)
+def test_job_list_filters_by_node_and_state(graph: Path) -> None:
+    live = _job(graph, "SPEC-PLAN-A", JobState.NEEDS_AGENT)
+    done = _job(graph, "SPEC-PLAN-A", JobState.SUCCEEDED)
+    other = _job(graph, "SPEC-PLAN-B", JobState.RUNNING)
 
-    every = json.loads(_tm(estate, "job", "list", "--json").stdout)
+    every = json.loads(_tm(graph, "job", "list", "--json").stdout)
     assert [j["id"] for j in every] == [live, done, other]
-    by_node = json.loads(_tm(estate, "job", "list", "--node", "SPEC-PLAN-A", "--json").stdout)
+    by_node = json.loads(_tm(graph, "job", "list", "--node", "SPEC-PLAN-A", "--json").stdout)
     assert [j["id"] for j in by_node] == [live, done]
     by_state = json.loads(
-        _tm(estate, "job", "list", "--state", "succeeded", "--state", "running", "--json").stdout
+        _tm(graph, "job", "list", "--state", "succeeded", "--state", "running", "--json").stdout
     )
     assert [j["id"] for j in by_state] == [done, other]
 
 
-def test_run_list_shows_live_jobs_only(estate: Path) -> None:
-    live = _job(estate, "SPEC-PLAN-A", JobState.RUNNING)
-    _job(estate, "SPEC-PLAN-A", JobState.EXPIRED)
-    doc = json.loads(_tm(estate, "run", "list", "--json").stdout)
+def test_run_list_shows_live_jobs_only(graph: Path) -> None:
+    live = _job(graph, "SPEC-PLAN-A", JobState.RUNNING)
+    _job(graph, "SPEC-PLAN-A", JobState.EXPIRED)
+    doc = json.loads(_tm(graph, "run", "list", "--json").stdout)
     assert [j["id"] for j in doc["jobs"]] == [live]
-    assert live in _tm(estate, "run", "list").stdout
+    assert live in _tm(graph, "run", "list").stdout
 
 
-def test_task_get_fields_with_yaml_takes_dotted_keys(estate: Path) -> None:
-    _lease(estate, "SPEC-PLAN-A")
-    res = _tm(estate, "task", "get", "SPEC-PLAN-A", "--yaml", "--fields", "id,lease.agent_id")
+def test_task_get_fields_with_yaml_takes_dotted_keys(graph: Path) -> None:
+    _lease(graph, "SPEC-PLAN-A")
+    res = _tm(graph, "task", "get", "SPEC-PLAN-A", "--yaml", "--fields", "id,lease.agent_id")
     assert yaml.safe_load(res.stdout) == {"id": "SPEC-PLAN-A", "lease.agent_id": "a1"}
 
 
-def test_config_get_mapping_prints_json(estate: Path) -> None:
-    _tm(estate, "config", "set", "repos.app.default_branch", "trunk")
-    out = _tm(estate, "config", "get", "repos").stdout
+def test_config_get_mapping_prints_json(graph: Path) -> None:
+    _tm(graph, "config", "set", "repos.app.default_branch", "trunk")
+    out = _tm(graph, "config", "get", "repos").stdout
     assert json.loads(out)["app"]["default_branch"] == "trunk"
-    listed = _tm(estate, "config", "list").stdout
+    listed = _tm(graph, "config", "list").stdout
     line = next(x for x in listed.splitlines() if x.startswith("repos = "))
     value = line.removeprefix("repos = ").rsplit("  (", 1)[0]
     assert json.loads(value)["app"]["default_branch"] == "trunk"
 
 
-def test_heartbeat_with_another_agent_or_token_is_refused(estate: Path) -> None:
-    _lease(estate, "SPEC-PLAN-A")
+def test_heartbeat_with_another_agent_or_token_is_refused(graph: Path) -> None:
+    _lease(graph, "SPEC-PLAN-A")
     for flag, value in (("--agent", "a2"), ("--token", "other")):
         res = runner.invoke(
-            app, ["task", "heartbeat", "SPEC-PLAN-A", flag, value, "--path", str(estate)]
+            app, ["task", "heartbeat", "SPEC-PLAN-A", flag, value, "--path", str(graph)]
         )
         assert res.exit_code == 1, res.output
-    _tm(estate, "task", "heartbeat", "SPEC-PLAN-A", "--agent", "a1", "--token", "tok1")
+    _tm(graph, "task", "heartbeat", "SPEC-PLAN-A", "--agent", "a1", "--token", "tok1")

@@ -1,12 +1,16 @@
 """The estate document's `state` and `blocked_by`, and the waves that wait for them, over estates
 written through the CLI."""
 
+import gc
 import importlib.util
+from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+from support.seeds import checkpoint, relocate
+from test_estate import fast_templates  # noqa: F401
 
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 
@@ -19,15 +23,31 @@ def load() -> ModuleType:
     return module
 
 
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Generator[tuple[ModuleType, Path]]:
+    """The seed's base estate (one spec, one plan, one repository), built once for the module."""
+    patch = pytest.MonkeyPatch()
+    for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
+        patch.setenv(f"GIT_AUTHOR_{key}", value)
+        patch.setenv(f"GIT_COMMITTER_{key}", value)
+    module = load()
+    root = tmp_path_factory.mktemp("blocks-base")
+    module.base(module.Seed(root), review=False)
+    gc.collect()
+    checkpoint(root)
+    yield module, root
+    patch.undo()
+
+
 @pytest.fixture
-def seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+def seed(built: tuple[ModuleType, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    module, shared = built
     for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
         monkeypatch.setenv(f"GIT_AUTHOR_{key}", value)
         monkeypatch.setenv(f"GIT_COMMITTER_{key}", value)
-    module = load()
-    s = module.Seed(tmp_path)
-    module.base(s, review=False)
-    s.build = lambda: module.document(tmp_path)["estate"]["nodes"]
+    root = relocate(shared, tmp_path / "estate", str(shared.resolve()))
+    s = module.Seed(root)
+    s.build = lambda: module.document(root)["estate"]["nodes"]
     return s
 
 

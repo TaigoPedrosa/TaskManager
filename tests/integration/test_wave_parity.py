@@ -4,12 +4,15 @@
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from dishka import make_container
+
+from integration.flow_estate import copied, quick_tm  # noqa: F401
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
@@ -35,12 +38,6 @@ from taskmanager.web.estate import build_estate
 runner = CliRunner()
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    DatabaseManager(tmp_path / ".taskmanager").init_all()
-    return tmp_path
-
-
 def _set_status(root: Path, node_id: str, status: Status) -> None:
     node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
     node = node_repo.get_node(node_id)
@@ -49,11 +46,12 @@ def _set_status(root: Path, node_id: str, status: Status) -> None:
     node_repo.save_node(node)
 
 
-def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(root: Path) -> None:
+def build_conditioned(root: Path) -> None:
     ops = create_container(root).get(Operations)
     for repo in ("api", "alpha", "zeta"):
         subprocess.run(["git", "init", "-q", str(root / repo)], check=True)
         ConfigStore(root).set(f"repos.{repo}.gates.main.command", "true")
+        ConfigStore(root).set(f"repos.{repo}.gates.main.failing_pattern", r"^(FAIL \S+)$")
 
     held_spec = ops.add_spec("Held", slug="H")
     held_plan = ops.add_plan("Held", held_spec, slug="P", review=False, fix=False)
@@ -73,21 +71,16 @@ def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(root
 
     ConfigStore(root).set("repo_order", "[zeta, alpha]")
 
-    res = runner.invoke(
-        cli_app,
-        [
-            "wave",
-            "discover",
-            "--session",
-            "sess",
-            "--path",
-            str(root),
-        ],
-    )
+
+def test_wave_one_matches_discover_under_a_claim_condition_and_a_repo_order(
+    conditioned: Path,
+) -> None:
+    root = conditioned
+    res = runner.invoke(cli_app, ["wave", "discover", "--session", "sess", "--path", str(root)])
     assert res.exit_code == 0, res.stdout
     chosen = json.loads(res.stdout.splitlines()[0])["chosen"]
 
-    assert [c["id"] for c in chosen] == [container]
+    assert [c["id"] for c in chosen] == ["M-Q"]
     assert [c["repos"] for c in chosen] == [["zeta", "alpha"]]
     assert planned_now(root) == sorted((c["id"], c["action"]) for c in chosen)
 
@@ -112,18 +105,7 @@ def git(cwd: Path, *args: str) -> None:
 
 def claimable(root: Path, plan: str, names: dict[str, bool]) -> list[str]:
     """A spec `plan` with one claimable task in the repository `core` per name, in priority order,
-    each declaring a file of its own; a name mapped to True routes to the strong tier. The first
-    call makes the repository."""
-    if not (root / "core").exists():
-        git(root, "init", "--bare", "-b", "main", str(root / "core.git"))
-        git(root, "clone", str(root / "core.git"), str(root / "core"))
-        work = root / "core"
-        git(work, "config", "user.email", "ci@example.com")
-        git(work, "config", "user.name", "CI")
-        git(work, "commit", "--allow-empty", "-m", "init")
-        git(work, "push", "origin", "HEAD:main")
-        git(work, "fetch", "origin")
-        tm(root, "config", "set", "repos.core.gates.main.command", "true")
+    each declaring a file of its own; a name mapped to True routes to the strong tier."""
     tm(root, "spec", "add", plan, "--slug", plan, "--no-review", "--no-fix")
     tm(root, "plan", "add", plan, "--spec", plan, "--slug", "P")
     tasks = []
@@ -163,10 +145,41 @@ def wave_one(doc: dict[str, Any]) -> list[str]:
     )
 
 
-def test_wave_one_matches_discover_with_a_step_another_session_runs(root: Path) -> None:
-    tasks = claimable(root, "S", {name: False for name in ("a", "b", "c", "d")})
+def _fixture(name: str, build: Callable[[Path], None]) -> Any:
+    @pytest.fixture(name=name.split("-")[-1])
+    def estate_of(tmp_path: Path) -> Path:
+        return copied(name, lambda root: (build(root), planned_now(root)), tmp_path / "estate")
+
+    return estate_of
+
+
+def build_four(root: Path) -> None:
+    claimable(root, "S", {name: False for name in ("a", "b", "c", "d")})
     tm(root, "config", "set", "dispatch.wave_size", "1")
     tm(root, "config", "set", "dispatch.slots", "3")
+
+
+def build_strong(root: Path) -> None:
+    claimable(root, "S", {"a": True, "b": True, "c": True, "d": False})
+    tm(root, "config", "set", "dispatch.max_strong", "1")
+
+
+def build_reserved(root: Path) -> None:
+    claimable(root, "O", {"first": False})
+    claimable(root, "S", {"second": False, "third": False})
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", "2")
+
+
+def build_three(root: Path) -> None:
+    claimable(root, "S", {name: False for name in ("a", "b", "c")})
+    tm(root, "config", "set", "dispatch.wave_size", "1")
+    tm(root, "config", "set", "dispatch.slots", "2")
+
+
+def test_wave_one_matches_discover_with_a_step_another_session_runs(four: Path) -> None:
+    root = four
+    tasks = [f"S-P-{name}" for name in ("a", "b", "c", "d")]
     tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
 
     chosen = _discover(root, "sess")
@@ -176,9 +189,9 @@ def test_wave_one_matches_discover_with_a_step_another_session_runs(root: Path) 
     assert [node for node, _ in planned_now(root)] == sorted(chosen)
 
 
-def test_wave_one_matches_discover_with_a_strong_step_running(root: Path) -> None:
-    tasks = claimable(root, "S", {"a": True, "b": True, "c": True, "d": False})
-    tm(root, "config", "set", "dispatch.max_strong", "1")
+def test_wave_one_matches_discover_with_a_strong_step_running(strong: Path) -> None:
+    root = strong
+    tasks = [f"S-P-{name}" for name in ("a", "b", "c", "d")]
     tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
 
     chosen = _discover(root, "sess")
@@ -187,24 +200,20 @@ def test_wave_one_matches_discover_with_a_strong_step_running(root: Path) -> Non
     assert [node for node, _ in planned_now(root)] == chosen
 
 
-def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(root: Path) -> None:
-    (first,) = claimable(root, "O", {"first": False})
-    second, _ = claimable(root, "S", {"second": False, "third": False})
-    tm(root, "config", "set", "dispatch.wave_size", "1")
-    tm(root, "config", "set", "dispatch.slots", "2")
-    assert _discover(root, "other", "--spec", "O", "--reserve", "r1") == [first]
+def test_wave_one_leaves_out_a_node_another_runs_discovery_reserved(reserved: Path) -> None:
+    root = reserved
+    assert _discover(root, "other", "--spec", "O", "--reserve", "r1") == ["O-P-first"]
 
     chosen = _discover(root, "sess")
 
     # The reservation fills one of the two slots, so the third task waits for the next wave.
-    assert chosen == [second]
+    assert chosen == ["S-P-second"]
     assert [node for node, _ in planned_now(root)] == chosen
 
 
-def test_a_lapsed_lease_nobody_swept_fills_no_slot_of_wave_one(root: Path) -> None:
-    tasks = claimable(root, "S", {name: False for name in ("a", "b", "c")})
-    tm(root, "config", "set", "dispatch.wave_size", "1")
-    tm(root, "config", "set", "dispatch.slots", "2")
+def test_a_lapsed_lease_nobody_swept_fills_no_slot_of_wave_one(three: Path) -> None:
+    root = three
+    tasks = [f"S-P-{name}" for name in ("a", "b", "c")]
     tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
     (lease,) = RuntimeRepository(DatabaseManager(root / ".taskmanager")).list_leases()
     assert lease.ttl_seconds is not None
@@ -212,3 +221,10 @@ def test_a_lapsed_lease_nobody_swept_fills_no_slot_of_wave_one(root: Path) -> No
 
     assert wave_one(build(root, lapsed - timedelta(seconds=2))) == [tasks[1]]
     assert wave_one(build(root, lapsed)) == [tasks[1], tasks[2]]
+
+
+conditioned = _fixture("wave-parity-conditioned", build_conditioned)
+four = _fixture("wave-parity-four", build_four)
+strong = _fixture("wave-parity-strong", build_strong)
+reserved = _fixture("wave-parity-reserved", build_reserved)
+three = _fixture("wave-parity-three", build_three)

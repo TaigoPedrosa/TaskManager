@@ -218,6 +218,11 @@ class DatabaseManager:
         # bounded by the threads alive at once.
         self._all_conns: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._all_conns_lock = threading.Lock()
+        # One line per stored value the last `migrate_state` changed, as its steps report them.
+        self.migrated: list[str] = []
+        # Each `systemd-run` sequence the last `migrate_state` took out of a stored row, in
+        # order. Recording the first as `run_wrapper` is its caller's, under the config's lock.
+        self.wrappers: list[str] = []
 
     def is_pre_lifecycle(self) -> bool:
         return not self.state_db.exists() and _is_sqlite(self.taskmanager_dir / "spec.db")
@@ -274,6 +279,7 @@ class DatabaseManager:
         if not self.state_db.exists():
             # Before connecting: sqlite3.connect creates the file it is pointed at.
             raise StateNotInitialized(self.state_db)
+        self.migrated, self.wrappers = [], []
         conn = sqlite3.connect(str(self.state_db), timeout=5.0)
         try:
             conn.execute("PRAGMA busy_timeout = 5000;")
@@ -343,8 +349,9 @@ class DatabaseManager:
                 if isinstance(step, str):
                     for statement in _statements(step):
                         conn.execute(statement)
-                else:
-                    step(conn)
+                elif (done := step(conn)) is not None:
+                    self.migrated.extend(done.lines)
+                    self.wrappers.extend(done.wrappers)
                 conn.execute(f"PRAGMA user_version = {target}")
             if before_commit is not None:
                 before_commit(version)

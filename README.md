@@ -224,8 +224,7 @@ Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script 
 
 ```bash
 uv sync
-uv run pytest
-node --test 'tests/**/*.test.mjs'
+scripts/gate --workers 4
 ```
 
 ## License

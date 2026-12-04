@@ -18,14 +18,11 @@ where to fetch it and how the test finds it.
 
 ## Gates
 
-A change merges once all of these pass, the same commands CI runs:
+A change merges once `scripts/gate` passes, the command CI runs. It runs ruff, mypy, pytest with
+the coverage floor and the node tests, names every red step, and `--workers N` sets the width:
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy
-uv run pytest
-node --test 'tests/**/*.test.mjs'
+scripts/gate --workers 4
 ```
 
 A behaviour change comes with a test that fails without it.

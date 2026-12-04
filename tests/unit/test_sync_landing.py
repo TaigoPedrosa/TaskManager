@@ -1,4 +1,3 @@
-import time
 from pathlib import Path
 
 import pytest
@@ -14,7 +13,9 @@ from lifecycle_estate import (
     on_branch,
     push_main,
     stored,
+    unsynced,  # noqa: F401
 )
+from support.clock import FakeClock
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, FindingState, JobState, Merge, Outcome, Status
@@ -23,7 +24,9 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 
-TRUE = Gate(command="true", junit=None, timeout=60)
+pytestmark = pytest.mark.usefixtures("unsynced")
+
+TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60)
 
 
 def lagging_parent(tmp_path: Path, config: ProjectConfig | None = None) -> tuple[Claims, Landing]:
@@ -103,7 +106,12 @@ def test_a_red_parent_gate_stops_a_sync_for_an_agent(tmp_path: Path) -> None:
         repos={
             "api": RepoConfig(
                 push=True,
-                gates={"main": TRUE, "parent": Gate(command="exit 1", junit=None, timeout=60)},
+                gates={
+                    "main": TRUE,
+                    "parent": Gate(
+                        failing_pattern=r"^(FAIL \S+)$", command="exit 1", junit=None, timeout=60
+                    ),
+                },
             )
         }
     )
@@ -116,7 +124,9 @@ def test_a_red_parent_gate_stops_a_sync_for_an_agent(tmp_path: Path) -> None:
     assert job is not None and job.result["reason"] == "red"
 
 
-def test_a_sync_its_agent_abandons_counts_one_step_failure(tmp_path: Path) -> None:
+def test_a_sync_its_agent_abandons_counts_one_step_failure(
+    tmp_path: Path, clock: FakeClock
+) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
@@ -129,7 +139,7 @@ def test_a_sync_its_agent_abandons_counts_one_step_failure(tmp_path: Path) -> No
     assert first.job is not None
     landing.run(first.job)
     assert claims.start("X", "resolver", "s2", ttl=1).action == Action.SYNC
-    time.sleep(1.5)
+    clock.into("taskmanager.db.runtime_repo").advance(2)
 
     assert claims.sweep() == ["X"]
 

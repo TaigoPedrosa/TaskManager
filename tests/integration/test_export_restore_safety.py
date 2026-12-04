@@ -5,6 +5,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from integration.flow_estate import initialised, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
@@ -18,8 +19,7 @@ runner = CliRunner()
 
 
 def init(root: Path) -> None:
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    initialised(root)
 
 
 def seeded(root: Path) -> None:
@@ -103,15 +103,13 @@ def test_restore_refused_partway_leaves_the_estate_empty_and_copies_no_assets(
 
 def test_restore_into_a_root_whose_config_holds_a_refused_key_is_one_line(tmp_path: Path) -> None:
     source = tmp_path / "source"
-    source.mkdir()
-    assert runner.invoke(app, ["init", "-y", "-C", str(source)]).exit_code == 0
+    initialised(source, "-y")
     ops = create_container(source).get(Operations)
     ops.add_plan("P", ops.add_spec("S", slug="S1"), slug="P1")
     out = tmp_path / "out"
     assert runner.invoke(app, ["export", str(out), "-C", str(source)]).exit_code == 0
     target = tmp_path / "target"
-    target.mkdir()
-    assert runner.invoke(app, ["init", "-y", "-C", str(target)]).exit_code == 0
+    initialised(target, "-y")
     config = target / ".taskmanager" / "config.yaml"
     config.write_text(
         config.read_text(encoding="utf-8") + "web: {archive_after_days: 3}\n", encoding="utf-8"

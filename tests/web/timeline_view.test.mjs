@@ -201,11 +201,12 @@ test('an event opens its item on a click and on Enter', async () => {
 
 test('a run bar and a lane label open their item, the bar through store.event when no window holds it', async () => {
   const data = seeded('full');
-  const run = data.estate.runs.find((r) => r.end && Date.parse(r.end) - Date.parse(r.start) > 100);
+  const span = (r) => Date.parse(r.end) - Date.parse(r.start);
+  const run = data.estate.runs.filter((r) => r.end).reduce((a, b) => (span(b) > span(a) ? b : a));
   const start = Date.parse(run.start);
   const page = await open(data);
   try {
-    await page.eval(`globalThis.asked = []; const e = store.event; store.event = (id) => { asked.push(id); return e(id); }; TL.win = { p: 'custom', from: ${start - 1}, to: ${start + 50} }; draw(); 0`);
+    await page.eval(`globalThis.asked = []; const e = store.event; store.event = (id) => { asked.push(id); return e(id); }; TL.win = { p: 'custom', from: ${start - 1}, to: ${start + Math.floor(span(run) / 2)} }; draw(); 0`);
     await wait(page, `${qa(`.sp[data-id="${run.end_ev}"]`)}.length === 1`, 'the run bar');
     assert.equal(await page.eval(`${qa('#tleft .erow')}.some((r) => r.dataset.id === ${JSON.stringify(run.end_ev)})`), false);
     await page.click(`.sp[data-id="${run.end_ev}"]`);

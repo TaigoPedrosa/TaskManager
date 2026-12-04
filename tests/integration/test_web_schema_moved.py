@@ -1,14 +1,17 @@
 """A tm web process whose estate moved to a newer schema answers 503 where a request waits and
 stops itself, so the next `tm web --bg` serves the installed tm."""
 
+import gc
 import logging
 import os
+import shutil
 import signal
 import sqlite3
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -29,11 +32,12 @@ def tm(root: Path, *args: str) -> str:
     return res.output
 
 
-@pytest.fixture
-def estate(tmp_path: Path) -> Path:
-    tm(tmp_path, "init")
+@pytest.fixture(scope="module")
+def with_decision(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("moved") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
     tm(
-        tmp_path,
+        root,
         "decision",
         "add",
         "which way?",
@@ -44,7 +48,18 @@ def estate(tmp_path: Path) -> Path:
         "--option",
         "b|B|second",
     )
-    return tmp_path
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+@pytest.fixture
+def estate(with_decision: Path, tmp_path: Path) -> Path:
+    copy = tmp_path / "estate"
+    shutil.copytree(with_decision, copy, symlinks=True)
+    return copy
 
 
 def move_schema_past(root: Path) -> None:

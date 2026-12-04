@@ -1,31 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { FakeSocket, loadPage } from './dom.mjs';
+import { exportedFull } from './estates.mjs';
 
-const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-
-function run(cmd, args) {
-  return execFileSync('uv', ['run', cmd, ...args], { cwd: ROOT, maxBuffer: 1 << 30, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
-}
-
-function exported() {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'tm-export-seam-'));
-  try {
-    run('python', ['tests/web/seed_estate.py', 'full', '--root', dir]);
-    const out = path.join(dir, 'export.html');
-    run('tm', ['web', 'export', '-o', out, '-C', dir]);
-    return readFileSync(out, 'utf8');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-const html = exported();
+const html = exportedFull();
 const data = JSON.parse(/<script>window\.STATIC_DATA = (.*?);<\/script>/s.exec(html)[1]);
 
 function open(url) {

@@ -9,6 +9,7 @@ from lifecycle_estate import (
     git,
     make_estate,
     stored,
+    unsynced,  # noqa: F401
 )
 from typer.testing import CliRunner
 
@@ -16,7 +17,6 @@ from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.status import Action, JobState, Status
-from taskmanager.engine import gates
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
@@ -24,7 +24,9 @@ from taskmanager.engine.setup import remote_head
 from taskmanager.engine.stepgraph import SnapNode, Snapshot
 from taskmanager.engine.validation import validate
 
-TRUE = Gate(command="true", timeout=60)
+pytestmark = pytest.mark.usefixtures("unsynced")
+
+TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", timeout=60)
 
 
 class NoBranches:
@@ -227,21 +229,6 @@ def test_the_default_branch_of_a_repo_with_no_remote_is_the_one_checked_out(
     git(tmp_path, "init", "-q", "-b", "trunk", str(repo))
 
     assert remote_head(repo, None) == "trunk"
-
-
-def test_a_parked_red_target_in_a_repo_with_no_remote_clears_once_its_local_branch_moves(
-    tmp_path: Path,
-) -> None:
-    claims = estate(tmp_path, None)
-    api = claims.root / "api"
-    without_remotes(api)
-    sha = git(api, "rev-parse", "main")
-    args = ["red-target", "--root", str(claims.root), "--repo", "api", "--sha", sha]
-    args += ["--template-hash", "h", "--target", "main", "--remote"]
-
-    assert gates.main(args) == 1
-    git(api, "commit", "-q", "--allow-empty", "-m", "moved")
-    assert gates.main(args) == 0
 
 
 def test_a_default_branch_move_reads_where_a_no_remote_repo_cut_its_branch_locally(

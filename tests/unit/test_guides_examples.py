@@ -46,6 +46,14 @@ def _imported_root(tmp_path: Path) -> Path:
     _run("init", "-C", str(tmp_path))
     subprocess.run(["git", "init", "-q", str(tmp_path / "backend")], check=True)
     _run("config", "set", "repos.backend.gates.main.command", "true", "-C", str(tmp_path))
+    _run(
+        "config",
+        "set",
+        "repos.backend.gates.main.failing_pattern",
+        r"^(FAIL \S+)$",
+        "-C",
+        str(tmp_path),
+    )
     _run("import", "--format", "yaml", "-f", str(document), "-C", str(tmp_path))
     return tmp_path
 

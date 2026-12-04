@@ -1,4 +1,6 @@
+import gc
 import json
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -6,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -97,9 +100,25 @@ class Estate:
         )
 
 
+@pytest.fixture(scope="session")
+def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("schema")
+    DatabaseManager(root / ".taskmanager").init_all()
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+def clone(template: Path, dest: Path) -> Path:
+    shutil.copytree(template, dest, symlinks=True, dirs_exist_ok=True)
+    return dest
+
+
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def estate(schema_template: Path, tmp_path: Path) -> Estate:
+    return Estate(clone(schema_template, tmp_path))
 
 
 def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Estate) -> None:

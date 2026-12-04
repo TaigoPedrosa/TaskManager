@@ -21,7 +21,6 @@ class Kit:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.db = DatabaseManager(root / ".taskmanager")
-        self.db.init_all()
         self.nodes = NodeRepository(self.db)
         self.cache = CacheRepository(self.db)
         self.ledger = LedgerRepository(self.db)
@@ -57,8 +56,8 @@ class Kit:
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return Kit(tmp_path)
+def kit(estate: Path) -> Kit:
+    return Kit(estate)
 
 
 def test_an_unmet_result_that_re_runs_met_records_one_condition_met(kit: Kit) -> None:

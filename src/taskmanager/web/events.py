@@ -177,9 +177,15 @@ def _changed(add_key: str, remove_key: str, title: str) -> Wording:
 
 
 def _verified(c: _Ctx) -> Reading:
+    detail = f"{c.p['count']} checks"
+    # An event that holds neither key reads as the count alone.
+    if "cached" in c.p:
+        detail += f", {c.p['cached']} cached"
+    if "seconds" in c.p:
+        detail += f", {c.p['seconds']} s"
     if c.p["passed"]:
-        return IconState.DONE, "Verification passed", [f"{c.p['count']} checks."]
-    return IconState.FAILED, "Verification failed", [f"{c.p['count']} checks."]
+        return IconState.DONE, "Verification passed", [f"{detail}."]
+    return IconState.FAILED, "Verification failed", [f"{detail}."]
 
 
 def _finding(verb: str, state: IconState) -> Wording:
@@ -227,6 +233,14 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
         lambda c: (IconState.HELD, "Landing parked", [c.p["reason"]]),
     ),
     "job stopped again": (EventType.LANDINGS, _stopped_again),
+    LedgerCommand.GATE_FLAKY: (
+        EventType.LANDINGS,
+        lambda c: (
+            IconState.NOTE,
+            f"Gate flaky: {len(c.p['ids'])} tests passed on rerun",
+            [f"`{i}`" for i in c.p["ids"]],
+        ),
+    ),
     "job sync": (EventType.LANDINGS, _static(IconState.DONE, "Branch synced")),
     # decisions
     LedgerCommand.DECISION_ADD: (

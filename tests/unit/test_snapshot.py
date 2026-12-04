@@ -1,6 +1,5 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -41,9 +40,7 @@ from taskmanager.engine.snapshot import (
 
 
 class Estate:
-    def __init__(self, root: Path) -> None:
-        db = DatabaseManager(root / ".taskmanager")
-        db.init_all()
+    def __init__(self, db: DatabaseManager) -> None:
         self.nodes = NodeRepository(db)
         self.runtime = RuntimeRepository(db)
         self.jobs = JobRepository(db)
@@ -96,14 +93,14 @@ class Estate:
 
 
 @pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    return Estate(tmp_path)
+def world(memory_estate: DatabaseManager) -> Estate:
+    return Estate(memory_estate)
 
 
-def test_a_snapshot_carries_every_node_its_parent_and_every_edge(estate: Estate) -> None:
-    estate.add("S", NodeKind.SPEC, status=Status.READY)
-    estate.add("P", NodeKind.PLAN, parent="S", status=Status.READY, review=True, fix=True)
-    estate.add(
+def test_a_snapshot_carries_every_node_its_parent_and_every_edge(world: Estate) -> None:
+    world.add("S", NodeKind.SPEC, status=Status.READY)
+    world.add("P", NodeKind.PLAN, parent="S", status=Status.READY, review=True, fix=True)
+    world.add(
         "T1",
         parent="P",
         status=Status.IMPLEMENTED,
@@ -111,9 +108,9 @@ def test_a_snapshot_carries_every_node_its_parent_and_every_edge(estate: Estate)
         fix=False,
         target_repo="core",
     )
-    estate.add("T2", parent="P", status=Status.READY)
-    estate.depend("T2", "T1")
-    snap = estate.builder.build()
+    world.add("T2", parent="P", status=Status.READY)
+    world.depend("T2", "T1")
+    snap = world.builder.build()
     assert set(snap.nodes) == {"S", "P", "T1", "T2"}
     assert snap.edges == [("T2", "T1")]
     t1 = snap.nodes["T1"]
@@ -141,10 +138,10 @@ def test_a_snapshot_carries_every_node_its_parent_and_every_edge(estate: Estate)
     ],
 )
 def test_a_snapshot_reads_every_stored_status_in_the_new_vocabulary(
-    estate: Estate, kind: NodeKind, stored: str, read: str
+    world: Estate, kind: NodeKind, stored: str, read: str
 ) -> None:
-    estate.add("N", kind, status=stored)
-    assert estate.builder.build().nodes["N"].status == read
+    world.add("N", kind, status=stored)
+    assert world.builder.build().nodes["N"].status == read
 
 
 @pytest.mark.parametrize(
@@ -155,10 +152,10 @@ def test_a_snapshot_reads_every_stored_status_in_the_new_vocabulary(
     ],
 )
 def test_a_node_declaring_a_migration_file_writes_a_migration(
-    estate: Estate, files: list[str], migrates: bool
+    world: Estate, files: list[str], migrates: bool
 ) -> None:
-    estate.add("T", frontmatter={"declared_files": files})
-    assert estate.builder.build().nodes["T"].writes_migration is migrates
+    world.add("T", frontmatter={"declared_files": files})
+    assert world.builder.build().nodes["T"].writes_migration is migrates
 
 
 @pytest.mark.parametrize(
@@ -196,10 +193,10 @@ def test_a_node_declaring_a_migration_file_writes_a_migration(
     ],
 )
 def test_a_test_command_naming_origin_main_is_flagged(
-    estate: Estate, command: str, literal: bool
+    world: Estate, command: str, literal: bool
 ) -> None:
-    estate.add("T")
-    estate.nodes.add_verification(
+    world.add("T")
+    world.nodes.add_verification(
         NodeVerification(
             node_id="T",
             verification_type=VerificationType.TEST_COMMAND,
@@ -207,7 +204,7 @@ def test_a_test_command_naming_origin_main_is_flagged(
             expected_pattern=command,
         )
     )
-    assert estate.builder.build().nodes["T"].literal_origin_main is literal
+    assert world.builder.build().nodes["T"].literal_origin_main is literal
 
 
 @pytest.mark.parametrize(
@@ -232,11 +229,11 @@ def test_a_test_command_naming_origin_main_is_flagged(
     ],
 )
 def test_a_node_is_busy_while_it_holds_a_live_lease_or_an_unfinished_job(
-    estate: Estate, arrange: Callable[[Estate], object], busy: bool
+    world: Estate, arrange: Callable[[Estate], object], busy: bool
 ) -> None:
-    estate.add("T")
-    arrange(estate)
-    assert estate.builder.build().nodes["T"].busy is busy
+    world.add("T")
+    arrange(world)
+    assert world.builder.build().nodes["T"].busy is busy
 
 
 def test_a_cycle_carries_the_stored_lifecycle_fields() -> None:
@@ -291,34 +288,34 @@ def test_a_cycle_carries_where_a_failed_node_resumes_and_its_investigation_count
     ],
 )
 def test_a_cycle_owes_a_minor_fix_only_for_an_open_minor_finding(
-    estate: Estate, severity: Severity, state: FindingState, minors: bool
+    world: Estate, severity: Severity, state: FindingState, minors: bool
 ) -> None:
-    estate.add("T", status=Status.READY)
-    node = estate.nodes.get_node("T")
+    world.add("T", status=Status.READY)
+    node = world.nodes.get_node("T")
     assert node is not None
     finding = Finding(node_id="T", severity=severity, at="a.py:1", breaks="x", state=state)
     assert cycle_of(node, False, [finding]).minors is minors
 
 
-def test_the_bulk_snapshot_and_the_per_node_builder_read_the_same_findings(estate: Estate) -> None:
-    estate.add("T", status=Status.READY)
-    estate.add("U", status=Status.READY)
-    estate.nodes.add_finding(Finding(node_id="T", severity=Severity.MINOR, at="a.py:1", breaks="x"))
-    snap = estate.builder.build()
+def test_the_bulk_snapshot_and_the_per_node_builder_read_the_same_findings(world: Estate) -> None:
+    world.add("T", status=Status.READY)
+    world.add("U", status=Status.READY)
+    world.nodes.add_finding(Finding(node_id="T", severity=Severity.MINOR, at="a.py:1", breaks="x"))
+    snap = world.builder.build()
     for node_id, minors in (("T", True), ("U", False)):
-        node = estate.nodes.get_node(node_id)
+        node = world.nodes.get_node(node_id)
         assert node is not None
         assert cycle_in(snap, node).minors is minors
-        assert estate.builder.cycle(node).minors is minors
+        assert world.builder.cycle(node).minors is minors
 
 
-def test_applying_a_cycle_round_trips_through_storage(estate: Estate) -> None:
-    estate.add("T", status=Status.READY)
-    node = estate.nodes.get_node("T")
+def test_applying_a_cycle_round_trips_through_storage(world: Estate) -> None:
+    world.add("T", status=Status.READY)
+    node = world.nodes.get_node("T")
     assert node is not None
     moved = Cycle(status=Status.IMPLEMENTING, claimed_from=Status.READY, step_failures=2)
-    estate.nodes.save_node(apply_cycle(node, moved))
-    stored = estate.nodes.get_node("T")
+    world.nodes.save_node(apply_cycle(node, moved))
+    stored = world.nodes.get_node("T")
     assert stored is not None and cycle_of(stored, False, []) == moved
 
 
@@ -336,30 +333,30 @@ def test_applying_a_cycle_round_trips_through_storage(estate: Estate) -> None:
         Cycle(status=Status.FAILED, investigations=3),
     ],
 )
-def test_an_investigation_round_trips_through_storage(estate: Estate, moved: Cycle) -> None:
-    estate.add("T", status=Status.READY)
-    node = estate.nodes.get_node("T")
+def test_an_investigation_round_trips_through_storage(world: Estate, moved: Cycle) -> None:
+    world.add("T", status=Status.READY)
+    node = world.nodes.get_node("T")
     assert node is not None
-    estate.nodes.save_node(apply_cycle(node, moved))
-    stored = estate.nodes.get_node("T")
+    world.nodes.save_node(apply_cycle(node, moved))
+    stored = world.nodes.get_node("T")
     assert stored is not None and cycle_of(stored, False, []) == moved
-    bulk = estate.builder.build().graph_data().nodes["T"]
+    bulk = world.builder.build().graph_data().nodes["T"]
     assert cycle_of(bulk, False, []) == moved
 
 
 def test_a_stale_read_saved_with_keep_cycle_never_writes_the_investigation_back(
-    estate: Estate,
+    world: Estate,
 ) -> None:
-    estate.add("T", status=Status.READY)
-    stale = estate.nodes.get_node("T")
+    world.add("T", status=Status.READY)
+    stale = world.nodes.get_node("T")
     assert stale is not None
-    estate.nodes.save_node(
+    world.nodes.save_node(
         apply_cycle(stale, Cycle(status=Status.FAILED, investigations=2, resume_at=Status.FIXED))
     )
 
-    estate.nodes.save_node(stale.model_copy(update={"title": "renamed"}), keep_cycle=True)
+    world.nodes.save_node(stale.model_copy(update={"title": "renamed"}), keep_cycle=True)
 
-    stored = estate.nodes.get_node("T")
+    stored = world.nodes.get_node("T")
     assert stored is not None
     assert (stored.title, stored.investigations, stored.resume_at) == ("renamed", 2, Status.FIXED)
 
@@ -391,10 +388,10 @@ def test_a_reopened_failure_keeps_its_investigation_count() -> None:
     assert lifecycle.reopen(_RESUMABLE_FAILURE, False).investigations == 2
 
 
-def test_a_claim_writes_the_investigation_with_the_status_it_claims(estate: Estate) -> None:
+def test_a_claim_writes_the_investigation_with_the_status_it_claims(world: Estate) -> None:
     # Stored apart from what the claim carries, so a claim that skips either column shows.
-    estate.add("T", status=Status.FAILED, outcome=Outcome.REJECT, resume_at=Status.FIXED)
-    failed = estate.nodes.get_node("T")
+    world.add("T", status=Status.FAILED, outcome=Outcome.REJECT, resume_at=Status.FIXED)
+    failed = world.nodes.get_node("T")
     assert failed is not None
     claimed = apply_cycle(
         failed,
@@ -410,19 +407,19 @@ def test_a_claim_writes_the_investigation_with_the_status_it_claims(estate: Esta
         task_id="T", agent_id="a", session_id="s", branch_name="tm/T", action="investigate"
     )
 
-    assert estate.runtime.claim(lease, [], claimed)
+    assert world.runtime.claim(lease, [], claimed)
 
-    stored = estate.nodes.get_node("T")
+    stored = world.nodes.get_node("T")
     assert stored is not None
     assert (stored.status, stored.claimed_from) == (Status.INVESTIGATING, Status.FAILED)
     assert (stored.investigations, stored.resume_at) == (2, Status.REVIEWED)
-    held = estate.runtime.get_lease("T")
+    held = world.runtime.get_lease("T")
     assert held is not None and held.action == "investigate"
 
 
-def test_a_claim_stores_no_resume_at_on_a_step_but_an_investigation(estate: Estate) -> None:
-    estate.add("T", status=Status.READY)
-    ready = estate.nodes.get_node("T")
+def test_a_claim_stores_no_resume_at_on_a_step_but_an_investigation(world: Estate) -> None:
+    world.add("T", status=Status.READY)
+    ready = world.nodes.get_node("T")
     assert ready is not None
     # model_copy skips the validators, as apply_cycle does.
     claimed = ready.model_copy(
@@ -434,33 +431,33 @@ def test_a_claim_stores_no_resume_at_on_a_step_but_an_investigation(estate: Esta
     )
     lease = Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T", action="implement")
 
-    assert estate.runtime.claim(lease, [], claimed)
+    assert world.runtime.claim(lease, [], claimed)
 
-    with estate.nodes.db.get_state_connection() as conn:
+    with world.nodes.db.get_state_connection() as conn:
         row = conn.execute("SELECT resume_at FROM nodes WHERE id = 'T'").fetchone()
     assert row == (None,)
 
 
-def test_facts_of_an_idle_ready_task_are_all_clear(estate: Estate) -> None:
-    estate.add("T", status=Status.READY)
-    assert estate.facts("T") == Facts()
+def test_facts_of_an_idle_ready_task_are_all_clear(world: Estate) -> None:
+    world.add("T", status=Status.READY)
+    assert world.facts("T") == Facts()
 
 
 @pytest.mark.parametrize(
     ("age", "lease"), [(timedelta(0), "live"), (timedelta(hours=1), "expired")]
 )
 def test_facts_tell_a_live_lease_from_an_expired_one(
-    estate: Estate, age: timedelta, lease: str
+    world: Estate, age: timedelta, lease: str
 ) -> None:
-    estate.add("T", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.lease("T", age=age)
-    assert estate.facts("T").lease == lease
+    world.add("T", status=Status.IMPLEMENTING, claimed_from=Status.READY)
+    world.lease("T", age=age)
+    assert world.facts("T").lease == lease
 
 
-def test_facts_see_a_landing_job_waiting_for_an_agent(estate: Estate) -> None:
-    estate.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    estate.job("T", JobKind.LAND, JobState.NEEDS_AGENT)
-    assert estate.facts("T").job_needs_agent is True
+def test_facts_see_a_landing_job_waiting_for_an_agent(world: Estate) -> None:
+    world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
+    world.job("T", JobKind.LAND, JobState.NEEDS_AGENT)
+    assert world.facts("T").job_needs_agent is True
 
 
 @pytest.mark.parametrize(
@@ -472,14 +469,14 @@ def test_facts_see_a_landing_job_waiting_for_an_agent(estate: Estate) -> None:
     ],
 )
 def test_facts_see_an_open_decision_on_the_node_or_any_ancestor(
-    estate: Estate, decision_status: DecisionStatus, open_decision: bool
+    world: Estate, decision_status: DecisionStatus, open_decision: bool
 ) -> None:
-    estate.add("P", NodeKind.PLAN, status=Status.READY)
-    estate.add("T", parent="P", status=Status.READY)
-    estate.add("D1", NodeKind.DECISION, status=decision_status)
-    estate.depend("P", "D1")
-    assert estate.facts("T").open_decision is open_decision
-    assert estate.facts("T").unsatisfied_edge is False
+    world.add("P", NodeKind.PLAN, status=Status.READY)
+    world.add("T", parent="P", status=Status.READY)
+    world.add("D1", NodeKind.DECISION, status=decision_status)
+    world.depend("P", "D1")
+    assert world.facts("T").open_decision is open_decision
+    assert world.facts("T").unsatisfied_edge is False
 
 
 @pytest.mark.parametrize(
@@ -493,17 +490,17 @@ def test_facts_see_an_open_decision_on_the_node_or_any_ancestor(
     ],
 )
 def test_facts_see_an_unsatisfied_edge_own_or_inherited(
-    estate: Estate, dependency_status: Status, unsatisfied: bool
+    world: Estate, dependency_status: Status, unsatisfied: bool
 ) -> None:
-    estate.add("P", NodeKind.PLAN, status=Status.READY)
-    estate.add("T", parent="P", status=Status.READY)
+    world.add("P", NodeKind.PLAN, status=Status.READY)
+    world.add("T", parent="P", status=Status.READY)
     claimed_from = Status.IMPLEMENTED if dependency_status == Status.MERGING else None
-    estate.add("Y", status=dependency_status, claimed_from=claimed_from)
-    estate.add("Z", status=dependency_status, claimed_from=claimed_from)
-    estate.depend("T", "Y")
-    estate.depend("P", "Z")
-    assert estate.facts("T").unsatisfied_edge is unsatisfied
-    assert estate.facts("P").unsatisfied_edge is unsatisfied
+    world.add("Y", status=dependency_status, claimed_from=claimed_from)
+    world.add("Z", status=dependency_status, claimed_from=claimed_from)
+    world.depend("T", "Y")
+    world.depend("P", "Z")
+    assert world.facts("T").unsatisfied_edge is unsatisfied
+    assert world.facts("P").unsatisfied_edge is unsatisfied
 
 
 @pytest.mark.parametrize(
@@ -514,12 +511,10 @@ def test_facts_see_an_unsatisfied_edge_own_or_inherited(
         (JobState.SUCCEEDED, False),
     ],
 )
-def test_facts_see_a_sync_the_claim_waits_on(
-    estate: Estate, state: JobState, pending: bool
-) -> None:
-    estate.add("T", status=Status.READY)
-    estate.job("T", JobKind.SYNC, state)
-    assert estate.facts("T").sync_pending is pending
+def test_facts_see_a_sync_the_claim_waits_on(world: Estate, state: JobState, pending: bool) -> None:
+    world.add("T", status=Status.READY)
+    world.job("T", JobKind.SYNC, state)
+    assert world.facts("T").sync_pending is pending
 
 
 @pytest.mark.parametrize(
@@ -532,68 +527,64 @@ def test_facts_see_a_sync_the_claim_waits_on(
     ],
 )
 def test_facts_see_a_declared_file_locked_only_when_the_next_action_locks_files(
-    estate: Estate, status: Status, locked: bool
+    world: Estate, status: Status, locked: bool
 ) -> None:
-    estate.add(
+    world.add(
         "T",
         status=status,
         outcome=Outcome.REJECT if status in (Status.REVIEWED, Status.FIXED) else None,
         fix_for=Outcome.REJECT if status == Status.FIXED else None,
         frontmatter={"declared_files": ["a.py"]},
     )
-    estate.add("OTHER", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.lease("OTHER", files=(":a.py",))
-    assert estate.facts("T").files_locked is locked
+    world.add("OTHER", status=Status.IMPLEMENTING, claimed_from=Status.READY)
+    world.lease("OTHER", files=(":a.py",))
+    assert world.facts("T").files_locked is locked
 
 
-def test_a_container_declaring_no_files_locks_its_descendants_files(estate: Estate) -> None:
-    estate.add("P", NodeKind.PLAN, status=Status.READY)
-    estate.add(
-        "T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py", "b.py"]}
-    )
-    estate.add(
-        "T2", parent="P", target_repo="api", frontmatter={"declared_files": ["b.py", "c.py"]}
-    )
-    snap = estate.builder.build()
-    assert estate.builder.lock_set("P", snap) == ["api:a.py", "api:b.py", "api:c.py"]
-    estate.add("Q", NodeKind.PLAN, status=Status.READY, frontmatter={"declared_files": ["q.py"]})
-    assert estate.builder.lock_set("Q", estate.builder.build()) == [":q.py"]
+def test_a_container_declaring_no_files_locks_its_descendants_files(world: Estate) -> None:
+    world.add("P", NodeKind.PLAN, status=Status.READY)
+    world.add("T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py", "b.py"]})
+    world.add("T2", parent="P", target_repo="api", frontmatter={"declared_files": ["b.py", "c.py"]})
+    snap = world.builder.build()
+    assert world.builder.lock_set("P", snap) == ["api:a.py", "api:b.py", "api:c.py"]
+    world.add("Q", NodeKind.PLAN, status=Status.READY, frontmatter={"declared_files": ["q.py"]})
+    assert world.builder.lock_set("Q", world.builder.build()) == [":q.py"]
 
 
 def test_a_container_locks_each_descendants_files_under_its_own_repository(
-    estate: Estate,
+    world: Estate,
 ) -> None:
     """A container spanning two repositories: same repo-relative path, different keys."""
-    estate.add("P", NodeKind.PLAN, status=Status.READY)
-    estate.add(
+    world.add("P", NodeKind.PLAN, status=Status.READY)
+    world.add(
         "T1", parent="P", target_repo="workers", frontmatter={"declared_files": ["src/app.py"]}
     )
-    estate.add(
+    world.add(
         "T2",
         parent="P",
         target_repo="scheduler",
         frontmatter={"declared_files": ["src/app.py"]},
     )
-    snap = estate.builder.build()
-    assert estate.builder.lock_set("P", snap) == [
+    snap = world.builder.build()
+    assert world.builder.lock_set("P", snap) == [
         "workers:src/app.py",
         "scheduler:src/app.py",
     ]
 
 
-def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(estate: Estate) -> None:
-    estate.add("P", NodeKind.PLAN, status=Status.READY)
-    estate.add("T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py"]})
-    estate.add(
+def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(world: Estate) -> None:
+    world.add("P", NodeKind.PLAN, status=Status.READY)
+    world.add("T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py"]})
+    world.add(
         "T2",
         parent="P",
         target_repo="api",
         status=Status.ABANDONED,
         frontmatter={"declared_files": ["b.py"]},
     )
-    estate.add("Q", NodeKind.PLAN, parent="P", status=Status.DEFERRED)
-    estate.add("T3", parent="Q", target_repo="api", frontmatter={"declared_files": ["c.py"]})
-    assert estate.builder.lock_set("P", estate.builder.build()) == ["api:a.py"]
+    world.add("Q", NodeKind.PLAN, parent="P", status=Status.DEFERRED)
+    world.add("T3", parent="Q", target_repo="api", frontmatter={"declared_files": ["c.py"]})
+    assert world.builder.lock_set("P", world.builder.build()) == ["api:a.py"]
 
 
 @pytest.mark.parametrize(
@@ -606,46 +597,46 @@ def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(estate: E
     ],
 )
 def test_facts_see_a_container_whose_descendant_has_started(
-    estate: Estate, child_statuses: list[Status], started: bool
+    world: Estate, child_statuses: list[Status], started: bool
 ) -> None:
-    estate.add("S", NodeKind.SPEC, status=Status.READY)
-    estate.add("P", NodeKind.PLAN, parent="S", status=Status.READY)
+    world.add("S", NodeKind.SPEC, status=Status.READY)
+    world.add("P", NodeKind.PLAN, parent="S", status=Status.READY)
     for n, status in enumerate(child_statuses):
         claimed_from = Status.READY if status == Status.IMPLEMENTING else None
-        estate.add(f"T{n}", parent="P", status=status, claimed_from=claimed_from)
-    assert estate.facts("S").descendant_started is started
+        world.add(f"T{n}", parent="P", status=status, claimed_from=claimed_from)
+    assert world.facts("S").descendant_started is started
 
 
 def test_a_writer_held_only_by_its_repositorys_migration_chain_shows_blocked_by_task(
-    estate: Estate,
+    world: Estate,
 ) -> None:
     migration = {"declared_files": ["core/migrations/versions/001.py"]}
-    estate.add(
+    world.add(
         "A",
         status=Status.IMPLEMENTING,
         claimed_from=Status.READY,
         target_repo="core",
         frontmatter=migration,
     )
-    estate.add("B", target_repo="core", frontmatter=migration)
-    estate.add("C", target_repo="core")
-    assert estate.facts("B").unsatisfied_edge is True
-    assert estate.facts("C").unsatisfied_edge is False
+    world.add("B", target_repo="core", frontmatter=migration)
+    world.add("C", target_repo="core")
+    assert world.facts("B").unsatisfied_edge is True
+    assert world.facts("C").unsatisfied_edge is False
 
 
 def test_a_writer_held_by_its_migration_chain_names_the_writer_it_waits_behind(
-    estate: Estate,
+    world: Estate,
 ) -> None:
     migration = {"declared_files": ["core/migrations/versions/001.py"]}
-    estate.add(
+    world.add(
         "A",
         status=Status.IMPLEMENTING,
         claimed_from=Status.READY,
         target_repo="core",
         frontmatter=migration,
     )
-    estate.add("B", target_repo="core", frontmatter=migration)
-    snap = estate.builder.build()
-    b = estate.nodes.get_node("B")
+    world.add("B", target_repo="core", frontmatter=migration)
+    snap = world.builder.build()
+    b = world.nodes.get_node("B")
     assert b is not None
     assert waits_on(snap, b) == (["A"], [])

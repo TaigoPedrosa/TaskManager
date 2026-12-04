@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import make_repo
+from support.repos import copy_repo
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -38,7 +39,6 @@ Env = tuple[NodeRepository, RuntimeRepository, LedgerRepository, Operations]
 
 def make_ops(root: Path) -> Env:
     db = DatabaseManager(root / ".taskmanager")
-    db.init_all()
     node_repo = NodeRepository(db)
     runtime_repo = RuntimeRepository(db)
     ledger_repo = LedgerRepository(db)
@@ -54,8 +54,8 @@ def make_ops(root: Path) -> Env:
 
 
 @pytest.fixture
-def env(tmp_path: Path) -> Env:
-    return make_ops(tmp_path)
+def env(estate: Path) -> Env:
+    return make_ops(estate)
 
 
 def get(repo: NodeRepository, node_id: str) -> Node:
@@ -94,16 +94,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def repo_with_origin(root: Path, name: str) -> Path:
-    origin = root / f"{name}.git"
-    git(root, "init", "--bare", "-b", "main", str(origin))
-    work = root / name
-    git(root, "clone", str(origin), str(work))
-    git(work, "config", "user.email", "ci@example.com")
-    git(work, "config", "user.name", "CI")
-    git(work, "commit", "--allow-empty", "-m", "init")
-    git(work, "push", "origin", "HEAD:main")
-    git(work, "fetch", "origin")
-    return work
+    return copy_repo(root / f"{name}.git", root / name)
 
 
 def test_new_nodes_start_ready_with_the_flags_of_their_kind(env: Env) -> None:
@@ -180,12 +171,12 @@ def test_a_parent_write_that_leaves_a_child_rejection_unfixed_is_refused(env: En
 
 
 def test_landing_on_a_parent_is_refused_for_a_test_command_naming_origin_main(
-    env: Env, tmp_path: Path
+    env: Env, estate: Path
 ) -> None:
     node_repo, _runtime, _ledger, ops = env
     _spec, _plan, task = tree(ops)
-    make_repo(tmp_path, "api")
-    ConfigStore(tmp_path).set("repos.api.push", "true")
+    make_repo(estate, "api")
+    ConfigStore(estate).set("repos.api.push", "true")
     ops.update_node(task, repo="api", merge=Merge.SPEC)
     ops.add_verification(
         task, VerificationType.TEST_COMMAND, "reads main", "git show origin/main:README.md"
@@ -278,9 +269,9 @@ def test_set_dependencies_takes_bare_ids_and_returns_the_edges_left(env: Env) ->
     assert node_repo.get_dependencies(second) == []
 
 
-def test_moving_a_branch_cut_from_its_parent_onto_main_is_refused(env: Env, tmp_path: Path) -> None:
+def test_moving_a_branch_cut_from_its_parent_onto_main_is_refused(env: Env, estate: Path) -> None:
     node_repo, _runtime, _ledger, ops = env
-    work = repo_with_origin(tmp_path, "core")
+    work = repo_with_origin(estate, "core")
     _spec, plan, task = tree(ops, review=True, fix=True)
     ops.update_node(task, repo="core", merge=Merge.PARENT)
     git(work, "branch", "--no-track", f"tm/{plan}", "origin/main")
@@ -294,9 +285,9 @@ def test_moving_a_branch_cut_from_its_parent_onto_main_is_refused(env: Env, tmp_
     assert get(node_repo, task).merge == Merge.PARENT
 
 
-def test_moving_a_landed_branch_is_refused_as_landed_code(env: Env, tmp_path: Path) -> None:
+def test_moving_a_landed_branch_is_refused_as_landed_code(env: Env, estate: Path) -> None:
     node_repo, _runtime, _ledger, ops = env
-    work = repo_with_origin(tmp_path, "core")
+    work = repo_with_origin(estate, "core")
     _spec, plan, task = tree(ops, review=True, fix=True)
     ops.update_node(task, repo="core", merge=Merge.PARENT)
     git(work, "branch", "--no-track", f"tm/{plan}", "origin/main")
@@ -312,10 +303,10 @@ def test_moving_a_landed_branch_is_refused_as_landed_code(env: Env, tmp_path: Pa
 
 
 def test_moving_a_branch_onto_a_parent_forked_from_the_same_commit_is_allowed(
-    env: Env, tmp_path: Path
+    env: Env, estate: Path
 ) -> None:
     node_repo, _runtime, _ledger, ops = env
-    work = repo_with_origin(tmp_path, "core")
+    work = repo_with_origin(estate, "core")
     _spec, plan, task = tree(ops, review=True, fix=True)
     ops.update_node(task, repo="core")
     git(work, "branch", "--no-track", f"tm/{task}", "origin/main")
@@ -469,10 +460,10 @@ def test_a_move_that_leaves_a_plan_only_deferred_children_strands_its_dependents
 
 
 def test_a_move_completes_a_plan_left_with_nothing_to_land_and_keeps_one_with_code(
-    env: Env, tmp_path: Path
+    env: Env, estate: Path
 ) -> None:
     node_repo, _runtime, _ledger, ops = env
-    work = repo_with_origin(tmp_path, "core")
+    work = repo_with_origin(estate, "core")
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     empty, full = ops.add_plan("Empty", spec, slug="E"), ops.add_plan("Full", spec, slug="F")
     parked = ops.add_plan("Parked", spec, slug="Z")
@@ -546,12 +537,11 @@ def test_an_update_racing_a_claim_keeps_the_claim_s_status(
 
 
 def test_an_open_write_transaction_holds_the_write_lock_before_its_first_write(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
     import sqlite3
 
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
+    db = DatabaseManager(estate / ".taskmanager")
     other = sqlite3.connect(str(db.state_db), timeout=0)
     with db.spec_transaction(), pytest.raises(sqlite3.OperationalError, match="locked"):
         other.execute("BEGIN IMMEDIATE")
@@ -559,10 +549,10 @@ def test_an_open_write_transaction_holds_the_write_lock_before_its_first_write(
 
 
 def test_a_set_aside_child_s_repository_does_not_keep_its_plan_from_completing(
-    env: Env, tmp_path: Path
+    env: Env, estate: Path
 ) -> None:
     node_repo, _runtime, _ledger, ops = env
-    repo_with_origin(tmp_path, "core")
+    repo_with_origin(estate, "core")
     _spec, plan, task = tree(ops)
     ops.update_node(task, repo="core")
     ghost = ops.add_task("Ghost", plan, slug="T2")
@@ -617,14 +607,14 @@ def test_an_update_naming_a_sensitive_area_outside_the_four_is_refused_with_its_
     [("migration", "migration"), ('["crypto","tenant"]', ["crypto", "tenant"])],
 )
 def test_task_update_set_takes_a_known_sensitive_area_and_refuses_another(
-    tmp_path: Path, value: str, stored: object
+    estate: Path, value: str, stored: object
 ) -> None:
-    node_repo, _runtime, _ledger, ops = make_ops(tmp_path)
+    node_repo, _runtime, _ledger, ops = make_ops(estate)
     _spec, _plan, task = tree(ops)
 
     def update(raw: str) -> tuple[int, str]:
         result = CliRunner().invoke(
-            cli_app, ["task", "update", task, "--set", f"sensitive={raw}", "-C", str(tmp_path)]
+            cli_app, ["task", "update", task, "--set", f"sensitive={raw}", "-C", str(estate)]
         )
         return result.exit_code, result.output
 

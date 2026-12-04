@@ -1,14 +1,17 @@
 """Integration tests for the write API (§5), decisions (§3), attachments and file serving (§4)."""
 
 import base64
+import gc
 import json
 import os
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.seeds import checkpoint
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import Job, Lease, LedgerEvent, Node, NodeRelation, NodeVerification
@@ -27,18 +30,23 @@ SAME_ORIGIN = "http://testserver"
 JSON = {"content-type": "application/json"}
 
 
+@pytest.fixture(autouse=True)
+def _estate_in_tmp_path(estate_template: Path, tmp_path: Path) -> None:
+    shutil.copytree(estate_template, tmp_path, symlinks=True, dirs_exist_ok=True)
+
+
 @pytest.fixture
 def no_git_user(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
-@pytest.fixture
-def api(tmp_path: Path, no_git_user: None) -> tuple[TestClient, NodeRepository, LedgerRepository]:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    node_repo = NodeRepository(db_mgr)
-    ledger_repo = LedgerRepository(db_mgr)
+@pytest.fixture(scope="module")
+def graph_estate(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The five-node graph every `api` test starts from, saved once: each save is an fsync."""
+    root = tmp_path_factory.mktemp("web-api-graph") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
     node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec", status=Status.READY))
     node_repo.save_node(Node(id="SPEC-P1", kind=NodeKind.PLAN, title="Plan", status=Status.READY))
     node_repo.add_relation(
@@ -60,6 +68,21 @@ def api(tmp_path: Path, no_git_user: None) -> tuple[TestClient, NodeRepository, 
             source_id="SPEC-P1", target_id="SPEC-P1-T2", relation_type=RelationType.CONTAINS
         )
     )
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+@pytest.fixture
+def api(
+    tmp_path: Path, graph_estate: Path, no_git_user: None
+) -> tuple[TestClient, NodeRepository, LedgerRepository]:
+    shutil.copytree(graph_estate, tmp_path, symlinks=True, dirs_exist_ok=True)
+    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
+    node_repo = NodeRepository(db_mgr)
+    ledger_repo = LedgerRepository(db_mgr)
     app = create_app(tmp_path)
     client = TestClient(app)
     return client, node_repo, ledger_repo
@@ -762,7 +785,6 @@ def test_answer_and_withdraw_from_the_page_are_attributed_to_the_git_user_name(
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Ada Lovelace"], check=True)
     db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
     node_repo = NodeRepository(db_mgr)
     _seed_decision(node_repo, "decision-D1")
     _seed_decision(node_repo, "decision-D2")
@@ -1164,8 +1186,6 @@ def test_get_file_svg_is_still_sandboxed_against_a_direct_open(
 
 
 def test_write_guard_pins_host_against_dns_rebinding(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
     # The real server: bound to 127.0.0.1:6701, as `tm web` would call it.
     app = create_app(tmp_path, host="127.0.0.1", port=6701)
     client = TestClient(app)
@@ -1190,8 +1210,6 @@ def test_write_guard_pins_host_against_dns_rebinding(tmp_path: Path) -> None:
 
 
 def test_write_guard_accepts_localhost_alias_for_a_loopback_bind(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
     app = create_app(tmp_path, host="127.0.0.1", port=6701)
     client = TestClient(app)
     res = client.post(
@@ -1235,8 +1253,7 @@ def test_static_export_ignores_a_traversal_asset_name(tmp_path: Path) -> None:
     from taskmanager.web.static_export import export_static_html
 
     db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    db_mgr.init_all()
-    # `init_all()` does not create `assets/` (only the first real attach does); the OS still
+    # A fresh estate has no `assets/` (only the first real attach does); the OS still
     # needs every directory the ".." walk passes through to exist, or the traversal attempt
     # itself 404s before the guard under test is ever reached, and the test proves nothing.
     (tmp_path / ".taskmanager" / "assets").mkdir(parents=True, exist_ok=True)

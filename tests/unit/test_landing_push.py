@@ -4,7 +4,16 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, attach_landing, git, make_estate, on_branch, push_main, stored
+from lifecycle_estate import (
+    add,
+    attach_landing,
+    git,
+    make_estate,
+    on_branch,
+    push_main,
+    stored,
+    unsynced,  # noqa: F401
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -27,6 +36,8 @@ REFUSED = (
     "hint: a line past the recorded head\n"
     "hint: another\n"
 )
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def ran(*args: str, code: int = 0, stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -59,7 +70,11 @@ class FakeRemote:
 
 def estate(tmp_path: Path) -> tuple[Claims, Landing, list[float]]:
     config = ProjectConfig(
-        repos={"api": RepoConfig(gates={"main": Gate(command="true")}, push=True)}
+        repos={
+            "api": RepoConfig(
+                gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")}, push=True
+            )
+        }
     )
     claims = make_estate(tmp_path, config=config)
     add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED)
@@ -224,7 +239,12 @@ RELEASE = "release/x"
 
 def spec_estate(tmp_path: Path, **repo: object) -> Claims:
     """Spec S lands on release/x; task T1, reviewed, is the only task under it."""
-    repos = {"api": RepoConfig(gates={"main": Gate(command="true", timeout=60)}, **repo)}
+    repos = {
+        "api": RepoConfig(
+            gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true", timeout=60)},
+            **repo,
+        )
+    }
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     add(claims, "S", NodeKind.SPEC)
     claims.ops.update_node("S", frontmatter_set={"land_on": RELEASE})
@@ -240,7 +260,15 @@ def spec_estate(tmp_path: Path, **repo: object) -> Claims:
 
 
 def land_t1(claims: Claims) -> tuple[Job, JobState]:
-    landing = attach_landing(claims)
+    landing = Landing(
+        claims.root,
+        claims.config,
+        claims,
+        CacheRepository(claims.nodes.db),
+        claims.jobs,
+        detach=False,
+        sleep=lambda _seconds: None,
+    )
     result = claims.start("T1", "merger", "s1")
     assert result.action == Action.MERGE, result.reason
     assert result.job is not None

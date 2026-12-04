@@ -103,6 +103,8 @@ def test_init_ends_with_the_doctor_summary(project: Path, bin_dir: Path) -> None
     res = runner.invoke(app, ["init", "-C", str(project)])
 
     assert res.exit_code == 0, res.stdout
+    for name in ("spec", "runtime", "ledger", "audit"):
+        assert (project / ".taskmanager" / f"{name}.db").exists()
     lines = res.stdout.splitlines()
     assert lines[0] == f"Initialized .taskmanager in {project}"
     assert lines[1] == "git: 2.55.0"

@@ -10,8 +10,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-
-pytestmark = pytest.mark.xdist_group("seeded-estate")
+from support.seeds import VARIANTS, variant_dir
 
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 SEEDED = SCRIPT.with_name("seeded.mjs")
@@ -25,41 +24,44 @@ def load() -> ModuleType:
     return module
 
 
-def seeded(tmp_path_factory: pytest.TempPathFactory, variant: str) -> dict[str, Any]:
-    return seeded_in(tmp_path_factory.mktemp(variant), variant)
-
-
-def seeded_in(root: Path, variant: str) -> dict[str, Any]:
-    module = load()
-    module.seed(root, variant)
-    document: dict[str, Any] = module.document(root)
+def read_seed(seed_cache: Path, variant: str) -> dict[str, Any]:
+    document: dict[str, Any] = json.loads(
+        (variant_dir(variant, seed_cache) / "seed.json").read_text()
+    )
     return document
 
 
 @pytest.fixture(scope="module")
-def full_root(fresh_full_root: Callable[[], Path]) -> Path:
-    return fresh_full_root()
+def built(seed_cache: Path) -> Path:
+    """Builds the variants side by side, so a cold cache costs the slowest one, not their sum."""
+    env = {**os.environ, "TM_SEED_CACHE": str(seed_cache)}
+    script = Path(__file__).parents[1] / "support" / "seeds.py"
+    builds = [
+        subprocess.Popen([sys.executable, str(script), variant], env=env, stdout=subprocess.DEVNULL)
+        for variant in VARIANTS
+    ]
+    assert [b.wait() for b in builds] == [0] * len(VARIANTS)
+    return seed_cache
 
 
 @pytest.fixture(scope="module")
-def full(full_root: Path) -> dict[str, Any]:
-    document: dict[str, Any] = load().document(full_root)
-    return document
+def full(built: Path) -> dict[str, Any]:
+    return read_seed(built, "full")
 
 
 @pytest.fixture(scope="module")
-def overflow(seeded_overflow_root: Path) -> dict[str, Any]:
-    document: dict[str, Any] = load().document(seeded_overflow_root)
-    return document
+def overflow(built: Path) -> dict[str, Any]:
+    return read_seed(built, "overflow")
 
 
 def runs(doc: dict[str, Any], **match: Any) -> list[dict[str, Any]]:
     return [r for r in doc["estate"]["runs"] if all(r[k] == v for k, v in match.items())]
 
 
-def test_the_empty_variant_holds_no_nodes(tmp_path_factory: pytest.TempPathFactory) -> None:
-    doc = seeded(tmp_path_factory, "empty")
+def test_the_empty_variant_holds_no_nodes(built: Path) -> None:
+    doc = read_seed(built, "empty")
 
+    assert set(doc) == {"estate", "events", "bodies"}
     assert doc["estate"]["nodes"] == {}
     assert doc["estate"]["decisions"] == []
     assert doc["bodies"] == {}
@@ -169,20 +171,21 @@ def test_the_overflow_variant_holds_more_landed_tasks_than_the_lead_list_shows(
     assert len(landed) >= 22
 
 
-def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(tmp_path: Path) -> None:
-    kept, scratch = tmp_path / "kept", tmp_path / "scratch"
+def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    module = load()
+    scratch = tmp_path / "scratch"
     scratch.mkdir()
-    env = {**os.environ, "TMPDIR": str(scratch)}
+    monkeypatch.setattr(module.tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(module, "seed", lambda root, variant: (root / ".taskmanager").mkdir())
+    monkeypatch.setattr(module, "document", lambda root: {"estate": {}, "events": {}, "bodies": {}})
+    kept = tmp_path / "kept"
 
     for args in (["--root", str(kept)], []):
-        out = subprocess.run(
-            [sys.executable, str(SCRIPT), "empty", *args],
-            check=True,
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        assert set(json.loads(out.stdout)) == {"estate", "events", "bodies"}
+        monkeypatch.setattr(sys, "argv", ["seed_estate.py", "empty", *args])
+        module.main()
+        assert set(json.loads(capsys.readouterr().out)) == {"estate", "events", "bodies"}
 
     assert (kept / ".taskmanager").is_dir()
     assert list(scratch.glob("tm-seed-*")) == []
@@ -206,13 +209,13 @@ def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
 
 
 def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_them(
-    full_root: Path,
+    seeded_estate: Callable[[str], Path], full: dict[str, Any]
 ) -> None:
-    module = load()
-    tm = module.Seed(full_root).tm
+    root = seeded_estate("full")
+    tm = load().Seed(root).tm
     # The lease the seed lets lapse must not move between the document and the CLI's reads.
     tm("config", "set", "lease_ttl", "3600")
-    nodes = module.document(full_root)["estate"]["nodes"]
+    nodes = full["estate"]["nodes"]
 
     live = {i: n for i, n in nodes.items() if not n["archived"]}
     assert len(live) > 10

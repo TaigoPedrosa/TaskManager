@@ -1,14 +1,21 @@
 import json
+import math
+import shlex
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
+
+import yaml
 
 from taskmanager import __version__
-from taskmanager.engine import harnesses
-from taskmanager.engine.config import ConfigStore
+from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.engine import gates, harnesses
+from taskmanager.engine.config import ConfigStore, Gate
 
 PYTHON_MIN: Final = (3, 14)
 GIT_INSTALL: Final = "https://git-scm.com/downloads"
@@ -143,9 +150,107 @@ def _harnesses(root: Path, git: bool) -> list[Fact]:
     ]
 
 
+def _run_lines(node: Any) -> Iterator[str]:
+    """Every `run:` value a workflow document holds, however deep."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "run" and isinstance(value, str):
+                yield value
+            else:
+                yield from _run_lines(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _run_lines(item)
+
+
+def _ci_runs(repo_dir: Path) -> list[str]:
+    runs: list[str] = []
+    for workflow in sorted((repo_dir / ".github" / "workflows").glob("*.yml")):
+        try:
+            runs += _run_lines(yaml.safe_load(workflow.read_text(encoding="utf-8")))
+        except yaml.YAMLError, OSError:
+            continue
+    return runs
+
+
+def _parity(root: Path, repo: str, gate: Gate) -> Fact | None:
+    """Warns when CI never runs what the main gate runs: the first word of its command that is
+    a path in the repository, the script both are meant to share."""
+    repo_dir = root / repo
+    try:
+        words = shlex.split(gate.command)
+    except ValueError:
+        return None
+    script = next(
+        (w for w in words if not Path(w).is_absolute() and (repo_dir / w).is_file()), None
+    )
+    if script is None or any(script in line for line in _ci_runs(repo_dir)):
+        return None
+    return Fact(
+        f"repos.{repo}.gates.main CI parity",
+        False,
+        False,
+        f"no .github/workflows/*.yml run: line names {script}",
+        f"run {script} in CI, as the gate does",
+    )
+
+
+def _gate_facts(root: Path, git: bool) -> list[Fact]:
+    """Per gate: one that names no failing test, the latest green tip's seconds and tests
+    against its budget, and the main gate's parity with CI. A repository with no gate has none."""
+    if not git:
+        # Reading the configuration validates the repositories' branch names with git.
+        return []
+    store = ConfigStore(root)
+    repos = store.branches().repos
+    estate = root / ".taskmanager"
+    cache = CacheRepository(DatabaseManager(estate)) if (estate / "cache.db").is_file() else None
+    found: list[Fact] = []
+    for repo, config in repos.items():
+        for name, gate in config.gates.items():
+            key = f"repos.{repo}.gates.{name}"
+            if not gate.names_failures():
+                found.append(
+                    Fact(
+                        key,
+                        False,
+                        False,
+                        "declares neither junit nor failing_pattern",
+                        f'tm config set {key}.failing_pattern "<a pattern whose one group '
+                        "captures a failing test's id>\"",
+                    )
+                )
+            times = cache.latest_green_tip(repo, gates.template_hash(gate)) if cache else None
+            if times is not None:
+                ok = times.seconds <= gate.budget
+                found.append(
+                    Fact(
+                        f"{key} time",
+                        False,
+                        ok,
+                        f"{times.seconds:.1f} s, {times.tests_ran} tests against budget "
+                        f"{gate.budget} s",
+                        None
+                        if ok
+                        else f"cut the slowest tests, or tm config set {key}.budget "
+                        f"{math.ceil(times.seconds)}",
+                    )
+                )
+            if name == "main" and (parity := _parity(root, repo, gate)) is not None:
+                found.append(parity)
+    return found
+
+
 def facts(root: Path) -> list[Fact]:
     git = _tool("git", True, GIT_INSTALL)
-    return [git, _python(), _plugin(), *_codegraph(root, git.ok), *_harnesses(root, git.ok)]
+    return [
+        git,
+        _python(),
+        _plugin(),
+        *_codegraph(root, git.ok),
+        *_harnesses(root, git.ok),
+        *_gate_facts(root, git.ok),
+    ]
 
 
 def exit_code(found: list[Fact]) -> int:

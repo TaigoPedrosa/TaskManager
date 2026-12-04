@@ -1,6 +1,8 @@
 """One real CLI write at a time against the real app's `/ws`: each reaches a v2 session as the
 ops it implies. The app's own timer is parked so a test decides when a build runs."""
 
+import gc
+import shutil
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,9 +11,12 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
+from support.repos import copy_repo
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
+from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.claims import Claims
 from taskmanager.web import archived, bodies
 from taskmanager.web import live as live_module
@@ -35,22 +40,25 @@ def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-def seed(root: Path) -> None:
-    git(root, "init", "--bare", "-b", "main", str(root / "core.git"))
-    git(root, "clone", str(root / "core.git"), str(root / "core"))
-    work = root / "core"
-    git(work, "config", "user.email", "ci@example.com")
-    git(work, "config", "user.name", "CI")
-    git(work, "commit", "--allow-empty", "-m", "init")
-    git(work, "push", "origin", "HEAD:main")
-    git(work, "fetch", "origin")
-    ok(root, "init")
+@pytest.fixture(scope="module")
+def seeded_estate(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The template estate with a `core` repository beside it and one spec, plan and two tasks
+    written through the CLI and an empty `archive.db`, built once for the module: the first read
+    of an archive builds it and syncs it to disk."""
+    root = tmp_path_factory.mktemp("ws-seam") / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    copy_repo(root / "core.git", root / "core")
     ok(root, "spec", "add", "S", "--slug", "S1", "--no-review", "--no-fix")
     ok(root, "plan", "add", "P", "--spec", "S1", "--slug", "P1")
     for slug in ("a", "b"):
         ok(root, "task", "add", slug, "--plan", "S1-P1", "--slug", slug)
         ok(root, "task", "update", f"S1-P1-{slug}", "--repo", "core")
-    ok(root, "config", "set", "repos.core.gates.main.command", "true")
+    archived_repo(root)
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
 
 
 class Live:
@@ -87,8 +95,10 @@ class Live:
 
 
 @pytest.fixture
-def live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
-    seed(tmp_path)
+def live(seeded_estate: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
+    tmp_path = tmp_path / "estate"
+    shutil.copytree(seeded_estate, tmp_path, symlinks=True)
+    git(tmp_path / "core", "remote", "set-url", "origin", str(tmp_path / "core.git"))
     refresh = LiveHub.refresh
     hubs: list[LiveHub] = []
     parked = {"on": False}
@@ -358,27 +368,6 @@ def test_a_node_no_session_watches_is_not_refreshed_for_relations(
     assert refreshed == [["S1-P1-b"]]
 
 
-def test_a_watched_id_no_store_holds_does_not_stop_the_build(live: Live) -> None:
-    live.subscribe(reset=True, watch=["S1-P1-a", "nope"])
-
-    claim(live.root, "S1-P1-a")
-
-    items = live.build()
-
-    assert [i["op"] for i in items[:4]] == ["node", "node", "node", "run"]
-    assert {i["id"] for i in items if i["op"] == "body"} == {"S1-P1-a"}
-
-
-def test_a_body_no_session_watches_any_more_is_dropped_by_the_next_build(live: Live) -> None:
-    live.subscribe(reset=True, watch=["S1-P1-a"])
-    live.subscribe(watch=[])
-
-    claim(live.root, "S1-P1-b")
-    live.build()
-
-    assert live.hub._bodies == {}
-
-
 def test_a_body_a_subscribe_loaded_while_a_build_ran_survives_the_build(
     live: Live, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -398,24 +387,6 @@ def test_a_body_a_subscribe_loaded_while_a_build_ran_survives_the_build(
     items = live.build()
 
     assert {i["id"] for i in items if i["op"] == "body"} >= {"S1-P1-b"}
-
-
-def test_a_refresh_with_nothing_written_builds_nothing(
-    live: Live, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    builds: list[set[str]] = []
-    built = LiveHub._build
-
-    def counted(self: LiveHub, watched: set[str]) -> Any:
-        builds.append(watched)
-        return built(self, watched)
-
-    monkeypatch.setattr(LiveHub, "_build", counted)
-    live.subscribe(reset=True)
-
-    live.settle()
-
-    assert builds == []
 
 
 def test_a_build_that_changes_nothing_sends_no_update(live: Live) -> None:

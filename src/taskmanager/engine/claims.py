@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -93,7 +94,12 @@ from taskmanager.engine.snapshot import (
 )
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.validation import Refusal, validate
-from taskmanager.engine.verification import TreeIndexError, indexed_tree, run_in_group
+from taskmanager.engine.verification import (
+    TreeIndexError,
+    indexed_tree,
+    result_line,
+    run_in_group,
+)
 
 LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 # (source, base, carrier): see Claims._sync_pairs.
@@ -570,12 +576,14 @@ class Claims:
         if not checks:
             return Verified(True, f"no verifications to run at {ref}: an empty set passes")
         results = self.ops.verification_engine.verify_all(
-            checks, repo_for, ref, timeout=self.config.verify_timeout
+            checks,
+            repo_for,
+            ref,
+            timeout=self.config.verify_timeout,
+            jobs=self.config.verify_jobs,
+            budget=self.config.verify_budget,
         )
-        report = "\n".join(
-            f"{'PASS' if r.passed else 'FAIL'} {r.verification_type} {r.target_path}: {r.message}"
-            for r in results
-        )
+        report = "\n".join(result_line(r) for r in results)
         return Verified(all(r.passed for r in results), report, any(r.timed_out for r in results))
 
     def start(
@@ -1662,6 +1670,40 @@ class Claims:
             except OperationError as exc:
                 _log.warning("red %s of %s at %s not escalated: %s", t.target, t.repo, t.sha, exc)
         return opened
+
+    def gate_over_budget(
+        self,
+        repo: str,
+        gate: str,
+        sha: str,
+        seconds: float,
+        budget: int,
+        slowest: list[tuple[str, float]],
+    ) -> str | None:
+        """One decision per tip sha whose green gate ran past its budget, while none of that
+        gate is open, blocking nothing: the landing pushes either way. A refusal is logged, never
+        raised, since the landing already passed its gate."""
+        slug = f"gate-budget-{repo.replace('/', '-')}-{gate}-"
+        if any(
+            d.id.startswith(f"decision-{slug}")
+            for d in self.nodes.list_nodes(NodeKind.DECISION, DecisionStatus.OPEN)
+        ):
+            return None
+        try:
+            return self.ops.add_decision(
+                f"The {gate} gate on {repo} took {seconds:.1f} s against its budget of {budget} s; "
+                "cut the slowest tests or raise the budget?",
+                slug=f"{slug}{sha[:12]}",
+                context="The slowest tests:\n" + "\n".join(f"{s:.1f} s {i}" for i, s in slowest),
+                options=[
+                    "cut|Cut the slowest tests|a task cuts them; landings continue",
+                    f"raise|Raise the budget|tm config set repos.{repo}.gates.{gate}.budget"
+                    + f" {math.ceil(seconds)}",
+                ],
+            )
+        except OperationError as exc:
+            _log.warning("the %s gate of %s at %s is over budget: %s", gate, repo, sha, exc)
+            return None
 
     def _expire_jobs(self, node_id: str) -> int:
         live = [j for j in self.jobs.for_node(node_id) if j.state in LIVE_JOBS]

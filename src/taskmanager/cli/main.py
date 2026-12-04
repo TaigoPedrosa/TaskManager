@@ -66,6 +66,7 @@ from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import STATE_SCHEMA_VERSION, node_models_as_tiers
+from taskmanager.db.strip import rewrite_stored, strip_rows
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine import doctor, harnesses, setup
@@ -108,6 +109,7 @@ from taskmanager.engine.snapshot import (
     stored_status,
     waits_on,
 )
+from taskmanager.engine.verification import result_line
 from taskmanager.renderers.importers import REFUSED, BulkImporter, Imported
 from taskmanager.renderers.markdown import MarkdownRenderer
 
@@ -1730,7 +1732,7 @@ def task_heartbeat(
     if not command:
         print(f"[green]Heartbeat recorded for {tid}[/green]")
         return
-    proc = subprocess.Popen(command)
+    proc = subprocess.Popen([*ConfigStore(root).wrapper(), *command])
     while True:
         try:
             raise typer.Exit(code=proc.wait(timeout=_BEAT_SECONDS))
@@ -2410,33 +2412,26 @@ def verify_run(
             target_tid = None
 
     try:
-        all_passed, results = ops.run_verifications(target_tid, ref=ref)
+        sets = ops.verify_sets(target_tid, ref=ref)
     except OperationError as exc:
         _stderr.print(f"[yellow]{escape(str(exc))}[/yellow]")
         raise typer.Exit(code=2) from exc
+    all_passed = all(s.passed for s in sets)
 
     if json_output or yaml_output:
         _emit(
             {
                 "passed": all_passed,
-                "results": [dataclasses.asdict(r) for r in results],
+                "results": [dataclasses.asdict(r) for s in sets for r in s.results],
             },
             yaml_output,
         )
         raise typer.Exit(code=0 if all_passed else 1)
 
-    table = Table(title="Verification Results")
-    table.add_column("Target", style="cyan")
-    table.add_column("Type")
-    table.add_column("Status")
-    table.add_column("Message")
-
-    for r in results:
-        status_str = "[green]PASSED[/green]" if r.passed else "[red]FAILED[/red]"
-        table.add_row(
-            escape(r.target_path), r.verification_type.value, status_str, escape(r.message)
-        )
-    print(table)
+    for done in sets:
+        for r in done.results:
+            typer.echo(result_line(r))
+        typer.echo(f"ran {len(done.results)} rows in {done.seconds:.1f} s, {done.cached} cached")
 
     if not all_passed:
         raise typer.Exit(code=1)
@@ -3108,8 +3103,51 @@ def restore_cmd(
         )
         raise typer.Exit(code=1)
     settings_file = directory / "_config.json"
-    if settings_file.exists():
-        exported = json.loads(settings_file.read_text(encoding="utf-8"))
+    files = [
+        f
+        for f in sorted(directory.glob("*.json"))
+        if f.name not in ("_config.json", "_decisions.json", "_format.json")
+    ]
+    docs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    decisions_file = directory / "_decisions.json"
+    decisions_doc = (
+        json.loads(decisions_file.read_text(encoding="utf-8")) if decisions_file.exists() else None
+    )
+
+    def nodes_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
+        plans = doc.get("plans", [])
+        return [
+            *([doc["spec"]] if doc.get("spec") else []),
+            *(n for p in plans for n in [p, *p.get("tasks", [])]),
+            *doc.get("tasks", []),
+        ]
+
+    exported_nodes = [
+        *(n for d in docs for n in nodes_of(d)),
+        *(decisions_doc["decisions"] if decisions_doc else []),
+    ]
+    # As state migration 12 rewrites a stored estate, before anything validates them; the
+    # command is the column the runner reads.
+    commands = [
+        (
+            f"{node['id']} test_command {row['target_path']}",
+            row,
+            "expected_pattern" if row.get("expected_pattern") else "target_path",
+        )
+        for node in exported_nodes
+        for row in node.get("verifications", [])
+        if row.get("type") == VerificationType.TEST_COMMAND.value
+    ]
+    exported = (
+        json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else None
+    )
+    stripped = rewrite_stored([(name, row[column]) for name, row, column in commands], exported)
+    for (_, row, column), command in zip(commands, stripped.rows, strict=True):
+        if command is not None:
+            row[column] = command
+    if stripped.document is not None:
+        exported = stripped.document
+    if exported is not None:
         store = ConfigStore(root)
         try:
             local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
@@ -3126,32 +3164,10 @@ def restore_cmd(
             refuse_clashing_archive(root, directory / ARCHIVE_FILE)
     importer = _RefusingImporter(container.get(BulkImporter), str(directory))
 
-    files = [
-        f
-        for f in sorted(directory.glob("*.json"))
-        if f.name not in ("_config.json", "_decisions.json", "_format.json")
-    ]
-    docs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
-    decisions_file = directory / "_decisions.json"
-    decisions_doc = (
-        json.loads(decisions_file.read_text(encoding="utf-8")) if decisions_file.exists() else None
-    )
     if not docs and decisions_doc is None and not (directory / ARCHIVE_FILE).is_file():
         _stderr.print(f"[red]No export files in {directory}[/red]")
         raise typer.Exit(code=1)
 
-    def nodes_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
-        plans = doc.get("plans", [])
-        return [
-            *([doc["spec"]] if doc.get("spec") else []),
-            *(n for p in plans for n in [p, *p.get("tasks", [])]),
-            *doc.get("tasks", []),
-        ]
-
-    exported_nodes = [
-        *(n for d in docs for n in nodes_of(d)),
-        *(decisions_doc["decisions"] if decisions_doc else []),
-    ]
     if export_format in EXPORT_FORMATS_MERGE_MAIN:
         for node in exported_nodes:
             if node.get("merge") == "main":
@@ -3206,7 +3222,11 @@ def restore_cmd(
         )
     if (directory / ARCHIVE_FILE).is_file():
         merge_archive(root, directory / ARCHIVE_FILE, claude_ids=claude_ids)
-    if settings_file.exists():
+        with closing(sqlite3.connect(archive_path(root))) as conn, conn:
+            archived = strip_rows(conn)
+        stripped.lines += [f"archive.db {line}" for line in archived.lines]
+        stripped.wrappers += archived.wrappers
+    if exported is not None:
         with _user_errors():
             store = ConfigStore(root)
             local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
@@ -3215,6 +3235,11 @@ def restore_cmd(
             )
             if claude_ids:
                 store.claude_ids_as_tiers()
+    # The export may hold no config, or one whose run_wrapper its rows' wrapper did not reach.
+    with _user_errors():
+        stripped.lines += ConfigStore(root).migrate_stored(stripped.wrappers)
+    for line in stripped.lines:
+        print(escape(line))
     specs = sum(1 for d in spec_docs if d.get("spec"))
     print(f"[green]Restored {len(plan_docs)} plans and {specs} specs into {root}[/green]")
 
@@ -3917,20 +3942,28 @@ def db_migrate(
 ) -> None:
     """Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup
     API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
-    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too. Live
-    leases are kept; a land or sync job still running refuses it with nothing written."""
+    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing
+    schema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,
+    clamps the stored limits, and sets run_wrapper to the first wrapper taken out. Live leases are
+    kept; a land or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     db = DatabaseManager(root / ".taskmanager")
     config = ConfigStore(root)
     with _user_errors():
         # Before the migration: a config.yaml it cannot rewrite refuses it with nothing changed.
-        config.read()
+        config.check_migrated()
     rewritten: list[str] = []
+    stripped: list[str] = []
 
     def rewrite_config(found: int) -> None:
+        # After every step and before they commit, so a step that fails leaves the file as it
+        # was, and a write that fails leaves the rerun to do it. Schema 12's first: the
+        # model's read below refuses a limit it has not clamped yet.
+        if found < 12:
+            stripped.extend(config.migrate_stored(db.wrappers))
         # Only across schema 10, when the nodes' ids turn into tiers: a Claude id set since is a
-        # pin. Before schema 10 commits, so a write that fails leaves the rerun to do it.
+        # pin.
         if found < 10:
             rewritten.extend(config.claude_ids_as_tiers())
 
@@ -3951,6 +3984,8 @@ def db_migrate(
             f"[green]Migrated state.db from schema {found} to {STATE_SCHEMA_VERSION}[/green]; "
             f"the schema-{found} copy is {escape(str(db.state_backup(found)))}"
         )
+    for line in [*db.migrated, *stripped]:
+        print(escape(line))
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
     if found is not None:
@@ -3971,14 +4006,25 @@ def db_migrate(
     # archive.db holds the state schema too, and reading it refuses any other version.
     archive = DatabaseManager(root / ".taskmanager")
     archive.state_db = archive_path(root)
+    archive_stripped: list[str] = []
+
+    def keep_archive_wrapper(found: int) -> None:
+        # An archived row's wrapper lands in run_wrapper too while state.db's rows left it unset.
+        if found < 12:
+            archive_stripped.extend(config.migrate_stored(archive.wrappers))
+
     # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
-    archived = archive.migrate_state(jobs_hold=False)
+    archived = archive.migrate_state(keep_archive_wrapper, jobs_hold=False)
     if archived is not None:
         print(
             f"[green]Migrated archive.db from schema {archived} to {STATE_SCHEMA_VERSION}"
             f"[/green]; the schema-{archived} copy is "
             f"{escape(str(archive.state_backup(archived)))}"
         )
+    for line in archive.migrated:
+        print(f"archive.db {escape(line)}")
+    for line in archive_stripped:
+        print(escape(line))
 
 
 def main() -> None:

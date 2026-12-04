@@ -31,6 +31,9 @@ class SnapNode:
     sensitive: tuple[str, ...] = ()
     busy: bool = False
     literal_origin_main: bool = False
+    # The first stored test_command that breaks the row rule, as its refusal text; it holds the
+    # node's next claim.
+    row_break: str | None = None
     # Its own `land_on:` frontmatter as written; validation refuses it anywhere but on a spec.
     land_on: str | None = None
     # The branch its chain lands on at the top: its spec's `land_on`, else its repository's

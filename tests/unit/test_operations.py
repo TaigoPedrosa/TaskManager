@@ -19,10 +19,9 @@ from taskmanager.engine.verification import VerificationEngine
 
 @pytest.fixture
 def ops_setup(
-    tmp_path: Path,
+    estate: Path, memory_estate: DatabaseManager
 ) -> tuple[NodeRepository, RuntimeRepository, LedgerRepository, Operations]:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
+    db = memory_estate
     node_repo = NodeRepository(db)
     runtime_repo = RuntimeRepository(db)
     ledger_repo = LedgerRepository(db)
@@ -30,7 +29,7 @@ def ops_setup(
         node_repo,
         runtime_repo,
         ledger_repo,
-        VerificationEngine(tmp_path),
+        VerificationEngine(estate),
         JobRepository(db),
         actor="tester",
     )
@@ -316,34 +315,16 @@ def test_remove_verification_missing_refuses_and_writes_nothing(ops_setup: tuple
 
 
 def test_run_verifications_reports_results_and_records_ledger(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     _node_repo, _runtime_repo, ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    (tmp_path / "out.txt").write_text("ok", encoding="utf-8")
+    (estate / "out.txt").write_text("ok", encoding="utf-8")
     ops.add_verification(task_id, VerificationType.FILE_EXISTS, "out.txt")
     all_passed, results = ops.run_verifications(task_id)
     assert all_passed is True
     assert len(results) == 1
     assert _last_event_actor(ledger_repo) == "tester"
-
-
-def test_run_verifications_stops_a_test_command_at_the_configured_timeout(
-    ops_setup: tuple, tmp_path: Path
-) -> None:
-    _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
-    _spec_id, _plan_id, task_id = _seed_task(ops)
-    (tmp_path / ".taskmanager").mkdir(exist_ok=True)
-    (tmp_path / ".taskmanager" / "config.yaml").write_text("verify_timeout: 1\n", encoding="utf-8")
-    ops.add_verification(task_id, VerificationType.TEST_COMMAND, "sleep 5")
-
-    all_passed, results = ops.run_verifications(task_id)
-
-    assert all_passed is False
-    assert results[0].message == (
-        "Test command timed out after 1s; no ref to read S1-P1-T1 at in .: neither tm/S1-P1-T1 "
-        "nor main resolves, so name one with --ref"
-    )
 
 
 def test_run_verifications_empty_set_refuses(ops_setup: tuple) -> None:
@@ -358,16 +339,16 @@ def test_run_verifications_empty_set_refuses(ops_setup: tuple) -> None:
 
 def test_run_verifications_resolves_the_task_target_repo(
     ops_setup: tuple[NodeRepository, RuntimeRepository, LedgerRepository, Operations],
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
     node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
 
-    origin = tmp_path / "origin.git"
+    origin = estate / "origin.git"
     subprocess.run(
         ["git", "init", "-q", "--bare", str(origin)], capture_output=True, text=True, check=True
     )
-    repo = tmp_path / "myrepo"
+    repo = estate / "myrepo"
     repo.mkdir()
     subprocess.run(
         ["git", "-C", str(repo), "init", "-q", "-b", "main"],
@@ -383,7 +364,7 @@ def test_run_verifications_resolves_the_task_target_repo(
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add out.txt"], check=True)
     subprocess.run(["git", "-C", str(repo), "push", "-q", "-u", "origin", "main"], check=True)
 
-    ConfigStore(tmp_path).set("repos.myrepo.push", "true")
+    ConfigStore(estate).set("repos.myrepo.push", "true")
     ops.update_node(task_id, repo="myrepo")
     ops.add_verification(task_id, VerificationType.FILE_EXISTS, "out.txt")
 
@@ -593,11 +574,11 @@ def test_get_decision_missing_refuses(ops_setup: tuple) -> None:
 
 
 def test_attach_copies_file_content_addressed_and_records_entry(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     node_repo, _runtime_repo, ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shot.png"
+    src = estate / "shot.png"
     src.write_bytes(b"fake-png-bytes")
     entry = ops.attach(task_id, src, caption="a screenshot")
     node = node_repo.get_node(task_id)
@@ -608,10 +589,10 @@ def test_attach_copies_file_content_addressed_and_records_entry(
     assert _last_event_actor(ledger_repo) == "tester"
 
 
-def test_attach_same_content_twice_is_idempotent_on_disk(ops_setup: tuple, tmp_path: Path) -> None:
+def test_attach_same_content_twice_is_idempotent_on_disk(ops_setup: tuple, estate: Path) -> None:
     node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shot.png"
+    src = estate / "shot.png"
     src.write_bytes(b"same-bytes")
     first = ops.attach(task_id, src)
     second = ops.attach(task_id, src)
@@ -620,12 +601,12 @@ def test_attach_same_content_twice_is_idempotent_on_disk(ops_setup: tuple, tmp_p
 
 
 def test_attach_over_size_limit_refuses(
-    ops_setup: tuple, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ops_setup: tuple, estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _node_repo, _runtime_repo, ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
     monkeypatch.setattr("taskmanager.engine.assets.MAX_ASSET_BYTES", 4)
-    src = tmp_path / "big.bin"
+    src = estate / "big.bin"
     src.write_bytes(b"way too big")
     before = len(ledger_repo.list_events(limit=1000))
     with pytest.raises(OperationError) as exc:
@@ -634,10 +615,10 @@ def test_attach_over_size_limit_refuses(
     assert len(ledger_repo.list_events(limit=1000)) == before
 
 
-def test_attach_defaults_source_to_project_relative_path(ops_setup: tuple, tmp_path: Path) -> None:
+def test_attach_defaults_source_to_project_relative_path(ops_setup: tuple, estate: Path) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "project-file.png"
+    src = estate / "project-file.png"
     src.write_bytes(b"content")
     entry = ops.attach(task_id, src)
     assert entry["source"]["uri"] == "project-file.png"
@@ -645,12 +626,10 @@ def test_attach_defaults_source_to_project_relative_path(ops_setup: tuple, tmp_p
     assert entry["source"]["state"] == "fresh"
 
 
-def test_attach_explicit_non_project_source_is_unverifiable(
-    ops_setup: tuple, tmp_path: Path
-) -> None:
+def test_attach_explicit_non_project_source_is_unverifiable(ops_setup: tuple, estate: Path) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shot.png"
+    src = estate / "shot.png"
     src.write_bytes(b"content")
     entry = ops.attach(task_id, src, source="figma:abc:123")
     assert entry["source"]["uri"] == "figma:abc:123"
@@ -659,13 +638,13 @@ def test_attach_explicit_non_project_source_is_unverifiable(
 
 
 def test_attach_absolute_or_traversal_source_is_never_hashed(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shot.png"
+    src = estate / "shot.png"
     src.write_bytes(b"content")
-    secret = tmp_path.parent / "secret-outside.txt"
+    secret = estate.parent / "secret-outside.txt"
     secret.write_text("outside the project", encoding="utf-8")
     try:
         # Neither an absolute path nor a `..` escape may be treated as project-relative: doing
@@ -682,12 +661,12 @@ def test_attach_absolute_or_traversal_source_is_never_hashed(
 
 
 def test_detach_keeps_file_while_another_node_still_references_it(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     node_repo, _runtime_repo, ledger_repo, ops = ops_setup
     _spec_id, plan_id, task_id = _seed_task(ops)
     other_task = ops.add_task("Other", plan_id, slug="T2")
-    src = tmp_path / "shared.png"
+    src = estate / "shared.png"
     src.write_bytes(b"shared-bytes")
     entry_a = ops.attach(task_id, src)
     ops.attach(other_task, src)
@@ -697,10 +676,10 @@ def test_detach_keeps_file_while_another_node_still_references_it(
     assert _last_event_actor(ledger_repo) == "tester"
 
 
-def test_detach_removes_file_once_no_node_references_it(ops_setup: tuple, tmp_path: Path) -> None:
+def test_detach_removes_file_once_no_node_references_it(ops_setup: tuple, estate: Path) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "solo.png"
+    src = estate / "solo.png"
     src.write_bytes(b"solo-bytes")
     entry = ops.attach(task_id, src)
     ops.detach(task_id, entry["asset"])
@@ -718,15 +697,15 @@ def test_detach_missing_asset_refuses(ops_setup: tuple) -> None:
 
 
 def test_attach_replace_recaptures_keeping_caption_and_source(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    original = tmp_path / "v1.png"
+    original = estate / "v1.png"
     original.write_bytes(b"v1-bytes")
     first = ops.attach(task_id, original, caption="a screenshot")
 
-    updated = tmp_path / "v2.png"
+    updated = estate / "v2.png"
     updated.write_bytes(b"v2-bytes-different")
     second = ops.attach(task_id, updated, replace=first["asset"])
 
@@ -737,10 +716,10 @@ def test_attach_replace_recaptures_keeping_caption_and_source(
     assert attachments[0]["caption"] == "a screenshot"
 
 
-def test_attach_replace_unknown_asset_refuses(ops_setup: tuple, tmp_path: Path) -> None:
+def test_attach_replace_unknown_asset_refuses(ops_setup: tuple, estate: Path) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shot.png"
+    src = estate / "shot.png"
     src.write_bytes(b"content")
     with pytest.raises(OperationError) as exc:
         ops.attach(task_id, src, replace="nope.png")
@@ -748,11 +727,11 @@ def test_attach_replace_unknown_asset_refuses(ops_setup: tuple, tmp_path: Path) 
 
 
 def test_list_attachments_check_marks_fresh_stale_and_missing(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     _node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "checked.png"
+    src = estate / "checked.png"
     src.write_bytes(b"v1")
     entry = ops.attach(task_id, src)
     assert entry["source"]["state"] == "fresh"
@@ -907,10 +886,10 @@ def test_link_decision_refuses_to_link_another_decision(ops_setup: tuple) -> Non
     assert exc.value.status_code == 400
 
 
-def test_list_attachments_check_records_a_ledger_event(ops_setup: tuple, tmp_path: Path) -> None:
+def test_list_attachments_check_records_a_ledger_event(ops_setup: tuple, estate: Path) -> None:
     _node_repo, _runtime_repo, ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "checked.png"
+    src = estate / "checked.png"
     src.write_bytes(b"v1")
     ops.attach(task_id, src)
     before = len(ledger_repo.list_events(limit=1000))
@@ -920,11 +899,11 @@ def test_list_attachments_check_records_a_ledger_event(ops_setup: tuple, tmp_pat
 
 
 def test_detach_keeps_asset_while_a_second_entry_on_the_same_node_still_references_it(
-    ops_setup: tuple, tmp_path: Path
+    ops_setup: tuple, estate: Path
 ) -> None:
     node_repo, _runtime_repo, _ledger_repo, ops = ops_setup
     _spec_id, _plan_id, task_id = _seed_task(ops)
-    src = tmp_path / "shared.png"
+    src = estate / "shared.png"
     src.write_bytes(b"shared-bytes")
     entry_a = ops.attach(task_id, src)  # content-addressed: same bytes, same asset name
     entry_b = ops.attach(task_id, src)

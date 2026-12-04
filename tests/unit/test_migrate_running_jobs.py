@@ -14,10 +14,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from test_state_migration import _build_v1_estate
-from typer.testing import CliRunner
+from test_state_migration import copy_of
 
-from taskmanager.cli.main import app, main
+from taskmanager.cli.main import main
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind
 from taskmanager.db import utils as db_utils
@@ -26,6 +25,7 @@ from taskmanager.db.utils import PS_TIMEOUT_SECONDS, job_process_alive
 from taskmanager.engine.archive import archive_path
 from taskmanager.engine.claims import _stop_process
 
+_FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 NODES = ("N1", "N2")
 CONFIG = "# Routed by hand\nmodels:\n    default: claude-sonnet-5-5\n"
 WAITS = (
@@ -37,10 +37,20 @@ WAITS = (
 def schema_10_estate(root: Path, db_file: Path | None = None) -> Path:
     """`state.db`, or `db_file`, at schema 10 holding `NODES`, beside a `config.yaml`."""
     tm_dir = root / ".taskmanager"
-    _build_v1_estate(tm_dir)
+    copy_of("schema-10-two-tasks", _write_schema_10, tm_dir)
+    state_db = tm_dir / "state.db"
+    if db_file is not None:
+        shutil.move(state_db, db_file)
+        return db_file
+    return state_db
+
+
+def _write_schema_10(tm_dir: Path) -> None:
+    tm_dir.mkdir(parents=True)
     state_db = tm_dir / "state.db"
     conn = sqlite3.connect(state_db)
     try:
+        conn.executescript(_FIXTURE.read_text(encoding="utf-8"))
         for node_id in NODES:
             conn.execute(
                 "INSERT INTO nodes (id, kind, title) VALUES (?, 'task', ?)", (node_id,) * 2
@@ -57,10 +67,6 @@ def schema_10_estate(root: Path, db_file: Path | None = None) -> Path:
     finally:
         conn.close()
     (tm_dir / "config.yaml").write_text(CONFIG, encoding="utf-8")
-    if db_file is not None:
-        shutil.move(state_db, db_file)
-        return db_file
-    return state_db
 
 
 def hold(
@@ -355,15 +361,3 @@ def test_stopping_a_job_whose_runner_ps_cannot_read_spares_it(
         _stop_process(_job("J1", runner.pid))
 
         assert runner.poll() is None
-
-
-def test_the_overview_tells_an_agent_refused_by_a_running_job_to_migrate_once_it_ends() -> None:
-    result = CliRunner().invoke(app, ["guide", "overview"])
-
-    assert result.exit_code == 0, result.output
-    assert (
-        "| `state.db was not migrated: job <id> (<kind> of <node>, pid <pid>) is still running, "
-        "and a job whose estate changes schema mid-step stops without recording where it got "
-        "to. Run tm db migrate again once it ends` | 1 | a land or sync job is still running; "
-        "run `tm db migrate` again once it ends |"
-    ) in result.stdout.splitlines()

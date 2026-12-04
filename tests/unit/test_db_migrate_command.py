@@ -12,10 +12,8 @@ import yaml
 from test_migrate_running_jobs import hold, runner_of
 from test_state_migration import (
     _as_migrated,
-    _build_v1_estate,
-    _build_v2_estate,
+    _build_v2_seeded_estate,
     _raw_rows,
-    _seed_every_v2_status,
     _user_version,
 )
 from test_state_migration_10 import schema_9_estate
@@ -55,8 +53,7 @@ def _tm(
 
 
 def _v2_estate(root: Path) -> Path:
-    _build_v2_estate(root / ".taskmanager")
-    _seed_every_v2_status(root / ".taskmanager")
+    _build_v2_seeded_estate(root / ".taskmanager")
     return root
 
 
@@ -99,29 +96,6 @@ def test_migrate_a_current_estate_says_so_and_changes_nothing(
     assert _sha256(state_db.read_bytes()) == migrated
     assert _sha256(backup.read_bytes()) == backed_up
     assert sorted(p.name for p in state_db.parent.iterdir()) == ["state.db", backup.name]
-
-
-def test_migrate_schema_1_estate_runs_every_step_through_the_same_command(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _build_v1_estate(tmp_path / ".taskmanager")
-    state_db = tmp_path / ".taskmanager" / "state.db"
-    backup = tmp_path / ".taskmanager" / "state.db.schema1.bak"
-
-    code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
-
-    assert code == 0
-    assert out == (
-        f"Migrated state.db from schema 1 to {STATE_SCHEMA_VERSION}; the schema-1 copy is {backup}"
-    )
-    assert _user_version(backup) == 1
-    assert _user_version(state_db) == STATE_SCHEMA_VERSION
-    conn = sqlite3.connect(state_db)
-    try:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(nodes)")}
-    finally:
-        conn.close()
-    assert "rev" in columns
 
 
 def test_migrate_without_state_db_refuses_and_creates_nothing(
@@ -259,7 +233,7 @@ _CLAUDE_CONFIG = (
 def test_migrate_across_schema_10_rewrites_config_models_into_tiers_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
 
@@ -294,7 +268,7 @@ def test_migrate_across_schema_10_leaves_a_config_without_claude_ids_byte_identi
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(stored, encoding="utf-8")
     before = _sha256(config.read_bytes())
@@ -309,7 +283,7 @@ def test_migrate_across_schema_10_leaves_a_config_without_claude_ids_byte_identi
 def test_migrate_past_schema_10_keeps_a_claude_id_config_set_since_as_a_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     assert _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)[0] == 0
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
@@ -327,7 +301,7 @@ def test_migrate_past_schema_10_keeps_a_claude_id_config_set_since_as_a_pin(
 def test_migrate_rerun_after_a_failed_config_write_rewrites_the_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
@@ -361,7 +335,7 @@ def test_migrate_rerun_after_a_failed_config_write_rewrites_the_config(
 def test_migrate_refused_by_a_running_job_leaves_the_config_byte_identical(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
@@ -381,7 +355,7 @@ def test_migrate_refused_by_a_running_job_leaves_the_config_byte_identical(
 def test_migrate_with_an_unreadable_config_refuses_before_changing_anything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text("models: [\n", encoding="utf-8")

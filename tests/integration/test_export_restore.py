@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from integration.flow_estate import initialised, quick_tm  # noqa: F401
 from taskmanager.cli.main import EXPORT_FORMAT, EXPORT_FORMATS_MERGE_MAIN, app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import ConditionStage, Merge
@@ -23,7 +24,7 @@ CHECK = "curl -fsS https://staging.example/health"
 
 
 def seeded(root: Path) -> None:
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    initialised(root)
     ops = create_container(root).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True, merge=Merge.SPEC)
@@ -195,11 +196,11 @@ def completed_spec_export(directory: Path, version: int, completed_at: str | Non
     (directory / "_spec-OLD.json").write_text(json.dumps({"spec": spec}))
 
 
-def archived_in(root: Path, hours: int = 72) -> frozenset[str]:
+def archived_in(root: Path, now: datetime, hours: int = 72) -> frozenset[str]:
     db = DatabaseManager(root / ".taskmanager")
     nodes = NodeRepository(db)
     specs = nodes.list_nodes(kind=NodeKind.SPEC)
-    return frozenset(archive_schedule(specs, LedgerRepository(db), datetime.now(tz=UTC), hours).due)
+    return frozenset(archive_schedule(specs, LedgerRepository(db), now, hours).due)
 
 
 def test_restore_keeps_a_completed_spec_s_completion_time_so_an_old_one_archives(
@@ -213,7 +214,8 @@ def test_restore_keeps_a_completed_spec_s_completion_time_so_an_old_one_archives
     res = runner.invoke(app, ["restore", str(tmp_path / "e1"), "-C", str(fresh)])
 
     assert res.exit_code == 0, res.output
-    assert archived_in(fresh) == {"OLD"}
+    assert archived_in(fresh, datetime.fromisoformat(completed_at) + timedelta(hours=73)) == {"OLD"}
+    assert archived_in(fresh, datetime.fromisoformat(completed_at) + timedelta(hours=71)) == set()
     assert runner.invoke(app, ["export", str(tmp_path / "e2"), "-C", str(fresh)]).exit_code == 0
     spec = json.loads((tmp_path / "e2" / "_spec-OLD.json").read_text())["spec"]
     assert spec["completed_at"] == completed_at
@@ -225,12 +227,14 @@ def test_restore_of_an_export_without_completion_times_counts_from_the_restore(
     completed_spec_export(tmp_path / "e", 4, None)
     fresh = tmp_path / "fresh"
     fresh.mkdir()
-    before = datetime.now(tz=UTC)
 
     res = runner.invoke(app, ["restore", str(tmp_path / "e"), "-C", str(fresh)])
 
     assert res.exit_code == 0, res.output
-    assert archived_in(fresh) == frozenset()
     assert runner.invoke(app, ["export", str(tmp_path / "e2"), "-C", str(fresh)]).exit_code == 0
     spec = json.loads((tmp_path / "e2" / "_spec-OLD.json").read_text())["spec"]
-    assert datetime.fromisoformat(spec["completed_at"]) >= before - timedelta(seconds=1)
+    restored_at = datetime.fromisoformat(spec["completed_at"])
+    # Later than any date an export of this version could carry.
+    assert restored_at > datetime(2026, 1, 1, tzinfo=UTC)
+    assert archived_in(fresh, restored_at + timedelta(hours=71)) == frozenset()
+    assert archived_in(fresh, restored_at + timedelta(hours=73)) == {"OLD"}

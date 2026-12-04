@@ -41,9 +41,10 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert runner.invoke(app, ["init", "-C", str(tmp_path)]).exit_code == 0
-    return tmp_path
+def root(estate: Path) -> Path:
+    """An initialised estate with no config file, as `tm init` leaves it."""
+    ConfigStore(estate).path.unlink()
+    return estate
 
 
 def tm(root: Path, *args: str) -> tuple[int, str]:
@@ -202,15 +203,6 @@ def test_a_bad_environment_value_names_the_variable(
     assert code == 1 and "TM_LEASE_TTL" in out and "Traceback" not in out
 
 
-def test_unset_of_the_last_key_removes_the_file(root: Path) -> None:
-    tm(root, "config", "set", "lease_ttl", "10")
-    assert ConfigStore(root).path.exists()
-    assert tm(root, "config", "unset", "lease_ttl")[0] == 0
-    assert not ConfigStore(root).path.exists()
-    with pytest.raises(ConfigError):
-        ConfigStore(root).unset("nope")
-
-
 def test_the_lifecycle_settings_default_to_the_documented_values() -> None:
     config = ProjectConfig()
     assert config.max_fix_rounds == FixRounds(task=2, container=3)
@@ -252,18 +244,13 @@ def test_each_action_has_its_lease_ttl_and_a_single_number_is_the_implementers(
     assert config.lease_ttl_for(action) == seconds
 
 
-def test_a_lease_ttl_flag_beats_every_stored_value(root: Path) -> None:
+def test_a_lease_ttl_flag_beats_every_stored_value_and_an_action_reads_its_own(root: Path) -> None:
     store = ConfigStore(root)
-    store.set("lease_ttl", "{implement: 100, review: 200}")
+    store.set("lease_ttl", "{implement: 100, review: 200, investigate: 900}")
     assert store.lease_ttl(Action.REVIEW) == 200
     assert store.lease_ttl(Action.REVIEW, 50) == 50
-
-
-def test_an_investigation_takes_its_own_stored_lease_ttl(root: Path) -> None:
-    store = ConfigStore(root)
-    store.set("lease_ttl", "{investigate: 900}")
     assert store.lease_ttl(Action.INVESTIGATE) == 900
-    assert store.lease_ttl(Action.REVIEW) == 3600
+    assert store.lease_ttl(Action.FIX) == 7200
 
 
 def test_whole_valued_keys_are_set_as_yaml_and_stored_nested(root: Path) -> None:
@@ -295,7 +282,7 @@ def test_set_under_a_repo_stores_no_defaults_and_reads_them_back(root: Path) -> 
         "repos": {"core": {"gates": {"main": {"command": "make ci"}}}}
     }
     assert store.resolve("repos.core.default_branch") == Resolved("main", "config")
-    assert store.resolve("repos.core.gates.main.timeout") == Resolved(3600, "config")
+    assert store.resolve("repos.core.gates.main.timeout") == Resolved(600, "config")
 
 
 @pytest.mark.parametrize(
@@ -318,14 +305,14 @@ def test_a_hand_written_repos_block_reads_back_whole(root: Path) -> None:
         "repos:\n"
         "  web:\n"
         "    gates:\n"
-        "      main: {command: 'npm test', timeout: 900}\n"
+        "      main: {command: 'npm test', timeout: 500}\n"
         "      parent: {command: 'npm run lint'}\n",
         encoding="utf-8",
     )
     code, out = tm(root, "config", "get", "repos")
     assert code == 0 and "npm run lint" in out
     assert ConfigStore(root).project().repos["web"].gates == {
-        "main": Gate(command="npm test", timeout=900),
+        "main": Gate(command="npm test", timeout=500),
         "parent": Gate(command="npm run lint"),
     }
 
@@ -525,16 +512,20 @@ def test_a_harness_profile_and_the_active_harness_round_trip(root: Path) -> None
 
 
 @pytest.mark.parametrize(
-    ("key", "named"),
+    ("key", "value", "named"),
     [
-        ("harnesses.codex.models.max", "light, standard, strong"),
-        ("harnesses.Bad_Name.models.light", "[a-z0-9][a-z0-9-]*"),
+        ("harnesses.codex.models.max", "x", "light, standard, strong"),
+        ("harnesses.codex.models.max", "x", "harnesses.codex.models: unknown tier max"),
+        ("harnesses.Bad_Name.models.light", "x", "[a-z0-9][a-z0-9-]*"),
+        ("harnesses.a.b.models.light", "x", "harnesses: harness name a.b must match"),
+        ("harness", "Bad_Name", "harness"),
+        ("harnesses.codex.models.light", "", "a model must not be empty"),
     ],
 )
-def test_a_harness_key_with_an_unknown_tier_or_a_bad_name_is_refused_naming_what_is_allowed(
-    root: Path, key: str, named: str
+def test_a_bad_harness_key_or_value_is_refused_naming_what_is_allowed_and_writes_nothing(
+    root: Path, key: str, value: str, named: str
 ) -> None:
-    code, out = tm(root, "config", "set", key, "x")
+    code, out = tm(root, "config", "set", key, value)
     assert code == 1
     assert named in out
     assert not ConfigStore(root).path.exists()
@@ -553,33 +544,6 @@ def test_an_unknown_harness_key_lists_the_harness_model_key_among_the_valid_ones
     code, out = tm(root, "config", "get", "nope")
     assert code == 1
     assert "harnesses.<name>.models.<light|standard|strong>" in out
-
-
-def test_a_harness_name_that_only_contains_a_valid_run_is_refused(root: Path) -> None:
-    code, out = tm(root, "config", "set", "harness", "Bad_Name")
-    assert code == 1
-    assert "harness" in out
-    assert not ConfigStore(root).path.exists()
-
-
-def test_a_dotted_harness_name_is_refused_naming_the_allowed_pattern(root: Path) -> None:
-    code, out = tm(root, "config", "set", "harnesses.a.b.models.light", "x")
-    assert code == 1
-    assert out.startswith("harnesses: harness name a.b must match [a-z0-9][a-z0-9-]*")
-    assert not ConfigStore(root).path.exists()
-
-
-def test_a_bad_harness_key_names_the_harnesses_key_that_failed(root: Path) -> None:
-    code, out = tm(root, "config", "set", "harnesses.codex.models.max", "x")
-    assert code == 1
-    assert out.startswith("harnesses.codex.models: unknown tier max")
-
-
-def test_an_empty_harness_model_is_refused(root: Path) -> None:
-    code, out = tm(root, "config", "set", "harnesses.codex.models.light", "")
-    assert code == 1
-    assert "a model must not be empty" in out
-    assert not ConfigStore(root).path.exists()
 
 
 def test_a_harness_block_takes_only_models(root: Path) -> None:

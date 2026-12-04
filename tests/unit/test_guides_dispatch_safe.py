@@ -23,10 +23,14 @@ def test_test_commands_run_in_a_capped_systemd_scope() -> None:
     ) in _guide()
 
 
-def test_the_line_goes_to_every_tick_as_the_preamble_and_the_gate_uses_it() -> None:
+def test_the_line_goes_to_every_tick_as_the_preamble_and_tm_wraps_its_own_commands() -> None:
     text = _guide()
     assert "Pass that line to every tick as the `preamble` (`{default: '...'}`)" in text
-    assert "a repository's `main` gate command runs its test step the same way" in text
+    assert "runs its test step the same way" not in text
+    assert (
+        "tm runs each `test_command` row, gate command, `after_land` hook and"
+        " `tm task heartbeat` command inside `run_wrapper`"
+    ) in text
 
 
 def test_tm_does_not_hold_claims_on_host_load() -> None:

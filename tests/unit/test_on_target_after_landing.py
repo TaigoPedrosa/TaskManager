@@ -5,7 +5,14 @@ leave the chain, through every review and fix status in between."""
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, gated, make_estate, on_branch, stored
+from lifecycle_estate import (
+    add,
+    gated,
+    make_estate,
+    on_branch,
+    stored,
+    unsynced,  # noqa: F401
+)
 
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
@@ -15,6 +22,8 @@ from taskmanager.engine.stepgraph import migration_writers
 from taskmanager.renderers.importers import BulkImporter
 
 MIGRATION = ["api/migrations/versions/001_add.py"]
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def plan_estate(tmp_path: Path) -> Claims:

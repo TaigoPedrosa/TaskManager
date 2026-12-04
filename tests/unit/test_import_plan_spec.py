@@ -11,13 +11,6 @@ from taskmanager.db.node_repo import NodeRepository
 runner = CliRunner()
 
 
-def _estate(tmp_path: Path) -> Path:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
-    return root
-
-
 def _import(root: Path, document: dict[str, object]) -> tuple[int, str]:
     path = root.parent / "doc.json"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -32,8 +25,8 @@ def _repo(root: Path) -> NodeRepository:
 PLAN = {"id": "S-P", "title": "P", "tasks": [{"id": "S-P-a", "title": "a"}]}
 
 
-def test_an_import_with_plans_and_no_spec_is_refused(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_an_import_with_plans_and_no_spec_is_refused(estate: Path) -> None:
+    root = estate
 
     code, stderr = _import(root, {"plans": [PLAN]})
 
@@ -44,9 +37,9 @@ def test_an_import_with_plans_and_no_spec_is_refused(tmp_path: Path) -> None:
 
 
 def test_an_import_naming_an_existing_spec_by_id_adds_its_plans_and_keeps_the_spec(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    root = _estate(tmp_path)
+    root = estate
     spec = {"id": "S", "title": "Spec", "sections": {"context": "why"}}
     assert _import(root, {"spec": spec}) == (0, "")
 
@@ -61,8 +54,8 @@ def test_an_import_naming_an_existing_spec_by_id_adds_its_plans_and_keeps_the_sp
     assert repo.get_children("S") == ["S-P"]
 
 
-def test_top_level_tasks_under_a_spec_import_as_before(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_top_level_tasks_under_a_spec_import_as_before(estate: Path) -> None:
+    root = estate
 
     code, stderr = _import(
         root, {"spec": {"id": "S", "title": "S"}, "tasks": [{"id": "S-a", "title": "a"}]}
@@ -73,9 +66,9 @@ def test_top_level_tasks_under_a_spec_import_as_before(tmp_path: Path) -> None:
 
 
 def test_reimporting_a_placed_plan_without_its_spec_keeps_it_under_the_spec(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    root = _estate(tmp_path)
+    root = estate
     assert _import(root, {"spec": {"id": "S", "title": "S"}, "plans": [PLAN]}) == (0, "")
 
     code, stderr = _import(root, {"plans": [{**PLAN, "title": "P renamed"}]})
@@ -100,8 +93,8 @@ def test_a_restore_takes_back_a_plan_its_export_holds_under_no_spec(tmp_path: Pa
     assert _repo(root).get_parent_ids("S-P") == []
 
 
-def test_an_imported_spec_without_flags_is_reviewed(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_an_imported_spec_without_flags_is_reviewed(estate: Path) -> None:
+    root = estate
     assert _import(root, {"spec": {"id": "S", "title": "Spec"}, "plans": [PLAN]}) == (0, "")
 
     repo = _repo(root)
@@ -113,9 +106,9 @@ def test_an_imported_spec_without_flags_is_reviewed(tmp_path: Path) -> None:
 
 
 def test_a_task_imported_under_an_unreviewed_plan_takes_the_review_defaults_task_add_gives_it(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    root = _estate(tmp_path)
+    root = estate
     for args in (["spec", "add", "Spec"], ["plan", "add", "Plan", "--spec", "S1"]):
         assert runner.invoke(app, [*args, "-C", str(root)]).exit_code == 0
     added = runner.invoke(app, ["task", "add", "added", "--plan", "S1-P1", "-C", str(root)])

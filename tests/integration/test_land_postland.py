@@ -33,7 +33,16 @@ from taskmanager.web.app import create_app
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, declare, git, make_estate, stored
+from lifecycle_estate import (
+    Templates,
+    attach_landing,
+    commit,
+    declare,
+    git,
+    make_estate,
+    stored,
+    unsynced,  # noqa: F401
+)
 
 SPEC = {"id": "S", "title": "Spec"}
 REVIEWED_PLAN = {
@@ -48,6 +57,8 @@ UNREVIEWED_ON_MAIN = (
 )
 
 Create = Callable[[Path, dict[str, Any]], tuple[int, str]]
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
@@ -85,41 +96,40 @@ def child(root: Path) -> Node | None:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert tm(tmp_path, "init")[0] == 0
-    code, output = tm(tmp_path, "import", stdin=json.dumps(REVIEWED_PLAN))
+def root(estate: Path) -> Path:
+    code, output = tm(estate, "import", stdin=json.dumps(REVIEWED_PLAN))
     assert code == 0, output
-    return tmp_path
+    return estate
 
 
-@pytest.mark.parametrize(("create", "created"), [(by_task_add, 0), (by_api, 201)])
 @pytest.mark.parametrize(
-    ("fields", "flags"),
+    ("create", "fields", "flags"),
     [
-        ({}, (False, False, Merge.PARENT)),
-        ({"frontmatter": {"sensitive": "migration"}}, (True, True, Merge.PARENT)),
-        ({"frontmatter": {"declared_files": [MIGRATION]}}, (True, True, Merge.PARENT)),
+        (by_task_add, {}, (False, False, Merge.PARENT)),
+        (by_api, {}, (False, False, Merge.PARENT)),
+        (by_task_add, {"frontmatter": {"sensitive": "migration"}}, (True, True, Merge.PARENT)),
+        (by_task_add, {"frontmatter": {"declared_files": [MIGRATION]}}, (True, True, Merge.PARENT)),
     ],
-    ids=["plain", "sensitive-key", "writes-a-migration"],
+    ids=["plain", "plain-by-api", "sensitive-key", "writes-a-migration"],
 )
 def test_a_child_added_under_a_reviewed_plan_takes_its_own_review_only_when_sensitive(
-    root: Path,
-    create: Create,
-    created: int,
-    fields: dict[str, Any],
-    flags: tuple[bool, bool, Merge],
+    root: Path, create: Create, fields: dict[str, Any], flags: tuple[bool, bool, Merge]
 ) -> None:
     code, output = create(root, fields)
-    assert code == created, output
+    assert code in (0, 201), output
     node = child(root)
     assert node is not None and (node.review, node.fix, node.merge) == flags
 
 
-@pytest.mark.parametrize(("create", "refused"), [(by_import, 1), (by_task_add, 1), (by_api, 400)])
 @pytest.mark.parametrize(
-    "fields",
-    [{"merge": "spec"}, {"merge": "spec", "review": False, "fix": False}],
-    ids=["review-by-default", "review-stated-off"],
+    ("create", "refused", "fields"),
+    [
+        (by_import, 1, {"merge": "spec"}),
+        (by_task_add, 1, {"merge": "spec"}),
+        (by_api, 400, {"merge": "spec"}),
+        (by_task_add, 1, {"merge": "spec", "review": False, "fix": False}),
+    ],
+    ids=["by-import", "by-task-add", "by-api", "review-stated-off"],
 )
 def test_a_child_landing_on_main_unreviewed_under_a_reviewed_plan_is_refused_and_not_written(
     root: Path, create: Create, refused: int, fields: dict[str, Any]
@@ -132,7 +142,14 @@ def test_a_child_landing_on_main_unreviewed_under_a_reviewed_plan_is_refused_and
 
 MAIN_GATE = ProjectConfig(
     repos={
-        "api": RepoConfig(push=True, gates={"main": Gate(command="true", junit=None, timeout=60)})
+        "api": RepoConfig(
+            push=True,
+            gates={
+                "main": Gate(
+                    failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60
+                )
+            },
+        )
     }
 )
 MIGRATION_PLAN: dict[str, Any] = {
@@ -177,10 +194,9 @@ def land(claims: Claims, landing: Landing, node_id: str) -> Status:
     return Status(stored(claims, node_id).status)
 
 
-def test_a_landed_plan_with_a_migration_under_it_has_its_fix_re_reviewed_once_before_it_lands(
-    tmp_path: Path,
-) -> None:
-    claims = make_estate(tmp_path, config=MAIN_GATE)
+def build_migration_landed(root: Path) -> Claims:
+    """S-P-M, which writes a migration, landed on `tm/S-P`, S-P landed on main with its review owed."""
+    claims = make_estate(root, config=MAIN_GATE)
     BulkImporter(claims.nodes, claims.ops).import_dict(copy.deepcopy(MIGRATION_PLAN))
     landing = attach_landing(claims)
     built = start(claims, "S-P-M", Action.IMPLEMENT)
@@ -190,6 +206,24 @@ def test_a_landed_plan_with_a_migration_under_it_has_its_fix_re_reviewed_once_be
     assert review(claims, "S-P-M") == Status.REVIEWED
     assert land(claims, landing, "S-P-M") == Status.COMPLETED
     assert land(claims, landing, "S-P") == Status.LANDED
+    return claims
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
+    return Templates(tmp_path_factory.mktemp("templates"))
+
+
+@pytest.fixture
+def migration_landed(templates: Templates, tmp_path: Path) -> tuple[Claims, Landing]:
+    claims = templates.copy("migration", build_migration_landed, tmp_path / "copy")
+    return claims, attach_landing(claims)
+
+
+def test_a_landed_plan_with_a_migration_under_it_has_its_fix_re_reviewed_once_before_it_lands(
+    migration_landed: tuple[Claims, Landing],
+) -> None:
+    claims, landing = migration_landed
     assert review(claims, "S-P", "keys has no primary key") == Status.REVIEWED
     fix = start(claims, "S-P", Action.FIX)
     keyed = "create table keys(id int primary key);\n"
@@ -211,11 +245,9 @@ REVIEW_OFF_AT_LANDED = (
 UNREVIEWED = {"review": False, "fix": False}
 
 
-def landed_plan(
-    tmp_path: Path, *, reviewed: bool, child_merge: str = "parent"
-) -> tuple[Claims, Path]:
+def build_landed_plan(root: Path, reviewed: bool, child_merge: str) -> Claims:
     """S-P with one unreviewed child landed on its branch, then S-P landed on main."""
-    claims = make_estate(tmp_path, config=MAIN_GATE)
+    claims = make_estate(root, config=MAIN_GATE)
     plain = {"id": "S-P-A", "title": "A", "target_repo": "api", "merge": "parent", **UNREVIEWED}
     plan = {"id": "S-P", "title": "Plan", "review": reviewed, "fix": reviewed, "tasks": [plain]}
     BulkImporter(claims.nodes, claims.ops).import_dict({"spec": SPEC, "plans": [plan]})
@@ -233,13 +265,24 @@ def landed_plan(
         assert land(claims, landing, "S-P") == (Status.LANDED if reviewed else Status.COMPLETED)
     else:
         assert stored(claims, "S-P").status == Status.COMPLETED
+    return claims
+
+
+def landed_plan(
+    templates: Templates, tmp_path: Path, *, reviewed: bool, child_merge: str = "parent"
+) -> tuple[Claims, Path]:
+    claims = templates.copy(
+        ("landed", reviewed, child_merge),
+        lambda root: build_landed_plan(root, reviewed, child_merge),
+        tmp_path / "copy",
+    )
     return claims, claims.root
 
 
 def test_a_landed_plan_with_review_off_refuses_a_reset_to_landed_on_the_cli_and_the_web(
-    tmp_path: Path,
+    templates: Templates, tmp_path: Path
 ) -> None:
-    claims, estate = landed_plan(tmp_path, reviewed=False)
+    claims, estate = landed_plan(templates, tmp_path, reviewed=False)
 
     code, output = tm(estate, "task", "reset", "S-P", "--to", "LANDED", "--note", "repair")
     response = TestClient(create_app(estate)).post(
@@ -276,9 +319,13 @@ REVIEW_TURNED_OFF_AT_LANDED = (
     [(by_update, 1, 0), (by_patch, 400, 200), (by_reimport, 1, 0)],
 )
 def test_turning_review_off_on_a_landed_plan_is_refused_until_it_is_reset_to_completed(
-    tmp_path: Path, turn_off: Callable[[Path], tuple[int, str]], refused: int, accepted: int
+    templates: Templates,
+    tmp_path: Path,
+    turn_off: Callable[[Path], tuple[int, str]],
+    refused: int,
+    accepted: int,
 ) -> None:
-    claims, estate = landed_plan(tmp_path, reviewed=True)
+    claims, estate = landed_plan(templates, tmp_path, reviewed=True)
 
     code, output = turn_off(estate)
 
@@ -306,9 +353,13 @@ REVIEW_TURNED_OFF_IN_ITS_REVIEW = (
 )
 @pytest.mark.parametrize("swept", [False, True], ids=["released", "swept"])
 def test_turning_review_off_during_a_landed_plans_review_is_refused_so_its_end_returns_it_to_review(
-    tmp_path: Path, turn_off: Callable[[Path], tuple[int, str]], refused: int, swept: bool
+    templates: Templates,
+    tmp_path: Path,
+    turn_off: Callable[[Path], tuple[int, str]],
+    refused: int,
+    swept: bool,
 ) -> None:
-    claims, estate = landed_plan(tmp_path, reviewed=True)
+    claims, estate = landed_plan(templates, tmp_path, reviewed=True)
     start(claims, "S-P", Action.REVIEW)
     if swept:
         # A lapsed lease leaves the node in its step with nothing holding it, as a sweep finds it.
@@ -326,8 +377,8 @@ def test_turning_review_off_during_a_landed_plans_review_is_refused_so_its_end_r
     assert claims.next_step(back, claims.snapshots.build())[0] == Action.REVIEW
 
 
-def test_a_landed_container_names_its_backup_branch(tmp_path: Path) -> None:
-    claims, estate = landed_plan(tmp_path, reviewed=True)
+def test_a_landed_container_names_its_backup_branch(templates: Templates, tmp_path: Path) -> None:
+    claims, estate = landed_plan(templates, tmp_path, reviewed=True)
 
     code, output = tm(estate, "task", "get", "S-P", "--json")
     body = TestClient(create_app(estate)).get("/api/nodes/S-P").json()
@@ -355,18 +406,9 @@ def backup_of(estate: Path, node_id: str) -> tuple[str | None, str, dict[str, An
 
 
 def test_a_containers_backup_stays_its_own_branch_after_a_fix_continues_it(
-    tmp_path: Path,
+    migration_landed: tuple[Claims, Landing],
 ) -> None:
-    claims = make_estate(tmp_path, config=MAIN_GATE)
-    BulkImporter(claims.nodes, claims.ops).import_dict(copy.deepcopy(MIGRATION_PLAN))
-    landing = attach_landing(claims)
-    built = start(claims, "S-P-M", Action.IMPLEMENT)
-    assert built.worktree is not None
-    commit(Path(built.worktree), MIGRATION, "create table keys();\n", "S-P-M: keys")
-    assert claims.complete("S-P-M") == Status.IMPLEMENTED
-    assert review(claims, "S-P-M") == Status.REVIEWED
-    assert land(claims, landing, "S-P-M") == Status.COMPLETED
-    assert land(claims, landing, "S-P") == Status.LANDED
+    claims, _landing = migration_landed
     assert backup_of(claims.root, "S-P")[0] == "tm/S-P"
     assert review(claims, "S-P", "keys has no primary key") == Status.REVIEWED
     api = claims.root / "api"
@@ -393,8 +435,10 @@ def git_branch_exists(repo: Path, branch: str) -> bool:
     )
 
 
-def test_a_container_whose_children_landed_on_its_target_names_no_backup(tmp_path: Path) -> None:
-    _, estate = landed_plan(tmp_path, reviewed=False, child_merge="spec")
+def test_a_container_whose_children_landed_on_its_target_names_no_backup(
+    templates: Templates, tmp_path: Path
+) -> None:
+    _, estate = landed_plan(templates, tmp_path, reviewed=False, child_merge="spec")
 
     backup, merge, _ = backup_of(estate, "S-P")
     assert backup is None
@@ -403,7 +447,14 @@ def test_a_container_whose_children_landed_on_its_target_names_no_backup(tmp_pat
 
 PARTIAL_CONFIG = ProjectConfig(
     repos={
-        repo: RepoConfig(push=True, gates={"main": Gate(command="true", junit=None, timeout=60)})
+        repo: RepoConfig(
+            push=True,
+            gates={
+                "main": Gate(
+                    failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60
+                )
+            },
+        )
         for repo in ("api", "web")
     }
 )

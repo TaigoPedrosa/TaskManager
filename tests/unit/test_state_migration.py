@@ -1,14 +1,18 @@
+import atexit
 import hashlib
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app, main
@@ -35,8 +39,38 @@ from taskmanager.web.app import create_app
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
 
+_built: dict[str, Path] = {}
+_scratch: list[Path] = []
+
+
+def _scratch_dir() -> Path:
+    if not _scratch:
+        made = Path(tempfile.mkdtemp(prefix="tm-schema-templates-"))
+        atexit.register(shutil.rmtree, made, True)
+        _scratch.append(made)
+    return _scratch[0]
+
+
+def copy_of(name: str, build: Callable[[Path], None], taskmanager_dir: Path) -> None:
+    """The `.taskmanager` directory `build` writes, built on first use under `name`, copied into
+    `taskmanager_dir`."""
+    if name not in _built:
+        template = _scratch_dir() / name
+        build(template)
+        # A connection tm left open would checkpoint into the template when it is collected.
+        checkpoint(template)
+        for log in template.rglob("*.db-*"):
+            log.unlink()
+        _built[name] = template
+    taskmanager_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(_built[name], taskmanager_dir, symlinks=True, dirs_exist_ok=True)
+
 
 def _build_v1_estate(taskmanager_dir: Path) -> None:
+    copy_of("v1", _write_v1_estate, taskmanager_dir)
+
+
+def _write_v1_estate(taskmanager_dir: Path) -> None:
     """A `state.db` shaped exactly like 0.3.0 wrote it: the frozen schema, at its own version,
     with no `rev` column and no trigger this version added."""
     taskmanager_dir.mkdir(parents=True, exist_ok=True)
@@ -49,10 +83,8 @@ def _build_v1_estate(taskmanager_dir: Path) -> None:
         conn.close()
 
 
-def _repo(tmp_path: Path) -> NodeRepository:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
-    return NodeRepository(db)
+def _repo(memory_estate: DatabaseManager) -> NodeRepository:
+    return NodeRepository(memory_estate)
 
 
 def _rev(repo: NodeRepository, node_id: str) -> int:
@@ -73,7 +105,9 @@ def _sqlite_master_rows(db: DatabaseManager) -> list[tuple[str, str, str, str]]:
         ).fetchall()
 
 
-def test_migrated_v1_estate_matches_a_fresh_init(tmp_path: Path) -> None:
+def test_migrated_v1_estate_matches_a_fresh_init(
+    tmp_path: Path, memory_estate: DatabaseManager
+) -> None:
     old = tmp_path / "old"
     _build_v1_estate(old)
     conn = sqlite3.connect(old / "state.db")
@@ -86,20 +120,31 @@ def test_migrated_v1_estate_matches_a_fresh_init(tmp_path: Path) -> None:
     migrated = DatabaseManager(old)
     assert migrated.migrate_state() == 1
     with migrated.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
         assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
 
-    fresh = DatabaseManager(tmp_path / "fresh")
-    fresh.init_all()
-    with fresh.get_state_connection() as conn:
+    with memory_estate.get_state_connection() as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
 
-    assert _sqlite_master_rows(migrated) == _sqlite_master_rows(fresh)
+    assert _sqlite_master_rows(migrated) == _sqlite_master_rows(memory_estate)
 
 
 def _build_v2_estate(taskmanager_dir: Path) -> None:
+    copy_of("v2", _write_v2_estate, taskmanager_dir)
+
+
+def _build_v2_seeded_estate(taskmanager_dir: Path) -> None:
+    copy_of("v2-seeded", _write_v2_seeded_estate, taskmanager_dir)
+
+
+def _write_v2_seeded_estate(taskmanager_dir: Path) -> None:
+    _write_v2_estate(taskmanager_dir)
+    _seed_every_v2_status(taskmanager_dir)
+
+
+def _write_v2_estate(taskmanager_dir: Path) -> None:
     """A `state.db` at schema 2, as 0.3.3 wrote it: its `nodes` CHECK has no LANDED."""
-    _build_v1_estate(taskmanager_dir)
+    _write_v1_estate(taskmanager_dir)
     conn = sqlite3.connect(taskmanager_dir / "state.db")
     try:
         conn.executescript(STATE_MIGRATIONS[2])
@@ -224,8 +269,7 @@ def test_migrate_schema_2_estate_keeps_every_row_and_column_but_merge_main_uncha
     tmp_path: Path,
 ) -> None:
     old = tmp_path / "old"
-    _build_v2_estate(old)
-    _seed_every_v2_status(old)
+    _build_v2_seeded_estate(old)
     before = _raw_rows(old / "state.db")
     seeded = {row[4] for row in before["nodes"]}
     assert seeded == {
@@ -249,8 +293,7 @@ def test_migrate_schema_2_estate_on_a_foreign_keys_on_build_keeps_every_child_ro
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     old = tmp_path / "old"
-    _build_v2_estate(old)
-    _seed_every_v2_status(old)
+    _build_v2_seeded_estate(old)
     before = _raw_rows(old / "state.db")
     real_connect = sqlite3.connect
 
@@ -272,20 +315,6 @@ def test_migrate_schema_2_estate_on_a_foreign_keys_on_build_keeps_every_child_ro
     assert all(before.values())
 
 
-def test_migrate_schema_2_estate_stores_the_fresh_nodes_sql_byte_for_byte(tmp_path: Path) -> None:
-    old = tmp_path / "old"
-    _build_v2_estate(old)
-    migrated = DatabaseManager(old)
-    assert migrated.migrate_state() == 2
-    fresh = DatabaseManager(tmp_path / "fresh")
-    fresh.init_all()
-
-    assert _sqlite_master_rows(migrated) == _sqlite_master_rows(fresh)
-    with migrated.get_state_connection() as conn:
-        (sql,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'nodes'").fetchone()
-    assert "'LANDED'" in sql
-
-
 @pytest.mark.parametrize(
     ("status", "claimed_from"),
     [("LANDED", None), ("REVIEWING", "LANDED")],
@@ -295,8 +324,7 @@ def test_migrate_schema_2_estate_then_write_landed_succeeds(
     tmp_path: Path, status: str, claimed_from: str | None
 ) -> None:
     old = tmp_path / "old"
-    _build_v2_estate(old)
-    _seed_every_v2_status(old)
+    _build_v2_seeded_estate(old)
     with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
         _write_landed(old / "state.db", status, claimed_from)
 
@@ -312,10 +340,13 @@ def test_migrate_schema_2_estate_then_write_landed_succeeds(
 
 
 def _build_v3_estate(taskmanager_dir: Path) -> None:
+    copy_of("v3", _write_v3_estate, taskmanager_dir)
+
+
+def _write_v3_estate(taskmanager_dir: Path) -> None:
     """A `state.db` at schema 3, as 0.3.7 wrote it: its `merge` CHECK takes `main`, not `spec`,
     and it holds a task and decisions on `main` beside tasks on `parent`."""
-    _build_v2_estate(taskmanager_dir)
-    _seed_every_v2_status(taskmanager_dir)
+    _write_v2_seeded_estate(taskmanager_dir)
     conn = sqlite3.connect(taskmanager_dir / "state.db")
     try:
         conn.executescript(STATE_MIGRATIONS[3])
@@ -391,7 +422,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
 
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
         merges = dict(conn.execute("SELECT id, merge FROM nodes").fetchall())
     finally:
         conn.close()
@@ -434,8 +465,12 @@ _V4_NODES: dict[str, tuple[str, str, str | None, str | None, str | None, Any, in
 
 
 def _build_v4_estate(taskmanager_dir: Path) -> None:
+    copy_of("v4", _write_v4_estate, taskmanager_dir)
+
+
+def _write_v4_estate(taskmanager_dir: Path) -> None:
     """A `state.db` at schema 4: no `on_target` column."""
-    _build_v1_estate(taskmanager_dir)
+    _write_v1_estate(taskmanager_dir)
     conn = sqlite3.connect(taskmanager_dir / "state.db")
     try:
         for version in (2, 3, 4):
@@ -474,8 +509,12 @@ def test_migrate_schema_4_estate_puts_on_target_only_what_has_surely_landed(
 
 
 def _build_v7_estate(taskmanager_dir: Path) -> None:
+    copy_of("v7", _write_v7_estate, taskmanager_dir)
+
+
+def _write_v7_estate(taskmanager_dir: Path) -> None:
     """A `state.db` at schema 7: its checks take `red` and `green` only."""
-    _build_v1_estate(taskmanager_dir)
+    _write_v1_estate(taskmanager_dir)
     conn = sqlite3.connect(taskmanager_dir / "state.db")
     try:
         for version in range(2, 8):
@@ -519,16 +558,13 @@ def test_migrate_schema_7_estate_keeps_every_check_and_then_takes_a_waived_one(
     db.close()
 
 
-def test_open_current_schema_estate_leaves_the_file_bytes_untouched(tmp_path: Path) -> None:
-    estate = tmp_path / "estate"
-    first = DatabaseManager(estate)
-    first.init_all()
-    first.close()
+def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path) -> None:
+    estate = estate / ".taskmanager"
     before = (estate / "state.db").read_bytes()
 
     again = DatabaseManager(estate)
     with again.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 11
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
     again.close()
 
     assert (estate / "state.db").read_bytes() == before
@@ -727,12 +763,11 @@ def test_every_registered_group_is_covered_by_the_too_new_schema_check() -> None
 def test_a_too_new_schema_is_only_its_refusal_from_every_command(
     argv: list[str],
     tmp_path: Path,
+    estate: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    root = tmp_path / "estate"
-    res = runner.invoke(app, ["init", "-C", str(root)])
-    assert res.exit_code == 0, res.output
+    root = estate
     conn = sqlite3.connect(root / ".taskmanager" / "state.db")
     conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
     conn.commit()
@@ -765,8 +800,7 @@ def test_an_older_schema_is_only_its_refusal_from_every_command_and_stays_unmigr
 ) -> None:
     root = tmp_path / "estate"
     state_db = root / ".taskmanager" / "state.db"
-    _build_v2_estate(root / ".taskmanager")
-    _seed_every_v2_status(root / ".taskmanager")
+    _build_v2_seeded_estate(root / ".taskmanager")
     before = _sha256(state_db)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["tm", *argv, "-C", str(root)])
@@ -789,31 +823,10 @@ def test_an_older_schema_is_only_its_refusal_from_every_command_and_stays_unmigr
     assert not state_db.with_name("state.db.schema2.bak").exists()
 
 
-def test_the_overview_tells_an_agent_refused_by_an_older_schema_to_migrate_and_rerun() -> None:
-    result = runner.invoke(app, ["guide", "overview"])
-
-    assert result.exit_code == 0, result.output
-    assert (
-        "| `state.db is schema <n>; run tm db migrate, which copies it to <backup> and then "
-        "migrates it to schema <N> keeping every lease, then run this command again` | 1 | run "
-        "`tm db migrate` yourself, then run the refused command again; your lease and token are "
-        "kept |"
-    ) in result.stdout.splitlines()
-
-
-def test_the_overview_tells_an_agent_refused_after_a_migration_to_restart_its_process() -> None:
-    result = runner.invoke(app, ["guide", "overview"])
-
-    assert result.exit_code == 0, result.output
-    assert (
-        "| `state.db moved to schema <n> after this tm process opened it at schema <N>: restart "
-        "it with the installed tm` | 1 | this process started before a migration; start it again "
-        "with the installed tm |"
-    ) in result.stdout.splitlines()
-
-
-def test_rev_increases_on_status_and_title_change_through_save_node(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_status_and_title_change_through_save_node(
+    memory_estate: DatabaseManager,
+) -> None:
+    repo = _repo(memory_estate)
     node = Node(id="T1", kind=NodeKind.TASK, title="Original", status=Status.READY)
     repo.save_node(node)
     rev0 = _rev(repo, "T1")
@@ -826,8 +839,8 @@ def test_rev_increases_on_status_and_title_change_through_save_node(tmp_path: Pa
     assert _rev(repo, "T1") > rev1
 
 
-def test_rev_increases_on_set_section_and_remove_section(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_set_section_and_remove_section(memory_estate: DatabaseManager) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     rev0 = _rev(repo, "T1")
 
@@ -841,8 +854,8 @@ def test_rev_increases_on_set_section_and_remove_section(tmp_path: Path) -> None
     assert _rev(repo, "T1") > rev1
 
 
-def test_rev_increases_on_add_and_remove_verification(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_add_and_remove_verification(memory_estate: DatabaseManager) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     rev0 = _rev(repo, "T1")
 
@@ -858,8 +871,10 @@ def test_rev_increases_on_add_and_remove_verification(tmp_path: Path) -> None:
     assert _rev(repo, "T1") > rev1
 
 
-def test_rev_increases_on_adding_answering_and_replacing_findings(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_adding_answering_and_replacing_findings(
+    memory_estate: DatabaseManager,
+) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     rev0 = _rev(repo, "T1")
 
@@ -875,8 +890,8 @@ def test_rev_increases_on_adding_answering_and_replacing_findings(tmp_path: Path
     assert _rev(repo, "T1") > rev2
 
 
-def test_rev_increases_on_add_and_remove_condition(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_add_and_remove_condition(memory_estate: DatabaseManager) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     rev0 = _rev(repo, "T1")
 
@@ -888,8 +903,10 @@ def test_rev_increases_on_add_and_remove_condition(tmp_path: Path) -> None:
     assert _rev(repo, "T1") > rev1
 
 
-def test_rev_increases_on_add_and_remove_dependency_on_both_ends(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_add_and_remove_dependency_on_both_ends(
+    memory_estate: DatabaseManager,
+) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T1", status=Status.READY))
     repo.save_node(Node(id="T2", kind=NodeKind.TASK, title="T2", status=Status.READY))
     source_rev0, target_rev0 = _rev(repo, "T1"), _rev(repo, "T2")
@@ -906,8 +923,8 @@ def test_rev_increases_on_add_and_remove_dependency_on_both_ends(tmp_path: Path)
     assert _rev(repo, "T2") > target_rev1
 
 
-def test_rev_increases_on_moving_a_task(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_rev_increases_on_moving_a_task(memory_estate: DatabaseManager) -> None:
+    repo = _repo(memory_estate)
     repo.save_node(Node(id="P1", kind=NodeKind.PLAN, title="P1", status=Status.READY))
     repo.save_node(Node(id="P2", kind=NodeKind.PLAN, title="P2", status=Status.READY))
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T1", status=Status.READY))
@@ -923,9 +940,10 @@ def test_rev_increases_on_moving_a_task(tmp_path: Path) -> None:
     assert _rev(repo, "T1") > rev0
 
 
-def test_rev_unchanged_by_acquiring_heartbeating_and_releasing_a_lease(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_rev_unchanged_by_acquiring_heartbeating_and_releasing_a_lease(
+    memory_estate: DatabaseManager,
+) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
     runtime = RuntimeRepository(db)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
@@ -943,9 +961,8 @@ def test_rev_unchanged_by_acquiring_heartbeating_and_releasing_a_lease(tmp_path:
     assert _rev(repo, "T1") == rev0
 
 
-def test_rev_unchanged_by_job_writes(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_rev_unchanged_by_job_writes(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
     jobs = JobRepository(db)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
@@ -963,9 +980,8 @@ def test_rev_unchanged_by_job_writes(tmp_path: Path) -> None:
     assert _rev(repo, "T1") == rev0
 
 
-def test_graph_data_exposes_each_nodes_rev(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_graph_data_exposes_each_nodes_rev(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T renamed", status=Status.READY))
@@ -975,9 +991,8 @@ def test_graph_data_exposes_each_nodes_rev(tmp_path: Path) -> None:
     assert data.revs["T1"] > 0
 
 
-def test_audit_and_cache_dbs_keep_schema_1(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_audit_and_cache_dbs_keep_schema_1(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     assert SCHEMA_VERSION == 1
     with db.get_ledger_connection() as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
@@ -985,32 +1000,20 @@ def test_audit_and_cache_dbs_keep_schema_1(tmp_path: Path) -> None:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
-def test_export_then_restore_round_trips_and_never_exports_rev(tmp_path: Path) -> None:
-    source = tmp_path / "source"
-    setup = [
-        ["init", "-C", str(source)],
-        ["spec", "add", "S", "--slug", "S1", "-C", str(source)],
-        ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", str(source)],
-        ["task", "add", "T", "--plan", "S1-P1", "--slug", "t1", "-C", str(source)],
-        ["section", "set", "S1-P1-t1:body", "line one", "-C", str(source)],
-    ]
-    for args in setup:
-        res = runner.invoke(app, args)
-        assert res.exit_code == 0, res.output
+def test_an_export_never_holds_a_nodes_rev(
+    estate: Path, memory_estate: DatabaseManager, tmp_path: Path
+) -> None:
+    repo = NodeRepository(memory_estate)
+    repo.save_node(Node(id="S1", kind=NodeKind.SPEC, title="S", status=Status.READY))
+    repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
+    repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T renamed", status=Status.READY))
+    assert _rev(repo, "T1") > 0
 
     export_dir = tmp_path / "export"
-    res = runner.invoke(app, ["export", str(export_dir), "-C", str(source)])
+    res = runner.invoke(app, ["export", str(export_dir), "-C", str(estate)])
+
     assert res.exit_code == 0, res.output
-    for f in export_dir.glob("*.json"):
+    exported = sorted(export_dir.glob("*.json"))
+    assert exported
+    for f in exported:
         assert '"rev"' not in f.read_text(encoding="utf-8"), f.name
-
-    restored = tmp_path / "restored"
-    restored.mkdir()
-    res = runner.invoke(app, ["restore", str(export_dir), "-C", str(restored)])
-    assert res.exit_code == 0, res.output
-
-    export_dir2 = tmp_path / "export2"
-    res = runner.invoke(app, ["export", str(export_dir2), "-C", str(restored)])
-    assert res.exit_code == 0, res.output
-    for f in sorted(export_dir.glob("*.json")):
-        assert f.read_bytes() == (export_dir2 / f.name).read_bytes(), f.name

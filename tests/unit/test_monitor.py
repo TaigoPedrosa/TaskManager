@@ -3,7 +3,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, make_estate
+from claims_estate import make_estate
+from lifecycle_estate import add
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Condition, Job, Lease, LedgerEvent, NodeRelation
@@ -65,8 +66,8 @@ class Kit:
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return Kit(make_estate(tmp_path))
+def kit(estate: Path) -> Kit:
+    return Kit(make_estate(estate))
 
 
 def two_specs(claims: Claims) -> None:
@@ -579,7 +580,7 @@ def test_wait_wakes_at_the_next_due_moment_without_a_change(kit: Kit) -> None:
     assert sum(kit.clock.slept) == 1
 
 
-def test_a_project_config_is_all_the_monitor_needs_to_open(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=ProjectConfig())
+def test_a_project_config_is_all_the_monitor_needs_to_open(estate: Path) -> None:
+    claims = make_estate(estate, config=ProjectConfig())
 
     assert Monitor(claims, FakeClock(), lambda: 0).batch(0, None, None).lines == []

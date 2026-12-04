@@ -1,18 +1,18 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const cache = new Map();
 
-/** The `{estate, events, bodies}` of a variant seeded through the real CLI, run once per process. */
+/** The `{estate, events, bodies}` of a variant, built once per run by tests/support/seeds.py. */
 export function seeded(variant) {
   if (!cache.has(variant)) {
-    const out = execFileSync('uv', ['run', 'python', 'tests/web/seed_estate.py', variant], {
+    const path = execFileSync('uv', ['run', 'python', 'tests/support/seeds.py', variant], {
       cwd: root,
-      maxBuffer: 1 << 30,
       encoding: 'utf8',
-    });
-    cache.set(variant, JSON.parse(out));
+    }).trim();
+    cache.set(variant, JSON.parse(readFileSync(path, 'utf8')));
   }
   return cache.get(variant);
 }

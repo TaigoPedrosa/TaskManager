@@ -3,7 +3,16 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, branch_at, git, make_estate, on_branch, push_main, stored
+from lifecycle_estate import (
+    add,
+    branch_at,
+    git,
+    make_estate,
+    on_branch,
+    push_main,
+    stored,
+    unsynced,  # noqa: F401
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -14,6 +23,8 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, ProjectConfig, RepoConfig
 
 REFUSED_UNTIL_REOPENED = "reopen it with --new-branch before changing where it lands"
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def tm(claims: Claims, *args: str) -> tuple[int, str]:

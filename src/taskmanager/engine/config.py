@@ -2,7 +2,8 @@ import copy
 import fcntl
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator
+import shlex
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -15,11 +16,13 @@ from pydantic import (
     ValidationError,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
 from taskmanager.core.enums import EmbeddingProviderType
 from taskmanager.core.status import Action
 from taskmanager.db.schema import claude_ids_as_tiers
+from taskmanager.db.strip import LIMIT_CAP, VERIFY_BUDGET, rewrite_stored, write_document
 from taskmanager.engine.git import valid_branch
 
 DEFAULT_KEY_ENV: Final = "TASKMANAGER_OPENAI_API_KEY"
@@ -63,7 +66,11 @@ MIGRATIONS: Final = (
 SENSITIVE_AREAS: Final = ("tenant", "rls", "crypto", "migration")
 # Seconds a test_command verification may run. The clock starts with the command, so a wait
 # for a shared runner's slot inside it counts too.
-VERIFY_TIMEOUT: Final = 600
+VERIFY_TIMEOUT: Final = 60
+# Rows run at once, and the seconds one node's whole row set may take.
+VERIFY_JOBS: Final = 2
+GATE_BUDGET: Final = 180
+GATE_TEST_BUDGET: Final = 5.0
 
 # Cheapest first.
 TIERS: Final = ("light", "standard", "strong")
@@ -109,6 +116,9 @@ KEYS: Final = (
     "condition_ttl",
     "condition_timeout",
     "verify_timeout",
+    "verify_jobs",
+    "verify_budget",
+    "run_wrapper",
     "red_target_decision_after",
     "name",
     "repo_order",
@@ -136,7 +146,10 @@ DISPATCH_DEFAULTS: Final = {
 }
 
 # (low key, high key): the low value must never exceed the high one.
-_DISPATCH_BOUNDS: Final = (("dispatch.wave_size", "dispatch.slots"),)
+_BOUNDS: Final = (
+    ("dispatch.wave_size", "dispatch.slots"),
+    ("verify_timeout", "verify_budget"),
+)
 
 # Keys whose value is a whole mapping or list: stored and set as one value, never split into
 # dotted keys, and parsed from YAML when set from the command line.
@@ -145,16 +158,22 @@ _WHOLE: Final = frozenset(
 )
 
 _GATE_NAMES: Final = ("main", "parent")
+GATE_KEYS: Final = (
+    "command",
+    "junit",
+    "tests_ran",
+    "failing_pattern",
+    "timeout",
+    "budget",
+    "test_budget",
+    "rerun",
+)
 # What a dotted key may name below `repos.<repo>`; a write through one merges into the stored
 # `repos` mapping. The mapping-valued ones, the repository's whole entry included, take YAML.
 _REPO_LEAVES: Final = (
     "default_branch",
     "after_land",
-    *(
-        f"gates.{gate}.{field}"
-        for gate in _GATE_NAMES
-        for field in ("command", "junit", "tests_ran", "failing_pattern", "timeout")
-    ),
+    *(f"gates.{gate}.{field}" for gate in _GATE_NAMES for field in GATE_KEYS),
 )
 _REPO_MAPPINGS: Final = (
     "gates",
@@ -170,7 +189,9 @@ _VALID: Final = ", ".join(
     (
         *KEYS,
         "harnesses.<name>.models.<light|standard|strong>",
-        "repos.<repo>[.default_branch|.gates[.<main|parent>[.command|.junit|.tests_ran|.failing_pattern|.timeout]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph]",
+        "repos.<repo>[.default_branch|.gates[.<main|parent>[."
+        + "|.".join(GATE_KEYS)
+        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph]",
     )
 )
 
@@ -226,7 +247,47 @@ class Gate(BaseModel):
     tests_ran: str | None = None
     # Matched line by line over the full output; each match's one group is a failing test's id.
     failing_pattern: str | None = None
-    timeout: int = Field(default=3600, gt=0)
+    timeout: int = Field(default=LIMIT_CAP, gt=0, le=LIMIT_CAP)
+    # Seconds a green run may take, and one test may take by its junit time, before tm asks.
+    budget: int = Field(default=GATE_BUDGET, gt=0, le=LIMIT_CAP)
+    test_budget: float = Field(default=GATE_TEST_BUDGET, gt=0)
+    # Reruns only the ids `{failing}` names, a file holding one per line.
+    rerun: str | None = Field(default=None, min_length=1)
+
+    @field_validator("command", "rerun")
+    @classmethod
+    def _unwrapped(cls, value: str | None) -> str | None:
+        # tm prefixes `run_wrapper` itself; a wrapper inside the command would run twice.
+        if value is not None and "systemd-run" in value:
+            raise ValueError("a gate command carries no wrapper")
+        return value
+
+    @field_validator("rerun")
+    @classmethod
+    def _names_the_failing_ids(cls, value: str | None) -> str | None:
+        if value is not None and "{failing}" not in value:
+            raise ValueError(f"'{value}' must contain {{failing}}, the file of ids to rerun")
+        return value
+
+    @model_validator(mode="after")
+    def _budgets_within_limits(self) -> Gate:
+        # A budget left unset may exceed a lower timeout: a run killed at its timeout is never
+        # green, so the unset budget simply never fires.
+        if "budget" in self.model_fields_set and self.budget > self.timeout:
+            raise ValueError(
+                f"budget must not exceed timeout ({self.budget} > {self.timeout}); "
+                "lower the budget first"
+            )
+        if "test_budget" in self.model_fields_set and self.test_budget > self.budget:
+            raise ValueError(
+                f"test_budget must not exceed budget ({self.test_budget} > {self.budget})"
+            )
+        return self
+
+    def names_failures(self) -> bool:
+        """A gate declaring neither a report nor a pattern names no failing test, so nothing
+        attributes its red: it counts as no gate."""
+        return self.junit is not None or self.failing_pattern is not None
 
     @field_validator("tests_ran", "failing_pattern")
     @classmethod
@@ -350,7 +411,11 @@ class ProjectConfig(BaseModel):
     max_investigations: int = Field(default=1, ge=0)
     condition_ttl: int = Field(default=300, ge=0)
     condition_timeout: int = Field(default=60, gt=0)
-    verify_timeout: int = Field(default=VERIFY_TIMEOUT, gt=0)
+    verify_timeout: int = Field(default=VERIFY_TIMEOUT, gt=0, le=LIMIT_CAP)
+    verify_jobs: int = Field(default=VERIFY_JOBS, ge=1, le=8)
+    verify_budget: int = Field(default=VERIFY_BUDGET, gt=0, le=LIMIT_CAP)
+    # Prefixed to every row, gate, hook and heartbeat command tm runs, split as a shell splits it.
+    run_wrapper: str = ""
     red_target_decision_after: int = Field(default=3600, gt=0)
     repo_order: list[str] = Field(default_factory=list)
     repos: dict[str, RepoConfig] = Field(default_factory=dict)
@@ -361,6 +426,15 @@ class ProjectConfig(BaseModel):
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     harness: str = Field(default=DEFAULT_HARNESS, pattern=f"^{HARNESS_NAME.pattern}$")
     harnesses: dict[str, HarnessConfig] = Field(default_factory=dict)
+
+    @field_validator("run_wrapper")
+    @classmethod
+    def _splits(cls, value: str) -> str:
+        try:
+            shlex.split(value)
+        except ValueError as exc:
+            raise ValueError(f"'{value}' does not split into words: {exc}") from exc
+        return value
 
     @field_validator("harnesses")
     @classmethod
@@ -382,6 +456,9 @@ class ProjectConfig(BaseModel):
                 f"unknown action {', '.join(unknown)} (actions: {', '.join(LEASE_TTL_DEFAULTS)})"
             )
         return value
+
+    def wrapper(self) -> list[str]:
+        return shlex.split(self.run_wrapper)
 
     def lease_ttl_for(self, action: Action) -> int:
         if isinstance(self.lease_ttl, int):
@@ -582,14 +659,14 @@ def _check_bound_pair(
 
 def _check_bounds(key: str, flat: dict[str, Any]) -> None:
     """`flat` is the file about to be written; a bound only applies once both sides are known."""
-    for low_key, high_key in _DISPATCH_BOUNDS:
+    for low_key, high_key in _BOUNDS:
         if key in (low_key, high_key):
             _check_bound_pair(low_key, high_key, flat, key)
 
 
 def _check_all_bounds(flat: dict[str, Any]) -> None:
     """Every bound, for a write that replaces the whole document in one shot."""
-    for low_key, high_key in _DISPATCH_BOUNDS:
+    for low_key, high_key in _BOUNDS:
         _check_bound_pair(low_key, high_key, flat)
 
 
@@ -614,7 +691,7 @@ class ConfigStore:
         # raising refuses the write.
         self.guard = guard
 
-    def read(self) -> dict[str, Any]:
+    def _load(self) -> dict[str, Any]:
         if not self.path.exists():
             return {}
         try:
@@ -623,8 +700,36 @@ class ConfigStore:
             raise ConfigError(f"{self.path} is not valid YAML") from exc
         if not isinstance(loaded, dict):
             raise ConfigError(f"{self.path} is not a mapping")
-        flat = {key: _typed(key, value) for key, value in _flatten(loaded) if key not in INERT_KEYS}
+        return loaded
+
+    def read(self) -> dict[str, Any]:
+        return self.check_stored(self._load())
+
+    def check_migrated(self) -> None:
+        """Refuses, writing nothing, a stored file that would not read once state migration 12
+        rewrote it."""
+        loaded = self._load()
+        self.check_stored(rewrite_stored([], loaded).document or loaded)
+
+    @staticmethod
+    def check_stored(document: dict[str, Any]) -> dict[str, Any]:
+        """The flat keys a stored `document` reads as, or a ConfigError naming the first one
+        that does not."""
+        flat = {
+            key: _typed(key, value) for key, value in _flatten(document) if key not in INERT_KEYS
+        }
         return _carry_wave_size_over(flat)
+
+    def migrate_stored(self, wrappers: Sequence[str]) -> list[str]:
+        """Rewrites the stored file as state migration 12 does, `run_wrapper`, while unset, taking
+        the first of `wrappers`, and returns one line per key it changed; with none, the file is
+        not written. Read and written raw, under the lock: the file may not read through the
+        model until it is rewritten."""
+        with self._locked():
+            done = rewrite_stored([], self._load(), wrappers)
+            if done.document is not None:
+                write_document(self.path, done.document)
+            return done.lines
 
     def claude_ids_as_tiers(self) -> list[str]:
         """Rewrites each Claude id `models.*` holds into its tier and returns the keys that
@@ -789,6 +894,10 @@ class ConfigStore:
 
     def embeddings(self) -> EmbeddingsConfig:
         return self.project().embeddings
+
+    def wrapper(self) -> list[str]:
+        """`run_wrapper` as the argv every command tm runs is prefixed with; empty when unset."""
+        return ProjectConfig(run_wrapper=self.resolve("run_wrapper").value).wrapper()
 
     def lease_ttl(self, action: Action, flag: int | None = None) -> int:
         """`flag` is this claim's own TTL and wins outright; otherwise the action's stored TTL."""

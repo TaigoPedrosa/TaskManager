@@ -1,17 +1,28 @@
 """`build_estate` over a throwaway estate: its nodes, runs and decisions read from the hot and
 archive stores and the repository's git, and every step placed on one wave numbering."""
 
+import atexit
+import gc
 import logging
+import shutil
+import sqlite3
 import subprocess
+import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
-from lifecycle_estate import commit, git, make_estate, push_main
+from lifecycle_estate import commit, gated, git, make_repo, push_main
+from support.durations import shared
+from support.repos import template
+from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -39,10 +50,12 @@ from taskmanager.core.status import (
     Status,
 )
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine.archive import archive_spec, copy_to_archive
+from taskmanager.engine.archive import _ensure_archive, archive_spec, copy_to_archive
+from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import (
     DispatchConfig,
     Gate,
@@ -58,6 +71,81 @@ from taskmanager.web.app import create_app
 from taskmanager.web.archived import archive_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import EstateError, build_estate
+
+
+@contextmanager
+def unsynced() -> Generator[None]:
+    """Every sqlite commit and git write inside returns without waiting for the disk: a test
+    reads its own writes, and a machine running many suites at once spends its time in fsync."""
+    real = sqlite3.connect
+
+    def connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = real(*args, **kwargs)
+        conn.execute("PRAGMA synchronous = OFF")
+        return conn
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(sqlite3, "connect", connect)
+    patch.setenv("GIT_CONFIG_COUNT", "2")
+    patch.setenv("GIT_CONFIG_KEY_1", "core.fsync")
+    patch.setenv("GIT_CONFIG_VALUE_1", "none")
+    try:
+        yield
+    finally:
+        patch.undo()
+
+
+@cache
+def stores() -> Path:
+    """The databases `init_all` writes and the archive's, built once per process."""
+    with shared():
+        root = Path(tempfile.mkdtemp(prefix="tm-stores-"))
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        tm_dir = root / ".taskmanager"
+        tm_dir.mkdir()
+        DatabaseManager(tm_dir).init_all()
+        _ensure_archive(root)
+        # A connection left open would checkpoint into the template when it is collected.
+        gc.collect()
+        checkpoint(root)
+        for log in root.rglob("*.db-*"):
+            log.unlink()
+        return tm_dir
+
+
+def copy_stores(tm_dir: Path, *, archive: bool = False) -> None:
+    ignore = None if archive else shutil.ignore_patterns("archive.db")
+    shutil.copytree(stores(), tm_dir, symlinks=True, dirs_exist_ok=True, ignore=ignore)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def fast_templates() -> Generator[None]:
+    """Builds the estate and repository templates under the module's own cost, not the first
+    test's, and runs the module without waiting on the disk."""
+    with unsynced():
+        stores()
+        template()
+        yield
+
+
+def make_estate(
+    tmp_path: Path,
+    repos: tuple[str, ...] = ("api",),
+    config: ProjectConfig | None = None,
+    *,
+    archive: bool = False,
+) -> Claims:
+    root = tmp_path / "estate"
+    root.mkdir()
+    for name in repos:
+        make_repo(root, name)
+    cfg = config or gated(*repos)
+    copy_stores(root / ".taskmanager", archive=archive)
+    (root / ".taskmanager" / "config.yaml").write_text(
+        yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
+    )
+    return Claims.open(root, cfg)
+
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
 NOW = T0 + timedelta(days=30)
@@ -81,13 +169,13 @@ END_OF = {
 
 
 def config(*, push: bool = True, gated: bool = True, **fields: Any) -> ProjectConfig:
-    gates = {"main": Gate(command="true")} if gated else {}
+    gates = {"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")} if gated else {}
     return ProjectConfig(repos={"api": RepoConfig(push=push, gates=gates)}, **fields)
 
 
 class Estate:
     def __init__(self, tmp_path: Path, cfg: ProjectConfig | None = None) -> None:
-        self.claims = make_estate(tmp_path, config=cfg or config())
+        self.claims = make_estate(tmp_path, config=cfg or config(), archive=True)
         self.root = self.claims.root
         self.repo = self.root / "api"
         self.db = self.claims.nodes.db
@@ -261,13 +349,11 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
     assert doc["meta"]["now"] == NOW.isoformat()
 
 
-def test_meta_slots_is_the_estates_dispatch_slots(tmp_path: Path) -> None:
-    runner = CliRunner()
-    for args in (("init",), ("config", "set", "dispatch.slots", "12")):
-        res = runner.invoke(app, [*args, "-C", str(tmp_path)])
-        assert res.exit_code == 0, res.output
+def test_meta_slots_is_the_estates_dispatch_slots(estate: Path) -> None:
+    res = CliRunner().invoke(app, ["config", "set", "dispatch.slots", "12", "-C", str(estate)])
+    assert res.exit_code == 0, res.output
 
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(estate)) as client:
         assert client.get("/api/estate").json()["meta"]["slots"] == 12
 
 
@@ -1090,7 +1176,10 @@ def test_a_repository_checked_out_as_a_worktree_is_read_from_its_common_director
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repos = {
-        name: RepoConfig(push=True, gates={"main": Gate(command="true")}) for name in ("api", "wt")
+        name: RepoConfig(
+            push=True, gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")}
+        )
+        for name in ("api", "wt")
     }
     e = Estate(tmp_path, ProjectConfig(repos=repos))
     git(e.repo, "worktree", "add", "-q", "--detach", str(e.root / "wt"), "origin/main")

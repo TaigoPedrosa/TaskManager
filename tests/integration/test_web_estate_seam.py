@@ -2,7 +2,7 @@
 back field for field."""
 
 import importlib.util
-from collections.abc import Callable
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from dishka import make_container
 from fastapi.testclient import TestClient
+from support.seeds import relocated_copy
 
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
@@ -25,8 +26,6 @@ from taskmanager.web import app as web_app
 from taskmanager.web.archived import Stores, archive_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
-
-pytestmark = pytest.mark.xdist_group("seeded-estate")
 
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 PLAN = "S1-P1"
@@ -81,8 +80,17 @@ def build(root: Path, now: datetime) -> dict[str, Any]:
 
 
 @pytest.fixture(scope="module")
-def built(fresh_full_root: Callable[[], Path]) -> Built:
-    root = fresh_full_root()
+def identity() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        for key, value in {"NAME": "Seed", "EMAIL": "seed@example.com"}.items():
+            patch.setenv(f"GIT_AUTHOR_{key}", value)
+            patch.setenv(f"GIT_COMMITTER_{key}", value)
+        yield
+
+
+@pytest.fixture(scope="module")
+def built(seed_cache: Path, tmp_path_factory: pytest.TempPathFactory, identity: None) -> Built:
+    root = relocated_copy("full", tmp_path_factory.mktemp("full") / "estate", seed_cache)
     module = load_seed()
     s = module.Seed(root)
     landed = f"{PLAN}-landed"

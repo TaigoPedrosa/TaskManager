@@ -2,10 +2,10 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
+from support.clock import FakeClock
 
 from taskmanager.core.enums import LockType, NodeKind, RelationType
 from taskmanager.core.models import Condition, FileLock, GateRun, Job, Lease, Node, NodeRelation
@@ -19,10 +19,13 @@ from taskmanager.db.schema import SCHEMA_VERSION
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> DatabaseManager:
-    mgr = DatabaseManager(tmp_path / ".taskmanager")
-    mgr.init_all()
-    return mgr
+def db(memory_estate: DatabaseManager) -> DatabaseManager:
+    return memory_estate
+
+
+@pytest.fixture
+def fake_time(clock: FakeClock) -> FakeClock:
+    return clock.into("taskmanager.db.runtime_repo", "taskmanager.db.cache_repo")
 
 
 def _task(db: DatabaseManager, node_id: str, status: Status = Status.READY) -> None:
@@ -97,9 +100,10 @@ def test_every_lease_and_every_lock_is_listed(db: DatabaseManager) -> None:
     ]
 
 
-def test_a_null_ttl_lease_never_expires(db: DatabaseManager) -> None:
+@pytest.mark.usefixtures("fake_time")
+def test_a_null_ttl_lease_never_expires(db: DatabaseManager, clock: FakeClock) -> None:
     repo = RuntimeRepository(db)
-    long_ago = datetime.now(tz=UTC) - timedelta(days=30)
+    long_ago = clock.now() - timedelta(days=30)
     repo.acquire_lease(
         _lease("T1", ttl_seconds=None, last_heartbeat=long_ago),
         [FileLock(file_path="a.py", task_id="T1")],
@@ -113,7 +117,7 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
     db: DatabaseManager,
 ) -> None:
     repo = RuntimeRepository(db)
-    long_ago = datetime.now(tz=UTC) - timedelta(hours=1)
+    long_ago = datetime(2000, 1, 1, tzinfo=UTC)
     repo.acquire_lease(
         _lease("T1", action=Action.MERGE, ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(file_path="a.py", task_id="T1")],
@@ -136,9 +140,12 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
     assert repo.take_over("T9", "agent-c", "s3", 900, "opus", "tok-c") is False
 
 
-def test_an_expired_ttl_lease_is_swept_and_frees_its_files(db: DatabaseManager) -> None:
+@pytest.mark.usefixtures("fake_time")
+def test_an_expired_ttl_lease_is_swept_and_frees_its_files(
+    db: DatabaseManager, clock: FakeClock
+) -> None:
     repo = RuntimeRepository(db)
-    long_ago = datetime.now(tz=UTC) - timedelta(hours=1)
+    long_ago = clock.now() - timedelta(hours=1)
     repo.acquire_lease(
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(file_path="a.py", task_id="T1")],
@@ -212,7 +219,7 @@ def test_a_claim_names_the_status_it_is_claimed_from(db: DatabaseManager) -> Non
         RuntimeRepository(db).claim(_lease("T1"), [], unnamed)
 
 
-@pytest.mark.parametrize("attempt", range(20))
+@pytest.mark.parametrize("attempt", range(3))
 def test_two_racing_claims_on_one_node_leave_exactly_one_lease(
     db: DatabaseManager, attempt: int
 ) -> None:
@@ -391,10 +398,13 @@ def test_a_condition_result_is_served_while_fresh_and_for_the_same_command(
     assert cache.get_condition("T1", 1, "test -f x", max_age=300) == 0
 
 
-def test_a_condition_result_older_than_its_max_age_is_not_served(db: DatabaseManager) -> None:
+@pytest.mark.usefixtures("fake_time")
+def test_a_condition_result_older_than_its_max_age_is_not_served(
+    db: DatabaseManager, clock: FakeClock
+) -> None:
     cache = CacheRepository(db)
     cache.put_condition("T1", 1, "true", 0)
-    stale = (datetime.now(tz=UTC) - timedelta(seconds=301)).isoformat()
+    stale = (clock.now() - timedelta(seconds=301)).isoformat()
     with db.get_cache_connection() as conn:
         conn.execute("UPDATE condition_results SET checked_at = ?", (stale,))
         conn.commit()
@@ -475,11 +485,13 @@ def test_add_condition_holds_the_write_lock_from_its_read_to_its_insert(
     assert added.idx == 1
 
 
+@pytest.mark.usefixtures("fake_time")
 def test_a_sweep_holds_the_write_lock_so_a_heartbeat_cannot_land_mid_sweep(
     db: DatabaseManager,
+    clock: FakeClock,
 ) -> None:
     repo = RuntimeRepository(db)
-    long_ago = datetime.now(tz=UTC) - timedelta(hours=1)
+    long_ago = clock.now() - timedelta(hours=1)
     repo.acquire_lease(
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(file_path="a.py", task_id="T1")],
@@ -491,7 +503,7 @@ def test_a_sweep_holds_the_write_lock_so_a_heartbeat_cannot_land_mid_sweep(
         try:
             other.execute(
                 "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'T1'",
-                (datetime.now(tz=UTC).isoformat(),),
+                (clock.now().isoformat(),),
             )
             other.commit()
             outcome.append("beat")

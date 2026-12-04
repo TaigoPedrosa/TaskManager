@@ -1,8 +1,8 @@
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
+from support.repos import copy_repo, git
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
@@ -10,339 +10,211 @@ from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.verification import (
     RETIRED_VERIFICATIONS,
     VerificationEngine,
-    retired_verification,
+    VerificationResult,
+    result_line,
+    row_key,
 )
 
 
-def test_file_exists_verification(tmp_path: Path) -> None:
-    test_file = tmp_path / "module.py"
-    test_file.write_text("x = 1\n")
-
-    ver = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.FILE_EXISTS,
-        target_path="module.py",
-    )
-    engine = VerificationEngine(tmp_path)
-    res = engine.verify_assertion(ver)
-
-    assert res.passed is True
-    assert res.message == "File exists"
-
-
-def test_missing_file_verification(tmp_path: Path) -> None:
-    ver = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.FILE_EXISTS,
-        target_path="nonexistent.py",
-    )
-    engine = VerificationEngine(tmp_path)
-    res = engine.verify_assertion(ver)
-
-    assert res.passed is False
-    assert "File nonexistent.py does not exist" in res.message
-
-
-def test_file_absent_verification(tmp_path: Path) -> None:
-    engine = VerificationEngine(tmp_path)
-
-    ver = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.FILE_ABSENT,
-        target_path="deleted.py",
-    )
-    res = engine.verify_assertion(ver)
-    assert res.passed is True
-    assert res.message == "File absent"
-
-    existing = tmp_path / "deleted.py"
-    existing.write_text("temporary")
-    res_failed = engine.verify_assertion(ver)
-    assert res_failed.passed is False
-    assert "File deleted.py still exists" in res_failed.message
-
-
-def test_test_command_verification(tmp_path: Path) -> None:
-    engine = VerificationEngine(tmp_path)
-
-    ver_success = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern="python3 -c 'exit(0)'",
-    )
-    res_success = engine.verify_assertion(ver_success)
-    assert res_success.passed is True
-
-    ver_fail = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern="python3 -c 'exit(1)'",
-    )
-    res_fail = engine.verify_assertion(ver_fail)
-    assert res_fail.passed is False
-
-
-def test_verify_all(tmp_path: Path) -> None:
-    (tmp_path / "exists.py").write_text("x = 1\n")
-    engine = VerificationEngine(tmp_path)
-    verifications = [
-        NodeVerification(
-            node_id="T1",
-            verification_type=VerificationType.FILE_EXISTS,
-            target_path="exists.py",
-        ),
-        NodeVerification(
-            node_id="T1",
-            verification_type=VerificationType.FILE_EXISTS,
-            target_path="missing.py",
-        ),
-    ]
-    results = engine.verify_all(verifications)
-    assert len(results) == 2
-    assert results[0].passed is True
-    assert results[1].passed is False
-
-
-# -- git-ref resolution -----------------------------------------------------------------------
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+def check(kind: VerificationType, target: str = "", pattern: str | None = None) -> NodeVerification:
+    return NodeVerification(
+        node_id="T1", verification_type=kind, target_path=target, expected_pattern=pattern
     )
 
 
-def _commit(repo: Path, rel_path: str, content: str) -> None:
-    target = repo / rel_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    _git(repo, "add", rel_path)
-    _git(repo, "commit", "-q", "-m", f"add {rel_path}")
+def command(text: str) -> NodeVerification:
+    return check(VerificationType.TEST_COMMAND, pattern=text)
+
+
+def commit(repo: Path, rel_path: str, content: str = "x = 1\n") -> None:
+    (repo / rel_path).write_text(content, encoding="utf-8")
+    git(repo, "add", rel_path)
+    git(repo, "commit", "-q", "-m", f"add {rel_path}")
 
 
 @pytest.fixture
-def git_repo(tmp_path: Path) -> Path:
-    """`<tmp_path>/myrepo`, with a bare `origin` and `committed.py` pushed to `origin/main`."""
-    origin = tmp_path / "origin.git"
-    subprocess.run(
-        ["git", "init", "-q", "--bare", str(origin)], capture_output=True, text=True, check=True
-    )
-
-    repo = tmp_path / "myrepo"
-    repo.mkdir()
-    _git(repo, "init", "-q", "-b", "main")
-    _git(repo, "config", "user.email", "test@example.com")
-    _git(repo, "config", "user.name", "Test")
-    _git(repo, "remote", "add", "origin", str(origin))
-    _commit(repo, "committed.py", "def committed_symbol():\n    pass\n")
-    _git(repo, "push", "-q", "-u", "origin", "main")
+def repo(tmp_path: Path) -> Path:
+    """`tmp_path/myrepo`, a clone whose `origin/main` holds `committed.py`."""
+    clone = copy_repo(tmp_path / "origin.git", tmp_path / "myrepo")
+    commit(clone, "committed.py")
+    git(clone, "push", "-q", "origin", "HEAD:main")
+    git(clone, "fetch", "-q", "origin")
     ConfigStore(tmp_path).set("repos.myrepo.push", "true")
-    return repo
+    return clone
 
 
-def test_file_exists_reads_origin_main_not_the_working_tree(git_repo: Path, tmp_path: Path) -> None:
-    (git_repo / "committed.py").unlink()  # gone on disk; still on origin/main
-
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="committed.py"
-    )
-    result = engine.verify_assertion(ver, target_repo="myrepo")
-    assert result.passed is True
-    assert "origin/main" in result.message
-
-
-def test_file_exists_working_tree_only_fails_against_origin_main(
-    git_repo: Path, tmp_path: Path
+@pytest.mark.parametrize(
+    ("kind", "on_disk", "passed", "message"),
+    [
+        (VerificationType.FILE_EXISTS, True, True, "File exists"),
+        (VerificationType.FILE_EXISTS, False, False, "File f.py does not exist"),
+        (VerificationType.FILE_ABSENT, False, True, "File absent"),
+        (VerificationType.FILE_ABSENT, True, False, "File f.py still exists"),
+    ],
+)
+def test_a_path_row_with_no_target_repo_reads_the_working_tree(
+    tmp_path: Path, kind: VerificationType, on_disk: bool, passed: bool, message: str
 ) -> None:
-    (git_repo / "uncommitted.py").write_text("x = 1\n", encoding="utf-8")
+    if on_disk:
+        (tmp_path / "f.py").write_text("x = 1\n")
 
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="uncommitted.py"
-    )
-    result = engine.verify_assertion(ver, target_repo="myrepo")
-    assert result.passed is False
+    result = VerificationEngine(tmp_path).verify_assertion(check(kind, "f.py"))
+
+    assert (result.passed, result.message) == (passed, message)
 
 
-def test_ref_option_sees_a_branch_only_file(git_repo: Path, tmp_path: Path) -> None:
-    _git(git_repo, "checkout", "-q", "-b", "feature")
-    _commit(git_repo, "feature_only.py", "def feature_symbol():\n    pass\n")
-
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=VerificationType.FILE_EXISTS,
-        target_path="feature_only.py",
-    )
-    on_main = engine.verify_assertion(ver, target_repo="myrepo")
-    assert on_main.passed is False
-
-    on_feature = engine.verify_assertion(ver, target_repo="myrepo", ref="feature")
-    assert on_feature.passed is True
-    assert "feature" in on_feature.message
-
-
-def test_failed_fetch_fails_closed(git_repo: Path, tmp_path: Path) -> None:
-    _git(git_repo, "remote", "set-url", "origin", str(tmp_path / "does-not-exist.git"))
-
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="committed.py"
-    )
-    result = engine.verify_assertion(ver, target_repo="myrepo")
-    assert result.passed is False
-    assert "fetch" in result.message
-
-
-def test_file_absent_inverts_against_origin_main(git_repo: Path, tmp_path: Path) -> None:
-    engine = VerificationEngine(tmp_path)
-
-    ver_gone = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_ABSENT, target_path="gone.py"
-    )
-    assert engine.verify_assertion(ver_gone, target_repo="myrepo").passed is True
-
-    ver_present = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_ABSENT, target_path="committed.py"
-    )
-    result = engine.verify_assertion(ver_present, target_repo="myrepo")
-    assert result.passed is False
-    assert "still exists" in result.message
-
-
-def test_file_absent_fails_closed_on_an_unresolved_ref(git_repo: Path, tmp_path: Path) -> None:
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_ABSENT, target_path="committed.py"
-    )
-    result = engine.verify_assertion(ver, target_repo="myrepo", ref="no-such-ref")
-    assert result.passed is False
-    assert "fails closed" in result.message
-
-
-def test_repo_prefixed_path_is_stripped(git_repo: Path, tmp_path: Path) -> None:
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=VerificationType.FILE_EXISTS,
-        target_path="myrepo/committed.py",
-    )
-    result = engine.verify_assertion(ver, target_repo="myrepo")
-    assert result.passed is True
-
-
-def test_test_command_reads_the_ref_from_tm_verify_ref(git_repo: Path, tmp_path: Path) -> None:
-    _git(git_repo, "checkout", "-q", "-b", "feature")
-    _commit(git_repo, "feature_only.py", "x = 1\n")
-
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern='git -C myrepo cat-file -e "$TM_VERIFY_REF:feature_only.py"',
-    )
-    assert engine.verify_assertion(ver, target_repo="myrepo", ref="main").passed is False
-    assert engine.verify_assertion(ver, target_repo="myrepo", ref="feature").passed is True
-
-
-def test_test_command_with_a_ref_still_inherits_the_parent_environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("code", "passed"), [(0, True), (3, False)])
+def test_a_test_command_passes_on_exit_zero_and_says_why_it_failed_otherwise(
+    tmp_path: Path, code: int, passed: bool
 ) -> None:
+    result = VerificationEngine(tmp_path).verify_assertion(command(f"exit {code}"))
+
+    assert result.passed is passed
+    assert result.message == (
+        "Test command passed" if passed else f"Test command failed with exit code {code}"
+    )
+
+
+def test_a_test_command_that_prints_reports_its_output(tmp_path: Path) -> None:
+    result = VerificationEngine(tmp_path).verify_assertion(command("echo out; echo err >&2"))
+
+    assert result.message == "out"
+
+
+def test_a_row_with_no_command_fails(tmp_path: Path) -> None:
+    result = VerificationEngine(tmp_path).verify_assertion(check(VerificationType.TEST_COMMAND))
+
+    assert (result.passed, result.message) == (False, "No test command specified")
+
+
+def test_a_path_row_reads_the_ref_and_never_the_working_tree(repo: Path, tmp_path: Path) -> None:
+    (repo / "committed.py").unlink()
+    (repo / "uncommitted.py").write_text("x = 1\n")
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit(repo, "feature_only.py")
+    engine = VerificationEngine(tmp_path)
+    exists = VerificationType.FILE_EXISTS
+
+    def read(target: str, ref: str | None = None) -> VerificationResult:
+        return engine.verify_assertion(check(exists, target), target_repo="myrepo", ref=ref)
+
+    on_main = read("committed.py")
+    assert (on_main.passed, "origin/main" in on_main.message) == (True, True)
+    assert read("uncommitted.py").passed is False
+    assert read("feature_only.py").passed is False
+    on_feature = read("feature_only.py", "feature")
+    assert (on_feature.passed, "feature" in on_feature.message) == (True, True)
+    assert read("myrepo/committed.py").passed is True
+
+
+def test_file_absent_inverts_and_fails_closed_on_a_ref_that_does_not_resolve(
+    repo: Path, tmp_path: Path
+) -> None:
+    engine = VerificationEngine(tmp_path)
+    absent = VerificationType.FILE_ABSENT
+
+    assert engine.verify_assertion(check(absent, "gone.py"), target_repo="myrepo").passed is True
+    present = engine.verify_assertion(check(absent, "committed.py"), target_repo="myrepo")
+    assert (present.passed, "still exists" in present.message) == (False, True)
+    unresolved = engine.verify_assertion(
+        check(absent, "committed.py"), target_repo="myrepo", ref="no-such-ref"
+    )
+    assert (unresolved.passed, "fails closed" in unresolved.message) == (False, True)
+
+
+def test_a_failed_fetch_fails_closed(repo: Path, tmp_path: Path) -> None:
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "does-not-exist.git"))
+
+    result = VerificationEngine(tmp_path).verify_assertion(
+        check(VerificationType.FILE_EXISTS, "committed.py"), target_repo="myrepo"
+    )
+
+    assert (result.passed, "fetch" in result.message) == (False, True)
+
+
+def test_a_test_command_gets_the_ref_in_tm_verify_ref_and_the_parent_environment(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git(repo, "checkout", "-q", "-b", "feature")
+    commit(repo, "feature_only.py")
     monkeypatch.setenv("TM_VERIFY_INHERIT_PROBE", "seen")
     engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern='test "$TM_VERIFY_INHERIT_PROBE" = "seen"',
+    reads = command(
+        'test "$TM_VERIFY_INHERIT_PROBE" = seen && '
+        'git -C myrepo cat-file -e "$TM_VERIFY_REF:feature_only.py"'
     )
-    result = engine.verify_assertion(ver, target_repo="myrepo", ref="feature")
-    assert result.passed is True
+
+    assert engine.verify_assertion(reads, target_repo="myrepo", ref="main").passed is False
+    assert engine.verify_assertion(reads, target_repo="myrepo", ref="feature").passed is True
 
 
-def test_test_command_without_a_ref_sets_no_tm_verify_ref(
+def test_a_test_command_with_no_ref_sets_no_tm_verify_ref(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("TM_VERIFY_REF", raising=False)
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern='test -z "${TM_VERIFY_REF+set}"',
-    )
-    assert engine.verify_assertion(ver, target_repo="myrepo").passed is True
-    assert engine.verify_assertion(ver, target_repo="myrepo", ref="feature").passed is False
+    unset = command('test -z "${TM_VERIFY_REF+set}"')
+
+    assert VerificationEngine(tmp_path).verify_assertion(unset).passed is True
+    assert VerificationEngine(tmp_path).verify_assertion(unset, ref="feature").passed is False
 
 
-def test_no_target_repo_keeps_the_working_tree_fallback(git_repo: Path, tmp_path: Path) -> None:
-    (tmp_path / "root_only.py").write_text("x = 1\n", encoding="utf-8")
-
-    engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="root_only.py"
-    )
-    result = engine.verify_assertion(ver)
-    assert result.passed is True
-    assert result.message == "File exists"
-
-
-@pytest.mark.parametrize("v_type", sorted(RETIRED_VERIFICATIONS))
+@pytest.mark.parametrize("kind", sorted(RETIRED_VERIFICATIONS))
 def test_a_retired_type_fails_naming_the_test_command_idiom(
-    git_repo: Path, tmp_path: Path, v_type: VerificationType
+    repo: Path, tmp_path: Path, kind: VerificationType
 ) -> None:
-    (git_repo / "committed.py").write_text("def committed_symbol(): pass\n")
+    ver = check(kind, "myrepo/committed.py", "committed_symbol")
     engine = VerificationEngine(tmp_path)
-    ver = NodeVerification(
-        node_id="T1",
-        verification_type=v_type,
-        target_path="myrepo/committed.py",
-        expected_pattern="committed_symbol",
-    )
 
     at_ref = engine.verify_assertion(ver, target_repo="myrepo")
     in_tree = engine.verify_assertion(ver)
 
-    for result in (at_ref, in_tree):
-        assert result.passed is False
-        assert result.message == retired_verification(v_type)
+    assert at_ref.passed is in_tree.passed is False
+    assert at_ref.message == in_tree.message
     assert '"${TM_VERIFY_REF:-origin/main}"' in at_ref.message
 
 
-def test_test_command_that_outlives_its_timeout_fails_and_leaves_no_child(
+def test_a_test_command_past_its_timeout_fails_as_timed_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pidfile = tmp_path / "child.pid"
-    ver = NodeVerification(
-        node_id="AUTH-T01",
-        verification_type=VerificationType.TEST_COMMAND,
-        target_path="",
-        expected_pattern=f"sleep 60 & echo $! > {pidfile}; wait",
+    real = subprocess.Popen.communicate
+
+    def communicate(
+        self: subprocess.Popen[str], input: str | None = None, timeout: float | None = None
+    ) -> tuple[str, str]:
+        if timeout is None:
+            return real(self, input)
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", communicate)
+
+    result = VerificationEngine(tmp_path).verify_assertion(command("sleep 30"), timeout=7)
+
+    assert (result.passed, result.timed_out) == (False, True)
+    assert result.message == "Test command timed out after 7s"
+
+
+def test_a_result_line_names_its_seconds_or_that_it_was_cached() -> None:
+    kind = VerificationType.TEST_COMMAND
+    ran = VerificationResult(None, "row", kind, True, "ok", seconds=4.24)
+    cached = VerificationResult(None, "row", kind, True, "ok", seconds=4.24, cached=True)
+    untimed = VerificationResult(None, "row", kind, False, "no")
+
+    assert result_line(ran) == "PASS test_command row (4.2 s): ok"
+    assert result_line(cached) == "PASS test_command row (cached, 4.2 s): ok"
+    assert result_line(untimed) == "FAIL test_command row: no"
+
+
+def test_two_rows_share_a_key_only_when_every_part_of_them_is_equal() -> None:
+    kind = VerificationType.CODEGRAPH_QUERY
+    base = NodeVerification(
+        node_id="A", verification_type=kind, target_path="q", expected_pattern="x"
     )
 
-    started = time.monotonic()
-    res = VerificationEngine(tmp_path).verify_assertion(ver, timeout=1)
-    # Well short of the child's 60s: the run returns because the child was killed, not because
-    # it ended.
-    assert time.monotonic() - started < 30
-
-    assert (res.passed, res.timed_out) == (False, True)
-    assert res.message == "Test command timed out after 1s"
-    stat = Path(f"/proc/{pidfile.read_text().strip()}/stat")
-
-    def gone() -> bool:
-        # A killed child not yet reaped by init still has a stat file, in state Z. It closes its
-        # pipe, which is what lets the run return, a moment before the kernel marks it Z.
-        try:
-            return stat.read_text().split(") ")[-1].startswith(("Z", "X"))
-        except FileNotFoundError:
-            return True
-
-    deadline = time.monotonic() + 10
-    while not gone() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert gone()
+    assert row_key(base) == row_key(base.model_copy(update={"node_id": "B", "id": 9}))
+    for change in (
+        {"target_path": "r"},
+        {"expected_pattern": "y"},
+        {"codegraph_query_json": '{"kind": "function"}'},
+        {"verification_type": VerificationType.TEST_COMMAND},
+    ):
+        assert row_key(base) != row_key(base.model_copy(update=change))

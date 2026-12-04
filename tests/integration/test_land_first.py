@@ -30,11 +30,28 @@ from taskmanager.renderers.importers import BulkImporter
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, commit, declare, git, make_estate, planned_now, stored
+from lifecycle_estate import (
+    Templates,
+    attach_landing,
+    commit,
+    declare,
+    git,
+    make_estate,
+    planned_now,
+    stored,
+    unsynced,  # noqa: F401
+)
 
 MAIN_GATE = ProjectConfig(
     repos={
-        "api": RepoConfig(push=True, gates={"main": Gate(command="true", junit=None, timeout=60)})
+        "api": RepoConfig(
+            push=True,
+            gates={
+                "main": Gate(
+                    failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60
+                )
+            },
+        )
     }
 )
 MIGRATION = "api/migrations/versions/0001_tenants.py"
@@ -67,10 +84,36 @@ DOCUMENT: dict[str, Any] = {
 Estate = tuple[Claims, Landing]
 
 
-@pytest.fixture
-def estate(tmp_path: Path) -> Estate:
-    claims = make_estate(tmp_path, config=MAIN_GATE)
+pytestmark = pytest.mark.usefixtures("unsynced")
+
+
+def build_fresh(root: Path) -> Claims:
+    claims = make_estate(root, config=MAIN_GATE)
     BulkImporter(claims.nodes, claims.ops).import_dict(copy.deepcopy(DOCUMENT))
+    return claims
+
+
+def build_landed(root: Path) -> Claims:
+    claims = build_fresh(root)
+    landed_plan((claims, attach_landing(claims)))
+    return claims
+
+
+@pytest.fixture(scope="module")
+def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
+    return Templates(tmp_path_factory.mktemp("templates"))
+
+
+@pytest.fixture
+def fresh(templates: Templates, tmp_path: Path) -> Estate:
+    claims = templates.copy("fresh", build_fresh, tmp_path / "copy")
+    return claims, attach_landing(claims)
+
+
+@pytest.fixture
+def estate(templates: Templates, tmp_path: Path) -> Estate:
+    """Both tasks landed on `tm/S-P`, the plan on main, its review owed."""
+    claims = templates.copy("landed", build_landed, tmp_path / "copy")
     return claims, attach_landing(claims)
 
 
@@ -123,7 +166,6 @@ def test_a_reviewed_plan_lands_first_and_its_one_review_on_main_completes_it(
 ) -> None:
     claims, _landing = estate
     api = claims.root / "api"
-    landed_plan(estate)
     assert git(api, "show", "origin/main:a.py") == "S-P-A"
 
     claim, status = review(claims, "S-P")
@@ -138,7 +180,6 @@ def test_a_rejected_landed_plan_is_fixed_on_its_branch_with_main_merged_in_and_c
 ) -> None:
     claims, _landing = estate
     api = claims.root / "api"
-    landed_plan(estate)
     assert review(claims, "S-P", "wrong greeting")[1] == Status.REVIEWED
 
     fix = claims.start("S-P", "fixer", "s1")
@@ -169,9 +210,9 @@ def sensitive_fix(claims: Claims) -> None:
 
 
 def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decision(
-    estate: Estate,
+    fresh: Estate,
 ) -> None:
-    claims, _landing = estate
+    claims, _landing = fresh
     sensitive_fix(claims)
 
     claim = claims.start("S-MIG", "reviewer", "s1")
@@ -202,14 +243,16 @@ def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decisi
     assert [stored(claims, d).status for d in decisions] == [DecisionStatus.OPEN]
 
 
+def test_work_depending_on_a_plan_waits_until_the_plan_lands(fresh: Estate) -> None:
+    claims, _landing = fresh
+    blocked = claims.start("S-NEXT", "implementer", "s1")
+    assert (blocked.action, blocked.reason) == (Action.BLOCKED, "waits on S-P")
+
+
 def test_work_depending_on_a_plan_starts_once_the_plan_has_landed_with_its_review_owed(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
-    blocked = claims.start("S-NEXT", "implementer", "s1")
-    assert (blocked.action, blocked.reason) == (Action.BLOCKED, "waits on S-P")
-
-    landed_plan(estate)
     started = claims.start("S-NEXT", "implementer", "s1")
 
     assert started.action == Action.IMPLEMENT
@@ -221,7 +264,6 @@ def test_wave_discover_and_the_waves_view_agree_on_a_landed_plan_s_review_and_a_
     estate: Estate,
 ) -> None:
     claims, _landing = estate
-    landed_plan(estate)
     sensitive_fix(claims)
     root = claims.root
 

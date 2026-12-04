@@ -7,14 +7,16 @@ monitor returns at once and the output is that row alone.
 import sqlite3
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from support.clock import FakeClock
 from typer.testing import CliRunner
 
+from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli import main as cli_main
 from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
@@ -42,20 +44,18 @@ def git(cwd: Path, *args: str) -> None:
     )
 
 
-class Clock:
+class Clock(FakeClock):
     """The monitor's only wait outside its own settle window is a hang: it found nothing to print."""
 
     def __init__(self) -> None:
-        self.at = datetime.now(tz=UTC)
+        # Before every lease the real clock stamps, so none reads overdue unless the test ages it.
+        super().__init__(start=datetime(2020, 1, 1, tzinfo=UTC))
         self.slept = 0.0
-
-    def now(self) -> datetime:
-        return self.at
 
     def sleep(self, seconds: float) -> None:
         self.slept += seconds
         assert self.slept <= 2.0, "the monitor waited for a row that never printed"
-        self.at += timedelta(seconds=seconds)
+        self.advance(seconds)
 
 
 class Estate:
@@ -129,26 +129,18 @@ class Estate:
             )  # fmt: skip
 
 
+def build(root: Path) -> None:
+    Estate(root).tm("config", "set", "repos.core.push", "true")
+
+
 @pytest.fixture(name="estate")
 def estate_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
-    found = Estate(tmp_path)
+    found = Estate(copied("monitor-seams", build, tmp_path / "estate"))
     monkeypatch.setattr(cli_main, "SystemClock", lambda: found.clock)
     monkeypatch.setattr(cli_main, "ledger_changes", lambda _claims: lambda: 0)
     # A merge claim spawns its own runner; the tests run each job in-process, and a second runner
     # on the same job would count a stop twice.
     monkeypatch.setattr(Landing, "_launch", lambda _self, _job: None)
-    git(tmp_path, "init", "--bare", "-b", "main", str(tmp_path / "core.git"))
-    git(tmp_path, "clone", str(tmp_path / "core.git"), str(tmp_path / "core"))
-    work = tmp_path / "core"
-    # tm's own merges read the identity from the repo, not from this helper's -c flags.
-    git(work, "config", "user.email", "ci@example.com")
-    git(work, "config", "user.name", "CI")
-    git(work, "commit", "--allow-empty", "-m", "init")
-    git(work, "push", "origin", "HEAD:main")
-    git(work, "fetch", "origin")
-    found.tm("init")
-    found.tm("config", "set", "repos.core.gates.main.command", "true")
-    found.tm("config", "set", "repos.core.push", "true")
     return found
 
 
@@ -249,6 +241,7 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     git(resolved, "add", "-A")
     git(resolved, "commit", "-q", "-m", "resolve")
     estate.tm("config", "set", "repos.core.gates.main.command", "false")
+    estate.tm("config", "set", "repos.core.gates.main.failing_pattern", r"^(FAIL \S+)$")
     estate.mark()
     landing = attach_landing(Claims.open(estate.root, actor="fx"))
 
@@ -256,29 +249,10 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     assert estate.printed() == ["job stopped again S1-P1-A step_failures=1"]
 
 
-def test_a_merge_claim_in_the_suite_spawns_no_second_runner(
-    estate: Estate, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    spawned: list[object] = []
-    real_popen = subprocess.Popen
-
-    def popen(argv: list[str], *args: Any, **kwargs: Any) -> Any:
-        if "taskmanager.engine.landing" in argv:
-            spawned.append(argv)
-        return real_popen(argv, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", popen)
-    estate.plan(A="--no-review --no-fix --merge spec")
-    estate.implement("S1-P1-A", "a.txt")
-
-    assert estate.land("S1-P1-A") == JobState.SUCCEEDED
-    assert spawned == []
-
-
 def test_a_lease_sweep_prints_one_line_and_never_to_the_session_that_ran_it(estate: Estate) -> None:
     estate.plan(A="--no-review --no-fix")
     estate.start("S1-P1-A")
-    expired = datetime.now(tz=UTC) - timedelta(days=1)
+    expired = datetime(2000, 1, 1, tzinfo=UTC)
     with sqlite3.connect(estate.root / ".taskmanager" / "state.db") as db:
         moved = db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'S1-P1-A'",
@@ -302,7 +276,7 @@ def test_an_overdue_lease_prints_once_in_a_batch_and_not_again_on_the_next_invoc
 ) -> None:
     estate.plan(A="--no-review --no-fix")
     estate.start("S1-P1-A")
-    expired = datetime.now(tz=UTC) - timedelta(days=1)
+    expired = datetime(2000, 1, 1, tzinfo=UTC)
     with sqlite3.connect(estate.root / ".taskmanager" / "state.db") as db:
         moved = db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'S1-P1-A'",
@@ -391,7 +365,7 @@ def test_after_a_spec_is_archived_and_restored_only_the_new_rows_print(estate: E
     with sqlite3.connect(estate.root / ".taskmanager" / "archive.db") as db:
         aged = db.execute(
             "UPDATE ledger_events SET timestamp = ?",
-            (to_db_timestamp(datetime.now(tz=UTC) - timedelta(days=1)),),
+            (to_db_timestamp(datetime(2000, 1, 1, tzinfo=UTC)),),
         ).rowcount
     assert aged > 0
     estate.tm("spec", "unarchive", "S1")

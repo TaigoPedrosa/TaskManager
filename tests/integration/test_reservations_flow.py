@@ -1,14 +1,14 @@
 import json
 import subprocess
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.clock import FakeClock
 from typer.testing import CliRunner
 
+from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine import discovery
 
 runner = CliRunner()
 TASKS = ["S1-P1-a", "S1-P1-b", "S1-P1-c"]
@@ -24,24 +24,17 @@ def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-@pytest.fixture(name="root")
-def root_fixture(tmp_path: Path) -> Path:
-    git(tmp_path, "init", "--bare", "-b", "main", str(tmp_path / "core.git"))
-    git(tmp_path, "clone", str(tmp_path / "core.git"), str(tmp_path / "core"))
-    work = tmp_path / "core"
-    git(work, "config", "user.email", "ci@example.com")
-    git(work, "config", "user.name", "CI")
-    git(work, "commit", "--allow-empty", "-m", "init")
-    git(work, "push", "origin", "HEAD:main")
-    git(work, "fetch", "origin")
-    tm(tmp_path, "init")
+def build(tmp_path: Path) -> None:
     tm(tmp_path, "spec", "add", "S", "--slug", "S1", "--no-review", "--no-fix")
     tm(tmp_path, "plan", "add", "P", "--spec", "S1", "--slug", "P1")
     for task in TASKS:
         tm(tmp_path, "task", "add", task, "--plan", "S1-P1", "--slug", task[-1])
         tm(tmp_path, "task", "update", task, "--repo", "core")
-    tm(tmp_path, "config", "set", "repos.core.gates.main.command", "true")
-    return tmp_path
+
+
+@pytest.fixture(name="root")
+def root_fixture(tmp_path: Path) -> Path:
+    return copied("reservations-flow", build, tmp_path / "estate")
 
 
 def width(root: Path, slots: int) -> None:
@@ -92,24 +85,16 @@ def test_two_unclaimed_reservations_fill_both_slots_until_a_step_completes(root:
     assert freed != [held[1]]
 
 
-def clock_ahead(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
-    class Ahead(datetime):
-        @classmethod
-        def now(cls, tz: Any = None) -> Any:
-            return datetime.now(tz=tz) + timedelta(seconds=seconds)
-
-    monkeypatch.setattr(discovery, "datetime", Ahead)
-
-
 def test_a_reservation_is_ignored_once_600_seconds_pass_on_the_clock(
-    root: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, clock: FakeClock
 ) -> None:
+    clock.into("taskmanager.engine.discovery")
     width(root, 3)
     assert sorted(discover(root, "S", "r1")) == TASKS
     width(root, 6)
 
-    clock_ahead(monkeypatch, 599)
+    clock.advance(599)
     assert discover(root, "T", "r2") == []
 
-    clock_ahead(monkeypatch, 601)
+    clock.advance(2)
     assert sorted(discover(root, "T", "r3")) == TASKS

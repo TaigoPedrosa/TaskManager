@@ -1,5 +1,4 @@
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +14,9 @@ from lifecycle_estate import (
     push_main,
     section,
     stored,
+    unsynced,  # noqa: F401
 )
+from support.clock import FakeClock
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
@@ -44,6 +45,8 @@ from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.snapshot import DisplayView
 
+pytestmark = pytest.mark.usefixtures("unsynced")
+
 
 class FakeLanding:
     def __init__(self) -> None:
@@ -69,7 +72,7 @@ def test_a_containers_locked_files_are_the_same_set_the_display_builds_from_its_
     tmp_path: Path,
 ) -> None:
     """A set-aside child's files are excluded from both: one walk, read two ways."""
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P1", kind=NodeKind.PLAN)
     add(claims, "T1", parent="P1", files=["api/a.py"])
     add(claims, "T2", parent="P1", files=["api/b.py"], status=Status.SUPERSEDED)
@@ -145,31 +148,30 @@ def test_an_implement_claim_resumes_an_existing_branch_and_a_fix_reuses_its_work
     assert git(Path(fix.worktree), "rev-parse", "HEAD") == earlier
 
 
-@pytest.mark.parametrize(
-    ("review_cycles", "model"),
-    [(1, "strong"), (2, "strong"), (3, "claude-fable-5-1")],
-)
 def test_a_container_fix_is_routed_by_the_one_based_review_round_it_answers(
-    tmp_path: Path, review_cycles: int, model: str
+    tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(
-        claims,
-        "P",
-        NodeKind.PLAN,
-        review=True,
-        fix=True,
-        status=Status.REVIEWED,
-        outcome=Outcome.REJECT,
-        review_cycles=review_cycles,
-        models=["strong", "claude-fable-5-1"],
-    )
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
 
-    result = claims.start("P", "fixer", "s1")
+    for review_cycles, model in [(1, "strong"), (2, "strong"), (3, "claude-fable-5-1")]:
+        plan = f"P{review_cycles}"
+        add(
+            claims,
+            plan,
+            NodeKind.PLAN,
+            review=True,
+            fix=True,
+            status=Status.REVIEWED,
+            outcome=Outcome.REJECT,
+            review_cycles=review_cycles,
+            models=["strong", "claude-fable-5-1"],
+        )
 
-    assert (result.action, result.route) == (Action.FIX, model)
-    lease = claims.runtime.get_lease("P")
-    assert lease is not None and lease.route == model
+        result = claims.start(plan, "fixer", "s1")
+
+        assert (result.action, result.route) == (Action.FIX, model)
+        lease = claims.runtime.get_lease(plan)
+        assert lease is not None and lease.route == model
 
 
 def test_closing_a_step_with_an_agent_is_refused_unless_that_agent_holds_the_lease(
@@ -216,7 +218,13 @@ def test_a_claim_on_an_existing_parent_branch_never_reads_the_remote_from_git(
     """A child landing on its parent's branch never fetches, so a remote the clone lacks
     leaves its claim, and the worktree it cuts, standing."""
     config = ProjectConfig(
-        repos={"api": RepoConfig(push=True, remote="gone", gates={"main": Gate(command="true")})}
+        repos={
+            "api": RepoConfig(
+                push=True,
+                remote="gone",
+                gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")},
+            )
+        }
     )
     claims = make_estate(tmp_path, config=config)
     api = claims.root / "api"
@@ -291,7 +299,7 @@ def test_a_completed_node_with_an_unmet_condition_reports_the_condition_not_no_n
 ) -> None:
     """The condition check runs ahead of "has no next action", same as every other rule here:
     a node with nothing left to do but an unmet condition still surfaces the condition."""
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", files=["api/app.py"], status=Status.COMPLETED)
     claims.nodes.add_condition(
         Condition(
@@ -359,7 +367,7 @@ def test_complete_closes_implement_and_releases_the_lease(tmp_path: Path) -> Non
 
 
 def test_complete_refuses_a_node_that_is_not_mid_implement_or_fix(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1")
     with pytest.raises(OperationError) as refused:
         claims.complete("T1")
@@ -388,7 +396,7 @@ def test_a_review_closes_only_after_recording_a_finding_or_declaring_itself_clea
 
 
 def test_a_clean_review_is_refused_once_a_finding_was_recorded(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
@@ -400,7 +408,7 @@ def test_a_clean_review_is_refused_once_a_finding_was_recorded(tmp_path: Path) -
 
 
 def test_an_approve_with_an_open_blocking_finding_is_refused(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
@@ -417,7 +425,7 @@ def test_an_approve_with_an_open_blocking_finding_is_refused(tmp_path: Path) -> 
 def test_a_reject_with_only_minor_findings_is_refused_and_the_approve_lands(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
@@ -455,7 +463,7 @@ def test_a_finding_is_recorded_only_under_the_review_lease_with_where_and_what(
 
 
 def test_a_finding_already_filed_on_the_node_is_refused_naming_it(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
     claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
@@ -513,15 +521,15 @@ def test_a_fix_completes_only_once_every_finding_is_closed_or_disputed(tmp_path:
     ]
 
 
-@pytest.mark.parametrize("ref", ["", "  ", "no-such-ref", "elsewhere", "origin/main"])
-def test_a_finding_closes_only_with_a_commit_its_branch_adds(tmp_path: Path, ref: str) -> None:
+def test_a_finding_closes_only_with_a_commit_its_branch_adds(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     commit(_rejected_and_fixing(claims), "a.py", "a = 2\n", "scope the id")
     on_branch(claims.root / "api", "elsewhere", "b.py", "b = 1\n")
 
-    with pytest.raises(OperationError, match="names no commit on tm/T1 that its target lacks"):
-        claims.answer_finding("T1", 1, FindingState.CLOSED, ref)
-    assert claims.nodes.get_findings("T1")[0].state == FindingState.OPEN
+    for ref in ("", "  ", "no-such-ref", "elsewhere", "origin/main"):
+        with pytest.raises(OperationError, match="names no commit on tm/T1 that its target lacks"):
+            claims.answer_finding("T1", 1, FindingState.CLOSED, ref)
+        assert claims.nodes.get_findings("T1")[0].state == FindingState.OPEN
 
 
 def test_a_dispute_needs_evidence_and_an_unknown_number_is_not_found(tmp_path: Path) -> None:
@@ -637,7 +645,7 @@ def test_an_approve_with_minor_findings_lands_then_fixes_them_and_completes(
 def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.LANDED)
     claims.start("P", "reviewer", "s1")
     claims.add_finding("P", Severity.MINOR, "a.py:2", "the name hides the unit")
@@ -647,7 +655,7 @@ def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing
 
 
 def test_a_failed_landing_records_a_blocking_landing_finding(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     claims.landing = FakeLanding()
     claims.start("T1", "lander", "s1")
@@ -666,7 +674,7 @@ def test_a_failed_landing_records_a_blocking_landing_finding(tmp_path: Path) -> 
 def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_reviews(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     claims.landing = FakeLanding()
     claims.start("T1", "lander", "s1")
@@ -689,26 +697,36 @@ def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_revi
     assert closed.payload == {"number": 1, "answer": "c0ffee"}
 
 
-@pytest.mark.parametrize(
-    ("merge", "branch", "base"),
-    [(Merge.SPEC, "origin/main", "main"), (Merge.PARENT, "tm/S", "tm/S")],
-)
 def test_a_review_of_a_landed_plan_reads_the_target_it_landed_on_in_every_repository(
-    tmp_path: Path, merge: Merge, branch: str, base: str
+    tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", merge=merge, review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
     branch_at(claims.root / "api", "tm/S")
 
-    result = claims.start("P", "reviewer", "s1")
+    for merge, branch, base in [
+        (Merge.SPEC, "origin/main", "main"),
+        (Merge.PARENT, "tm/S", "tm/S"),
+    ]:
+        plan = f"P-{merge}"
+        add(claims, plan, NodeKind.PLAN, parent="S", merge=merge, review=True, status=Status.LANDED)
+        for repo in ("api", "web"):
+            add(
+                claims,
+                f"{plan}-{repo}",
+                parent=plan,
+                repo=repo,
+                review=False,
+                fix=False,
+                status=Status.COMPLETED,
+            )
 
-    assert (result.action, result.branch, result.base) == (Action.REVIEW, branch, base)
-    assert (result.repos, result.worktree) == (["api", "web"], None)
-    lease = claims.runtime.get_lease("P")
-    assert lease is not None and lease.branch_name == branch
+        result = claims.start(plan, "reviewer", "s1")
+
+        assert (result.action, result.branch, result.base) == (Action.REVIEW, branch, base)
+        assert (result.repos, result.worktree) == (["api", "web"], None)
+        lease = claims.runtime.get_lease(plan)
+        assert lease is not None and lease.branch_name == branch
 
 
 def test_a_landed_plans_fix_continues_its_branch_in_every_repository_its_code_landed_in(
@@ -766,48 +784,50 @@ def test_a_fix_whose_branch_carries_nothing_of_its_own_is_cut_from_its_target(
 MIGRATION = "api/migrations/versions/0042_add_tenant.py"
 
 
-@pytest.mark.parametrize(
-    ("frontmatter", "verified", "action", "shown"),
-    [
-        ({}, None, Action.MERGE, "WAITING_MERGE"),
-        ({"sensitive": "tenant"}, None, Action.REVIEW, "WAITING_REVIEW"),
-        ({"declared_files": [MIGRATION]}, None, Action.REVIEW, "WAITING_REVIEW"),
-        ({}, MIGRATION, Action.REVIEW, "WAITING_REVIEW"),
-    ],
-    ids=["plain", "sensitive-key", "declared-migration", "verified-migration"],
-)
 def test_a_fix_lands_as_it_is_unless_the_node_is_sensitive_and_owes_its_fix_one_review(
     tmp_path: Path,
-    frontmatter: dict[str, object],
-    verified: str | None,
-    action: Action,
-    shown: str,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     claims.landing = FakeLanding()
-    add(
-        claims,
-        "T1",
-        status=Status.FIXED,
-        outcome=Outcome.REJECT,
-        fix_for=Outcome.REJECT,
-        review_cycles=1,
-    )
-    claims.nodes.save_node(stored(claims, "T1").model_copy(update={"frontmatter": frontmatter}))
-    if verified is not None:
-        claims.nodes.add_verification(
-            NodeVerification(
-                node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path=verified
-            )
-        )
-    on_branch(claims.root / "api", "tm/T1", "a.py", "a = 1\n")
+    cases: list[tuple[str, dict[str, object], str | None, Action, str]] = [
+        ("plain", {}, None, Action.MERGE, "WAITING_MERGE"),
+        ("sensitive-key", {"sensitive": "tenant"}, None, Action.REVIEW, "WAITING_REVIEW"),
+        (
+            "declared-migration",
+            {"declared_files": [MIGRATION]},
+            None,
+            Action.REVIEW,
+            "WAITING_REVIEW",
+        ),
+        ("verified-migration", {}, MIGRATION, Action.REVIEW, "WAITING_REVIEW"),
+    ]
 
-    assert DisplayView(claims.snapshots).display(stored(claims, "T1")) == shown
-    assert claims.start("T1", "agent", "s1").action == action
+    for name, frontmatter, verified, action, shown in cases:
+        add(
+            claims,
+            name,
+            status=Status.FIXED,
+            outcome=Outcome.REJECT,
+            fix_for=Outcome.REJECT,
+            review_cycles=1,
+        )
+        claims.nodes.save_node(stored(claims, name).model_copy(update={"frontmatter": frontmatter}))
+        if verified is not None:
+            claims.nodes.add_verification(
+                NodeVerification(
+                    node_id=name,
+                    verification_type=VerificationType.FILE_EXISTS,
+                    target_path=verified,
+                )
+            )
+        on_branch(claims.root / "api", f"tm/{name}", "a.py", "a = 1\n")
+
+        assert DisplayView(claims.snapshots).display(stored(claims, name)) == shown
+        assert claims.start(name, "agent", "s1").action == action
 
 
 def test_a_landed_plan_rejected_with_fix_off_fails_and_opens_a_decision(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=False, status=Status.LANDED)
 
     assert claims.start("P", "reviewer", "s1").action == Action.REVIEW
@@ -892,11 +912,14 @@ def test_a_blocked_release_that_closes_a_cycle_is_refused_with_the_cycle(tmp_pat
     assert claims.runtime.get_lease("T1") is not None
 
 
-def test_sweep_returns_an_expired_claim_to_where_it_was_claimed_from(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+def test_sweep_returns_an_expired_claim_to_where_it_was_claimed_from(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1", ttl=1)
-    time.sleep(1.5)
+    clock.into("taskmanager.db.runtime_repo")
+    clock.advance(2)
 
     assert claims.sweep() == ["T1"]
     node = stored(claims, "T1")
@@ -904,7 +927,7 @@ def test_sweep_returns_an_expired_claim_to_where_it_was_claimed_from(tmp_path: P
 
 
 def test_sweep_restores_a_mid_step_node_with_no_lease_row(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(
         claims,
         "T1",
@@ -918,7 +941,7 @@ def test_sweep_restores_a_mid_step_node_with_no_lease_row(tmp_path: Path) -> Non
 
 
 def test_a_merge_claim_starts_a_landing_job_and_returns_at_once(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
     landing = FakeLanding()
     claims.landing = landing
@@ -1007,23 +1030,23 @@ def test_a_container_with_code_on_its_branch_stops_at_implemented(tmp_path: Path
     assert stored(claims, "P").status == Status.IMPLEMENTED
 
 
-@pytest.mark.parametrize("to", [Status.LANDED, Status.COMPLETED])
 def test_a_reset_to_landed_code_is_refused_while_the_branch_is_not_on_its_target(
-    tmp_path: Path, to: Status
+    tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     on_branch(claims.root / "api", "tm/T1", "a.py", "a = 1\n")
 
-    with pytest.raises(OperationError, match="is not on main"):
-        claims.reset("T1", to, "landed by hand")
-    assert stored(claims, "T1").status == Status.REVIEWED
+    for to in (Status.LANDED, Status.COMPLETED):
+        with pytest.raises(OperationError, match="is not on main"):
+            claims.reset("T1", to, "landed by hand")
+        assert stored(claims, "T1").status == Status.REVIEWED
 
 
 def test_deferring_a_node_others_depend_on_opens_one_decision_for_the_dependents(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "D")
     add(claims, "T1", depends=("D",))
     add(claims, "T2", depends=("D",))
@@ -1047,7 +1070,7 @@ def test_defer_is_refused_mid_step(tmp_path: Path) -> None:
 def test_reopen_returns_a_deferred_task_to_ready_with_counters_cleared_and_the_note_kept(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.DEFERRED, step_failures=2, review_cycles=1)
 
     assert claims.reopen("T1", "the vendor shipped") == Status.READY
@@ -1058,7 +1081,7 @@ def test_reopen_returns_a_deferred_task_to_ready_with_counters_cleared_and_the_n
 
 
 def test_reopen_is_refused_while_an_open_decision_blocks_the_node(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.FAILED)
     claims.ops.add_decision("Abandon T1?", blocks=["T1"])
 
@@ -1080,16 +1103,17 @@ def test_reopen_with_a_new_branch_keeps_the_old_one_under_a_numbered_name(tmp_pa
 
 
 def test_a_node_the_lifecycle_refuses_to_expire_does_not_stop_the_sweep_for_its_siblings(
-    tmp_path: Path,
+    tmp_path: Path, clock: FakeClock
 ) -> None:
-    from datetime import UTC, datetime, timedelta
+    from datetime import timedelta
 
     from taskmanager.core.models import Lease
 
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "BAD", status=Status.FAILED)
     add(claims, "OK", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    stale = datetime.now(tz=UTC) - timedelta(hours=1)
+    clock.into("taskmanager.db.runtime_repo")
+    stale = clock.now() - timedelta(hours=1)
     for node_id in ("BAD", "OK"):
         claims.runtime.acquire_lease(
             Lease(
@@ -1113,7 +1137,7 @@ def test_a_node_the_lifecycle_refuses_to_expire_does_not_stop_the_sweep_for_its_
 def test_a_child_reopens_under_its_rolled_up_exit_only_once_the_container_is_reopened(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN)
     add(claims, "P-a", parent="P")
     claims.defer("P-a", "later")
@@ -1134,7 +1158,7 @@ def test_a_child_reopens_under_its_rolled_up_exit_only_once_the_container_is_reo
 def test_a_container_claimed_just_before_a_reopen_commits_refuses_the_reopen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.IMPLEMENTED)
     add(claims, "U", parent="P", status=Status.COMPLETED)
     add(claims, "T", parent="P", status=Status.DEFERRED)
@@ -1228,7 +1252,7 @@ def test_a_step_closes_only_under_the_token_its_claim_returned(tmp_path: Path) -
 def test_a_handed_over_job_gets_a_new_token_and_the_parked_one_closes_nothing(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
     claims.landing = FakeLanding()
     merged = claims.start("T1", "merger", "s1")
@@ -1296,7 +1320,7 @@ def test_an_investigate_answer_cannot_reopen_a_child_under_a_set_aside_container
 ) -> None:
     from taskmanager.engine.decisions import open_failed_decision
 
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN)
     add(claims, "P-a", parent="P", status=Status.FAILED)
     add(claims, "P-b", parent="P")
@@ -1310,35 +1334,33 @@ def test_an_investigate_answer_cannot_reopen_a_child_under_a_set_aside_container
     assert stored(claims, decision).status == "OPEN"
 
 
-@pytest.mark.parametrize(
-    ("status", "claimed_from", "refusal"),
-    [
-        (Status.FAILED, None, "reopen P first"),
-        (Status.MERGING, Status.IMPLEMENTED, "P is in a step"),
-    ],
-    ids=["failed", "in-a-step"],
-)
 def test_an_investigate_answer_cannot_reopen_a_child_under_a_failed_or_stepping_container(
-    tmp_path: Path, status: Status, claimed_from: Status | None, refusal: str
+    tmp_path: Path,
 ) -> None:
     from taskmanager.engine.decisions import open_failed_decision
 
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "P", NodeKind.PLAN, status=status, claimed_from=claimed_from)
-    add(claims, "P-a", parent="P", status=Status.FAILED)
-    decision = open_failed_decision(claims.ops, "P-a", "its step failed", "")
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
+    cases = [
+        ("failed", Status.FAILED, None, "reopen failed first"),
+        ("stepping", Status.MERGING, Status.IMPLEMENTED, "stepping is in a step"),
+    ]
 
-    with pytest.raises(OperationError, match=refusal):
-        claims.ops.answer_decision(decision, option="investigate")
+    for plan, status, claimed_from, refusal in cases:
+        add(claims, plan, NodeKind.PLAN, status=status, claimed_from=claimed_from)
+        add(claims, f"{plan}-a", parent=plan, status=Status.FAILED)
+        decision = open_failed_decision(claims.ops, f"{plan}-a", "its step failed", "")
 
-    assert stored(claims, "P-a").status == Status.FAILED
-    assert stored(claims, decision).status == "OPEN"
+        with pytest.raises(OperationError, match=refusal):
+            claims.ops.answer_decision(decision, option="investigate")
+
+        assert stored(claims, f"{plan}-a").status == Status.FAILED
+        assert stored(claims, decision).status == "OPEN"
 
 
 def test_an_investigate_answer_ends_a_parked_landing_s_red_target_wait(tmp_path: Path) -> None:
     from taskmanager.engine.decisions import open_failed_decision
 
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.FAILED)
     claims.nodes.add_condition(
         Condition(
@@ -1376,7 +1398,7 @@ def test_reopening_a_container_on_a_new_branch_retires_it_where_only_a_set_aside
 def test_main_and_a_container_branch_red_at_one_sha_each_get_their_own_decision(
     tmp_path: Path,
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     sha = "a" * 40
     for node_id, target in (("T1", "main"), ("T2", "tm/P")):
         add(claims, node_id)
@@ -1500,7 +1522,7 @@ def test_an_open_red_target_decision_stored_with_its_repository_s_slash_is_reuse
 
 
 def test_escalating_red_targets_selects_every_node_only_once(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1")
 
     node_selects: list[str] = []
@@ -1526,7 +1548,7 @@ def test_escalating_red_targets_selects_every_node_only_once(tmp_path: Path) -> 
 def test_counting_a_stopped_job_keeps_an_edit_that_committed_after_the_count_began(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1")
     real = claims.nodes.transaction
 
@@ -1612,38 +1634,33 @@ def test_a_check_and_a_note_are_recorded_only_under_the_implement_or_fix_lease(
     assert claims.nodes.get_checks("T1") == [] and claims.nodes.get_notes("T1") == []
 
 
-@pytest.mark.parametrize(
-    ("deleted", "test"), [("", "t"), (" ", "t"), ("a.py:g", ""), ("a.py:g", " ")]
-)
-def test_a_check_names_its_deletion_and_a_red_one_its_test(
-    tmp_path: Path, deleted: str, test: str
-) -> None:
+def test_a_check_names_its_deletion_and_a_red_one_its_test(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
     claims.start("T1", "implementer", "s1")
 
-    with pytest.raises(OperationError, match="--deleted"):
-        claims.add_check("T1", deleted, test)
-    assert claims.nodes.get_checks("T1") == []
+    for deleted, test in [("", "t"), (" ", "t"), ("a.py:g", ""), ("a.py:g", " ")]:
+        with pytest.raises(OperationError, match="--deleted"):
+            claims.add_check("T1", deleted, test)
+        assert claims.nodes.get_checks("T1") == []
 
 
-@pytest.mark.parametrize("text", ["", " ", "two\nlines"])
-def test_a_note_is_one_line(tmp_path: Path, text: str) -> None:
+def test_a_note_is_one_line(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
     claims.start("T1", "implementer", "s1")
 
-    with pytest.raises(OperationError, match="one line"):
-        claims.add_note("T1", text)
+    for text in ("", " ", "two\nlines"):
+        with pytest.raises(OperationError, match="one line"):
+            claims.add_note("T1", text)
     assert claims.add_note("T1", "  the brief names a.py; the tree has b.py ").text == (
         "the brief names a.py; the tree has b.py"
     )
     assert claims.add_note("T1", "verify row 2 red").number == 2
 
 
-@pytest.mark.parametrize("write", ["check", "note"])
 def test_a_check_or_note_is_refused_when_the_lease_lapses_before_the_write_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
@@ -1658,9 +1675,11 @@ def test_a_check_or_note_is_refused_when_the_lease_lapses_before_the_write_lock(
 
     monkeypatch.setattr(Claims, "live", staticmethod(lapses_after_the_first_check))
 
-    with pytest.raises(OperationError, match="holds no live lease"):
-        if write == "check":
-            claims.add_check("T1", "a.py:g", "t", token=lease.token)
-        else:
-            claims.add_note("T1", "x", token=lease.token)
-    assert claims.nodes.get_checks("T1") == [] and claims.nodes.get_notes("T1") == []
+    for write in ("check", "note"):
+        checks.clear()
+        with pytest.raises(OperationError, match="holds no live lease"):
+            if write == "check":
+                claims.add_check("T1", "a.py:g", "t", token=lease.token)
+            else:
+                claims.add_note("T1", "x", token=lease.token)
+        assert claims.nodes.get_checks("T1") == [] and claims.nodes.get_notes("T1") == []

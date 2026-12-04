@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from integration.flow_estate import initialised, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
 from taskmanager.core.lifecycle import Cycle
 from taskmanager.core.status import Outcome, Status
@@ -27,7 +28,7 @@ def nodes(root: Path) -> NodeRepository:
 def seeded(root: Path) -> tuple[str, str]:
     """A failed task due an investigation back to REVIEWED, and a ready one investigated twice
     before."""
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+    initialised(root)
     ops = create_container(root).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1")

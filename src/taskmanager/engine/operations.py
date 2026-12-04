@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
@@ -273,6 +273,23 @@ def validated_write(
         if refusals:
             code = 409 if any(r.rule in _CONFLICT_RULES for r in refusals) else 400
             raise OperationError(prefix + "; ".join(r.message for r in refusals), code)
+
+
+@dataclass(frozen=True)
+class VerifiedSet:
+    """One task's rows as `verify_all` ran them, and the seconds the set took."""
+
+    node_id: str
+    results: list[VerificationResult]
+    seconds: float
+
+    @property
+    def passed(self) -> bool:
+        return all(r.passed for r in self.results)
+
+    @property
+    def cached(self) -> int:
+        return sum(r.cached for r in self.results)
 
 
 class Operations:
@@ -1031,6 +1048,11 @@ class Operations:
     def run_verifications(
         self, task_id: str | None, ref: str | None = None
     ) -> tuple[bool, list[VerificationResult]]:
+        sets = self.verify_sets(task_id, ref)
+        return all(s.passed for s in sets), [r for s in sets for r in s.results]
+
+    def verify_sets(self, task_id: str | None, ref: str | None = None) -> list[VerifiedSet]:
+        """Each task's rows run as one set under its own `verify_budget`, in task order."""
         if ref is not None and not task_id:
             raise OperationError("--ref checks one task's repo; pass a task id", 400)
 
@@ -1056,33 +1078,45 @@ class Operations:
 
         # With no ref asked for, each task is read on its own branch until it lands, then where
         # its chain lands at the top.
-        nodes = {v.node_id for v in vers}
-        branches = {n: self.landing_branch(n, repo_for_node[n]) for n in nodes}
-        refs = {n: ref if ref is not None else self._own_branch_ref(n, branches[n]) for n in nodes}
-        timeout = ConfigStore(self._project_root()).project().verify_timeout
-        results = [
-            self.verification_engine.verify_assertion(
-                v,
-                target_repo=repo_for_node[v.node_id],
-                ref=refs[v.node_id],
-                branch=branches[v.node_id],
-                timeout=timeout,
+        by_node: dict[str, list[NodeVerification]] = {}
+        for v in vers:
+            by_node.setdefault(v.node_id, []).append(v)
+        branches = {n: self.landing_branch(n, repo_for_node[n]) for n in by_node}
+        refs = {
+            n: ref if ref is not None else self._own_branch_ref(n, branches[n]) for n in by_node
+        }
+        config = ConfigStore(self._project_root()).project()
+        engine = self.verification_engine
+        sets: list[VerifiedSet] = []
+        for n, rows in by_node.items():
+            began = engine.clock.monotonic()
+            results = engine.verify_all(
+                rows,
+                repo_for_node,
+                branch_for_node=branches,
+                timeout=config.verify_timeout,
+                jobs=config.verify_jobs,
+                budget=config.verify_budget,
+                ref_for_node=refs,
             )
-            for v in vers
-        ]
-        for i, (v, r) in enumerate(zip(vers, results, strict=True)):
-            n = v.node_id
-            if r.passed or refs[n] is not None:
-                continue
-            if why := self._unread(n, repo_for_node[n], branches[n]):
-                results[i] = replace(r, message=f"{r.message}; {why}")
-        all_passed = all(r.passed for r in results)
+            if refs[n] is None and not all(r.passed for r in results):
+                why = self._unread(n, repo_for_node[n], branches[n])
+                results = [
+                    r if r.passed or why is None else replace(r, message=f"{r.message}; {why}")
+                    for r in results
+                ]
+            sets.append(VerifiedSet(n, results, engine.clock.monotonic() - began))
         self._ledger(
             LedgerCommand.VERIFICATION_RUN,
             target_id=task_id,
-            payload={"passed": all_passed, "count": len(results)},
+            payload={
+                "passed": all(s.passed for s in sets),
+                "count": sum(len(s.results) for s in sets),
+                "cached": sum(r.cached for s in sets for r in s.results),
+                "seconds": round(sum(s.seconds for s in sets), 1),
+            },
         )
-        return all_passed, results
+        return sets
 
     def _own_branch_ref(self, node_id: str, landing: str) -> str | None:
         """`node_id`'s own branch, in its repository or a container's first; None while it does

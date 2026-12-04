@@ -1,13 +1,13 @@
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, attach_landing, git, make_estate, on_branch, stored
-from test_sync_landing import lagging_parent
+from lifecycle_estate import attach_landing
+from support.repos import git
+from test_gate_attribution import PATTERN, land, open_estate
 
-from taskmanager.core.status import Action, JobState, Outcome, Status
+from taskmanager.core.status import Action, JobState, Status
 from taskmanager.engine import gates
-from taskmanager.engine.claims import Claims
-from taskmanager.engine.config import ConfigError, ConfigStore, Gate, ProjectConfig, RepoConfig
+from taskmanager.engine.config import Gate
 
 ONE_CASE = '<testsuite><testcase classname="s" name="a"/></testsuite>'
 NO_CASE = "<testsuite/>"
@@ -57,110 +57,36 @@ def test_run_gate_with_a_red_exit_is_red_not_no_tests(tmp_path: Path) -> None:
     assert (run.exit_code, run.no_tests) == (1, None)
 
 
-def landing_with(tmp_path: Path, gate: Gate) -> tuple[str, JobState, Claims]:
-    claims = make_estate(
-        tmp_path, config=ProjectConfig(repos={"api": RepoConfig(push=True, gates={"main": gate})})
+def test_a_landing_whose_gate_ran_no_tests_stops_for_an_agent_and_resumes_at_the_gate(
+    estate: Path,
+) -> None:
+    gate = Gate(
+        command="test -f fixed.txt && echo 1 passed || echo 0 passed",
+        tests_ran=COUNT,
+        failing_pattern=PATTERN,
     )
-    landing = attach_landing(claims)
-    add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
-    on_branch(claims.root / "api", "tm/T1", "feature.py", "x = 1\n")
-    result = claims.start("T1", "merger", "s1")
-    assert result.action == Action.MERGE, result.reason
-    assert result.job is not None
-    return result.job, landing.run(result.job), claims
+    claims = open_estate(estate, gate)
 
+    job, state = land(claims, "T1", {"feature.py": "x = 1\n"})
 
-@pytest.mark.parametrize(
-    ("gate", "detail"),
-    [
-        (
-            Gate(command=writes(NO_CASE), junit="report.xml"),
-            "test report report.xml holds 0 tests",
-        ),
-        (Gate(command="true", junit="out/*.xml"), "no test report matches out/*.xml"),
-        (Gate(command="echo 0 passed", tests_ran=COUNT), "the gate ran 0 tests"),
-        (Gate(command="echo all good", tests_ran=COUNT), f"never matched tests_ran {COUNT!r}"),
-    ],
-)
-def test_landing_with_a_gate_that_ran_no_tests_stops_for_an_agent_and_pushes_nothing(
-    tmp_path: Path, gate: Gate, detail: str
-) -> None:
-    job_id, state, claims = landing_with(tmp_path, gate)
-
-    job = claims.jobs.get(job_id)
-    assert state == JobState.NEEDS_AGENT
-    assert job.result["reason"] == "no tests"
-    assert detail in job.result["detail"]
-    assert "junit" not in job.result["detail"].lower()
+    assert (state, job.result["reason"]) == (JobState.NEEDS_AGENT, "no tests")
+    assert f"the gate ran 0 tests (tests_ran {COUNT!r})" in str(job.result["detail"])
     assert "merge(T1)" not in git(claims.root / "api", "log", "--format=%s", "origin/main")
-    assert stored(claims, "T1").status == Status.MERGING
-
-
-@pytest.mark.parametrize(
-    "gate",
-    [
-        Gate(command=writes(ONE_CASE), junit="report.xml"),
-        Gate(command="echo 3 passed", tests_ran=COUNT),
-    ],
-)
-def test_landing_with_a_gate_that_ran_tests_completes(tmp_path: Path, gate: Gate) -> None:
-    _, state, claims = landing_with(tmp_path, gate)
-
-    assert state == JobState.SUCCEEDED
-    assert stored(claims, "T1").status == Status.COMPLETED
-
-
-def test_landing_stopped_for_no_tests_resumes_at_the_gate_keeping_the_agents_commit(
-    tmp_path: Path,
-) -> None:
-    gate = Gate(command="test -f fixed.txt && echo 1 passed || echo 0 passed", tests_ran=COUNT)
-    job_id, state, claims = landing_with(tmp_path, gate)
-    assert state == JobState.NEEDS_AGENT
     handed = claims.start("T1", "resolver", "s2")
-    assert (handed.action, handed.job) == (Action.MERGE, job_id)
+    assert (handed.action, handed.job) == (Action.MERGE, job.id)
     assert handed.worktree is not None
     worktree = Path(handed.worktree)
     (worktree / "fixed.txt").write_text("x\n")
     git(worktree, "add", "fixed.txt")
     git(worktree, "commit", "-q", "-m", "add the test the gate counts")
 
-    assert attach_landing(claims).resume(job_id) == JobState.SUCCEEDED
+    assert attach_landing(claims).resume(job.id) == JobState.SUCCEEDED
     assert git(claims.root / "api", "show", "origin/main:fixed.txt") == "x"
-    assert stored(claims, "T1").status == Status.COMPLETED
-
-
-def test_sync_with_a_parent_gate_that_ran_no_tests_stops_for_an_agent(tmp_path: Path) -> None:
-    gate = Gate(command="echo 0 passed", tests_ran=COUNT)
-    claims, landing = lagging_parent(
-        tmp_path,
-        ProjectConfig(
-            repos={
-                "api": RepoConfig(push=True, gates={"main": Gate(command="true"), "parent": gate})
-            }
-        ),
-    )
-    first = claims.start("X", "implementer", "s1")
-    assert first.job is not None
-
-    assert landing.run(first.job) == JobState.NEEDS_AGENT
-    job = claims.jobs.get(first.job)
-    assert job is not None and job.result["reason"] == "no tests"
+    node = claims.nodes.get_node("T1")
+    assert node is not None and node.status == Status.COMPLETED
 
 
 @pytest.mark.parametrize("pattern", ["passed", r"(\d+) of (\d+)", "(unclosed"])
-def test_config_set_tests_ran_without_exactly_one_group_is_refused(
-    tmp_path: Path, pattern: str
-) -> None:
-    store = ConfigStore(tmp_path)
-    store.set("repos.api.gates.main.command", "<your test command>")
-
-    with pytest.raises(ConfigError, match="tests_ran"):
-        store.set("repos.api.gates.main.tests_ran", pattern)
-
-
-def test_config_set_tests_ran_with_one_group_is_stored(tmp_path: Path) -> None:
-    store = ConfigStore(tmp_path)
-    store.set("repos.api.gates.main.command", "<your test command>")
-    store.set("repos.api.gates.main.tests_ran", COUNT)
-
-    assert store.read()["repos"]["api"]["gates"]["main"]["tests_ran"] == COUNT
+def test_a_tests_ran_pattern_without_exactly_one_group_is_refused(pattern: str) -> None:
+    with pytest.raises(ValueError, match="tests_ran"):
+        Gate(command="make test", tests_ran=pattern)

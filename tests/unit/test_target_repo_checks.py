@@ -26,14 +26,12 @@ def git_init(path: Path) -> None:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
+def root(estate: Path) -> Path:
     """A clone that `tm init` ran in, as the README's quickstart sets one up, with one more
     repository cloned under it."""
-    project = tmp_path / "project"
-    git_init(project)
-    git_init(project / "api")
-    assert tm(project, "init")[0] == 0
-    return project
+    git_init(estate)
+    git_init(estate / "api")
+    return estate
 
 
 def import_task(root: Path, repo: str) -> tuple[int, str]:
@@ -120,23 +118,6 @@ def discovered(root: Path) -> dict[str, Any]:
     return data
 
 
-def test_discovery_holds_a_node_whose_repo_has_no_main_gate_naming_the_key(root: Path) -> None:
-    assert import_task(root, ".")[0] == 0
-    held = (
-        "P-T: repos...gates.main is not configured, so nothing lands in .; set it with "
-        '`tm config set repos...gates.main.command "<your test command>"`'
-    )
-
-    data = discovered(root)
-
-    assert data["chosen"] == []
-    assert held in data["held"]
-
-    assert tm(root, "config", "set", "repos...gates.main.command", "true")[0] == 0
-
-    assert [entry["id"] for entry in discovered(root)["chosen"]] == ["P-T"]
-
-
 def test_claim_of_a_node_whose_repo_has_no_main_gate_is_refused_with_the_discovery_hold(
     root: Path, tmp_path: Path
 ) -> None:
@@ -152,10 +133,14 @@ def test_claim_of_a_node_whose_repo_has_no_main_gate_is_refused_with_the_discove
 
     assert code == 3, output
     assert held in " ".join(output.split())
-    assert f"P-T: {held}" in discovered(root)["held"]
+    held_by_discovery = discovered(root)
+    assert held_by_discovery["chosen"] == []
+    assert f"P-T: {held}" in held_by_discovery["held"]
 
     assert tm(root, "config", "set", "repos...gates.main.command", "true")[0] == 0
+    assert tm(root, "config", "set", "repos...gates.main.failing_pattern", r"^(FAIL \S+)$")[0] == 0
 
+    assert [entry["id"] for entry in discovered(root)["chosen"]] == ["P-T"]
     code, output = tm(root, *start)
     assert code != 3, output
     assert "gates.main" not in output

@@ -18,14 +18,9 @@ CODEX_JSON = json.dumps(
 AGY_OUT = "Fetching available models...\\ngemini-3\\tGemini 3\\nclaude-x\\tClaude X"
 
 
-@pytest.fixture
-def estate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    root = tmp_path / "estate"
-    root.mkdir()
-    monkeypatch.setenv("TM_ROOT", str(root))
-    res = CliRunner().invoke(app, ["init", "--yes", "--path", str(root)])
-    assert res.exit_code == 0, res.output
-    return root
+@pytest.fixture(autouse=True)
+def _estate_root(estate: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TM_ROOT", str(estate))
 
 
 @pytest.fixture

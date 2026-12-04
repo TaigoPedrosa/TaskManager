@@ -1,8 +1,10 @@
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
+from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -137,10 +139,8 @@ def _write(db_file: Path, statement: str) -> None:
         conn.close()
 
 
-@pytest.fixture
-def estate(tmp_path: Path) -> Path:
-    _schema_10(tmp_path / ".taskmanager" / "state.db")
-    return tmp_path
+def _schema_10_estate(tm_dir: Path) -> None:
+    _schema_10(tm_dir / "state.db")
 
 
 def _migrate(root: Path) -> None:
@@ -148,6 +148,25 @@ def _migrate(root: Path) -> None:
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
     assert f"Migrated state.db from schema 10 to {STATE_SCHEMA_VERSION}" in said
+
+
+def _migrated_estate(tm_dir: Path) -> None:
+    root = tm_dir.parent / "root"
+    _schema_10_estate(root / ".taskmanager")
+    _migrate(root)
+    shutil.copytree(root / ".taskmanager", tm_dir, dirs_exist_ok=True)
+
+
+@pytest.fixture
+def estate(tmp_path: Path) -> Path:
+    copy_of("schema-10-every-node-shape", _schema_10_estate, tmp_path / ".taskmanager")
+    return tmp_path
+
+
+@pytest.fixture
+def migrated(tmp_path: Path) -> Path:
+    copy_of("schema-11-migrated", _migrated_estate, tmp_path / ".taskmanager")
+    return tmp_path
 
 
 def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
@@ -167,7 +186,7 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
 
     _migrate(estate)
 
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(11,)]
+    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(12,)]
     assert {name: _rows(state_db, query) for name, query in tables.items()} == before
 
 
@@ -235,9 +254,8 @@ def test_after_migration_11_a_failed_node_is_claimed_into_its_investigation(esta
 
 
 @pytest.mark.parametrize("status", ["READY", "IMPLEMENTED", "REVIEWED", "FIXED", "LANDED"])
-def test_after_migration_11_resume_at_takes_a_stable_status(estate: Path, status: str) -> None:
-    state_db = estate / ".taskmanager" / "state.db"
-    _migrate(estate)
+def test_after_migration_11_resume_at_takes_a_stable_status(migrated: Path, status: str) -> None:
+    state_db = migrated / ".taskmanager" / "state.db"
 
     _write(state_db, f"UPDATE nodes SET resume_at = '{status}' WHERE id = 'STILL-OPEN'")
 
@@ -247,18 +265,16 @@ def test_after_migration_11_resume_at_takes_a_stable_status(estate: Path, status
 @pytest.mark.parametrize(
     "status", ["IMPLEMENTING", "MERGING", "INVESTIGATING", "COMPLETED", "FAILED", "DEFERRED", ""]
 )
-def test_after_migration_11_resume_at_refuses_anything_else(estate: Path, status: str) -> None:
-    state_db = estate / ".taskmanager" / "state.db"
-    _migrate(estate)
+def test_after_migration_11_resume_at_refuses_anything_else(migrated: Path, status: str) -> None:
+    state_db = migrated / ".taskmanager" / "state.db"
 
     with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
         _write(state_db, f"UPDATE nodes SET resume_at = '{status}' WHERE id = 'STILL-OPEN'")
     assert _rows(state_db, "SELECT resume_at FROM nodes WHERE id = 'STILL-OPEN'") == [(None,)]
 
 
-def test_after_migration_11_investigations_is_a_count_never_below_zero(estate: Path) -> None:
-    state_db = estate / ".taskmanager" / "state.db"
-    _migrate(estate)
+def test_after_migration_11_investigations_is_a_count_never_below_zero(migrated: Path) -> None:
+    state_db = migrated / ".taskmanager" / "state.db"
 
     _write(state_db, "UPDATE nodes SET investigations = 3 WHERE id = 'NONE'")
     with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
@@ -277,10 +293,9 @@ def test_after_migration_11_investigations_is_a_count_never_below_zero(estate: P
     ],
 )
 def test_after_migration_11_only_an_investigation_is_claimed_from_failed(
-    estate: Path, status: str, claimed_from: str | None
+    migrated: Path, status: str, claimed_from: str | None
 ) -> None:
-    state_db = estate / ".taskmanager" / "state.db"
-    _migrate(estate)
+    state_db = migrated / ".taskmanager" / "state.db"
 
     conn = sqlite3.connect(state_db)
     try:

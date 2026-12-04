@@ -8,14 +8,21 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from lifecycle_estate import unsynced  # noqa: F401
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
+from taskmanager.core.enums import NodeKind
+from taskmanager.core.status import Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.engine.stepgraph import SnapNode, Snapshot
+from taskmanager.engine.validation import _crossings
 from taskmanager.web.app import create_app
 
 TARGET = "release/x"
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
@@ -32,9 +39,8 @@ def task(task_id: str, status: str, *depends_on: str) -> dict[str, Any]:
     return {"id": task_id, "title": task_id, "status": status, "depends_on": list(depends_on)}
 
 
-def estate(root: Path, waiter: str, dep: str) -> Path:
+def edge_estate(root: Path, waiter: str, dep: str) -> Path:
     """A and W both land on main, W-P-w waiting on A-P-a, each at the status given."""
-    assert tm(root, "init")[0] == 0
     for document in (
         spec("A", [task("A-P-a", dep)]),
         spec("W", [task("W-P-w", waiter, "A-P-a")]),
@@ -73,33 +79,47 @@ def land_on(root: Path) -> object:
     return node.frontmatter.get("land_on")
 
 
-@pytest.mark.parametrize("route", ROUTES)
+def crossings(waiter: Status, dep: Status) -> list[str]:
+    """W (on release/x) under a plan, depending on A (on main), each at the status given."""
+    nodes = {
+        "A": SnapNode("A", NodeKind.TASK, status=dep, top="main"),
+        "W": SnapNode("W", NodeKind.TASK, status=waiter, top=TARGET),
+    }
+    return [r.message for r in _crossings(Snapshot(nodes, [("W", "A")])).values()]
+
+
 @pytest.mark.parametrize(
-    ("waiter", "dep"),
+    ("waiter", "dep", "refused"),
     [
-        ("COMPLETED", "COMPLETED"),
-        ("COMPLETED", "READY"),
-        ("SUPERSEDED", "READY"),
-        ("READY", "COMPLETED"),
+        (Status.READY, Status.READY, True),
+        (Status.COMPLETED, Status.COMPLETED, False),
+        (Status.COMPLETED, Status.READY, False),
+        (Status.SUPERSEDED, Status.READY, False),
+        (Status.READY, Status.COMPLETED, False),
     ],
-    ids=["both-completed", "waiter-completed", "waiter-superseded", "dep-completed"],
 )
-def test_moving_land_on_across_an_edge_with_a_finished_end_is_accepted(
-    tmp_path: Path, route: str, waiter: str, dep: str
+def test_an_edge_across_two_targets_is_refused_only_while_both_ends_still_land(
+    waiter: Status, dep: Status, refused: bool
 ) -> None:
-    root = estate(tmp_path, waiter, dep)
+    found = crossings(waiter, dep)
 
-    accepted, output = ROUTES[route](root)
-
-    assert accepted, output
-    assert land_on(root) == TARGET
+    assert found == (
+        [
+            (
+                f"W: depends on A, which lands on main, but W lands on {TARGET}; remove the "
+                "edge, or land both on one target"
+            )
+        ]
+        if refused
+        else []
+    )
 
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_moving_land_on_across_an_edge_whose_ends_still_land_is_refused(
-    tmp_path: Path, route: str
+    estate: Path, route: str
 ) -> None:
-    root = estate(tmp_path, "READY", "READY")
+    root = edge_estate(estate, "READY", "READY")
 
     accepted, output = ROUTES[route](root)
 
@@ -111,14 +131,13 @@ def test_moving_land_on_across_an_edge_whose_ends_still_land_is_refused(
     assert land_on(root) is None
 
 
-@pytest.mark.parametrize(("dep", "accepted"), [("COMPLETED", True), ("READY", False)])
-def test_an_edge_drawn_to_another_target_is_refused_only_while_its_dep_still_lands(
-    tmp_path: Path, dep: str, accepted: bool
+@pytest.mark.parametrize("route", ROUTES)
+def test_moving_land_on_across_an_edge_with_a_finished_end_is_accepted(
+    estate: Path, route: str
 ) -> None:
-    root = estate(tmp_path, "READY", dep)
-    assert tm(root, "task", "depends", "W-P-w", "--remove", "A-P-a")[0] == 0
-    assert by_cli(root)[0]
+    root = edge_estate(estate, "COMPLETED", "READY")
 
-    code, output = tm(root, "task", "depends", "W-P-w", "--add", "A-P-a")
+    accepted, output = ROUTES[route](root)
 
-    assert (code == 0) is accepted, output
+    assert accepted, output
+    assert land_on(root) == TARGET

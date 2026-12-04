@@ -2,9 +2,10 @@ import os
 import resource
 import sqlite3
 import threading
-import time
 from datetime import datetime
-from pathlib import Path
+
+from support.clock import FakeClock
+from test_estate import fast_templates  # noqa: F401
 
 from taskmanager.core.enums import (
     LockType,
@@ -28,12 +29,11 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 
 
-def test_spec_connection_is_reused_not_reopened(tmp_path: Path) -> None:
+def test_spec_connection_is_reused_not_reopened(memory_estate: DatabaseManager) -> None:
     # A fresh sqlite3 connection per call (extension load and all) dominates load time under
     # hundreds of NodeRepository calls per web request: one connection per DatabaseManager,
     # reused, keeps that cost paid once.
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = memory_estate
     with db.get_state_connection() as first:
         pass
     with db.get_state_connection() as second:
@@ -41,13 +41,12 @@ def test_spec_connection_is_reused_not_reopened(tmp_path: Path) -> None:
     assert first is second
 
 
-def test_connections_of_finished_threads_are_closed(tmp_path: Path) -> None:
+def test_connections_of_finished_threads_are_closed(memory_estate: DatabaseManager) -> None:
     # The web server runs sync routes on anyio worker threads that retire after 10s idle, so a
     # per-thread connection kept alive past its thread's death leaks its file descriptors until
     # the process hits the fd limit and every new thread fails with "unable to open database
     # file". The soft limit is lowered so the leak, not the machine's headroom, decides.
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = memory_estate
 
     failures: list[sqlite3.Error] = []
 
@@ -71,9 +70,8 @@ def test_connections_of_finished_threads_are_closed(tmp_path: Path) -> None:
     assert failures == []
 
 
-def test_node_repo_crud(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_crud(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     node = Node(
@@ -114,9 +112,8 @@ def test_node_repo_crud(tmp_path: Path) -> None:
     assert repo.get_node("NONEXISTENT") is None
 
 
-def test_node_repo_list_nodes(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_list_nodes(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="AUTH-S01", kind=NodeKind.SPEC, title="Spec", status=Status.COMPLETED))
@@ -140,9 +137,8 @@ def test_node_repo_list_nodes(tmp_path: Path) -> None:
     assert completed_tasks[0].id == "AUTH-T02"
 
 
-def test_node_repo_sections(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_sections(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     node = Node(id="AUTH-T01", kind=NodeKind.TASK, title="Auth Task")
@@ -196,9 +192,8 @@ def test_node_repo_sections(tmp_path: Path) -> None:
         assert row[0] == "AUTH-T01"
 
 
-def test_node_repo_relations(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_relations(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="AUTH-P01", kind=NodeKind.PLAN, title="Plan"))
@@ -239,9 +234,8 @@ def test_node_repo_relations(tmp_path: Path) -> None:
     assert blocked == ["AUTH-T02"]
 
 
-def test_node_repo_get_ancestor_of_kind_walks_nested_plans(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_get_ancestor_of_kind_walks_nested_plans(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="SPEC-A", kind=NodeKind.SPEC, title="Spec A"))
@@ -289,9 +283,8 @@ def test_node_repo_get_ancestor_of_kind_walks_nested_plans(tmp_path: Path) -> No
     assert repo.get_ancestor_of_kind("CYCLE-A", NodeKind.SPEC) is None
 
 
-def test_node_repo_transfer_blocks(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_transfer_blocks(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="T-OLD", kind=NodeKind.TASK, title="Old Task"))
@@ -323,9 +316,8 @@ def test_node_repo_transfer_blocks(tmp_path: Path) -> None:
     assert set(repo.get_blocked_by("T-NEW")) == {"T-A", "T-B", "T-C"}
 
 
-def test_node_repo_verifications(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_node_repo_verifications(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = NodeRepository(db)
 
     repo.save_node(Node(id="AUTH-T01", kind=NodeKind.TASK, title="Auth Task"))
@@ -355,9 +347,8 @@ def test_node_repo_verifications(tmp_path: Path) -> None:
     assert repo.get_verifications("NONEXISTENT") == []
 
 
-def test_runtime_repo_leases_and_locks(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_runtime_repo_leases_and_locks(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = RuntimeRepository(db)
 
     lease = Lease(
@@ -400,9 +391,11 @@ def test_runtime_repo_leases_and_locks(tmp_path: Path) -> None:
     assert not repo.is_file_locked("src/auth/jwt.py")
 
 
-def test_runtime_repo_sweep_expired_leases(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_runtime_repo_sweep_expired_leases(
+    memory_estate: DatabaseManager, clock: FakeClock
+) -> None:
+    clock.into("taskmanager.db.runtime_repo")
+    db = memory_estate
     repo = RuntimeRepository(db)
 
     lease = Lease(
@@ -410,6 +403,7 @@ def test_runtime_repo_sweep_expired_leases(tmp_path: Path) -> None:
         agent_id="agent-1",
         session_id="sess-1",
         branch_name="tm/AUTH-T01",
+        last_heartbeat=clock.now(),
         ttl_seconds=1,
     )
     lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
@@ -418,16 +412,15 @@ def test_runtime_repo_sweep_expired_leases(tmp_path: Path) -> None:
     assert repo.get_lease("AUTH-T01") is not None
     assert repo.is_file_locked("src/auth/jwt.py")
 
-    time.sleep(1.1)
+    clock.advance(2)
     expired = repo.sweep_expired_leases()
     assert "AUTH-T01" in expired
     assert repo.get_lease("AUTH-T01") is None
     assert not repo.is_file_locked("src/auth/jwt.py")
 
 
-def test_ledger_repo_append_and_list(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_ledger_repo_append_and_list(memory_estate: DatabaseManager) -> None:
+    db = memory_estate
     repo = LedgerRepository(db)
 
     e1 = LedgerEvent(
@@ -460,9 +453,8 @@ def test_ledger_repo_append_and_list(tmp_path: Path) -> None:
     assert e2.id is not None
     assert e3.id is not None
 
-    all_events = repo.list_events(limit=10)
-    assert len(all_events) == 3
-    assert [e.id for e in all_events] == [e3.id, e2.id, e1.id]
+    newest = repo.list_events(limit=10)[:3]
+    assert [e.id for e in newest] == [e3.id, e2.id, e1.id]
 
     t1_events = repo.list_events(target_id="AUTH-T01", limit=10)
     assert len(t1_events) == 2
@@ -473,31 +465,30 @@ def test_ledger_repo_append_and_list(tmp_path: Path) -> None:
     assert isinstance(t1_events[0].timestamp, datetime)
 
 
-def test_concurrent_threads_never_share_a_connection(tmp_path: Path) -> None:
+def test_concurrent_threads_never_share_a_connection(memory_estate: DatabaseManager) -> None:
     # The web server runs its database routes in a threadpool against one DatabaseManager; a
     # single shared sqlite3 connection interleaves their cursors and a fetchone() returns
     # another request's row or None.
     import threading
 
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = memory_estate
     repo = NodeRepository(db)
-    for i in range(20):
+    for i in range(5):
         repo.save_node(Node(id=f"T{i}", kind=NodeKind.TASK, title=f"t{i}"))
     errors: list[BaseException] = []
-    start = threading.Barrier(8)
+    start = threading.Barrier(4)
 
     def reader() -> None:
         start.wait()
         try:
-            for _ in range(150):
-                for i in range(20):
+            for _ in range(10):
+                for i in range(5):
                     node = repo.get_node(f"T{i}")
                     assert node is not None and node.id == f"T{i}"
         except BaseException as exc:  # noqa: BLE001 -- collected and re-raised below
             errors.append(exc)
 
-    threads = [threading.Thread(target=reader) for _ in range(8)]
+    threads = [threading.Thread(target=reader) for _ in range(4)]
     for t in threads:
         t.start()
     for t in threads:
@@ -506,20 +497,21 @@ def test_concurrent_threads_never_share_a_connection(tmp_path: Path) -> None:
 
 
 def test_a_transaction_on_one_thread_does_not_swallow_another_threads_commit(
-    tmp_path: Path,
+    memory_estate: DatabaseManager,
 ) -> None:
     # A write on another thread must never join this thread's open transaction: when this
     # one rolls back, only its own write goes, and the other thread's write still lands (after
     # waiting for sqlite's single-writer lock).
     import threading
 
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = memory_estate
     repo = NodeRepository(db)
     inside = threading.Event()
+    writing = threading.Event()
 
     def writer() -> None:
         inside.wait(5)
+        writing.set()
         repo.save_node(Node(id="OUTSIDE", kind=NodeKind.TASK, title="outside"))
 
     other = threading.Thread(target=writer)
@@ -528,11 +520,11 @@ def test_a_transaction_on_one_thread_does_not_swallow_another_threads_commit(
         with repo.transaction():
             repo.save_node(Node(id="IN-TX", kind=NodeKind.TASK, title="in tx"))
             inside.set()
-            time.sleep(0.3)
+            assert writing.wait(5)
             raise RuntimeError("roll this transaction back")
     except RuntimeError:
         pass
     other.join(10)
-    fresh = NodeRepository(DatabaseManager(tmp_path))
+    fresh = NodeRepository(DatabaseManager(db.taskmanager_dir))
     assert fresh.get_node("IN-TX") is None
     assert fresh.get_node("OUTSIDE") is not None

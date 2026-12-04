@@ -1,5 +1,6 @@
 """Gate config set key by key, and landing and claim failures that name what to do."""
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -19,13 +20,12 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.status import Action, JobState, Status
-from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine import gates
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 
-TRUE = Gate(command="true", timeout=60)
+TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", timeout=60)
 
 
 def gate(
@@ -36,6 +36,7 @@ def gate(
 
 
 WEB = {"web": {"gates": {"main": gate("make web")}}}
+WEB_REPOS = {"web": {"gates": {"main": {"command": "make web"}}}}
 
 
 def tm(root: Path, *args: str) -> tuple[int, str]:
@@ -44,10 +45,10 @@ def tm(root: Path, *args: str) -> tuple[int, str]:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert tm(tmp_path, "init")[0] == 0
-    assert tm(tmp_path, "config", "set", "repos.web.gates.main.command", "make web")[0] == 0
-    return tmp_path
+def root(estate: Path) -> Path:
+    """An initialised estate whose config holds the `web` repository's main gate alone."""
+    ConfigStore(estate).path.write_text(yaml.safe_dump({"repos": WEB_REPOS}), encoding="utf-8")
+    return estate
 
 
 def stored_repos(root: Path) -> dict[str, Any]:
@@ -240,11 +241,12 @@ def landing_estate(tmp_path: Path, gate_config: Gate = TRUE) -> tuple[Claims, La
 
 def implemented(claims: Claims, node_id: str = "T1") -> Path:
     """`node_id` claimed, built in the worktree its claim cut, and closed, with review off."""
-    add(claims, node_id, review=False, files=["feature.py"])
+    path = f"{node_id}.py"
+    add(claims, node_id, review=False, files=[path])
     claimed = claims.start(node_id, "builder", "s1")
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None
     worktree = Path(claimed.worktree)
-    commit(worktree, "feature.py", "x = 1\n", "feature")
+    commit(worktree, path, "x = 1\n", "feature")
     claims.complete(node_id, token=claimed.token)
     return worktree
 
@@ -255,15 +257,13 @@ def land(claims: Claims, landing: Landing, node_id: str = "T1") -> tuple[str, Jo
     return merge.job, landing.run(merge.job)
 
 
-def test_a_gate_command_with_shell_braces_lands(tmp_path: Path) -> None:
-    command = "test -n \"${HOME}\" && echo a | awk '{print $1}' && test -d {worktree}"
-    claims, landing = landing_estate(tmp_path, Gate(command=command, timeout=60))
-    implemented(claims)
+def test_a_gate_command_with_shell_braces_runs_green(tmp_path: Path) -> None:
+    template = "test -n \"${HOME}\" && echo a | awk '{print $1}' && test -d {worktree}"
+    command = gates.render(template, worktree=str(tmp_path))
 
-    _, state = land(claims, landing)
+    run = gates.run_gate(command, tmp_path, 60, None)
 
-    assert state == JobState.SUCCEEDED
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert run.exit_code == 0, run.tail
 
 
 def test_an_unexpected_error_in_a_step_stops_the_job_for_an_agent(
@@ -342,14 +342,16 @@ def test_a_lease_records_the_worktree_its_claim_cut(tmp_path: Path) -> None:
     assert worktree == str(claims.root / ".worktrees" / "api-T1")
 
 
-def test_a_task_in_the_repository_at_the_tm_root_is_cut_at_its_id(tmp_path: Path) -> None:
-    (tmp_path / "estate").mkdir()
-    root = make_repo(tmp_path / "estate", "solo")
-    tm_dir = root / ".taskmanager"
-    tm_dir.mkdir()
-    DatabaseManager(tm_dir).init_all()
+def test_a_task_in_the_repository_at_the_tm_root_is_cut_at_its_id(
+    tmp_path: Path, estate: Path
+) -> None:
+    (tmp_path / "solo").mkdir()
+    root = make_repo(tmp_path / "solo", "solo")
+    shutil.copytree(estate / ".taskmanager", root / ".taskmanager")
+    ConfigStore(root).path.unlink()
     add(Claims.open(root, ProjectConfig()), "SOLO-A", repo=".")
     assert tm(root, "config", "set", "repos...gates.main.command", "true")[0] == 0
+    assert tm(root, "config", "set", "repos...gates.main.failing_pattern", r"^(FAIL \S+)$")[0] == 0
 
     code, out = tm(root, "task", "start", "SOLO-A", "--agent", "a", "--session", "s")
 
@@ -358,47 +360,44 @@ def test_a_task_in_the_repository_at_the_tm_root_is_cut_at_its_id(tmp_path: Path
     assert (root / ".worktrees" / "SOLO-A" / "README.md").exists()
 
 
-def test_a_completed_landing_removes_the_worktree_and_keeps_the_branch(tmp_path: Path) -> None:
-    claims, landing = landing_estate(tmp_path)
-    worktree = implemented(claims)
-
-    _, state = land(claims, landing)
-
-    assert state == JobState.SUCCEEDED
-    assert stored(claims, "T1").status == Status.COMPLETED
-    assert not worktree.exists()
-    assert str(worktree) not in git(claims.root / "api", "worktree", "list")
-    assert git(claims.root / "api", "branch", "--list", "tm/T1")
+def reset_to_completed(claims: Claims, node_id: str) -> tuple[int, str]:
+    git(claims.root / "api", "push", "-q", "origin", f"tm/{node_id}:main")
+    return tm(
+        claims.root, "task", "reset", node_id, "--to", "COMPLETED", "--note", "landed by hand"
+    )
 
 
-def reset_to_completed(claims: Claims) -> tuple[int, str]:
-    git(claims.root / "api", "push", "-q", "origin", "tm/T1:main")
-    return tm(claims.root, "task", "reset", "T1", "--to", "COMPLETED", "--note", "landed by hand")
-
-
-def test_a_reset_to_completed_removes_the_worktree(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    worktree = implemented(claims)
-
-    code, out = reset_to_completed(claims)
-
-    assert code == 0, out
-    assert not worktree.exists()
-
-
-@pytest.mark.parametrize("through", ["landing", "reset"])
-def test_a_worktree_holding_uncommitted_work_outlives_its_node_s_completion(
-    tmp_path: Path, through: str
+def test_a_completed_landing_removes_its_worktree_unless_it_holds_uncommitted_work(
+    tmp_path: Path,
 ) -> None:
     claims, landing = landing_estate(tmp_path)
-    worktree = implemented(claims)
-    (worktree / "notes.txt").write_text("keep me\n")
+    clean = implemented(claims, "T1")
+    assert land(claims, landing, "T1")[1] == JobState.SUCCEEDED
+    dirty = implemented(claims, "T2")
+    (dirty / "notes.txt").write_text("keep me\n")
 
-    if through == "landing":
-        assert land(claims, landing)[1] == JobState.SUCCEEDED
-    else:
-        code, out = reset_to_completed(claims)
-        assert (code, "Traceback" in out) == (0, False), out
+    assert land(claims, landing, "T2")[1] == JobState.SUCCEEDED
 
     assert stored(claims, "T1").status == Status.COMPLETED
-    assert (worktree / "notes.txt").read_text() == "keep me\n"
+    assert not clean.exists()
+    assert str(clean) not in git(claims.root / "api", "worktree", "list")
+    assert git(claims.root / "api", "branch", "--list", "tm/T1")
+    assert stored(claims, "T2").status == Status.COMPLETED
+    assert (dirty / "notes.txt").read_text() == "keep me\n"
+
+
+def test_a_reset_to_completed_removes_the_worktree_unless_it_holds_uncommitted_work(
+    tmp_path: Path,
+) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    clean = implemented(claims, "T1")
+    assert reset_to_completed(claims, "T1")[0] == 0
+    dirty = implemented(claims, "T2")
+    (dirty / "notes.txt").write_text("keep me\n")
+
+    code, out = reset_to_completed(claims, "T2")
+
+    assert (code, "Traceback" in out) == (0, False), out
+    assert not clean.exists()
+    assert stored(claims, "T2").status == Status.COMPLETED
+    assert (dirty / "notes.txt").read_text() == "keep me\n"

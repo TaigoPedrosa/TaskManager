@@ -12,10 +12,7 @@ from taskmanager.renderers.importers import BulkImporter
 runner = CliRunner()
 
 
-def _estate(tmp_path: Path) -> Path:
-    root = tmp_path / "estate"
-    root.mkdir()
-    assert runner.invoke(app, ["init", "-C", str(root)]).exit_code == 0
+def _specced(root: Path) -> Path:
     result = runner.invoke(
         app, ["spec", "add", "x", "--slug", "S", "--land-on", "release/9.9", "-C", str(root)]
     )
@@ -40,8 +37,8 @@ def _frontmatter(root: Path) -> dict[str, Any]:
     return node.frontmatter
 
 
-def test_a_document_naming_one_key_keeps_the_others(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_document_naming_one_key_keeps_the_others(estate: Path) -> None:
+    root = _specced(estate)
     assert _frontmatter(root)["land_on"] == "release/9.9"
     _import(root, {"commit": {".": "feat(S): x"}})
     stored = _frontmatter(root)
@@ -51,8 +48,8 @@ def test_a_document_naming_one_key_keeps_the_others(tmp_path: Path) -> None:
     assert "lands_on: release/9.9" in shown
 
 
-def test_a_named_key_replaces_and_null_removes(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_named_key_replaces_and_null_removes(estate: Path) -> None:
+    root = _specced(estate)
     _import(root, {"land_on": "release/1.0", "commit": {".": "a"}})
     assert _frontmatter(root)["land_on"] == "release/1.0"
     _import(root, {"commit": None})
@@ -61,8 +58,8 @@ def test_a_named_key_replaces_and_null_removes(tmp_path: Path) -> None:
     assert stored["land_on"] == "release/1.0"
 
 
-def test_a_restore_stores_the_frontmatter_exactly(tmp_path: Path) -> None:
-    root = _estate(tmp_path)
+def test_a_restore_stores_the_frontmatter_exactly(estate: Path) -> None:
+    root = _specced(estate)
     repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
     BulkImporter(repo).import_dict(
         {"spec": {"id": "S", "title": "x", "frontmatter": {"commit": {".": "c"}}}},

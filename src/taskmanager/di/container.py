@@ -87,8 +87,8 @@ class TaskManagerProvider(Provider):
         return RecommendationEngine(node_repo, runtime_repo, snapshots, cache_repo, condition_ttl)
 
     @provide(scope=Scope.APP)
-    def verification_engine(self) -> VerificationEngine:
-        return VerificationEngine(self.root)
+    def verification_engine(self, cache_repo: CacheRepository) -> VerificationEngine:
+        return VerificationEngine(self.root, cache_repo)
 
     @provide(scope=Scope.APP)
     def renderer(self, node_repo: NodeRepository) -> MarkdownRenderer:

@@ -56,7 +56,7 @@ function recorder(file, record) {
 }
 
 async function launchedBy(env, records) {
-  await withEnv(env, () => withPage({ html: '<p>x</p>' }, async () => {}));
+  await withEnv(env, () => withPage({ html: '<p>x</p>', own: true }, async () => {}));
   return records.map((r) => existsSync(r));
 }
 
@@ -218,7 +218,7 @@ test('TM_CHROME wins over PATH and is launched with the headless flags and the u
     recorder(path.join(s.dir, 'bin', 'google-chrome'), path.join(s.dir, 'path-args'));
     let dir;
     await withEnv({ TM_CHROME: path.join(s.dir, 'mine'), PATH: `${path.join(s.dir, 'bin')}:${process.env.PATH}` },
-      () => withPage({ html: '<p>x</p>' }, async (page) => { dir = page.userDataDir; }));
+      () => withPage({ html: '<p>x</p>', own: true }, async (page) => { dir = page.userDataDir; }));
     assert.equal(existsSync(path.join(s.dir, 'path-args')), false);
     assert.deepEqual(readFileSync(path.join(s.dir, 'mine-args'), 'utf8').trimEnd().split('\n'), [
       'disabled:', '/dev/null', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`,
@@ -242,7 +242,7 @@ test('a Chrome that exits before DevToolsActivePort is reported with its exit co
     chmodSync(file, 0o755);
     const tmp = path.join(s.dir, 'tmp');
     mkdirSync(tmp);
-    await withEnv({ TM_CHROME: file, TMPDIR: tmp }, () => refuses({ html: '<p>x</p>' }, { message: `Chrome ${file} exited with 3` }));
+    await withEnv({ TM_CHROME: file, TMPDIR: tmp }, () => refuses({ html: '<p>x</p>', own: true }, { message: `Chrome ${file} exited with 3` }));
     assert.deepEqual(readdirSync(tmp), []);
   } finally { s.done(); }
 });
@@ -259,7 +259,7 @@ fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 const dir = process.argv.find((a) => a.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
 const srv = http.createServer((q, r) => r.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1:1/x' }])));
 srv.listen(0, '127.0.0.1', () => fs.writeFileSync(dir + '/DevToolsActivePort', srv.address().port + '\\n/devtools/browser/x'));`);
-    await withEnv({ TM_CHROME: file, TMPDIR: tmp }, () => refuses({ html: '<p>x</p>' }, /DevTools socket failed/));
+    await withEnv({ TM_CHROME: file, TMPDIR: tmp }, () => refuses({ html: '<p>x</p>', own: true }, /DevTools socket failed/));
     const pid = Number(readFileSync(pidFile, 'utf8'));
     try { await gone(pid); } finally { try { process.kill(pid, 'SIGKILL'); } catch {} }
     assert.deepEqual(readdirSync(tmp), []);
@@ -281,7 +281,7 @@ test('waitFor returns the first truthy value after sleeping between polls, and n
 });
 
 test('close ends the process, stops the server and removes the user data dir', async () => {
-  const page = await openPage({ html: '<p>x</p>' });
+  const page = await openPage({ html: '<p>x</p>', own: true });
   const { pid, userDataDir, port } = page;
   try {
     assert.ok(alive(pid) && existsSync(userDataDir));
@@ -290,4 +290,20 @@ test('close ends the process, stops the server and removes the user data dir', a
     assert.equal(existsSync(userDataDir), false);
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
   } finally { try { process.kill(pid, 'SIGKILL'); } catch {} }
+});
+
+test('a page shares the process Chrome, and close ends its page and its server but not Chrome', async () => {
+  const first = await openPage({ html: '<p>x</p>' });
+  const second = await openPage({ html: '<p>y</p>' });
+  const { pid, port } = first;
+  const pages = async () => (await (await fetch(`http://127.0.0.1:${first.debugPort}/json/list`)).json()).filter((t) => t.type === 'page');
+  try {
+    assert.equal(second.pid, pid);
+    const before = (await pages()).length;
+    await first.close();
+    assert.equal((await pages()).length, before - 1);
+    assert.ok(alive(pid));
+    assert.equal(await second.eval('document.body.textContent'), 'y');
+    await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
+  } finally { await second.close(); }
 });

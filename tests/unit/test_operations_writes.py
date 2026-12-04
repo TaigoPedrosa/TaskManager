@@ -20,10 +20,8 @@ from taskmanager.engine.verification import VerificationEngine
 
 
 class Kit:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, db: DatabaseManager) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
-        db.init_all()
         self.nodes = NodeRepository(db)
         self.runtime = RuntimeRepository(db)
         self.ops = Operations(
@@ -71,8 +69,8 @@ class Kit:
 
 
 @pytest.fixture
-def kit(tmp_path: Path) -> Kit:
-    return Kit(tmp_path)
+def kit(estate: Path, memory_estate: DatabaseManager) -> Kit:
+    return Kit(estate, memory_estate)
 
 
 Adder = Callable[[Operations, str, str | None], str]
@@ -141,15 +139,13 @@ def test_add_plan_refuses_a_parent_that_is_not_a_spec(kit: Kit) -> None:
 BAD_SLUGS = ["../../esc", "a/b", "/abs", "-x", ".x", "a..b", "..", "a b", "x\n"]
 
 
-@pytest.mark.parametrize("slug", BAD_SLUGS)
 @pytest.mark.parametrize("kind", ADDERS)
-def test_a_slug_that_is_not_one_plain_path_component_is_refused(
-    kit: Kit, kind: str, slug: str
-) -> None:
+def test_a_slug_that_is_not_one_plain_path_component_is_refused(kit: Kit, kind: str) -> None:
     before = {n.id for n in kit.nodes.list_nodes()}
-    with pytest.raises(OperationError) as refused:
-        ADDERS[kind](kit.ops, "t", slug)
-    assert refused.value.status_code == 400
+    for slug in BAD_SLUGS:
+        with pytest.raises(OperationError) as refused:
+            ADDERS[kind](kit.ops, "t", slug)
+        assert refused.value.status_code == 400, slug
     assert {n.id for n in kit.nodes.list_nodes()} == before
 
 

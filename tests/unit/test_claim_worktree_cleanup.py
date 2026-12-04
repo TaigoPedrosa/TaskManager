@@ -1,17 +1,16 @@
-import json
 import subprocess
 import threading
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, make_estate
-from typer.testing import CliRunner
+from lifecycle_estate import add, make_estate, unsynced  # noqa: F401
 
-from taskmanager.cli.main import app as cli_app
 from taskmanager.core.status import Action
 from taskmanager.engine import claims as claims_module
-from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims import ClaimResult, Claims
 from taskmanager.engine.git import GitManager
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def estate(tmp_path: Path) -> tuple[Claims, Path]:
@@ -20,16 +19,8 @@ def estate(tmp_path: Path) -> tuple[Claims, Path]:
     return claims, tmp_path / "wt"
 
 
-def start_cli(claims: Claims, wt: Path) -> dict[str, str]:
-    got = CliRunner().invoke(
-        cli_app,
-        [
-            *("task", "start", "T1", "--agent", "a1", "--session", "s1", "--json"),
-            *("--worktree-dir", str(wt), "-C", str(claims.root)),
-        ],
-    )
-    assert got.exit_code == 0, got.output
-    return json.loads(got.output)  # type: ignore[no-any-return]
+def start(claims: Claims, wt: Path) -> ClaimResult:
+    return claims.start("T1", "a1", "s1", worktree_dir=wt)
 
 
 def test_a_directory_git_does_not_register_never_refuses_the_next_claim(tmp_path: Path) -> None:
@@ -38,9 +29,9 @@ def test_a_directory_git_does_not_register_never_refuses_the_next_claim(tmp_path
     (half / "src").mkdir(parents=True)
     (half / "src" / "partial.py").write_text("x")
 
-    claimed = start_cli(claims, wt)
+    claimed = start(claims, wt)
 
-    assert claimed["action"] == "implement"
+    assert claimed.action == Action.IMPLEMENT
     assert not (half / "src" / "partial.py").exists()
     assert (half / "README.md").exists()
 
@@ -58,9 +49,9 @@ def test_a_registration_whose_directory_is_gone_never_refuses_the_next_claim(
     )
     subprocess.run(["rm", "-rf", str(stale)], check=True)
 
-    claimed = start_cli(claims, wt)
+    claimed = start(claims, wt)
 
-    assert claimed["action"] == "implement"
+    assert claimed.action == Action.IMPLEMENT
     assert (wt / "api-T1" / "README.md").exists()
 
 
@@ -71,9 +62,9 @@ def test_a_registered_worktree_with_uncommitted_work_is_never_removed(tmp_path: 
     GitManager(repo).create_worktree("tm/T1", kept, "HEAD")
     (kept / "work.py").write_text("unsaved")
 
-    claimed = start_cli(claims, wt)
+    claimed = start(claims, wt)
 
-    assert claimed["action"] == "implement"
+    assert claimed.action == Action.IMPLEMENT
     assert (kept / "work.py").read_text() == "unsaved"
 
 

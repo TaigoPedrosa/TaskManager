@@ -3,7 +3,6 @@ chain's target branch on origin, wherever that is; `tm verify run` reads it by d
 
 import json
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -17,7 +16,9 @@ from lifecycle_estate import (
     on_branch,
     push_main,
     stored,
+    unsynced,  # noqa: F401
 )
+from support.clock import FakeClock
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -31,7 +32,9 @@ from taskmanager.engine.landing import Landing
 from taskmanager.engine.operations import OperationError
 
 RELEASE = "release/x"
-TRUE = Gate(command="true", junit=None, timeout=60)
+TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60)
+
+pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def push_branch(repo: Path, branch: str, path: str, content: str | None) -> str:
@@ -94,7 +97,10 @@ def test_a_top_landing_gates_with_gates_main_and_pushes_its_spec_s_target_leavin
     tmp_path: Path,
 ) -> None:
     log = tmp_path / "gate.log"
-    claims, landing = released(tmp_path, Gate(command=f"echo {{target}} >> {log}", timeout=60))
+    claims, landing = released(
+        tmp_path,
+        Gate(failing_pattern=r"^(FAIL \S+)$", command=f"echo {{target}} >> {log}", timeout=60),
+    )
     api = claims.root / "api"
     push_branch(api, RELEASE, "release.txt", "r\n")
     main = remote_head(api, "main")
@@ -216,8 +222,9 @@ def test_a_top_landing_with_no_main_gate_stops_naming_its_target(tmp_path: Path)
 
 
 def test_a_landing_parked_on_a_red_target_reads_it_on_origin_and_lands_once_it_moves(
-    tmp_path: Path,
+    tmp_path: Path, clock: FakeClock
 ) -> None:
+    clock.into("taskmanager.db.cache_repo", "taskmanager.db.utils")
     claims, landing = released(tmp_path, junit_gate(tmp_path))
     api = claims.root / "api"
     push_branch(api, RELEASE, "failing.txt", "a\n")
@@ -235,7 +242,7 @@ def test_a_landing_parked_on_a_red_target_reads_it_on_origin_and_lands_once_it_m
     git(api, "push", "-q", "origin", f"{RELEASE}:{RELEASE}")
     assert exits(command) == 0
 
-    time.sleep(1.1)
+    clock.advance(1.1)
     assert land(claims, landing, "T1")[1] == JobState.SUCCEEDED
     assert git(api, "show", f"origin/{RELEASE}:feature.py") == "x = 1"
 

@@ -14,15 +14,14 @@ from taskmanager.engine.verification import VerificationEngine
 
 
 @pytest.fixture
-def ops_setup(tmp_path: Path) -> tuple[NodeRepository, Operations]:
-    db = DatabaseManager(tmp_path / "db")
-    db.init_all()
+def ops_setup(estate: Path) -> tuple[NodeRepository, Operations]:
+    db = DatabaseManager(estate / ".taskmanager")
     node_repo = NodeRepository(db)
     ops = Operations(
         node_repo,
         RuntimeRepository(db),
         LedgerRepository(db),
-        VerificationEngine(tmp_path),
+        VerificationEngine(estate),
         JobRepository(db),
         actor="owner",
     )

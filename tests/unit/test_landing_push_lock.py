@@ -5,7 +5,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, attach_landing, commit, git, make_estate
+from lifecycle_estate import (
+    add,
+    attach_landing,
+    commit,
+    git,
+    make_estate,
+    unsynced,  # noqa: F401
+)
+from support.clock import FakeClock
 
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind, Status
@@ -17,9 +25,15 @@ from taskmanager.engine.landing import Landing
 
 WAIT = 10
 
+pytestmark = pytest.mark.usefixtures("unsynced")
+
 
 def setup(tmp_path: Path) -> tuple[Claims, Landing, Path]:
-    config = ProjectConfig(repos={"api": RepoConfig(gates={"main": Gate(command="true")})})
+    config = ProjectConfig(
+        repos={
+            "api": RepoConfig(gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")})
+        }
+    )
     claims = make_estate(tmp_path, config=config)
     return claims, attach_landing(claims), claims.root / "api"
 
@@ -216,8 +230,9 @@ def test_a_refused_push_into_a_target_nobody_has_checked_out_restores_nothing(
 
 
 def test_a_waiter_gives_up_on_a_lock_a_hung_push_holds_and_reports_a_failed_push(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock
 ) -> None:
+    clock.into("taskmanager.engine.landing")
     claims, landing, repo = setup(tmp_path)
     tree = feature(repo, "f1", "a.txt")
     monkeypatch.setattr(landing_module, "PUSH_LOCK_WAIT_SECONDS", 0.3)

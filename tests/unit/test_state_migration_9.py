@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -26,7 +27,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
-from taskmanager.engine.archive import archive_path, archived_repo
+from taskmanager.engine.archive import ARCHIVE_FILE, archived_repo
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 _LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
@@ -111,29 +112,33 @@ def _reservations_sql(db_file: Path) -> str | None:
     return None if row is None else str(row[0])
 
 
-def _schema_8_estate(root: Path, monkeypatch: pytest.MonkeyPatch, *, archive: bool = False) -> None:
-    tm_dir = root / ".taskmanager"
+def _schema_8_estate(root: Path, *, archive: bool = False) -> None:
+    name = "schema-8-archive" if archive else "schema-8"
+    copy_of(name, lambda tm_dir: _write_schema_8(tm_dir, archive=archive), root / ".taskmanager")
+
+
+def _write_schema_8(tm_dir: Path, *, archive: bool) -> None:
     _schema_8(tm_dir / "state.db")
     if archive:
-        _schema_8(archive_path(root), LEDGER_SCHEMA_SQL)
-    with monkeypatch.context() as at_8:
+        _schema_8(tm_dir / ARCHIVE_FILE, LEDGER_SCHEMA_SQL)
+    with pytest.MonkeyPatch.context() as at_8:
         at_8.setattr(connection, "STATE_SCHEMA_VERSION", 8)
         live = DatabaseManager(tm_dir)
         _seed(live)
         live.close()
         if archive:
             cold = DatabaseManager(tm_dir)
-            cold.state_db = cold.ledger_db = archive_path(root)
+            cold.state_db = cold.ledger_db = tm_dir / ARCHIVE_FILE
             with cold.get_state_connection() as conn:
                 conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('OLD', 'spec', 'old')")
                 conn.commit()
             cold.close()
 
 
-def test_migration_9_adds_reservations_and_leaves_every_existing_row_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_migration_9_adds_reservations_as_tm_init_creates_them_and_leaves_every_row_unchanged(
+    tmp_path: Path, estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _schema_8_estate(tmp_path, monkeypatch)
+    _schema_8_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     before = _dump(state_db)
     assert any(line.startswith('INSERT INTO "file_locks"') for line in before)
@@ -152,33 +157,13 @@ def test_migration_9_adds_reservations_and_leaves_every_existing_row_unchanged(
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     finally:
         conn.close()
-
-
-def test_tm_init_creates_reservations_at_schema_9_as_the_migration_does(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fresh = tmp_path / "fresh"
-    fresh.mkdir()
-    result = runner.invoke(app, ["init", "--path", str(fresh)])
-    assert result.exit_code == 0, result.output
-    fresh_db = fresh / ".taskmanager" / "state.db"
-    conn = sqlite3.connect(fresh_db)
-    try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
-        assert conn.execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == 0
-    finally:
-        conn.close()
-
-    old = tmp_path / "old"
-    _schema_8_estate(old, monkeypatch)
-    assert DatabaseManager(old / ".taskmanager").migrate_state() == 8
-    assert _reservations_sql(old / ".taskmanager" / "state.db") == _reservations_sql(fresh_db)
+    assert created == _reservations_sql(estate / ".taskmanager" / "state.db")
 
 
 def test_tm_db_migrate_brings_a_schema_8_archive_to_schema_9_so_it_still_reads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    _schema_8_estate(tmp_path, monkeypatch, archive=True)
+    _schema_8_estate(tmp_path, archive=True)
     state_before = _dump(tmp_path / ".taskmanager" / "state.db")
     with pytest.raises(StateSchemaTooOld):
         archived_repo(tmp_path)

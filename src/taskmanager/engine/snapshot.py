@@ -35,6 +35,7 @@ from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine.chains import landing_chain, satisfied
 from taskmanager.engine.config import ConfigStore, ProjectConfig
+from taskmanager.engine.rows import row_refusal
 from taskmanager.engine.stepgraph import SnapNode, Snapshot, migration_holders
 
 if TYPE_CHECKING:
@@ -397,11 +398,21 @@ class SnapshotBuilder:
     def _snap(
         self, node: Node, parent: str | None, data: GraphData, config: ProjectConfig
     ) -> SnapNode:
-        commands = [
-            v.expected_pattern or v.target_path
+        rows = [
+            v
             for v in data.verifications.get(node.id, [])
             if v.verification_type == VerificationType.TEST_COMMAND
         ]
+        commands = [v.expected_pattern or v.target_path for v in rows]
+        declared = self._declared_files(node.id, data) if rows else []
+        row_break = next(
+            (
+                text
+                for v in rows
+                if (text := row_refusal(v.target_path, v.expected_pattern or "", declared))
+            ),
+            None,
+        )
         return SnapNode(
             id=node.id,
             kind=node.kind,
@@ -418,6 +429,7 @@ class SnapshotBuilder:
             sensitive=sensitive_areas(node),
             busy=self._busy(node.id, data),
             literal_origin_main=any(names_origin_main(c) for c in commands),
+            row_break=row_break,
             land_on=None if (land_on := node.frontmatter.get("land_on")) is None else str(land_on),
             on_target=node.on_target,
         )

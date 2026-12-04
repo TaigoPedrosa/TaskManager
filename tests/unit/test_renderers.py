@@ -11,9 +11,8 @@ from taskmanager.renderers.importers import BulkImporter
 from taskmanager.renderers.markdown import MarkdownRenderer
 
 
-def test_markdown_renderer_projections(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_markdown_renderer_projections(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
 
     task = Node(
@@ -50,9 +49,8 @@ def test_markdown_renderer_projections(tmp_path: Path) -> None:
     assert "- [ ] Step 1: Write test" in full_doc
 
 
-def test_markdown_renderer_summary_with_overview(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_markdown_renderer_summary_with_overview(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
 
     node = Node(
@@ -83,9 +81,8 @@ def test_markdown_renderer_summary_with_overview(tmp_path: Path) -> None:
     assert "This spec details the OAuth2 implementation." in summary
 
 
-def test_markdown_renderer_subagent_with_parent_and_verifications(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_markdown_renderer_subagent_with_parent_and_verifications(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
 
     plan = Node(
@@ -135,9 +132,8 @@ def test_markdown_renderer_subagent_with_parent_and_verifications(tmp_path: Path
     assert "### Checks" not in brief and "### Notes" not in brief
 
 
-def test_markdown_renderer_errors(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_markdown_renderer_errors(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
     renderer = MarkdownRenderer(repo)
 
@@ -155,9 +151,8 @@ def test_markdown_renderer_errors(tmp_path: Path) -> None:
         renderer.render("TASK-01", view="unsupported")
 
 
-def test_bulk_importer_json(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_bulk_importer_json(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
     importer = BulkImporter(repo)
 
@@ -244,11 +239,10 @@ def test_bulk_importer_json(tmp_path: Path) -> None:
     assert "AUTH-T1" in t2_deps
 
 
-def test_markdown_renderer_renders_a_decision(tmp_path: Path) -> None:
+def test_markdown_renderer_renders_a_decision(estate: Path) -> None:
     from taskmanager.engine.decisions import DecisionAnswer, DecisionData, DecisionOption
 
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
 
     data = DecisionData(
@@ -289,11 +283,10 @@ def test_markdown_renderer_renders_a_decision(tmp_path: Path) -> None:
     assert "owner" in rendered
 
 
-def test_markdown_renderer_renders_a_withdrawn_decisions_who_and_when(tmp_path: Path) -> None:
+def test_markdown_renderer_renders_a_withdrawn_decisions_who_and_when(estate: Path) -> None:
     from taskmanager.engine.decisions import DecisionData
 
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
 
     data = DecisionData(
@@ -316,9 +309,8 @@ def test_markdown_renderer_renders_a_withdrawn_decisions_who_and_when(tmp_path: 
     assert "Withdrawn by owner at 2026-01-02T00:00:00" in rendered
 
 
-def test_bulk_importer_top_level_decisions_key(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_bulk_importer_top_level_decisions_key(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
     importer = BulkImporter(repo)
 
@@ -341,18 +333,16 @@ def test_bulk_importer_top_level_decisions_key(tmp_path: Path) -> None:
     assert node.title == "Which way?"
 
 
-def test_bulk_importer_refuses_unknown_key_on_a_decision(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_bulk_importer_refuses_unknown_key_on_a_decision(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     importer = BulkImporter(NodeRepository(db))
 
     with pytest.raises(ValueError, match="unknown keys"):
         importer.import_dict({"decisions": [{"id": "decision-D1", "title": "Q", "bogus": 1}]})
 
 
-def test_bulk_importer_reimport_without_title_keeps_existing_title(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_bulk_importer_reimport_without_title_keeps_existing_title(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
     importer = BulkImporter(repo)
 
@@ -368,9 +358,8 @@ def test_bulk_importer_reimport_without_title_keeps_existing_title(tmp_path: Pat
     assert repo.get_node("AUTH-T1") is not None
 
 
-def test_bulk_importer_refuses_a_new_node_without_a_title(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    db.init_all()
+def test_bulk_importer_refuses_a_new_node_without_a_title(estate: Path) -> None:
+    db = DatabaseManager(estate / ".taskmanager")
     importer = BulkImporter(NodeRepository(db))
 
     with pytest.raises(ValueError, match="AUTH-P1.*no title"):

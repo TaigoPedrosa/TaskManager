@@ -1,13 +1,17 @@
 """The web's two kinds of write, driven through the real app, the real CLI and a real `/ws`."""
 
+import gc
+import shutil
 import sqlite3
-import subprocess
 from pathlib import Path
 from typing import Any
 
+import pytest
 from click.testing import Result
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
+from support.repos import copy_repo
+from support.seeds import checkpoint, relocate
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -23,25 +27,26 @@ def tm(root: Path, *args: str) -> Result:
     return res
 
 
-def git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
-
-
-def seed(root: Path) -> None:
-    git(root, "init", "--bare", "-b", "main", str(root / "core.git"))
-    git(root, "clone", str(root / "core.git"), str(root / "core"))
-    core = root / "core"
-    git(core, "config", "user.email", "ci@example.com")
-    git(core, "config", "user.name", "CI")
-    git(core, "commit", "--allow-empty", "-m", "init")
-    git(core, "push", "origin", "HEAD:main")
-    git(core, "fetch", "origin")
-    tm(root, "init")
+@pytest.fixture(scope="module")
+def seeded(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    base = tmp_path_factory.mktemp("flows")
+    root = base / "estate"
+    shutil.copytree(estate_template, root, symlinks=True)
+    copy_repo(base / "origins" / "core.git", root / "core")
     tm(root, "spec", "add", "S", "--slug", "S1", "--no-review", "--no-fix")
     tm(root, "plan", "add", "P", "--spec", "S1", "--slug", "P1")
     tm(root, "task", "add", "t", "--plan", "S1-P1", "--slug", "t")
-    tm(root, "config", "set", "repos.core.gates.main.command", "true")
     tm(root, "task", "update", "S1-P1-t", "--repo", "core")
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return base
+
+
+@pytest.fixture
+def estate(seeded: Path, tmp_path: Path) -> Path:
+    return relocate(seeded, tmp_path / "flows", str(seeded.resolve())) / "estate"
 
 
 def subscribe(ws: WebSocketTestSession) -> dict[str, Any]:
@@ -67,15 +72,14 @@ def ledger_commands(root: Path, target: str) -> list[str]:
 
 
 def test_answering_a_decision_writes_its_ledger_row_and_reaches_the_session_and_a_refusal_sends_nothing(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    seed(tmp_path)
     for slug in ("way", "other"):
         tm(
-            tmp_path, "decision", "add", f"Which {slug}?", "--slug", slug,
+            estate, "decision", "add", f"Which {slug}?", "--slug", slug,
             "--option", "a|Do X", "--option", "b|Do Y", "--recommend", "a",
         )  # fmt: skip
-    with TestClient(create_app(tmp_path)) as client, client.websocket_connect("/ws") as ws:
+    with TestClient(create_app(estate)) as client, client.websocket_connect("/ws") as ws:
         snapshot = subscribe(ws)
         assert {d["id"]: d["state"] for d in snapshot["estate"]["decisions"]} == {
             "decision-way": "open",
@@ -96,27 +100,26 @@ def test_answering_a_decision_writes_its_ledger_row_and_reaches_the_session_and_
         "answered",
         "b",
     )
-    assert "decision_answer" in ledger_commands(tmp_path, "decision-way")
+    assert "decision_answer" in ledger_commands(estate, "decision-way")
     assert refused.status_code == 409
     assert [(i["op"], i["decision"]["id"], i["decision"]["chosen"]) for i in after_refusal] == [
         ("decision", "decision-other", "a")
     ]
-    assert ledger_commands(tmp_path, "decision-way").count("decision_answer") == 1
+    assert ledger_commands(estate, "decision-way").count("decision_answer") == 1
 
 
 def test_taking_back_a_lease_writes_its_release_and_sends_a_run_and_a_node_op(
-    tmp_path: Path,
+    estate: Path,
 ) -> None:
-    seed(tmp_path)
-    tm(tmp_path, "task", "start", "S1-P1-t", "--agent", "a", "--session", "s")
-    with TestClient(create_app(tmp_path)) as client, client.websocket_connect("/ws") as ws:
+    tm(estate, "task", "start", "S1-P1-t", "--agent", "a", "--session", "s")
+    with TestClient(create_app(estate)) as client, client.websocket_connect("/ws") as ws:
         snapshot = subscribe(ws)
         assert snapshot["estate"]["nodes"]["S1-P1-t"]["status"] == "IMPLEMENTING"
         assert [r["outcome"] for r in snapshot["estate"]["runs"]] == ["running"]
 
         released = client.delete("/api/nodes/S1-P1-t/lease", headers=JSON)
         # Asserted before the wait: a missing release would leave the socket silent.
-        assert "task release" in ledger_commands(tmp_path, "S1-P1-t")
+        assert "task release" in ledger_commands(estate, "S1-P1-t")
         items = {i["op"]: i[i["op"]] for i in next_update(ws)["items"]}
 
     assert released.status_code == 200

@@ -3,6 +3,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -11,7 +12,7 @@ from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
-from taskmanager.engine.archive import archive_path, archived_repo
+from taskmanager.engine.archive import ARCHIVE_FILE, archived_repo
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
@@ -112,17 +113,21 @@ def _save(db_file: Path, nodes: dict[str, tuple[list[str], dict[str, object]]]) 
         conn.close()
 
 
-def schema_9_estate(root: Path, monkeypatch: pytest.MonkeyPatch, *, archive: bool = False) -> None:
+def schema_9_estate(root: Path, *, archive: bool = False) -> None:
     """state.db, and archive.db with `archive`, at schema 9, holding `NODES` as written then."""
-    tm_dir = root / ".taskmanager"
+    name = "schema-9-archive" if archive else "schema-9"
+    copy_of(name, lambda tm_dir: _write_schema_9(tm_dir, archive=archive), root / ".taskmanager")
+
+
+def _write_schema_9(tm_dir: Path, *, archive: bool) -> None:
     _schema_9(tm_dir / "state.db")
     if archive:
-        _schema_9(archive_path(root), LEDGER_SCHEMA_SQL)
+        _schema_9(tm_dir / ARCHIVE_FILE, LEDGER_SCHEMA_SQL)
     before = {node_id: row[:2] for node_id, row in NODES.items()}
     _save(tm_dir / "state.db", before)
     if archive:
-        _save(archive_path(root), {f"OLD-{node_id}": row for node_id, row in before.items()})
-    with monkeypatch.context() as at_9:
+        _save(tm_dir / ARCHIVE_FILE, {f"OLD-{node_id}": row for node_id, row in before.items()})
+    with pytest.MonkeyPatch.context() as at_9:
         at_9.setattr(connection, "STATE_SCHEMA_VERSION", 9)
         DatabaseManager(tm_dir).close()
 
@@ -151,9 +156,9 @@ def _dump(db_file: Path) -> list[str]:
 
 
 def test_migration_10_rewrites_each_claude_id_into_its_tier_as_the_node_writer_stores_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     before = _rows(state_db)
 
@@ -184,9 +189,9 @@ def test_migration_10_rewrites_each_claude_id_into_its_tier_as_the_node_writer_s
 
 
 def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrates_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     tm_dir = tmp_path / ".taskmanager"
     before = _dump(tm_dir / "state.db")
     with pytest.raises(StateSchemaTooOld, match="state.db is schema 9; run `tm db migrate`"):
@@ -211,10 +216,8 @@ def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrat
     ]
 
 
-def test_tm_db_migrate_rewrites_the_archive_the_same_way(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    schema_9_estate(tmp_path, monkeypatch, archive=True)
+def test_tm_db_migrate_rewrites_the_archive_the_same_way(tmp_path: Path) -> None:
+    schema_9_estate(tmp_path, archive=True)
 
     result = runner.invoke(app, ["db", "migrate", "--path", str(tmp_path)])
 
@@ -238,16 +241,16 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(
 def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    schema_9_estate(tmp_path, monkeypatch)
+    schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     before = _dump(state_db)
 
-    def schema_12(conn: sqlite3.Connection) -> None:
-        raise RuntimeError("schema 12 failed")
+    def failing(conn: sqlite3.Connection) -> None:
+        raise RuntimeError("the next schema failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 12)
-    monkeypatch.setitem(STATE_MIGRATIONS, 12, schema_12)
-    with pytest.raises(RuntimeError, match="schema 12 failed"):
+    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
+    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
+    with pytest.raises(RuntimeError, match="the next schema failed"):
         DatabaseManager(tmp_path / ".taskmanager").migrate_state()
 
     assert _dump(state_db) == before
@@ -264,12 +267,10 @@ def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(
 def test_schemas_before_11_refuse_what_only_an_investigation_writes(
     tmp_path: Path, column: str, value: str
 ) -> None:
-    db_file = tmp_path / "state.db"
-    _schema_9(db_file)
-    _save(db_file, {"T": ([], {})})
-    conn = sqlite3.connect(db_file)
+    schema_9_estate(tmp_path)
+    conn = sqlite3.connect(tmp_path / ".taskmanager" / "state.db")
     try:
         with pytest.raises(sqlite3.IntegrityError, match=f"{column} IN"):
-            conn.execute(f"UPDATE nodes SET {column} = ? WHERE id = 'T'", (value,))
+            conn.execute(f"UPDATE nodes SET {column} = ? WHERE id = 'ONE'", (value,))
     finally:
         conn.close()

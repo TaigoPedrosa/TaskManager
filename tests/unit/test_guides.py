@@ -1177,9 +1177,10 @@ BRIEF_RULES = [
     pytest.param(
         "overview",
         "# How TaskManager works",
-        "A gate is `{command, timeout, failing_pattern, junit, tests_ran}`; only `command` is "
-        "required, and `timeout` is in seconds, 3600 unless set. `failing_pattern` is a regular "
-        "expression matched line by line over the command's full output, whose one group captures "
+        "A gate is `{command, timeout, budget, test_budget, rerun, failing_pattern, junit, "
+        "tests_ran}`; only `command` is required, and `timeout` is in seconds, 600 unless set and "
+        "at most 600. `failing_pattern` "
+        "is a regular expression matched line by line over the command's full output, whose one group captures "
         "a failing test's id, in whatever form the runner prints it.",
         id="overview:gate-keys",
     ),
@@ -1453,7 +1454,7 @@ def test_the_overview_states_where_an_embedding_key_may_go_and_when_a_test_comma
     assert "the variable's name starts with `TASKMANAGER_`" in text
     assert "the server is `https`, or on `localhost`" in text
     assert "or the URL your own environment gives in `TASKMANAGER_OPENAI_BASE_URL`" in text
-    assert "A `test_command` still running after 600 seconds is killed" in text
+    assert "A `test_command` still running after `verify_timeout` seconds (60 unless set" in text
 
 
 def test_review_guide_gives_every_finding_a_severity_and_gates_the_verdict_on_it(

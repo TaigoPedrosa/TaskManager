@@ -2,23 +2,26 @@
 closes after it with the agent and token it claimed with."""
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from click.testing import Result
 
+from integration.flow_estate import copied, quick_tm  # noqa: F401
+from taskmanager.cli.main import _live_web_record as live_web_record
+from taskmanager.cli.main import _web_restart_command as web_restart_command
 from taskmanager.cli.main import main
 from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import archive_path
 
-from .test_investigate_upgrade import core_repo, downgrade_to_schema_10, ok, rows
+from .test_investigate_upgrade import downgrade_to_schema_10, ok, rows
 
 TASK = "S1-P-held"
 PARKED = "S1-P-parked"
@@ -48,12 +51,7 @@ def console(
     return exited.value.code, " ".join(err.split())
 
 
-@pytest.fixture
-def claimed(tmp_path: Path) -> tuple[Path, str]:
-    """An estate whose task `TASK` is claimed for implement by `agent-a`, with the claim's token."""
-    core_repo(tmp_path)
-    ok(tmp_path, "init")
-    ok(tmp_path, "config", "set", "repos.core.gates.main.command", "true")
+def build(root: Path) -> None:
     doc = {
         "spec": {"id": "S1", "title": "S1"},
         "plans": [
@@ -64,12 +62,18 @@ def claimed(tmp_path: Path) -> tuple[Path, str]:
             }
         ],
     }
-    (tmp_path / "S1.json").write_text(json.dumps(doc), encoding="utf-8")
-    ok(tmp_path, "import", "--file", str(tmp_path / "S1.json"))
+    (root / "S1.json").write_text(json.dumps(doc), encoding="utf-8")
+    ok(root, "import", "--file", str(root / "S1.json"))
     for node_id in (TASK, PARKED):
-        ok(tmp_path, "task", "update", node_id, "--repo", "core")
+        ok(root, "task", "update", node_id, "--repo", "core")
+
+
+@pytest.fixture
+def claimed(tmp_path: Path) -> tuple[Path, str]:
+    """An estate whose task `TASK` is claimed for implement by `agent-a`, with the claim's token."""
+    root = copied("migrate-held-lease", build, tmp_path / "estate")
     claim = ok(
-        tmp_path,
+        root,
         "task",
         "start",
         TASK,
@@ -78,12 +82,12 @@ def claimed(tmp_path: Path) -> tuple[Path, str]:
         "--session",
         "sess-1",
         "--worktree-dir",
-        str(tmp_path / "wt"),
+        str(root / "wt"),
         "--harness",
         "claude-code",
         "--json",
     )
-    return tmp_path, json.loads(claim.stdout)["token"]
+    return root, json.loads(claim.stdout)["token"]
 
 
 def migrated_line(root: Path, found: int = 10) -> str:
@@ -134,7 +138,20 @@ def leases(state_db: Path) -> tuple[list[str], list[tuple[Any, ...]]]:
         conn.close()
 
 
-def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease(
+def process_start(pid: int) -> str:
+    # Field 22 of /proc/<pid>/stat, counted after the parenthesised command name.
+    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
+
+
+def write_web_record(
+    root: Path, pid: int, started: str | None, url: str = "http://127.0.0.1:6701"
+) -> None:
+    (root / ".taskmanager" / "web.json").write_text(
+        json.dumps({"pid": pid, "url": url, "started": started}), encoding="utf-8"
+    )
+
+
+def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease_and_names_a_live_server(
     claimed: tuple[Path, str],
 ) -> None:
     root, _ = claimed
@@ -149,8 +166,8 @@ def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease(
             "'rh', 'strong', 'tok-parked')",
             (
                 PARKED,
-                (datetime.now(tz=UTC) - timedelta(days=2)).isoformat(),
-                (datetime.now(tz=UTC) - timedelta(days=1)).isoformat(),
+                datetime(2000, 1, 1, tzinfo=UTC).isoformat(),
+                datetime(2000, 1, 2, tzinfo=UTC).isoformat(),
             ),
         )
         conn.commit()
@@ -160,42 +177,22 @@ def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease(
     assert columns == LEASE_COLUMNS.split(", ")
     assert [row[0] for row in before] == [TASK, PARKED]
     assert before[0][8] is not None and before[1][8] is None
+    shutil.copyfile(state_db, archive_path(root))
+    write_web_record(root, os.getpid(), process_start(os.getpid()), "http://desktop:6702")
 
     migrated = ok(root, "db", "migrate")
 
     assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)]
+    archive_backup = root / ".taskmanager" / "archive.db.schema10.bak"
     assert said(migrated) == (
-        f"{migrated_line(root)} Kept the leases of {TASK} (agent-a), {PARKED} (lander): their "
-        "steps close with this tm"
+        f"{migrated_line(root)} "
+        f"Kept the leases of {TASK} (agent-a), {PARKED} (lander): their steps close with this tm "
+        f"tm web (pid {os.getpid()}) may still run the code it started with: "
+        f"`tm web stop -C {root}`, then `{web_restart_command('http://desktop:6702', root)}` "
+        f"Migrated archive.db from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is "
+        f"{archive_backup}"
     )
     assert leases(state_db) == (columns, before)
-
-
-def process_start(pid: int) -> str:
-    # Field 22 of /proc/<pid>/stat, counted after the parenthesised command name.
-    return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19]
-
-
-@pytest.fixture
-def server() -> Iterator[subprocess.Popen[bytes]]:
-    """A live child standing in for a `tm web` server, blocked on its stdin until teardown."""
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
-    )
-    try:
-        yield child
-    finally:
-        assert child.stdin is not None
-        child.stdin.close()
-        child.wait(timeout=30)
-
-
-def write_web_record(
-    root: Path, pid: int, started: str | None, url: str = "http://127.0.0.1:6701"
-) -> None:
-    (root / ".taskmanager" / "web.json").write_text(
-        json.dumps({"pid": pid, "url": url, "started": started}), encoding="utf-8"
-    )
 
 
 @pytest.mark.parametrize(
@@ -206,41 +203,22 @@ def write_web_record(
         ("http://[::1]:6703", "tm web --bg --host ::1 --port 6703 --no-open"),
     ],
 )
-def test_tm_db_migrate_names_a_live_web_server_after_the_kept_lease_and_before_the_archive(
-    url: str, restart: str, claimed: tuple[Path, str], server: subprocess.Popen[bytes]
+def test_a_restart_serves_where_the_stopped_server_did(url: str, restart: str) -> None:
+    root = Path("/estate")
+    assert web_restart_command(url, root) == f"{restart} -C {root}"
+
+
+def test_a_web_record_names_a_server_only_while_its_process_is_the_one_that_wrote_it(
+    tmp_path: Path,
 ) -> None:
-    root, _ = claimed
-    state_db = root / ".taskmanager" / "state.db"
-    downgrade_to_schema_10(state_db)
-    shutil.copyfile(state_db, archive_path(root))
-    write_web_record(root, server.pid, process_start(server.pid), url)
-
-    migrated = ok(root, "db", "migrate")
-
-    archive_backup = root / ".taskmanager" / "archive.db.schema10.bak"
-    assert said(migrated) == (
-        f"{migrated_line(root)} "
-        f"Kept the lease of {TASK} (agent-a): its step closes with this tm "
-        f"tm web (pid {server.pid}) may still run the code it started with: `tm web stop -C {root}`, "
-        f"then `{restart} -C {root}` "
-        f"Migrated archive.db from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is "
-        f"{archive_backup}"
-    )
-
-
-@pytest.mark.parametrize("record", ["none", "dead"])
-def test_tm_db_migrate_names_no_web_server_without_a_live_record(
-    record: str, claimed: tuple[Path, str]
-) -> None:
-    root, _ = claimed
-    downgrade_to_schema_10(root / ".taskmanager" / "state.db")
-    if record == "dead":
-        child = subprocess.Popen([sys.executable, "-c", ""])
-        assert child.wait(timeout=30) == 0
-        write_web_record(root, child.pid, None)
-
-    migrated = ok(root, "db", "migrate")
-
-    assert said(migrated) == (
-        f"{migrated_line(root)} Kept the lease of {TASK} (agent-a): its step closes with this tm"
-    )
+    (tmp_path / ".taskmanager").mkdir()
+    assert live_web_record(tmp_path) is None
+    child = subprocess.run([sys.executable, "-c", ""], check=True)
+    assert child.returncode == 0
+    write_web_record(tmp_path, 2**22 + 1, None)
+    assert live_web_record(tmp_path) is None
+    write_web_record(tmp_path, os.getpid(), "not-its-start")
+    assert live_web_record(tmp_path) is None
+    write_web_record(tmp_path, os.getpid(), process_start(os.getpid()))
+    live = live_web_record(tmp_path)
+    assert live is not None and live["pid"] == os.getpid()

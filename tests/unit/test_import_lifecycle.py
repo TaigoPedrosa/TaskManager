@@ -29,10 +29,8 @@ from taskmanager.renderers.importers import BulkImporter
 
 
 @pytest.fixture
-def repo(tmp_path: Path) -> NodeRepository:
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    db.init_all()
-    return NodeRepository(db)
+def repo(memory_estate: DatabaseManager) -> NodeRepository:
+    return NodeRepository(memory_estate)
 
 
 def doc(*tasks: dict[str, Any], plan: dict[str, Any] | None = None) -> dict[str, Any]:

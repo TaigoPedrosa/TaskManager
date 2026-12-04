@@ -292,12 +292,28 @@ class BranchLock(BaseModel):
 
 
 @dataclass(frozen=True)
+class GateCase:
+    """One junit testcase a gate run reported: its id in the failing-id form, the name it was
+    reported under, its own seconds, and whether it failed."""
+
+    id: str
+    name: str
+    seconds: float
+    failed: bool
+
+
+@dataclass(frozen=True)
 class GateRun:
     exit_code: int
     failing: frozenset[str] | None
     tail: str
     # Why a run that exited 0 still ran no tests; the baseline cache does not store it.
     no_tests: str | None = None
+    # Wall seconds, whether the run was killed at its timeout, and its junit testcases; the
+    # baseline cache stores none of them.
+    seconds: float = 0.0
+    timed_out: bool = False
+    cases: tuple[GateCase, ...] = ()
 
 
 class FileLock(BaseModel):
