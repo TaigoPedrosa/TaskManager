@@ -437,7 +437,7 @@ def _cases(count: int) -> list[gates.GateCase]:
 def test_doctor_prints_each_gate_s_latest_green_run_against_its_budget_and_ci_parity(
     doctored: Path, ci_runs: str
 ) -> None:
-    workflow = {"jobs": {"gates": {"steps": [{"run": ci_runs}]}}}
+    workflow = {"name": "ci", "jobs": {"gates": {"steps": [{"run": ci_runs}]}}}
     (doctored / "api" / ".github" / "workflows" / "ci.yml").write_text(yaml.safe_dump(workflow))
 
     lines = [f.line() for f in doctor._gate_facts(doctored, True)]

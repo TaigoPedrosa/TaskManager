@@ -509,16 +509,7 @@ class VerificationEngine:
                 message=f"File {ver.target_path} still exists",
             )
 
-        if ver.verification_type == VerificationType.TEST_COMMAND:
-            return self._run_test_command(ver, ref, timeout)
-
-        return VerificationResult(
-            verification_id=ver.id,
-            target_path=ver.target_path,
-            verification_type=ver.verification_type,
-            passed=True,
-            message="Verification passed",
-        )
+        return self._run_test_command(ver, ref, timeout)
 
     def _run_test_command(
         self,
@@ -638,8 +629,13 @@ class VerificationEngine:
         ran = self._run_pool(pooled, pool, jobs, timeout, clock, started)
         for (i, v, _, sha), done in zip(pooled, ran, strict=True):
             results[i] = done
-            if done.passed and sha is not None and done.seconds is not None:
-                self._record_pass(repos.get(v.node_id), sha, v, done.seconds)
+            if (
+                done.passed
+                and self.cache is not None
+                and sha is not None
+                and done.seconds is not None
+            ):
+                self._record_pass(self.cache, repos.get(v.node_id), sha, v, done.seconds)
         return [results[i] for i in range(len(verifications))]
 
     def _run_pool(
@@ -724,9 +720,12 @@ class VerificationEngine:
         return None
 
     def _record_pass(
-        self, repo: str | None, sha: str, ver: NodeVerification, seconds: float
+        self,
+        cache: CacheRepository,
+        repo: str | None,
+        sha: str,
+        ver: NodeVerification,
+        seconds: float,
     ) -> None:
-        if self.cache is None:
-            return
         with contextlib.suppress(sqlite3.Error, OSError):
-            self.cache.put_verify_run(repo or ".", sha, row_key(ver), seconds)
+            cache.put_verify_run(repo or ".", sha, row_key(ver), seconds)

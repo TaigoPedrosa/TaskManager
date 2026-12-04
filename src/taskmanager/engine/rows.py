@@ -100,7 +100,7 @@ def _parallel(tokens: Sequence[str]) -> str | None:
         for i, arg in enumerate(args):
             if is_pytest and (
                 arg in _PYTEST_FLAGS
-                or re.fullmatch(r"-n\d+", arg)
+                or (arg.startswith("-n") and not arg.startswith("--"))
                 or arg.startswith(("--numprocesses=", "--dist="))
             ):
                 return arg

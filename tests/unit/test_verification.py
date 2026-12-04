@@ -218,3 +218,23 @@ def test_two_rows_share_a_key_only_when_every_part_of_them_is_equal() -> None:
         {"verification_type": VerificationType.TEST_COMMAND},
     ):
         assert row_key(base) != row_key(base.model_copy(update=change))
+
+
+def test_a_default_branch_that_cannot_be_fetched_for_a_branch_nothing_created_fails_closed(
+    repo: Path, tmp_path: Path
+) -> None:
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "does-not-exist.git"))
+
+    result = VerificationEngine(tmp_path).verify_assertion(
+        check(VerificationType.FILE_EXISTS, "committed.py"),
+        target_repo="myrepo",
+        branch="feature/not-created",
+    )
+
+    assert (result.passed, "fetch" in result.message) == (False, True)
+
+
+def test_a_pass_is_recorded_only_into_a_cache_the_engine_has(tmp_path: Path) -> None:
+    done = VerificationEngine(tmp_path).verify_all([command("true")], ref="HEAD")
+
+    assert [r.passed for r in done] == [True]

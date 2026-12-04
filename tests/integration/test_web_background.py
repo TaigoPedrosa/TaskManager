@@ -219,7 +219,10 @@ def test_foreground_exit_removes_only_its_own_record(
     web_root: Path, monkeypatch: pytest.MonkeyPatch, recorded: str
 ) -> None:
     record = web_root / ".taskmanager" / "web.json"
-    pid = os.getpid() if recorded == "own" else os.getpid() + 1
+    # The fixture SIGKILLs a record's pid that is still alive, so another server's pid is a child
+    # of this test and never a neighbouring pid that may belong to an unrelated process.
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    pid = os.getpid() if recorded == "own" else other.pid
 
     def serve(*args: Any, **kwargs: Any) -> None:
         record.write_text(json.dumps({"pid": pid, "url": "http://other"}))
@@ -227,6 +230,10 @@ def test_foreground_exit_removes_only_its_own_record(
     monkeypatch.setattr(uvicorn, "run", serve)
     monkeypatch.setattr(cli, "_find_available_port", lambda host, port: port)
 
-    cli._run_web_server("127.0.0.1", 6701, False, web_root, False)
+    try:
+        cli._run_web_server("127.0.0.1", 6701, False, web_root, False)
+    finally:
+        other.kill()
+        other.wait()
 
     assert record.exists() is (recorded == "other")

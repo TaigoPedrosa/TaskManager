@@ -338,3 +338,17 @@ def test_a_codegraph_query_stored_without_a_pattern_never_blocks_a_later_write(
         app, ["verify", "add", "P-1", "--type", "file_exists", "--target", "f", "-C", str(root)]
     )
     assert added.exit_code == 0, added.output
+
+
+def test_codegraph_query_at_a_commit_holding_no_files_indexes_an_empty_tree(
+    root: Path, log: Path
+) -> None:
+    app = root / "app"
+    empty = git(app, "hash-object", "-t", "tree", "-w", "/dev/null")
+    sha = git(app, "commit-tree", empty, "-m", "empty")
+
+    result = VerificationEngine(root).verify_assertion(_check(), target_repo="app", ref=sha)
+
+    assert result.passed is False
+    assert "not a tar" not in result.message
+    assert len(_calls(log, "init")) == 1

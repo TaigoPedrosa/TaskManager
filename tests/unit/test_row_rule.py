@@ -28,6 +28,7 @@ CHECKOUT = (
         ("cd x && timeout -k 5 1m true", "sets its own timeout", "timeout 1m"),
         ("uv run pytest -n 4 tests/unit/test_a.py", "runs tests in parallel", "-n"),
         ("uv run pytest -n4 tests/unit/test_a.py", "runs tests in parallel", "-n4"),
+        ("uv run pytest -nauto tests/unit/test_a.py", "runs tests in parallel", "-nauto"),
         ("python -m pytest --dist loadgroup tests/unit/test_a.py", "runs tests in parallel", None),
         (
             "node --test --test-concurrency=4 tests/web/b.test.mjs",

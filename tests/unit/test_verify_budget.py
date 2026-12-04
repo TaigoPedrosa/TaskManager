@@ -10,7 +10,7 @@ from support.repos import copy_repo, git
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.engine.config import ConfigError, ConfigStore
-from taskmanager.engine.verification import VerificationEngine, VerificationResult
+from taskmanager.engine.verification import VerificationEngine, VerificationResult, _Pool
 
 BUDGET = 300
 
@@ -175,3 +175,26 @@ def test_a_restore_whose_settings_break_timeout_within_budget_writes_nothing(
         store.replace({"verify_timeout": 100, "verify_budget": 50})
 
     assert (store.path.read_text() if store.path.exists() else None) == before
+
+
+def test_a_row_started_after_the_budget_was_spent_is_killed_at_once(estate: Path) -> None:
+    pool = _Pool(BUDGET)
+    pool.spend()
+
+    row = VerificationEngine(estate)._run_test_command(command("sleep 30"), None, 60, pool)
+
+    assert (row.passed, row.timed_out) == (False, True)
+    assert row.message == f"timed out: verification budget of {BUDGET} s spent"
+
+
+def test_a_row_that_raises_ends_the_run_with_its_error(
+    estate: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> VerificationResult:
+        raise RuntimeError("row broke")
+
+    engine = VerificationEngine(estate)
+    monkeypatch.setattr(engine, "_run_test_command", broken)
+
+    with pytest.raises(RuntimeError, match="row broke"):
+        engine.verify_all([command("true")])
