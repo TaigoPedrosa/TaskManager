@@ -1010,7 +1010,8 @@ class Claims:
         """Readies `path` for a cut. A tree registered there by a cut whose owner is gone, a kill
         mid-checkout included, is dropped; one locked by a live owner or by hand refuses the
         claim. A folder git does not list is set aside, never deleted: the `:merge` line names
-        where it went."""
+        where it went. Its name keeps clear of the `<worktree>@<n>` a retired branch's worktree
+        takes."""
         gitops.prune_worktrees(repo_dir)
         own = CutOwner("lease", token)
         entry = next(
@@ -1027,9 +1028,9 @@ class Claims:
         if not path.exists():
             return []
         n = 1
-        while path.with_name(f"{path.name}@{n}").exists():
+        while path.with_name(f"{path.name}@unregistered-{n}").exists():
             n += 1
-        aside = path.with_name(f"{path.name}@{n}")
+        aside = path.with_name(f"{path.name}@unregistered-{n}")
         os.rename(path, aside)
         repo = os.path.relpath(repo_dir, self.root)
         return [f"{repo}: {path} held no git registration; set aside at {aside}"]

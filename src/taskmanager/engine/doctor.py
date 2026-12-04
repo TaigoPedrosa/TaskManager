@@ -341,16 +341,20 @@ def _tree_bytes(path: Path) -> tuple[int, bool]:
     return total, partial
 
 
-def _owners(root: Path) -> tuple[set[str], dict[str, int | None]]:
+def _owners(root: Path) -> tuple[set[str], dict[str, int | None]] | None:
     """The lease tokens and the RUNNING jobs' pids by id, read without migrating, sweeping or
-    writing."""
+    writing. None when state.db is unreadable or holds another schema: the report then cannot
+    tell a dead owner from a live one."""
     path = root / ".taskmanager" / "state.db"
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-        tokens = {row[0] for row in conn.execute("SELECT token FROM leases")}
-        running = {
-            row[0]: row[1]
-            for row in conn.execute("SELECT id, pid FROM jobs WHERE state = 'running'")
-        }
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            tokens = {row[0] for row in conn.execute("SELECT token FROM leases")}
+            running = {
+                row[0]: row[1]
+                for row in conn.execute("SELECT id, pid FROM jobs WHERE state = 'running'")
+            }
+    except sqlite3.Error:
+        return None
     return tokens, running
 
 
@@ -373,7 +377,7 @@ def worktree_report(root: Path) -> WorktreeReport | None:
     for repo in _repos(root):
         for entry in worktree_entries(root / repo):
             registered[entry.path] = entry
-    tokens, running = _owners(root)
+    owners = _owners(root)
     leftovers: list[Leftover] = []
     kept: list[Leftover] = []
 
@@ -390,7 +394,7 @@ def worktree_report(root: Path) -> WorktreeReport | None:
             if entry.locked is None:
                 return
             owner = parse_cut_reason(entry.locked)
-            if owner is not None and not cut_alive(owner, tokens, running):
+            if owner is not None and owners is not None and not cut_alive(owner, *owners):
                 record(leftovers, "dead cut", path, entry.locked)
             else:
                 record(kept, "kept", path, entry.locked)

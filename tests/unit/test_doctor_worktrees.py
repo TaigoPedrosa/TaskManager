@@ -110,6 +110,24 @@ def test_doctor_keeps_a_tree_locked_by_hand_or_by_a_live_owner(
     }
 
 
+def test_doctor_keeps_a_tm_cut_when_state_db_holds_another_schema(
+    estate: Path, repo: Path, wt: Path
+) -> None:
+    reason = cut_reason(CutOwner("lease", "DEAD"))
+    add_tree(repo, wt / "cut", "cut", lock=reason)
+    loose = stray(wt / "stray")
+    db = estate / ".taskmanager" / "state.db"
+    db.unlink()
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE unrelated (x)")
+
+    report = worktree_report(estate)
+
+    assert report is not None
+    assert [item.path for item in report.leftovers] == [str(loose)]
+    assert [(item.path, item.reason) for item in report.kept] == [(str(wt / "cut"), reason)]
+
+
 def listing(estate: Path, repo: Path, wt: Path) -> tuple[str, list[str], list[str]]:
     digest = hashlib.sha256((estate / ".taskmanager" / "state.db").read_bytes()).hexdigest()
     admin = sorted(

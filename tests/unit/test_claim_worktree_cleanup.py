@@ -1,6 +1,6 @@
 import ctypes
 import os
-import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -50,11 +50,34 @@ def test_a_directory_git_does_not_register_never_refuses_the_next_claim(tmp_path
     assert claimed.action == Action.IMPLEMENT
     assert not (half / "src" / "partial.py").exists()
     assert (half / "README.md").exists()
-    aside = wt / "api-T1@1"
+    aside = wt / "api-T1@unregistered-1"
     assert (aside / "src" / "partial.py").read_text() == "x"
     assert f"api: {half} held no git registration; set aside at {aside}" in section(
         claims, "T1", "merge"
     )
+
+
+def test_a_folder_set_aside_never_blocks_retiring_the_branch_cut_there(tmp_path: Path) -> None:
+    claims, wt = estate(tmp_path)
+    (wt / "api-T1" / "src").mkdir(parents=True)
+    (wt / "api-T1" / "src" / "partial.py").write_text("x")
+    start(claims, wt)
+
+    retired, _undo = claims._retire("api", "tm/T1")
+
+    assert retired == "tm/T1@1"
+    assert (wt / "api-T1@1" / "README.md").exists()
+    assert (wt / "api-T1@unregistered-1" / "src" / "partial.py").exists()
+
+
+def test_a_second_set_aside_folder_takes_the_next_number(tmp_path: Path) -> None:
+    claims, wt = estate(tmp_path)
+    (wt / "api-T1@unregistered-1").mkdir(parents=True)
+    (wt / "api-T1" / "src").mkdir(parents=True)
+
+    start(claims, wt)
+
+    assert (wt / "api-T1@unregistered-2" / "src").is_dir()
 
 
 def test_a_registration_whose_directory_is_gone_never_refuses_the_next_claim(
@@ -185,14 +208,21 @@ def pidfd_open(pid: int) -> int:
     return int(ctypes.CDLL(None, use_errno=True).syscall(434, pid, 0))
 
 
+def readable(fd: int, timeout: float) -> bool:
+    """Polls through selectors: select.select raises on a descriptor above 1023, which a long
+    xdist worker holds."""
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        return bool(selector.select(timeout))
+
+
 def wait_for_group(pgid: int) -> None:
     for pid in group_members(pgid):
         fd = pidfd_open(pid)
         if fd < 0:
             continue
         try:
-            ready, _, _ = select.select([fd], [], [], 5)
-            assert ready, f"process {pid} outlived its group's SIGTERM"
+            assert readable(fd, 5), f"process {pid} outlived its group's SIGTERM"
         finally:
             os.close(fd)
 
@@ -228,8 +258,7 @@ def test_a_cut_killed_mid_checkout_leaves_its_folder_registered_and_the_next_cla
         start_new_session=True,
     )
     try:
-        signalled, _, _ = select.select([reader], [], [], 5)
-        assert signalled, "the checkout never reached its smudge filter"
+        assert readable(reader, 5), "the checkout never reached its smudge filter"
         os.killpg(child.pid, signal.SIGTERM)
         child.wait(timeout=5)
         wait_for_group(child.pid)
