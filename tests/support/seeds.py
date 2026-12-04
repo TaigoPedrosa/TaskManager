@@ -48,7 +48,7 @@ def source_hash() -> str:
 
 def cache_root() -> Path:
     given = os.environ.get("TM_SEED_CACHE")
-    return Path(given) if given else Path(tempfile.gettempdir()) / "tm-seeds"
+    return Path(given).resolve() if given else Path(tempfile.gettempdir()) / "tm-seeds"
 
 
 def scratch_dir() -> Path:

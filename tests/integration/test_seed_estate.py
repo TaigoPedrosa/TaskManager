@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -206,6 +207,28 @@ def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
     )
 
     assert json.loads(out.stdout) == [True, ["estate", "events", "bodies"]]
+
+
+def test_seeded_reads_the_variant_when_the_cache_path_is_relative(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TM_SEED_CACHE", f".gate/seeds-{tmp_path.name}")
+    script = (
+        f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
+        "console.log(JSON.stringify(Object.keys(seeded('empty'))));"
+    )
+    try:
+        out = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+        )
+    finally:
+        shutil.rmtree(SEEDED.parents[2] / ".gate" / f"seeds-{tmp_path.name}", ignore_errors=True)
+
+    assert json.loads(out.stdout) == ["estate", "events", "bodies"]
 
 
 def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_them(
