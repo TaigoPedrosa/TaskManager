@@ -103,7 +103,9 @@ def test_a_registered_worktree_with_uncommitted_work_is_never_removed(tmp_path: 
     claims, wt = estate(tmp_path)
     repo = claims.root / "api"
     kept = wt / "api-T1"
-    GitManager(repo).create_worktree("tm/T1", kept, "HEAD", owner=CutOwner("lease", "T"))
+    GitManager(repo).create_worktree(
+        "tm/T1", kept, "HEAD", owner=CutOwner("lease", "T"), sparse=None
+    )
     (kept / "work.py").write_text("unsaved")
 
     claimed = start(claims, wt)
@@ -233,7 +235,7 @@ from pathlib import Path
 from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.git import GitManager
 GitManager(Path(sys.argv[1])).create_worktree(
-    "tm/T1", Path(sys.argv[2]), "origin/main", owner=CutOwner("lease", "T")
+    "tm/T1", Path(sys.argv[2]), "origin/main", owner=CutOwner("lease", "T"), sparse=None
 )
 """
 

@@ -197,7 +197,7 @@ def test_deleting_a_lease_gives_the_step_back_as_a_transient_release(web: Web) -
         ttl_seconds=3600,
     )
     assert RuntimeRepository(node_repo.db).claim(lease, [], node)
-    assert client.get("/api/nodes/S1-P1-a").json()["lease"]["action"] == "implement"
+    assert client.get("/api/nodes/S1-P1-a").json()["lease"]["agent_id"] == "a"
     assert client.delete("/api/nodes/S1-P1-a/lease", headers=JSON).status_code == 200
     after = node_repo.get_node("S1-P1-a")
     assert after is not None and (after.status, after.step_failures) == (Status.READY, 1)

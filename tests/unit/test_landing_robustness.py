@@ -159,6 +159,7 @@ def baseline_job(claims: Claims) -> Job:
             repo="api",
             target="main",
             step="gate",
+            worktree=str(claims.root / "api"),
             result={"base_sha": git(claims.root / "api", "rev-parse", "origin/main")},
         )
     )

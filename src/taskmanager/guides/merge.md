@@ -63,6 +63,7 @@ The claim prints the lease's `token`; pass it, with your name, to `tm job resume
 
 It is tm's own merge worktree, holding the merge in progress. Resolve there, commit there with an explicit pathspec, and push nothing: tm moves the target when it resumes. Never rebase, never force, and never merge in the project's own checkout or on its local copy of the target.
 
+- The worktree may be sparse (`git sparse-checkout list` prints its cone). A conflict outside the cone is on disk with its markers: resolve it and stage it with `git add --sparse <path>`, since a plain `git add` of it exits 1.
 - A generated file (a built stylesheet, a lockfile, a schema dump) is regenerated, never edited or hand-merged: a branch that changes any of its inputs rebuilds it before closing, and a conflict on it is resolved by rebuilding it on the merged tree.
 
 ## 3. Resume

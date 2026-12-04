@@ -26,7 +26,6 @@ from taskmanager.core.models import (
     Note,
 )
 from taskmanager.core.status import (
-    Action,
     CheckResult,
     FindingState,
     JobKind,
@@ -155,33 +154,6 @@ def test_build_bodies_carries_the_display_and_phase_for_a_node_awaiting_a_decisi
 
     assert body["display"] == "AWAITING_DECISION"
     assert body["phase"] == "QUEUED"
-
-
-def test_build_bodies_carries_a_live_leases_acquired_at_and_last_heartbeat(
-    estate: Estate,
-) -> None:
-    acquired = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
-    heartbeat = datetime.now(tz=UTC)
-    estate.add("T1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
-    estate.runtime_repo.acquire_lease(
-        Lease(
-            task_id="T1",
-            agent_id="agent-a",
-            session_id="s1",
-            branch_name="tm/T1",
-            action=Action.IMPLEMENT,
-            acquired_at=acquired,
-            last_heartbeat=heartbeat,
-            ttl_seconds=3600,
-        ),
-        [],
-    )
-
-    lease = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]["lease"]
-
-    assert datetime.fromisoformat(lease["acquired_at"]) == acquired
-    assert datetime.fromisoformat(lease["last_heartbeat"]) == heartbeat
-    assert lease["ttl_seconds"] == 3600
 
 
 def test_build_bodies_carries_a_finished_landing_jobs_heartbeat(estate: Estate) -> None:

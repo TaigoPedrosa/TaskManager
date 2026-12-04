@@ -17,7 +17,7 @@ import sqlite3
 import subprocess
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
@@ -70,7 +70,7 @@ from taskmanager.db.node_repo import declared_files_of, is_locked_path
 from taskmanager.db.utils import job_process_alive
 from taskmanager.di.container import create_container
 from taskmanager.engine import git as gitops
-from taskmanager.engine import selection
+from taskmanager.engine import selection, sparse
 from taskmanager.engine.chains import TOP, meeting, sync_pairs
 from taskmanager.engine.conditions import ConditionRunner, is_executable
 from taskmanager.engine.config import DEFAULT_BRANCH, ConfigStore, ProjectConfig
@@ -82,7 +82,7 @@ from taskmanager.engine.decisions import (
 )
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL, codegraph_index
 from taskmanager.engine.gates import RED_TARGET, clear_red_targets
-from taskmanager.engine.git import GitManager
+from taskmanager.engine.git import GitManager, cone_of
 from taskmanager.engine.harnesses import HARNESSES
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.routing import BUILTIN_PROFILES, TIERS, model_for, resolve
@@ -373,6 +373,9 @@ class ClaimResult:
     # claimed from LANDED reads, since the target moves on under later landings. A repository
     # whose landing left no squash is absent.
     squashes: dict[str, str] = field(default_factory=dict)
+    # Repository name to the cone its tree holds, or for a review the cone the reviewer cuts. A
+    # full tree is absent and an empty list is the root files only.
+    sparse: dict[str, list[str]] = field(default_factory=dict)
 
 
 class Verified(NamedTuple):
@@ -670,6 +673,7 @@ class Claims:
             token,
             {job.repo: base},
             {job.repo: self.config.remote(job.repo)},
+            sparse=self.cones_in({job.repo: job.worktree} if job.worktree else {}),
         )
 
     def _claim(
@@ -824,6 +828,26 @@ class Claims:
             return {repo: f"{worktree}/{repo}" for repo in repos}
         return {repos[0]: worktree} if repos else {}
 
+    def sparse_dirs(self, node_id: str, repo: str) -> tuple[str, ...] | None:
+        """The cone `repo`'s worktrees for `node_id` check out, `repos.<repo>.sparse` filled from
+        the node and its parents, nearest first. None for a full checkout."""
+        directories = self.config.repo(repo).sparse
+        if directories is None:
+            return None
+        chain: list[tuple[str, Mapping[str, Any]]] = []
+        current, seen = node_id, {node_id}
+        while True:
+            chain.append((current, self.node(current).frontmatter))
+            parents = self.ops.node_repo.get_parent_ids(current)
+            if not parents or parents[0] in seen:
+                break
+            current = parents[0]
+            seen.add(current)
+        try:
+            return sparse.fill(directories, chain)
+        except sparse.SparseValueError as exc:
+            raise OperationError(str(exc), 409) from exc
+
     def _begin(
         self, node: Node, action: Action, worktree_dir: Path | None, token: str
     ) -> ClaimResult:
@@ -831,11 +855,13 @@ class Claims:
             return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
         branch = self._step_branch(node, action)
         repos = self.step_repos(node, action)
+        # Before any branch moves or tree is cut, so a refused value undoes the claim whole.
+        cones = {repo: self.sparse_dirs(node.id, repo) for repo in repos}
         worktree: str | None = None
         worktrees: dict[str, str] = {}
         if action in (Action.IMPLEMENT, Action.FIX):
             worktree, worktrees = self._cut(
-                node, repos, worktree_dir, token, fix=action == Action.FIX
+                node, repos, worktree_dir, token, fix=action == Action.FIX, cones=cones
             )
         job = self._landing().start_land(node.id) if action == Action.MERGE else None
         bases = {repo: self.base_of(node.id, repo) for repo in repos}
@@ -854,7 +880,41 @@ class Claims:
             bases=bases,
             remotes={repo: self.config.remote(repo) for repo in repos},
             squashes=self.squashes_of(node, action, repos),
+            sparse=self._sparse_map(action, worktrees, cones),
         )
+
+    @staticmethod
+    def cones_in(worktrees: Mapping[str, str]) -> dict[str, list[str]]:
+        """The cone of each tree that is sparse; a full tree is absent."""
+        cones = {repo: cone_of(Path(tree)) for repo, tree in worktrees.items()}
+        return {repo: list(cone) for repo, cone in cones.items() if cone is not None}
+
+    @classmethod
+    def _sparse_map(
+        cls,
+        action: Action,
+        worktrees: Mapping[str, str],
+        cones: Mapping[str, tuple[str, ...] | None],
+    ) -> dict[str, list[str]]:
+        if action == Action.REVIEW:
+            return {repo: list(cone) for repo, cone in cones.items() if cone is not None}
+        if action in (Action.IMPLEMENT, Action.FIX):
+            return cls.cones_in(worktrees)
+        return {}
+
+    def lease_sparse(
+        self, node: Node, action: Action, repos: list[str], worktrees: Mapping[str, str]
+    ) -> dict[str, list[str]]:
+        """`ClaimResult.sparse` rebuilt for a lease read; a review whose fill is now refused
+        leaves that repository out."""
+        cones: dict[str, tuple[str, ...] | None] = {}
+        if action == Action.REVIEW:
+            for repo in repos:
+                try:
+                    cones[repo] = self.sparse_dirs(node.id, repo)
+                except OperationError:
+                    cones[repo] = None
+        return self._sparse_map(action, worktrees, cones)
 
     def squashes_of(self, node: Node, action: Action, repos: list[str]) -> dict[str, str]:
         if action != Action.REVIEW or node.claimed_from != Status.LANDED:
@@ -874,7 +934,14 @@ class Claims:
         return self.landing
 
     def _cut(
-        self, node: Node, repos: list[str], worktree_dir: Path | None, token: str, *, fix: bool
+        self,
+        node: Node,
+        repos: list[str],
+        worktree_dir: Path | None,
+        token: str,
+        *,
+        fix: bool,
+        cones: Mapping[str, tuple[str, ...] | None],
     ) -> tuple[str, dict[str, str]]:
         """A worktree of the node's branch in each repository. A branch that already exists is
         checked out as it stands, never cut again: a fix continues its implement's commits, and a
@@ -896,7 +963,11 @@ class Claims:
             if fix and self._spent(repo_dir, branch, base):
                 self._retire(repo, branch)
             self._note_aside(node.id, self._clear_cut_path(repo_dir, at, token))
-            path = str(GitManager(repo_dir).create_worktree(branch, at, base, owner=owner))
+            path = str(
+                GitManager(repo_dir).create_worktree(
+                    branch, at, base, owner=owner, sparse=cones[repo]
+                )
+            )
             return path, {repo: path}
         # Every base resolves before the first worktree, so a repository that refuses leaves none
         # behind in the repositories before it.
@@ -914,7 +985,9 @@ class Claims:
                     self.note(node.id, "merge", "\n".join(moved))
             self._note_aside(node.id, self._clear_cut_path(repo_dir, at, token))
             worktrees[repo] = str(
-                GitManager(repo_dir).create_worktree(branch, at, bases[repo], owner=owner)
+                GitManager(repo_dir).create_worktree(
+                    branch, at, bases[repo], owner=owner, sparse=cones[repo]
+                )
             )
         return str(base_dir / node.id), worktrees
 

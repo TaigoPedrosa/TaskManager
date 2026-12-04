@@ -279,10 +279,15 @@ async function granted(n) {
     base: repos.length ? (l.bases || {})[repos[0]] : undefined,
     remotes: l.remotes,
     squashes: l.squashes || {},
+    sparse: l.sparse || {},
     job: null,
     codegraph: [],
   }
 }
+
+// The cone each sparse repository's tree holds, and how an agent widens it.
+const coneLines = (c, treeOf) => Object.entries(c.sparse || {}).map(([r, dirs]) =>
+  `\nSparse checkout in ${q(r)}: ${dirs.length ? dirs.map(q).join(', ') : 'only the files at its root'}. Before reading or writing a path outside it, run git -C ${treeOf(r)} sparse-checkout add <dir>; resolve a conflict outside it with git add --sparse <path>.`).join('')
 
 // A claim is a write, so it is never retried: a second attempt would find the first one's lease.
 async function start(n, trail) {
@@ -418,7 +423,9 @@ async function work(n, c, s, trail) {
       : squashes[r]
         ? `show ${q(squashes[r])}`
         : `log -p --diff-merges=first-parent -E --grep '^merge[(](${family.map(literal).join('|')})[)]: land [^ ]+ on ${literal(baseOf(r))}$' HEAD --`
-    const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --no-checkout --detach ${treeOf(r, role)} ${stateOf(r)}, then git -C ${treeOf(r, role)} reset --hard -q`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
+    const sparse = c.sparse || {}
+    const cone = (r, role) => sparse[r] ? `, then git -C ${treeOf(r, role)} sparse-checkout set --cone -- ${sparse[r].map(q).join(' ')}` : ''
+    const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --no-checkout --detach ${treeOf(r, role)} ${stateOf(r)}${cone(r, role)}, then git -C ${treeOf(r, role)} reset --hard -q`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
     const cmds = (rs, role = '') => rs.map(r => `git -C ${treeOf(r, role)} ${rangeOf(r)}`).join('; ')
     const range = (rs, role = '') => `${landed ? `what ${n.id} landed on ${[...new Set(rs.map(refOf))].join(' and ')}` : `the whole diff of ${c.branch} from its base`}, in ${rs.length > 1 ? 'each repository it touched' : rs[0]}: ${cmds(rs, role)}.`
     const method = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
@@ -442,9 +449,10 @@ async function work(n, c, s, trail) {
     // An investigation reads the estate, so tm cuts it no worktree.
     // A container's step spans repositories, and tm cuts one worktree of its branch in each.
     const trees = Object.entries(c.worktrees || {})
-    const where = c.action === 'investigate' ? '' : trees.length > 1 || (trees.length === 1 && n.kind !== 'task')
+    let where = c.action === 'investigate' ? '' : trees.length > 1 || (trees.length === 1 && n.kind !== 'task')
       ? `Worktrees, one per repository, each on branch ${c.branch}: ${trees.map(([r, p]) => `${r} at ${p}, based on ${refOf(r)}`).join('; ')}. Work only there, and never cd in a Bash command.`
       : `Worktree: ${c.worktree} — branch ${c.branch}, based on ${refOf(repos[0])}. Work only there, and never cd in a Bash command.`
+    where += coneLines(c, r => (c.worktrees || {})[r] || c.worktree)
     body = c.action === 'fix'
       ? `${where}\nFindings: every one ${TM} finding list ${n.id} --open shows, a failed landing's included. Fix each one, commit on the branch, and answer each with ${TM} finding close ${n.id} <n> ${owner(n, c.token)} --commit <sha>, or ${TM} finding dispute ${n.id} <n> ${owner(n, c.token)} --evidence "<what was read>".`
       : where
@@ -500,7 +508,7 @@ async function land(n, c, trail, handed) {
     const model = modelOf(c.model)
     const r = await agent(`${head(n, c, model, 'merge')}
 Job: ${id}, a ${j.kind} of ${j.repo} onto ${j.target}, stopped at ${j.step}
-Worktree: ${j.worktree} — the one tm built for this job. Work only there, and never cd in a Bash command.
+Worktree: ${j.worktree} — the one tm built for this job. Work only there, and never cd in a Bash command.${coneLines(c, () => j.worktree)}
 Output: ${TM} job status ${id} prints what stopped it.
 When this node's own change is at fault, close with ${TM} job resume ${id} ${owner(n, c.token)} --own-defect "<the finding, one line>" instead.`,
       { label: `${c.action}-agent:${n.id}`, phase: 'Land agent', model, agentType: pickType(undefined, n.requires) })

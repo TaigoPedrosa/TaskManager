@@ -8,7 +8,7 @@ A local task tracker for agents: a SQLite graph of specs, plans and tasks that c
 
 ## Requirements
 
-macOS or Linux; Windows is not supported: tm runs gates, conditions and landings in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm lands into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to land on its local branches with no remote. The plugin runs in Claude Code.
+macOS or Linux; Windows is not supported: tm runs gates, conditions and landings in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm lands into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to land on its local branches with no remote; git 2.37 or later for a repository that sets `repos.<repo>.sparse`. The plugin runs in Claude Code.
 
 Optional: [codegraph](https://www.npmjs.com/package/@colbymchenry/codegraph), a code index that implement, fix, review and plan agents query before reading files, and that `codegraph_query` verifications run against. tm uses codegraph as a CLI only: it indexes a repository on its first implement or fix claim, and it never wires codegraph's MCP server into an agent.
 

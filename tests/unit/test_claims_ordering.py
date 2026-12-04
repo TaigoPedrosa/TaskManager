@@ -265,7 +265,14 @@ def test_a_container_claim_refused_by_its_second_repository_cuts_no_worktree_in_
     git(web, "update-ref", "-d", "refs/remotes/origin/main")
 
     with pytest.raises(OperationError, match="web has no"):
-        claims._cut(claims.node("P"), ["api", "web"], None, "tok", fix=False)
+        claims._cut(
+            claims.node("P"),
+            ["api", "web"],
+            None,
+            "tok",
+            fix=False,
+            cones={"api": None, "web": None},
+        )
 
     assert not (claims.root / claims.config.worktree_dir / "P" / "api").exists()
     assert git(claims.root / "api", "branch", "--list", "tm/P") == ""
@@ -410,7 +417,7 @@ def test_only_a_fix_cut_retires_a_branch_that_holds_nothing_its_base_lacks(
     api = claims.root / "api"
     branch_at(api, "tm/T")
 
-    claims._cut(claims.node("T"), ["api"], None, "tok", fix=False)
+    claims._cut(claims.node("T"), ["api"], None, "tok", fix=False, cones={"api": None})
     assert git(api, "branch", "--list", "tm/T@*") == ""
 
     git(
@@ -420,5 +427,5 @@ def test_only_a_fix_cut_retires_a_branch_that_holds_nothing_its_base_lacks(
         "--force",
         str(claims.root / claims.config.worktree_dir / "api-T"),
     )
-    claims._cut(claims.node("T"), ["api"], None, "tok", fix=True)
+    claims._cut(claims.node("T"), ["api"], None, "tok", fix=True, cones={"api": None})
     assert git(api, "branch", "--list", "tm/T@*").strip() == "tm/T@1"

@@ -103,6 +103,7 @@ def test_a_step_is_claimed_closed_and_released_only_by_the_agent_and_token_that_
         "bases",
         "remotes",
         "squashes",
+        "sparse",
         "worktree",
         "worktrees",
         "token",

@@ -1342,6 +1342,7 @@ def task_start(
             "bases": result.bases,
             "remotes": result.remotes,
             "squashes": result.squashes,
+            "sparse": result.sparse,
             "worktree": result.worktree,
             "worktrees": result.worktrees,
             "token": result.token,
@@ -1880,10 +1881,12 @@ def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     node = claims.node(task_id)
     action = Action(lease.action)
     repos = claims.step_repos(node, action)
+    worktrees = claims.step_worktrees(node, action, repos, lease.worktree_path)
     return {
         **base,
         "repos": repos,
-        "worktrees": claims.step_worktrees(node, action, repos, lease.worktree_path),
+        "worktrees": worktrees,
+        "sparse": claims.lease_sparse(node, action, repos, worktrees),
         "squashes": claims.squashes_of(node, action, repos),
         "bases": {r: claims.target_of(task_id, r) for r in repos},
         "remotes": {r: claims.config.remote(r) for r in repos},

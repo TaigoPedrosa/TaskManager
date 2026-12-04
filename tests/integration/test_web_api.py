@@ -402,35 +402,6 @@ def test_delete_lease_gives_the_claimed_step_back(
     assert res.json() == {"id": "SPEC-P1-T1", "status": "READY"}
 
 
-def test_node_detail_carries_a_live_leases_acquired_at_and_last_heartbeat(
-    api: tuple[TestClient, NodeRepository, LedgerRepository],
-) -> None:
-    client, node_repo, _ledger_repo = api
-    node = node_repo.get_node("SPEC-P1-T1")
-    assert node is not None
-    node.status, node.claimed_from = Status.IMPLEMENTING, Status.READY
-    acquired = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
-    heartbeat = datetime.now(tz=UTC)
-    lease = Lease(
-        task_id="SPEC-P1-T1",
-        agent_id="a",
-        session_id="s",
-        branch_name="tm/SPEC-P1-T1",
-        action=Action.IMPLEMENT,
-        acquired_at=acquired,
-        last_heartbeat=heartbeat,
-        ttl_seconds=3600,
-    )
-    assert RuntimeRepository(node_repo.db).claim(lease, [], node)
-
-    detail = client.get("/api/nodes/SPEC-P1-T1").json()
-
-    assert detail["display"] == "IMPLEMENTING"
-    assert datetime.fromisoformat(detail["lease"]["acquired_at"]) == acquired
-    assert datetime.fromisoformat(detail["lease"]["last_heartbeat"]) == heartbeat
-    assert detail["lease"]["ttl_seconds"] == 3600
-
-
 def test_post_sweep_returns_swept_list(
     api: tuple[TestClient, NodeRepository, LedgerRepository],
 ) -> None:

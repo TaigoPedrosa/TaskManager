@@ -290,7 +290,7 @@ class Landing:
             return self._blocked(job, "landing waits on " + "; ".join(c.needs for c in unmet))
         base = gitops.rev_parse(repo_dir, target)
         worktree = self._worktree_path(job)
-        self._cut(job, repo_dir, worktree, base)
+        self._cut(job, repo_dir, worktree, base, self.claims.sparse_dirs(job.node_id, job.repo))
         job.worktree = str(worktree)
         job.result["base_sha"] = base
         # An earlier build's merge is not in this worktree: putting HEAD back on it would squash
@@ -484,7 +484,9 @@ class Landing:
             return GateRun(0, frozenset(), "")
         sha = str(job.result["base_sha"])
         worktree = self._worktree_path(job, "base")
-        self._cut(job, self._dir(job), worktree, sha)
+        self._cut(
+            job, self._dir(job), worktree, sha, gitops.cone_of(Path(self._require_worktree(job)))
+        )
         try:
             run = self._rerun(job, gate, worktree, rerun, "base")
         finally:
@@ -916,7 +918,9 @@ class Landing:
                     return None
                 base = gitops.rev_parse(repo_dir, f"refs/heads/{job.target}")
                 worktree = self._worktree_path(job)
-                self._cut(job, repo_dir, worktree, base)
+                self._cut(
+                    job, repo_dir, worktree, base, self.claims.sparse_dirs(job.node_id, job.repo)
+                )
                 job.worktree = str(worktree)
                 job.result["base_sha"] = base
                 subject = f"merge({job.node_id}): sync {source} into {job.target}"
@@ -1008,6 +1012,7 @@ class Landing:
 
     def _park_red_target(self, job: Job, gate: Gate, base: GateRun) -> JobState:
         sha = str(job.result["base_sha"])
+        key = gates.baseline_key(gate, gitops.cone_of(Path(self._require_worktree(job))))
         failing = sorted(base.failing or frozenset())
         remote = self._at_top(job)
         red = job.target
@@ -1021,9 +1026,7 @@ class Landing:
                 idx=0,
                 needs=f"{gates.RED_TARGET}: {job.repo} {red} at {sha[:12]} fails the "
                 f"{len(failing)} test(s) this landing fails",
-                command=gates.red_target_command(
-                    self.root, job.repo, sha, gates.template_hash(gate), red, remote=remote
-                ),
+                command=gates.red_target_command(self.root, job.repo, sha, key, red, remote=remote),
                 stage=ConditionStage.LANDING,
             )
         )
@@ -1124,7 +1127,8 @@ class Landing:
         """The gate at the untouched target sha, run once per (repo, sha, gate): a landing
         that finds another's run under way waits for its result instead of running its own."""
         sha = str(job.result["base_sha"])
-        key = gates.template_hash(gate)
+        cone = gitops.cone_of(Path(self._require_worktree(job)))
+        key = gates.baseline_key(gate, cone)
         lock = f"baseline/{sha}/{key}"
         deadline = time.monotonic() + gate.timeout + LOCK_WAIT_SECONDS
         while not self.jobs.acquire_branch(job.repo, lock, job.id):
@@ -1139,7 +1143,7 @@ class Landing:
             if cached is not None:
                 return self._served(job, sha, cached)
             worktree = self._worktree_path(job, "base")
-            self._cut(job, self._dir(job), worktree, sha)
+            self._cut(job, self._dir(job), worktree, sha, cone)
             try:
                 run = self._run_gate(gate, job, worktree, "base")
             finally:
@@ -1259,8 +1263,11 @@ class Landing:
             self._discard(job, Path(job.worktree))
         job.worktree = None
 
-    def _cut(self, job: Job, repo_dir: Path, worktree: Path, ref: str) -> None:
-        """A detached tree at `ref`, in place of whatever an earlier run of this job left there."""
+    def _cut(
+        self, job: Job, repo_dir: Path, worktree: Path, ref: str, sparse: tuple[str, ...] | None
+    ) -> None:
+        """A detached tree at `ref` checking out `sparse`, in place of whatever an earlier run of
+        this job left there."""
         self._discard(job, worktree)
         gitops.cut_worktree(
             repo_dir,
@@ -1270,6 +1277,7 @@ class Landing:
             base=ref,
             new_branch=False,
             detach=True,
+            sparse=sparse,
         )
 
     def _discard(self, job: Job, path: Path) -> None:

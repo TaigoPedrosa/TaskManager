@@ -19186,6 +19186,10 @@
      "tests/unit/test_sync_landing.py",
      "tests/unit/test_target_repo_checks.py"
     ],
+    "Claims.sparse_dirs": [
+     "tests/unit/test_sparse_cut.py",
+     "tests/unit/test_sparse_landing.py"
+    ],
     "Claims.squash_subject": [
      "tests/integration/test_land_first.py",
      "tests/integration/test_land_on.py",
@@ -25547,6 +25551,9 @@
      "tests/unit/test_landing.py",
      "tests/unit/test_sync_landing.py"
     ],
+    "baseline_key": [
+     "tests/unit/test_sparse_landing.py"
+    ],
     "clear_red_targets": [
      "tests/integration/test_cli_lifecycle.py",
      "tests/integration/test_export_roundtrip.py",
@@ -26066,6 +26073,10 @@
      "tests/unit/test_reopen_continue.py",
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_sync_landing.py"
+    ],
+    "cone_of": [
+     "tests/unit/test_sparse_cut.py",
+     "tests/unit/test_sparse_landing.py"
     ],
     "contains": [
      "tests/integration/test_reland_fix.py",
@@ -36843,6 +36854,29 @@
      "tests/unit/test_sync_landing.py",
      "tests/unit/test_target_repo_checks.py",
      "tests/unit/test_verify_unborn_target.py"
+    ]
+   }
+  },
+  "taskmanager.engine.sparse": {
+   "branches": 1.0,
+   "functions": {
+    "SparseValueError.__init__": [
+     "tests/unit/test_sparse_patterns.py"
+    ],
+    "_values": [
+     "tests/unit/test_sparse_patterns.py"
+    ],
+    "check_directory": [
+     "tests/unit/test_sparse_patterns.py",
+     "tests/unit/test_sparse_config.py"
+    ],
+    "check_directory.refuse": [
+     "tests/unit/test_sparse_patterns.py",
+     "tests/unit/test_sparse_config.py"
+    ],
+    "fill": [
+     "tests/unit/test_sparse_patterns.py",
+     "tests/unit/test_sparse_cut.py"
     ]
    }
   },

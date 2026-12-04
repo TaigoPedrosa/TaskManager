@@ -163,13 +163,7 @@ def lease_dict(lease: Lease | None) -> dict[str, Any] | None:
         return None
     return {
         "agent_id": lease.agent_id,
-        "session_id": lease.session_id,
-        "branch_name": lease.branch_name,
-        "worktree_path": lease.worktree_path,
-        "action": lease.action.value if lease.action else None,
-        "acquired_at": lease.acquired_at.isoformat(),
         "last_heartbeat": lease.last_heartbeat.isoformat(),
-        "ttl_seconds": lease.ttl_seconds,
     }
 
 

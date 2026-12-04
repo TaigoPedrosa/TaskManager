@@ -19,6 +19,7 @@ def cut(repo: Path, path: Path, **kwargs: object) -> Path:
         "base": "HEAD",
         "new_branch": True,
         "detach": False,
+        "sparse": None,
     }
     return cut_worktree(repo, path, **{**args, **kwargs})  # type: ignore[arg-type]
 

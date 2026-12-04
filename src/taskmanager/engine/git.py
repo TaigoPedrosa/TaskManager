@@ -30,14 +30,21 @@ class GitManager:
         return common_path.resolve()
 
     def create_worktree(
-        self, branch_name: str, worktree_path: Path, base_ref: str = "HEAD", *, owner: CutOwner
+        self,
+        branch_name: str,
+        worktree_path: Path,
+        base_ref: str = "HEAD",
+        *,
+        owner: CutOwner,
+        sparse: tuple[str, ...] | None,
     ) -> Path:
         """`--no-track`: a branch cut from `<remote>/<target>` would otherwise push to `<target>`.
 
         Returns the worktree actually in use, which is `worktree_path` on a fresh checkout but
         the branch's existing worktree when one is already checked out elsewhere: `git worktree
         add` on a branch checked out elsewhere exits 128, and a later stage reclaiming the same
-        `tm/<id>` branch at a different `--worktree-dir` is handed its worktree back as it was.
+        `tm/<id>` branch at a different `--worktree-dir` is handed its worktree back as it was,
+        with the cone it has: an agent may have widened it.
         """
         target = Path(worktree_path)
         if target.exists():
@@ -75,6 +82,7 @@ class GitManager:
             base=base_ref,
             new_branch=not branch_exists,
             detach=False,
+            sparse=sparse,
         )
         return target
 
@@ -385,9 +393,11 @@ def cut_worktree(
     base: str,
     new_branch: bool,
     detach: bool,
+    sparse: tuple[str, ...] | None,
 ) -> Path:
     """Adds the tree locked by `owner` and unlocks it once checked out, so a kill mid-checkout
-    leaves a registered tree whose lock names who made it. A failed checkout drops the tree."""
+    leaves a registered tree whose lock names who made it. A failed checkout drops the tree.
+    With `sparse`, the checkout holds the root files and those cone directories alone."""
     path.parent.mkdir(parents=True, exist_ok=True)
     reason = cut_reason(owner)
     add = ["worktree", "add", "--no-checkout", "--lock", "--reason", reason]
@@ -399,6 +409,16 @@ def cut_worktree(
         add += [str(path), str(branch)]
     _run(repo, *add)
     try:
+        if sparse is not None:
+            # With no index yet, `sparse-checkout set` cannot tell a file from a directory.
+            for directory in sparse:
+                if _git(path, "cat-file", "-t", f"HEAD:{directory}").stdout.strip() == "blob":
+                    raise subprocess.CalledProcessError(
+                        1,
+                        ["git", "sparse-checkout", "set"],
+                        stderr=f"'{directory}' is not a directory",
+                    )
+            _run(path, "sparse-checkout", "set", "--cone", "--", *sparse)
         _run(path, "reset", "--hard", "-q")
         # `git worktree add --no-checkout` skips the hook a plain add runs after its checkout.
         head = _run(path, "rev-parse", "HEAD")
@@ -414,6 +434,16 @@ def cut_worktree(
         drop_worktree(repo, path, keep_work=False, alive=lambda _: True, own=owner)
         raise
     return path
+
+
+def cone_of(worktree: Path) -> tuple[str, ...] | None:
+    """The cone directories `worktree` checks out, None for a full checkout or a missing path."""
+    if not worktree.exists():
+        return None
+    enabled = _git(worktree, "config", "--get", "core.sparseCheckout")
+    if enabled.stdout.strip() != "true":
+        return None
+    return tuple(_run(worktree, "sparse-checkout", "list").splitlines())
 
 
 def settled(worktree: Path, ref: str) -> bool:

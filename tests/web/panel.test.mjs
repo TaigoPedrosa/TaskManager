@@ -39,7 +39,7 @@ function filled() {
   b.verifications = [{ id: 1, verification_type: 'test_command', target_path: 'pytest -q', expected_pattern: null }];
   b.conditions = [{ idx: 1, needs: 'the freeze lifts', command: 'true', stage: 'claim', last_result: 0 }];
   b.checks = [{ number: 1, deleted: 'the guard', result: 'red', test: 'test_guard' }];
-  b.lease = { agent_id: 'agent-lease', session_id: 's', branch_name: 'b', worktree_path: null, action: 'implement', acquired_at: '2026-11-28T19:25:00+00:00', last_heartbeat: '2026-11-28T19:25:01+00:00', ttl_seconds: 60 };
+  b.lease = { agent_id: 'agent-lease', last_heartbeat: '2026-11-28T19:25:01+00:00' };
   b.dependency_details = [{ id: 'S1-P1-blocked', title: 'x', kind: 'task', status: 'READY', finished: false, inherited_from: 'S1-P1' }];
   b.dependent_details = [{ id: 'S1-P1-ready', title: 'x', kind: 'task', status: 'READY', finished: false }, { id: 'S1-P1-reviewing', title: 'y', kind: 'task', status: 'REVIEWING', finished: false }];
   b.node.frontmatter = { attachments: [{ asset: 'a.txt', name: 'figures.txt', caption: 'Figures', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
@@ -189,6 +189,20 @@ test('the lease shows on the current cell and the latest landing job on the Merg
     const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()];
     const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
     assert.equal(await tip(), `landing succeeded\nstep verify\n${mon} ${at.getDate()} ${hhmm}`);
+  } finally {
+    await page.close();
+  }
+});
+
+test('the current cell and the lease chip draw a lease holding only agent_id and last_heartbeat', async () => {
+  const d = structuredClone(seeded('full'));
+  d.bodies['S1-P1-fixing'].lease = { agent_id: 'agent-only', last_heartbeat: '2026-11-28T19:25:01+00:00' };
+  const page = await openData(d, 'S1-P1-fixing');
+  try {
+    await page.eval(`${q('.strip .cell.cur')}.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
+    const tip = await page.eval(`document.getElementById('tip').textContent`);
+    assert.match(tip, /^held by agent-only\nlast heartbeat \d\d:\d\d$/);
+    assert.deepEqual(await texts(page, '.facts .v .chip'), ['agent-only']);
   } finally {
     await page.close();
   }

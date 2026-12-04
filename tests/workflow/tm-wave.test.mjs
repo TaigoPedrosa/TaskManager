@@ -1571,3 +1571,63 @@ test("a review's scratch worktree path is unique to the claim, so a dead reviewe
   assert.equal(await scratchFor('k1'), '/wt/core-T1-review-k1')
   assert.equal(await scratchFor('k2'), '/wt/core-T1-review-k2')
 })
+
+test('a review of a sparse repository sets the claimed cone between the add and the reset', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('IMPLEMENTED', 'review') },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review', { sparse: { core: ['cobertura/A', 'schema'] } }))] },
+  })
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/core-T1-review-k1 tm/T1, then git -C /wt/core-T1-review-k1 sparse-checkout set --cone -- cobertura/A schema, then git -C /wt/core-T1-review-k1 reset --hard -q'), work[0].prompt)
+})
+
+test('a claim rebuilt from its lease keeps the sparse map', async () => {
+  const lease = { ...LEASE, sparse: { core: ['cobertura/A'] } }
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease }) },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
+  assert.ok(work[0].prompt.includes('Sparse checkout in core: cobertura/A.'), work[0].prompt)
+})
+
+const WIDEN = (tree, repo, dirs) => `Sparse checkout in ${repo}: ${dirs}. Before reading or writing a path outside it, run git -C ${tree} sparse-checkout add <dir>; resolve a conflict outside it with git add --sparse <path>.`
+
+test('implement, fix and land prompts name the cone of each sparse repository and how to widen it', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: {
+      T1: [
+        () => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1', sparse: { core: ['cobertura/A', 'schema'] } })),
+        () => (tm.set('T1', { status: 'FIXING', next_action: null }), claim('fix', { worktree: '/wt/core-T1', sparse: { core: [] } })),
+        () => (tm.set('T1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1' })),
+        () => (tm.set('T1', { next_action: null }), claim('merge', { job: 'J1', token: 'k2', sparse: { core: ['cobertura/A'] } })),
+      ],
+    },
+    job: {
+      J1: [
+        () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', { step: 'build', result: 'conflict' })),
+        jobAt('needs_agent', { step: 'build', result: 'conflict' }),
+        jobAt('running'),
+        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+      ],
+    },
+  })
+  const agents = (prompt, opts) => {
+    if (opts.label === 'merge-agent:T1') tm.resume('J1')
+    if (opts.label === 'implement:T1') tm.set('T1', { status: 'IMPLEMENTED', next_action: 'fix', outcome: 'reject' })
+    if (opts.label === 'fix:T1') tm.set('T1', { status: 'REVIEWED', next_action: 'merge', outcome: 'approve' })
+    return 'done'
+  }
+  const work = []
+  for (let i = 0; i < 4; i++) work.push(...(await runWave({ args: ARGS, tm, agents })).work)
+  const byLabel = Object.fromEntries(work.map(w => [w.opts.label, w.prompt]))
+  assert.ok(byLabel['implement:T1'].includes(WIDEN('/wt/core-T1', 'core', 'cobertura/A, schema')), byLabel['implement:T1'])
+  assert.ok(byLabel['fix:T1'].includes(WIDEN('/wt/core-T1', 'core', 'only the files at its root')), byLabel['fix:T1'])
+  assert.ok(byLabel['merge-agent:T1'].includes(`${'Worktree: /est/.worktrees/land-T1'}`), byLabel['merge-agent:T1'])
+  assert.ok(byLabel['merge-agent:T1'].includes(WIDEN('/est/.worktrees/land-T1', 'core', 'cobertura/A')), byLabel['merge-agent:T1'])
+})

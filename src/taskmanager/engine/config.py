@@ -24,6 +24,7 @@ from taskmanager.core.status import Action
 from taskmanager.db.schema import claude_ids_as_tiers
 from taskmanager.db.strip import LIMIT_CAP, VERIFY_BUDGET, rewrite_stored, write_document
 from taskmanager.engine.git import valid_branch
+from taskmanager.engine.sparse import check_directory
 
 DEFAULT_KEY_ENV: Final = "TASKMANAGER_OPENAI_API_KEY"
 # Where a chain lands at the top when neither its spec's `land_on` nor its repository's
@@ -184,6 +185,7 @@ _REPO_MAPPINGS: Final = (
     "remote",
     "push",
     "codegraph",
+    "sparse",
 )
 _VALID: Final = ", ".join(
     (
@@ -191,7 +193,7 @@ _VALID: Final = ", ".join(
         "harnesses.<name>.models.<light|standard|strong>",
         "repos.<repo>[.default_branch|.gates[.<main|parent>[."
         + "|.".join(GATE_KEYS)
-        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph]",
+        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph|.sparse]",
     )
 )
 
@@ -325,6 +327,16 @@ class RepoConfig(BaseModel):
     gates: dict[Literal["main", "parent"], Gate] = Field(default_factory=dict)
     unlocked_files: list[str] = Field(default_factory=lambda: list(UNLOCKED_FILES))
     migrations: list[str] = Field(default_factory=lambda: list(MIGRATIONS))
+    # Cone directories every claim and landing worktree of this repository checks out, `{key}`
+    # filled from the node's frontmatter. Unset: a full checkout.
+    sparse: list[str] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+
+    @field_validator("sparse")
+    @classmethod
+    def _are_cone_directories(cls, value: list[str] | None) -> list[str] | None:
+        for entry in value or ():
+            check_directory(entry)
+        return value
 
     @field_validator("default_branch")
     @classmethod
@@ -521,6 +533,7 @@ def _repo_key(key: str) -> RepoKey | None:
         "remote",
         "push",
         "codegraph",
+        "sparse",
     } & set(repo.split(".")):
         return None
     return RepoKey(repo, tuple(below.split(".")) if below else ())

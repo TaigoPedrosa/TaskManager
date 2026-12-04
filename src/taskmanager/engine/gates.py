@@ -64,6 +64,15 @@ def template_hash(gate: Gate) -> str:
     return hashlib.sha256(f"{FAILING_ID_FORM}:{fields}".encode()).hexdigest()[:16]
 
 
+def baseline_key(gate: Gate, cone: tuple[str, ...] | None) -> str:
+    """`template_hash` for a full checkout; for a cone, that and the cone's directories, since a
+    base run in one cone says nothing about another's file set."""
+    if cone is None:
+        return template_hash(gate)
+    text = template_hash(gate) + "\n" + "\n".join(sorted(cone))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 def _reports(cwd: Path, junit_glob: str | None) -> list[Path]:
     if not junit_glob:
         return []
