@@ -32,6 +32,7 @@ from taskmanager.core.status import (
     ConditionStage,
     DecisionEffect,
     DecisionStatus,
+    JobState,
     Merge,
     Status,
 )
@@ -50,6 +51,7 @@ from taskmanager.engine.assets import (
 from taskmanager.engine.chains import TOP, landing_target
 from taskmanager.engine.conditions import is_executable
 from taskmanager.engine.config import ConfigStore, ProjectConfig, moved_defaults
+from taskmanager.engine.cuts import CutOwner, cut_alive
 from taskmanager.engine.decisions import (
     DecisionAnswer,
     DecisionData,
@@ -487,20 +489,39 @@ class Operations:
                 repos.add(node.target_repo)
             frontier.extend(self.node_repo.get_children(current))
         branch, root = self.branch_of(node_id), self._project_root()
+        top = self.node_repo.get_node(node_id)
+        container = top is not None and top.kind in CONTAINERS
         # ponytail: one `git worktree list` per completed node and repository; list each
         # repository once per commit if restoring a large estate into clones gets slow.
         for repo in sorted(repos):
             # A restored estate need not have every repository cloned.
             if not (root / repo / ".git").exists():
                 continue
-            manager = GitManager(root / repo)
             try:
-                worktree = manager.find_worktree(branch)
-                if worktree is not None:
-                    manager.remove_worktree(worktree, force=gitops.holds_only_its_index(worktree))
+                worktree = GitManager(root / repo).find_worktree(branch)
+                if worktree is None:
+                    continue
+                dropped = gitops.drop_worktree(
+                    root / repo,
+                    worktree,
+                    keep_work=True,
+                    alive=self.cut_alive,
+                    rmdir_parent=container,
+                )
             except (subprocess.CalledProcessError, OSError) as exc:
                 detail = getattr(exc, "stderr", None) or exc
                 _log.warning("kept the worktree of %s in %s: %s", node_id, repo, detail)
+                continue
+            if dropped.startswith("kept: "):
+                _log.warning(
+                    "kept the worktree of %s in %s: %s", node_id, repo, dropped[len("kept: ") :]
+                )
+
+    def cut_alive(self, owner: CutOwner) -> bool:
+        """Whether the lease or running landing job that cut a worktree still exists."""
+        tokens = {lease.token for lease in self.runtime_repo.list_leases()}
+        running = {j.id: j.pid for j in self.job_repo.list_jobs(states={JobState.RUNNING})}
+        return cut_alive(owner, tokens, running)
 
     def _ledger(
         self,

@@ -27,7 +27,8 @@ In each repository the claim's `repos` names, `<base>` is that repository's entr
 Cut a detached worktree of each repository at the state under review, where the workflow's prompt says (on your own, under your session's scratch directory), never inside the project, and remove it before you close the step:
 
 ```
-git -C <repo> worktree add --detach <scratch>/<repo>-<node-id>-review <state>
+git -C <repo> worktree add --no-checkout --detach <scratch>/<repo>-<node-id>-review <state>
+git -C <scratch>/<repo>-<node-id>-review reset --hard -q
 git -C <repo> worktree remove <scratch>/<repo>-<node-id>-review
 ```
 

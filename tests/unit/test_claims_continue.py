@@ -429,3 +429,17 @@ def test_a_claim_refused_after_continuing_a_branch_still_names_the_worktree_it_s
     aside = path.with_name("api@1")
     assert (aside / "f.py").read_text() == "half done\n"
     assert f"api: tm/S worktree with uncommitted changes kept at {aside}" in merge_note(claims)
+
+
+def test_a_fix_claim_retires_a_branch_whose_dead_cut_is_locked(
+    landed: tuple[Claims, Path],
+) -> None:
+    claims, api = landed
+    push_main(api, "later.py", "later\n")
+    dead = claims.root / "elsewhere"
+    git(api, "worktree", "add", "-q", "--lock", "--reason", "tm cut lease DEAD", str(dead), "tm/S")
+    reject(claims)
+
+    assert fix(claims).action == Action.FIX
+
+    assert dead.resolve() not in {e.path for e in gitops.worktree_entries(api)}

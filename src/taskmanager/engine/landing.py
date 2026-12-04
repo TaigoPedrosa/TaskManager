@@ -10,7 +10,6 @@ import fcntl
 import logging
 import os
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -33,6 +32,7 @@ from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
 from taskmanager.engine.config import Gate, ProjectConfig
+from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import GitManager
 from taskmanager.engine.operations import OperationError
@@ -290,7 +290,7 @@ class Landing:
             return self._blocked(job, "landing waits on " + "; ".join(c.needs for c in unmet))
         base = gitops.rev_parse(repo_dir, target)
         worktree = self._worktree_path(job)
-        gitops.add_detached_worktree(repo_dir, worktree, base)
+        self._cut(job, repo_dir, worktree, base)
         job.worktree = str(worktree)
         job.result["base_sha"] = base
         # An earlier build's merge is not in this worktree: putting HEAD back on it would squash
@@ -484,8 +484,7 @@ class Landing:
             return GateRun(0, frozenset(), "")
         sha = str(job.result["base_sha"])
         worktree = self._worktree_path(job, "base")
-        self._discard(job, worktree)
-        gitops.add_detached_worktree(self._dir(job), worktree, sha)
+        self._cut(job, self._dir(job), worktree, sha)
         try:
             run = self._rerun(job, gate, worktree, rerun, "base")
         finally:
@@ -917,7 +916,7 @@ class Landing:
                     return None
                 base = gitops.rev_parse(repo_dir, f"refs/heads/{job.target}")
                 worktree = self._worktree_path(job)
-                gitops.add_detached_worktree(repo_dir, worktree, base)
+                self._cut(job, repo_dir, worktree, base)
                 job.worktree = str(worktree)
                 job.result["base_sha"] = base
                 subject = f"merge({job.node_id}): sync {source} into {job.target}"
@@ -1140,8 +1139,7 @@ class Landing:
             if cached is not None:
                 return self._served(job, sha, cached)
             worktree = self._worktree_path(job, "base")
-            self._discard(job, worktree)
-            gitops.add_detached_worktree(self._dir(job), worktree, sha)
+            self._cut(job, self._dir(job), worktree, sha)
             try:
                 run = self._run_gate(gate, job, worktree, "base")
             finally:
@@ -1261,17 +1259,29 @@ class Landing:
             self._discard(job, Path(job.worktree))
         job.worktree = None
 
+    def _cut(self, job: Job, repo_dir: Path, worktree: Path, ref: str) -> None:
+        """A detached tree at `ref`, in place of whatever an earlier run of this job left there."""
+        self._discard(job, worktree)
+        gitops.cut_worktree(
+            repo_dir,
+            worktree,
+            owner=CutOwner("job", job.id),
+            branch=None,
+            base=ref,
+            new_branch=False,
+            detach=True,
+        )
+
     def _discard(self, job: Job, path: Path) -> None:
-        """Removes one of this job's worktrees and its registration, whatever state a crash or a
-        hand deletion left it in: git refuses to add a path it still lists, or to remove a
-        directory it no longer owns."""
-        repo_dir = self._dir(job)
-        if path.exists():
-            try:
-                GitManager(repo_dir).remove_worktree(path, force=True)
-            except subprocess.CalledProcessError:
-                shutil.rmtree(path, ignore_errors=True)
-        gitops.prune_worktrees(repo_dir)
+        """Drops one of this job's worktrees whatever state a crash or a hand deletion left it
+        in. A folder git does not list at this path is the landing's own."""
+        gitops.drop_worktree(
+            self._dir(job),
+            path,
+            keep_work=False,
+            alive=self.claims.ops.cut_alive,
+            own=CutOwner("job", job.id),
+        )
 
 
 def _git_failure(run: subprocess.CompletedProcess[str]) -> dict[str, Any]:

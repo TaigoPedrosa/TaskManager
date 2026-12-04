@@ -605,6 +605,22 @@ test('a claim whose output reached the runner one byte short is dispatched from 
   assert.ok(work[0].prompt.includes('Worktree: /wt/core-T1 — branch tm/T1'), work[0].prompt)
 })
 
+for (const action of ['implement', 'fix']) {
+  test(action === 'fix' ? 'a fix claim rebuilt from a lease with no worktree is not dispatched and not released' : 'a claim rebuilt from an implement lease with no worktree is not dispatched and not released', async () => {
+    const tm = makeTm({
+      chosen: [T1],
+      nodes: { T1: node('READY', action, { lease: { ...LEASE, action, worktree_path: '' } }) },
+      start: { T1: [() => claim(action, { worktree: '/wt/core-T1' })] },
+      reshape: dropAByte,
+    })
+    const { ops, work, result } = await runWave({ args: ARGS, tm })
+    assert.equal(starts(ops).length, 1)
+    assert.deepEqual(releases(ops), [])
+    assert.deepEqual(work, [])
+    assert.ok(JSON.stringify(result).includes('its claim could not be read; the lease it holds lapses unless an agent takes the step over'), JSON.stringify(result))
+  })
+}
+
 const SPEC_LEASE = { ...LEASE, agent_id: 'wf-s1-S1', token: 'k9', branch_name: 'tm/S1', repos: ['a', 'b'], bases: { a: 'main', b: 'main' }, remotes: { a: null, b: null } }
 
 test('a landed container review rebuilt from its lease reads each squashed repository through its squash', async () => {
@@ -1041,7 +1057,17 @@ test('a task review still runs one reviewer', async () => {
   assert.equal(work.length, 1)
   assert.equal(work[0].opts.agentType, 'task-reviewer')
   assert.ok(work[0].prompt.includes('git -C /wt/core-T1-review-k1 diff origin/main...HEAD'), work[0].prompt)
-  assert.ok(work[0].prompt.includes('worktree add --detach /wt/core-T1-review-k1 tm/T1'), work[0].prompt)
+})
+
+test('a review prompt cuts each worktree with --no-checkout and then reset --hard', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('IMPLEMENTED', 'review') },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review'))] },
+  })
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
+  assert.ok(!/worktree add --detach/.test(work[0].prompt), work[0].prompt)
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/core-T1-review-k1 tm/T1, then git -C /wt/core-T1-review-k1 reset --hard -q'), work[0].prompt)
 })
 
 test('no review prompt sends the reviewer to the brief', async () => {
@@ -1118,8 +1144,8 @@ test("a review reads the spec's target on each repository's own remote, and loca
   const tm = landedSpec(['core', 'web'], { bases: { core: 'trunk', web: 'main' }, remotes: { core: null, web: 'upstream' } })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
   const seam = work.at(-1).prompt
-  assert.ok(seam.includes('core at /wt/core-S1-review-seam-k1, cut with git -C /est/core worktree add --detach /wt/core-S1-review-seam-k1 trunk'), seam)
-  assert.ok(seam.includes('web at /wt/web-S1-review-seam-k1, cut with git -C /est/web worktree add --detach /wt/web-S1-review-seam-k1 upstream/main'), seam)
+  assert.ok(seam.includes('core at /wt/core-S1-review-seam-k1, cut with git -C /est/core worktree add --no-checkout --detach /wt/core-S1-review-seam-k1 trunk, then git -C /wt/core-S1-review-seam-k1 reset --hard -q'), seam)
+  assert.ok(seam.includes('web at /wt/web-S1-review-seam-k1, cut with git -C /est/web worktree add --no-checkout --detach /wt/web-S1-review-seam-k1 upstream/main, then git -C /wt/web-S1-review-seam-k1 reset --hard -q'), seam)
 })
 
 // The reviewer's worktree is cut at the target, so HEAD there is the target; the test reads the same
@@ -1540,7 +1566,7 @@ test("a review's scratch worktree path is unique to the claim, so a dead reviewe
       start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review', { token }))] },
     })
     const { work } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
-    return work[0].prompt.match(/worktree add --detach (\S+) /)[1]
+    return work[0].prompt.match(/worktree add --no-checkout --detach (\S+) /)[1]
   }
   assert.equal(await scratchFor('k1'), '/wt/core-T1-review-k1')
   assert.equal(await scratchFor('k2'), '/wt/core-T1-review-k2')

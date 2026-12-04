@@ -36,7 +36,7 @@ npm install -g @colbymchenry/codegraph
 
 The first implement or fix claim on a repository without an index runs `codegraph init -y <repository>`; `tm guide codegraph` prints how agents use the CLI.
 
-`tm doctor` lists what tm found: the required tools, and codegraph and each repository's index when present.
+`tm doctor` lists what tm found: the required tools, and codegraph and each repository's index when present. It then lists the worktree leftovers tm left under `worktree_dir` with their sizes and a total, and deletes none.
 
 ## Quickstart
 

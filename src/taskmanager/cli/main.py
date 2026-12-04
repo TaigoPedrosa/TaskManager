@@ -605,13 +605,25 @@ def doctor_cmd(
     yaml_output: Annotated[bool, typer.Option("--yaml", help="Output as YAML")] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """What tm needs and what helps it, each missing piece with the command that fixes it;
-    exit 1 only when a required piece is missing."""
-    found = _doctor_facts(_get_root(path, must_exist=False))
+    """What tm needs and what helps it, each missing piece with the command that fixes it, then
+    the worktree leftovers with their sizes, none deleted; exit 1 only when a required piece is
+    missing."""
+    root = _get_root(path, must_exist=False)
+    found = _doctor_facts(root)
+    with _user_errors():
+        report = doctor.worktree_report(root)
     if yaml_output:
-        _emit([dataclasses.asdict(f) for f in found], as_yaml=True)
+        _emit(
+            {
+                "facts": [dataclasses.asdict(f) for f in found],
+                "worktrees": None if report is None else report.as_dict(),
+            },
+            as_yaml=True,
+        )
     else:
         sys.stdout.writelines(f"{fact.line()}\n" for fact in found)
+        if report is not None:
+            sys.stdout.writelines(f"{line}\n" for line in report.lines())
     raise typer.Exit(code=doctor.exit_code(found))
 
 

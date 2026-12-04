@@ -18,6 +18,7 @@ from taskmanager.engine import landing as landing_module
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
+from taskmanager.engine.git import worktree_entries
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.operations import OperationError
 
@@ -216,3 +217,38 @@ def test_a_baseline_another_landing_runs_is_waited_for_on_the_landing_s_clock(
 
     assert found == (theirs if served else ours)
     assert len(waits) == (1 if served else GATE.timeout + landing_module.LOCK_WAIT_SECONDS + 1)
+
+
+def test_a_resumed_landing_drops_its_own_locked_cut(
+    estate: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    api = claims.root / "api"
+    worktree = claims.root / claims.config.worktree_dir / "land" / job_id
+    git(
+        api,
+        "worktree",
+        "add",
+        "-q",
+        "--no-checkout",
+        "--lock",
+        "--reason",
+        f"tm cut job {job_id}",
+        "--detach",
+        str(worktree),
+        "HEAD",
+    )
+    (worktree / "partial.py").write_text("x")
+    real_gate = landing._gate
+    seen: list[tuple[str | None, bool]] = []
+
+    def gate(job: Job) -> str | JobState:
+        entry = next(e for e in worktree_entries(api) if e.path == worktree.resolve())
+        seen.append((entry.locked, (worktree / "partial.py").exists()))
+        return real_gate(job)
+
+    monkeypatch.setattr(landing, "_gate", gate)
+
+    assert landing.run(job_id) == JobState.SUCCEEDED
+    assert seen == [(None, False)]

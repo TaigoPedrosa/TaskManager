@@ -16626,54 +16626,6 @@
      "tests/unit/test_sync_landing.py",
      "tests/unit/test_target_repo_checks.py"
     ],
-    "Claims._clear_unregistered": [
-     "tests/integration/test_cli_errors.py",
-     "tests/integration/test_cli_lifecycle.py",
-     "tests/integration/test_investigate_flow.py",
-     "tests/integration/test_investigate_upgrade.py",
-     "tests/integration/test_land_first.py",
-     "tests/integration/test_land_on.py",
-     "tests/integration/test_land_postland.py",
-     "tests/integration/test_migrate_held_lease.py",
-     "tests/integration/test_monitor_seams.py",
-     "tests/integration/test_reland_fix.py",
-     "tests/integration/test_reland_reopen.py",
-     "tests/integration/test_reservations_flow.py",
-     "tests/integration/test_routing_migration.py",
-     "tests/integration/test_routing_seams.py",
-     "tests/integration/test_seed_estate.py",
-     "tests/integration/test_wave_cli.py",
-     "tests/integration/test_wave_parity.py",
-     "tests/integration/test_web_estate_seam.py",
-     "tests/integration/test_web_events_seam.py",
-     "tests/integration/test_web_flows.py",
-     "tests/integration/test_web_job_parked.py",
-     "tests/integration/test_web_ws_seam.py",
-     "tests/unit/test_claim_codegraph_optout.py",
-     "tests/unit/test_claim_harness.py",
-     "tests/unit/test_claim_worktree_cleanup.py",
-     "tests/unit/test_claims.py",
-     "tests/unit/test_claims_codegraph.py",
-     "tests/unit/test_claims_continue.py",
-     "tests/unit/test_claims_investigate.py",
-     "tests/unit/test_claims_ordering.py",
-     "tests/unit/test_complete_declared.py",
-     "tests/unit/test_completed_worktrees.py",
-     "tests/unit/test_container_blocks.py",
-     "tests/unit/test_estate_blocks.py",
-     "tests/unit/test_estate_investigate.py",
-     "tests/unit/test_land_on_resolve.py",
-     "tests/unit/test_neutral_paths.py",
-     "tests/unit/test_on_target_after_landing.py",
-     "tests/unit/test_public_config.py",
-     "tests/unit/test_remote.py",
-     "tests/unit/test_repo_scoped_locks.py",
-     "tests/unit/test_reservations.py",
-     "tests/unit/test_routing.py",
-     "tests/unit/test_routing_investigate.py",
-     "tests/unit/test_support.py",
-     "tests/unit/test_sync_landing.py"
-    ],
     "Claims._closing_commit": [
      "tests/integration/test_cli_lifecycle.py",
      "tests/integration/test_investigate_flow.py",
@@ -24438,6 +24390,23 @@
     ]
    }
   },
+  "taskmanager.engine.cuts": {
+   "branches": 0.9,
+   "functions": {
+    "cut_alive": [
+     "tests/unit/test_doctor_worktrees.py",
+     "tests/unit/test_git_worktrees.py"
+    ],
+    "cut_reason": [
+     "tests/unit/test_doctor_worktrees.py",
+     "tests/unit/test_worktree_cut.py"
+    ],
+    "parse_cut_reason": [
+     "tests/unit/test_doctor_worktrees.py",
+     "tests/unit/test_worktree_cut.py"
+    ]
+   }
+  },
   "taskmanager.engine.decisions": {
    "branches": 0.875,
    "functions": {
@@ -26038,31 +26007,6 @@
      "tests/unit/test_reopen_continue.py",
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_support.py",
-     "tests/unit/test_sync_landing.py"
-    ],
-    "add_detached_worktree": [
-     "tests/integration/test_land_first.py",
-     "tests/integration/test_land_on.py",
-     "tests/integration/test_land_postland.py",
-     "tests/integration/test_monitor_seams.py",
-     "tests/integration/test_reland_fix.py",
-     "tests/integration/test_reland_reopen.py",
-     "tests/unit/test_after_land_hook.py",
-     "tests/unit/test_claims_continue.py",
-     "tests/unit/test_completed_worktrees.py",
-     "tests/unit/test_gate_failing_pattern.py",
-     "tests/unit/test_gate_full_output.py",
-     "tests/unit/test_gate_zero_tests.py",
-     "tests/unit/test_job_parked.py",
-     "tests/unit/test_land_on_landing.py",
-     "tests/unit/test_landing.py",
-     "tests/unit/test_landing_after_squash.py",
-     "tests/unit/test_landing_push.py",
-     "tests/unit/test_landing_robustness.py",
-     "tests/unit/test_public_config.py",
-     "tests/unit/test_remote.py",
-     "tests/unit/test_reopen_continue.py",
-     "tests/unit/test_run_wrapper.py",
      "tests/unit/test_sync_landing.py"
     ],
     "attach": [
@@ -31227,6 +31171,31 @@
      "tests/unit/test_support.py",
      "tests/unit/test_target_repo_checks.py",
      "tests/unit/test_verify_unborn_target.py"
+    ]
+   }
+  },
+  "taskmanager.engine.reap": {
+   "branches": 0.75,
+   "functions": {
+    "_make_writable": [
+     "tests/unit/test_completed_worktrees.py"
+    ],
+    "_onexc": [
+     "tests/unit/test_completed_worktrees.py"
+    ],
+    "is_trash": [
+     "tests/unit/test_doctor_worktrees.py",
+     "tests/unit/test_git_worktrees.py"
+    ],
+    "reap": [
+     "tests/unit/test_git_worktrees.py"
+    ],
+    "spawn_reaper": [
+     "tests/unit/test_worktree_cut.py"
+    ],
+    "trash_path": [
+     "tests/unit/test_doctor_worktrees.py",
+     "tests/unit/test_worktree_cut.py"
     ]
    }
   },

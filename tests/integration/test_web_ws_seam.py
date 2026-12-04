@@ -278,9 +278,9 @@ def test_a_claim_the_cli_undoes_drops_its_run(live: Live, monkeypatch: pytest.Mo
     seen: list[list[dict[str, Any]]] = []
     unclaim = Claims._unclaim
 
-    def observed(self: Claims, original: Any) -> None:
+    def observed(self: Claims, original: Any, token: str) -> None:
         seen.append(live.build())
-        unclaim(self, original)
+        unclaim(self, original, token)
 
     monkeypatch.setattr(Claims, "_unclaim", observed)
 

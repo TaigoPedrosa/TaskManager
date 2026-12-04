@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lifecycle_estate import (
@@ -238,14 +239,14 @@ def test_a_later_repository_whose_landing_errors_stops_its_own_job_for_an_agent(
     api, web = claims.root / "api", claims.root / "web"
     on_branch(api, "tm/P", "a.py", "a = 1\n")
     on_branch(web, "tm/P", "b.py", "b = 1\n")
-    real = gitops.add_detached_worktree
+    real = gitops.cut_worktree
 
-    def unwritable_in_web(repo_dir: Path, path: Path, ref: str) -> None:
+    def unwritable_in_web(repo_dir: Path, path: Path, **kwargs: Any) -> Path:
         if repo_dir == web:
             raise OSError("no space left on device")
-        real(repo_dir, path, ref)
+        return real(repo_dir, path, **kwargs)
 
-    monkeypatch.setattr(gitops, "add_detached_worktree", unwritable_in_web)
+    monkeypatch.setattr(gitops, "cut_worktree", unwritable_in_web)
 
     merge = claims.start("P", "merger", "s1")
     assert merge.job is not None

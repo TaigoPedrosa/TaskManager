@@ -75,7 +75,9 @@ def test_doctor_without_git_or_a_root_flag_still_reports(
     assert res.stdout.splitlines()[0] == "git: missing (required) -> https://git-scm.com/downloads"
 
 
-def test_doctor_yaml_prints_the_same_facts(project: Path, bin_dir: Path) -> None:
+def test_doctor_yaml_prints_the_facts_and_no_worktree_report_without_an_estate(
+    project: Path, bin_dir: Path
+) -> None:
     _tool(bin_dir, "git", "git version 2.55.0")
     _tool(bin_dir, "codegraph", "1.6.0")
     (project / ".codegraph").mkdir()
@@ -84,7 +86,9 @@ def test_doctor_yaml_prints_the_same_facts(project: Path, bin_dir: Path) -> None
     res = runner.invoke(app, ["doctor", "--yaml", "-C", str(project)])
 
     assert res.exit_code == 0, res.stdout
-    facts = {f["name"]: f for f in yaml.safe_load(res.stdout)}
+    document = yaml.safe_load(res.stdout)
+    assert document["worktrees"] is None
+    facts = {f["name"]: f for f in document["facts"]}
     assert list(facts) == ["git", "python", "plugin", "codegraph", "codegraph index (.)"]
     assert facts["codegraph"] == {
         "name": "codegraph",
@@ -94,6 +98,40 @@ def test_doctor_yaml_prints_the_same_facts(project: Path, bin_dir: Path) -> None
         "fix": None,
     }
     assert facts["codegraph index (.)"]["found"] == str(project / ".codegraph")
+
+
+def test_doctor_prints_the_worktree_leftovers_after_the_facts(estate: Path, bin_dir: Path) -> None:
+    _tool(bin_dir, "git", "git version 2.55.0")
+    folder = estate / ".worktrees" / "stray"
+    folder.mkdir(parents=True)
+    (folder / "file").write_text("x" * 5000)
+
+    text = runner.invoke(app, ["doctor", "-C", str(estate)])
+    as_yaml = runner.invoke(app, ["doctor", "--yaml", "-C", str(estate)])
+
+    lines = text.stdout.splitlines()
+    head = f"worktree leftovers in {estate / '.worktrees'}: 1, "
+    at = next(i for i, line in enumerate(lines) if line.startswith(head))
+    assert lines[0] == "git: 2.55.0"
+    assert lines[at].endswith(" in all")
+    assert lines[at + 1].startswith("  unregistered  ")
+    assert lines[at + 1].endswith(f"  {folder}")
+    assert text.exit_code == as_yaml.exit_code == 0
+    document = yaml.safe_load(as_yaml.stdout)
+    assert document["facts"][0]["name"] == "git"
+    report = document["worktrees"]
+    assert report["dir"] == str(estate / ".worktrees")
+    assert report["leftovers"][0]["path"] == str(folder)
+    assert report["total_bytes"] == report["leftovers"][0]["bytes"]
+    assert report["kept"] == []
+
+
+def test_doctor_text_has_no_worktree_report_without_an_estate(project: Path, bin_dir: Path) -> None:
+    _tool(bin_dir, "git", "git version 2.55.0")
+
+    res = runner.invoke(app, ["doctor", "-C", str(project)])
+
+    assert "worktree" not in res.stdout
 
 
 def test_init_ends_with_the_doctor_summary(project: Path, bin_dir: Path) -> None:

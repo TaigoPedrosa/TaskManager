@@ -1,6 +1,14 @@
+import os
 import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+
+from taskmanager.engine.cuts import CutOwner, cut_reason, parse_cut_reason
+from taskmanager.engine.reap import spawn_reaper, trash_path
+
+ZERO_OID = "0" * 40
 
 
 class GitManager:
@@ -22,7 +30,7 @@ class GitManager:
         return common_path.resolve()
 
     def create_worktree(
-        self, branch_name: str, worktree_path: Path, base_ref: str = "HEAD"
+        self, branch_name: str, worktree_path: Path, base_ref: str = "HEAD", *, owner: CutOwner
     ) -> Path:
         """`--no-track`: a branch cut from `<remote>/<target>` would otherwise push to `<target>`.
 
@@ -59,52 +67,23 @@ class GitManager:
             == 0
         )
         # A fix round reuses the branch its first round cut.
-        cmd = (
-            ["git", "worktree", "add", str(target), branch_name]
-            if branch_exists
-            else ["git", "worktree", "add", "--no-track", "-b", branch_name, str(target), base_ref]
+        cut_worktree(
+            self.root,
+            target,
+            owner=owner,
+            branch=branch_name,
+            base=base_ref,
+            new_branch=not branch_exists,
+            detach=False,
         )
-        subprocess.run(cmd, cwd=self.root, capture_output=True, text=True, check=True)
         return target
 
     def find_worktree(self, branch_name: str) -> Path | None:
         """The worktree that has `branch_name` checked out, in this repository, if any."""
-        res = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"],
-            cwd=self.root,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        current: Path | None = None
-        for line in res.stdout.splitlines():
-            if line.startswith("worktree "):
-                current = Path(line[len("worktree ") :])
-            elif line == f"branch refs/heads/{branch_name}" and current is not None:
-                return current
+        for entry in worktree_entries(self.root):
+            if entry.branch == branch_name:
+                return entry.path
         return None
-
-    def remove_worktree(self, worktree_path: Path, force: bool = False) -> None:
-        """Removed from the repository the worktree was cut from, which is not always `self.root`."""
-        target = Path(worktree_path)
-        res = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cwd=target,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        owner = Path(res.stdout.strip()).parent
-        cmd = ["git", "worktree", "remove", str(target)]
-        if force:
-            cmd.insert(3, "--force")
-        subprocess.run(
-            cmd,
-            cwd=owner,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -397,9 +376,44 @@ def prune_worktrees(repo: Path) -> None:
     _git(repo, "worktree", "prune")
 
 
-def add_detached_worktree(repo: Path, path: Path, commit: str) -> None:
+def cut_worktree(
+    repo: Path,
+    path: Path,
+    *,
+    owner: CutOwner,
+    branch: str | None,
+    base: str,
+    new_branch: bool,
+    detach: bool,
+) -> Path:
+    """Adds the tree locked by `owner` and unlocks it once checked out, so a kill mid-checkout
+    leaves a registered tree whose lock names who made it. A failed checkout drops the tree."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    _run(repo, "worktree", "add", "--detach", str(path), commit)
+    reason = cut_reason(owner)
+    add = ["worktree", "add", "--no-checkout", "--lock", "--reason", reason]
+    if new_branch:
+        add += ["--no-track", "-b", str(branch), str(path), base]
+    elif detach:
+        add += [str(path), "--detach", base]
+    else:
+        add += [str(path), str(branch)]
+    _run(repo, *add)
+    try:
+        _run(path, "reset", "--hard", "-q")
+        # `git worktree add --no-checkout` skips the hook a plain add runs after its checkout.
+        head = _run(path, "rev-parse", "HEAD")
+        _run(path, "hook", "run", "--ignore-missing", "post-checkout", "--", ZERO_OID, head, "1")
+        locked = next((e.locked for e in worktree_entries(repo) if e.path == path.resolve()), None)
+        if locked == reason:
+            _run(repo, "worktree", "unlock", str(path))
+        elif locked is not None:
+            raise subprocess.CalledProcessError(
+                1, ["git", "worktree", "unlock", str(path)], stderr=f"locked by {locked!r}"
+            )
+    except subprocess.CalledProcessError:
+        drop_worktree(repo, path, keep_work=False, alive=lambda _: True, own=owner)
+        raise
+    return path
 
 
 def settled(worktree: Path, ref: str) -> bool:
@@ -409,3 +423,73 @@ def settled(worktree: Path, ref: str) -> bool:
         and _git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip() == ""
         and is_ancestor(worktree, ref, "HEAD")
     )
+
+
+@dataclass(frozen=True)
+class WorktreeEntry:
+    path: Path
+    branch: str | None
+    # The lock's reason, `""` for a bare lock, None for an unlocked tree.
+    locked: str | None
+
+
+def worktree_entries(repo: Path) -> list[WorktreeEntry]:
+    """Every worktree git registers for `repo`, from `git worktree list --porcelain`. A folder's
+    own `.git` file is no substitute: git reuses admin ids once one is pruned."""
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    entries: list[WorktreeEntry] = []
+    for block in out.split("\n\n"):
+        path: Path | None = None
+        branch: str | None = None
+        locked: str | None = None
+        for line in block.splitlines():
+            if line.startswith("worktree "):
+                path = Path(line[len("worktree ") :]).resolve()
+            elif line.startswith("branch refs/heads/"):
+                branch = line[len("branch refs/heads/") :]
+            elif line == "locked" or line.startswith("locked "):
+                locked = line[len("locked ") :]
+        if path is not None:
+            entries.append(WorktreeEntry(path, branch, locked))
+    return entries
+
+
+def drop_worktree(
+    repo: Path,
+    path: Path,
+    *,
+    keep_work: bool,
+    alive: Callable[[CutOwner], bool],
+    own: CutOwner | None = None,
+    rmdir_parent: bool = False,
+) -> str:
+    """ "dropped", "absent" or "kept: <reason>". The folder is renamed aside before git forgets
+    it, so a stop at any step leaves the tree at its path and registered, or no folder at the
+    path and a registration the next prune drops; a detached reaper deletes the renamed folder."""
+    path = path.resolve()
+    entry = next((e for e in worktree_entries(repo) if e.path == path), None)
+    if entry is not None and entry.locked is not None:
+        owner = parse_cut_reason(entry.locked)
+        if owner is None:
+            return f"kept: locked ({entry.locked or 'no reason'})"
+        if owner != own and alive(owner):
+            return f"kept: locked by a live cut ({entry.locked})"
+    if keep_work and path.exists():
+        if entry is None:
+            return "kept: git does not list it"
+        if entry.locked is None and not holds_only_its_index(path):
+            return "kept: it holds uncommitted work"
+    existed = path.exists()
+    if existed:
+        os.rename(path, trash_path(path))
+    if entry is not None and entry.locked is not None:
+        _run(repo, "worktree", "unlock", str(path))
+    _run(repo, "worktree", "prune")
+    spawn_reaper(path.parent, rmdir_parent)
+    return "dropped" if existed or entry is not None else "absent"

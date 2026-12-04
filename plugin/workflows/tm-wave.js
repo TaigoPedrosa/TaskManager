@@ -263,6 +263,8 @@ async function granted(n) {
   const l = r.data.lease
   if (!l || l.agent_id !== agentName(n)) return null
   if (!(l.action in CLAIMED)) return { held: true }
+  // Releasing would let the next claim clear a cut whose tm task start may still be running.
+  if ((l.action === 'implement' || l.action === 'fix') && !l.worktree_path) return { held: true }
   const repos = l.repos || n.repos || []
   return {
     action: l.action,
@@ -416,7 +418,7 @@ async function work(n, c, s, trail) {
       : squashes[r]
         ? `show ${q(squashes[r])}`
         : `log -p --diff-merges=first-parent -E --grep '^merge[(](${family.map(literal).join('|')})[)]: land [^ ]+ on ${literal(baseOf(r))}$' HEAD --`
-    const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --detach ${treeOf(r, role)} ${stateOf(r)}`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
+    const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --no-checkout --detach ${treeOf(r, role)} ${stateOf(r)}, then git -C ${treeOf(r, role)} reset --hard -q`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
     const cmds = (rs, role = '') => rs.map(r => `git -C ${treeOf(r, role)} ${rangeOf(r)}`).join('; ')
     const range = (rs, role = '') => `${landed ? `what ${n.id} landed on ${[...new Set(rs.map(refOf))].join(' and ')}` : `the whole diff of ${c.branch} from its base`}, in ${rs.length > 1 ? 'each repository it touched' : rs[0]}: ${cmds(rs, role)}.`
     const method = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'

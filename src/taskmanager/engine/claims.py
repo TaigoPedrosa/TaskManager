@@ -74,6 +74,7 @@ from taskmanager.engine import selection
 from taskmanager.engine.chains import TOP, meeting, sync_pairs
 from taskmanager.engine.conditions import ConditionRunner, is_executable
 from taskmanager.engine.config import DEFAULT_BRANCH, ConfigStore, ProjectConfig
+from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.decisions import (
     open_failed_decision,
     open_stranded_decision,
@@ -715,9 +716,9 @@ class Claims:
             },
         )
         try:
-            begun = self._begin(after, action, worktree_dir)
+            begun = self._begin(after, action, worktree_dir, lease.token)
         except (OperationError, CalledProcessError, OSError, ValueError) as exc:
-            self._unclaim(node)
+            self._unclaim(node, lease.token)
             detail = getattr(exc, "stderr", None) or str(exc)
             raise OperationError(f"claim of {node.id} undone: {detail}".strip(), 409) from exc
         held = self.runtime.get_lease(node.id)
@@ -823,7 +824,9 @@ class Claims:
             return {repo: f"{worktree}/{repo}" for repo in repos}
         return {repos[0]: worktree} if repos else {}
 
-    def _begin(self, node: Node, action: Action, worktree_dir: Path | None) -> ClaimResult:
+    def _begin(
+        self, node: Node, action: Action, worktree_dir: Path | None, token: str
+    ) -> ClaimResult:
         if action == Action.INVESTIGATE:
             return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
         branch = self._step_branch(node, action)
@@ -831,7 +834,9 @@ class Claims:
         worktree: str | None = None
         worktrees: dict[str, str] = {}
         if action in (Action.IMPLEMENT, Action.FIX):
-            worktree, worktrees = self._cut(node, repos, worktree_dir, fix=action == Action.FIX)
+            worktree, worktrees = self._cut(
+                node, repos, worktree_dir, token, fix=action == Action.FIX
+            )
         job = self._landing().start_land(node.id) if action == Action.MERGE else None
         bases = {repo: self.base_of(node.id, repo) for repo in repos}
         return ClaimResult(
@@ -869,7 +874,7 @@ class Claims:
         return self.landing
 
     def _cut(
-        self, node: Node, repos: list[str], worktree_dir: Path | None, *, fix: bool
+        self, node: Node, repos: list[str], worktree_dir: Path | None, token: str, *, fix: bool
     ) -> tuple[str, dict[str, str]]:
         """A worktree of the node's branch in each repository. A branch that already exists is
         checked out as it stands, never cut again: a fix continues its implement's commits, and a
@@ -882,6 +887,7 @@ class Claims:
         # An absolute worktree_dir replaces the root: `Path / absolute` is the absolute path.
         base_dir = self.root / (worktree_dir or self.config.worktree_dir)
         branch = self.branch_of(node.id)
+        owner = CutOwner("lease", token)
 
         if not self.is_container(node):
             repo = repos[0]
@@ -889,8 +895,8 @@ class Claims:
             at = base_dir / (node.id if repo == "." else f"{repo}-{node.id}")
             if fix and self._spent(repo_dir, branch, base):
                 self._retire(repo, branch)
-            self._clear_unregistered(repo_dir, at)
-            path = str(GitManager(repo_dir).create_worktree(branch, at, base))
+            self._note_aside(node.id, self._clear_cut_path(repo_dir, at, token))
+            path = str(GitManager(repo_dir).create_worktree(branch, at, base, owner=owner))
             return path, {repo: path}
         # Every base resolves before the first worktree, so a repository that refuses leaves none
         # behind in the repositories before it.
@@ -906,8 +912,10 @@ class Claims:
                 moved = self._continue(node.id, repo, branch, bases[repo])
                 if moved:
                     self.note(node.id, "merge", "\n".join(moved))
-            self._clear_unregistered(repo_dir, at)
-            worktrees[repo] = str(GitManager(repo_dir).create_worktree(branch, at, bases[repo]))
+            self._note_aside(node.id, self._clear_cut_path(repo_dir, at, token))
+            worktrees[repo] = str(
+                GitManager(repo_dir).create_worktree(branch, at, bases[repo], owner=owner)
+            )
         return str(base_dir / node.id), worktrees
 
     def _continue(self, node_id: str, repo: str, branch: str, base: str) -> list[str]:
@@ -923,6 +931,7 @@ class Claims:
         """`_continue`'s lines, and a function that puts the branch and its worktree back where
         they were and raises nothing."""
         repo_dir = self.root / repo
+        self._drop_dead_cuts(repo_dir, branch)
         old = gitops.rev_parse(repo_dir, f"refs/heads/{branch}")
         head = gitops.rev_parse(repo_dir, base)
         if not old or gitops.is_ancestor(repo_dir, head, old):
@@ -993,28 +1002,46 @@ class Claims:
         except CalledProcessError as exc:
             _log.warning("could not restore %s's worktree in %s: %s", branch, repo, exc.stderr)
 
-    @staticmethod
-    def _clear_unregistered(repo_dir: Path, path: Path) -> None:
-        """A claim whose runner died mid-checkout leaves a directory git never registered, or a
-        registration whose directory is gone; either would refuse the next claim at this path.
-        A registered worktree is never touched, whatever it holds."""
+    def _note_aside(self, node_id: str, lines: list[str]) -> None:
+        if lines:
+            self.note(node_id, "merge", "\n".join(lines))
+
+    def _clear_cut_path(self, repo_dir: Path, path: Path, token: str) -> list[str]:
+        """Readies `path` for a cut. A tree registered there by a cut whose owner is gone, a kill
+        mid-checkout included, is dropped; one locked by a live owner or by hand refuses the
+        claim. A folder git does not list is set aside, never deleted: the `:merge` line names
+        where it went."""
         gitops.prune_worktrees(repo_dir)
+        own = CutOwner("lease", token)
+        entry = next(
+            (e for e in gitops.worktree_entries(repo_dir) if e.path == path.resolve()), None
+        )
+        if entry is not None:
+            if entry.locked is not None:
+                gitops.drop_worktree(
+                    repo_dir, path, keep_work=False, alive=self.ops.cut_alive, own=own
+                )
+                if any(e.path == path.resolve() for e in gitops.worktree_entries(repo_dir)):
+                    raise OperationError(f"{path} is locked: {entry.locked}", 409)
+            return []
         if not path.exists():
-            return
-        listed = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"],
-            cwd=repo_dir,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        registered = {
-            Path(line[len("worktree ") :]).resolve()
-            for line in listed.splitlines()
-            if line.startswith("worktree ")
-        }
-        if path.resolve() not in registered:
-            shutil.rmtree(path)
+            return []
+        n = 1
+        while path.with_name(f"{path.name}@{n}").exists():
+            n += 1
+        aside = path.with_name(f"{path.name}@{n}")
+        os.rename(path, aside)
+        repo = os.path.relpath(repo_dir, self.root)
+        return [f"{repo}: {path} held no git registration; set aside at {aside}"]
+
+    def _drop_dead_cuts(self, repo_dir: Path, branch: str) -> None:
+        """Drops every tree of `branch` locked by a tm cut whose owner is gone, so moving or
+        retiring the branch's worktree never meets a half-checked-out tree."""
+        for entry in gitops.worktree_entries(repo_dir):
+            if entry.branch == branch and entry.locked is not None:
+                gitops.drop_worktree(
+                    repo_dir, entry.path, keep_work=False, alive=self.ops.cut_alive
+                )
 
     @staticmethod
     def _spent(repo_dir: Path, branch: str, base: str, squash: str | None = None) -> bool:
@@ -1112,10 +1139,14 @@ class Claims:
             f"could not fetch {branch} from {remote} in {repo}: {ref} may be behind it", 409
         )
 
-    def _unclaim(self, original: Node) -> None:
+    def _unclaim(self, original: Node, token: str) -> None:
         # A landing job created before the failure would otherwise hold the node forever.
         self._expire_jobs(original.id)
         with self.nodes.transaction():
+            held = self.runtime.get_lease(original.id)
+            if held is None or held.token != token:
+                _log.warning("claim of %s moved on while its cut failed", original.id)
+                return
             self.nodes.save_node(original)
             self.runtime.release_lease(original.id)
         self._ledger("task start undone", original.id, {})
@@ -2058,6 +2089,7 @@ class Claims:
         repo_dir = self.root / repo
         if not gitops.rev_parse(repo_dir, f"refs/heads/{branch}"):
             return "", _nothing
+        self._drop_dead_cuts(repo_dir, branch)
         n = 1
         while gitops.rev_parse(repo_dir, f"refs/heads/{branch}@{n}"):
             n += 1

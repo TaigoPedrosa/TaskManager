@@ -1,11 +1,14 @@
 import json
 import math
+import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Final
 
@@ -16,6 +19,9 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine import gates, harnesses
 from taskmanager.engine.config import ConfigStore, Gate
+from taskmanager.engine.cuts import cut_alive, parse_cut_reason
+from taskmanager.engine.git import WorktreeEntry, worktree_entries
+from taskmanager.engine.reap import is_trash
 
 PYTHON_MIN: Final = (3, 14)
 GIT_INSTALL: Final = "https://git-scm.com/downloads"
@@ -255,3 +261,156 @@ def facts(root: Path) -> list[Fact]:
 
 def exit_code(found: list[Fact]) -> int:
     return 1 if any(f.required and not f.ok for f in found) else 0
+
+
+@dataclass(frozen=True)
+class Leftover:
+    kind: str
+    path: str
+    bytes: int
+    reason: str | None
+    partial: bool
+
+
+@dataclass(frozen=True)
+class WorktreeReport:
+    dir: str
+    leftovers: list[Leftover]
+    kept: list[Leftover]
+
+    @property
+    def total_bytes(self) -> int:
+        return sum(item.bytes for item in self.leftovers)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "dir": self.dir,
+            "total_bytes": self.total_bytes,
+            "leftovers": [asdict(item) for item in self.leftovers],
+            "kept": [asdict(item) for item in self.kept],
+        }
+
+    def lines(self) -> list[str]:
+        if not self.leftovers:
+            lines = [f"worktree leftovers in {self.dir}: none"]
+        else:
+            total = format_size(self.total_bytes)
+            lines = [f"worktree leftovers in {self.dir}: {len(self.leftovers)}, {total} in all"]
+            for item in self.leftovers:
+                reason = f"  ({item.reason})" if item.reason is not None else ""
+                lines.append(f"  {item.kind}  {format_size(item.bytes)}  {item.path}{reason}")
+        lines += [
+            f"worktree kept: {format_size(item.bytes)}  {item.path}  (locked: {item.reason})"
+            for item in self.kept
+        ]
+        return lines
+
+
+def format_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    value = float(size)
+    for unit in ("KiB", "MiB", "GiB"):
+        value /= 1024
+        if value < 1024:
+            break
+    return f"{value:.1f} {unit}"
+
+
+def _tree_bytes(path: Path) -> tuple[int, bool]:
+    """Disk blocks under `path` as `du` counts them, and whether part of it could not be read."""
+    total, partial = 0, False
+    pending = [path]
+    try:
+        total += os.lstat(path).st_blocks * 512
+    except OSError:
+        return 0, True
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as scan:
+                for entry in scan:
+                    try:
+                        total += entry.stat(follow_symlinks=False).st_blocks * 512
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                    except OSError:
+                        partial = True
+        except OSError:
+            partial = True
+    return total, partial
+
+
+def _owners(root: Path) -> tuple[set[str], dict[str, int | None]]:
+    """The lease tokens and the RUNNING jobs' pids by id, read without migrating, sweeping or
+    writing."""
+    path = root / ".taskmanager" / "state.db"
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+        tokens = {row[0] for row in conn.execute("SELECT token FROM leases")}
+        running = {
+            row[0]: row[1]
+            for row in conn.execute("SELECT id, pid FROM jobs WHERE state = 'running'")
+        }
+    return tokens, running
+
+
+def _is_empty(path: Path) -> bool:
+    try:
+        with os.scandir(path) as scan:
+            return next(scan, None) is None
+    except OSError:
+        return False
+
+
+def worktree_report(root: Path) -> WorktreeReport | None:
+    """What tm left under `worktree_dir`: the folders git does not register, the empty ones, the
+    trash a drop renamed aside, and the cuts whose owner is gone; and the trees kept by a hand
+    lock or a live owner. None with no estate or no git. Reads only."""
+    if not (root / ".taskmanager" / "state.db").is_file() or shutil.which("git") is None:
+        return None
+    base = root / ConfigStore(root).resolve("worktree_dir").value
+    registered: dict[Path, WorktreeEntry] = {}
+    for repo in _repos(root):
+        for entry in worktree_entries(root / repo):
+            registered[entry.path] = entry
+    tokens, running = _owners(root)
+    leftovers: list[Leftover] = []
+    kept: list[Leftover] = []
+
+    def record(into: list[Leftover], kind: str, path: Path, reason: str | None) -> None:
+        size, partial = _tree_bytes(path)
+        into.append(Leftover(kind, str(path), size, reason, partial))
+
+    def classify(path: Path) -> None:
+        if is_trash(path.name):
+            record(leftovers, "trash", path, None)
+            return
+        entry = registered.get(path.resolve())
+        if entry is not None:
+            if entry.locked is None:
+                return
+            owner = parse_cut_reason(entry.locked)
+            if owner is not None and not cut_alive(owner, tokens, running):
+                record(leftovers, "dead cut", path, entry.locked)
+            else:
+                record(kept, "kept", path, entry.locked)
+            return
+        resolved = path.resolve()
+        if any(resolved in other.parents for other in registered):
+            walk(path)
+        elif _is_empty(path):
+            record(leftovers, "empty", path, None)
+        else:
+            record(leftovers, "unregistered", path, None)
+
+    def walk(folder: Path) -> None:
+        try:
+            with os.scandir(folder) as scan:
+                children = sorted(Path(e.path) for e in scan if e.is_dir(follow_symlinks=False))
+        except OSError:
+            return
+        for child in children:
+            classify(child)
+
+    walk(base)
+    return WorktreeReport(str(base), leftovers, kept)
