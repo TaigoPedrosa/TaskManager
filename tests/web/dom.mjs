@@ -309,6 +309,8 @@ class Element extends Node {
   // A disabled control takes no focus, as in a browser.
   focus() { if (!this.disabled) this.ownerDocument.activeElement = this; }
 
+  select() { this.selected = true; }
+
   blur() { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body; }
 
   click() {
@@ -468,6 +470,8 @@ class Document extends Node {
 
   onMutate(el) { this.mutations.push(el); }
 
+  execCommand() { return false; }
+
   createElement(tag) { return new Element(this, tag); }
 
   createTextNode(text) { return new Text(this, text); }
@@ -612,6 +616,7 @@ export function loadPage({ fetch, beforeScripts, onConsoleError, url = '/', html
     location,
     history: sessionHistory(location, (type) => sandbox.dispatchEvent(new Event(type))),
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    isSecureContext: true,
     navigator: { clipboard: { writeText: async () => {} } },
     requestAnimationFrame: (fn) => rafQueue.push(fn),
     setTimeout, clearTimeout, clearInterval,

@@ -400,6 +400,31 @@ function renderPanel() {
   else if (opening || keep) panel.focus();
 }
 
+// execCommand is the fallback because navigator.clipboard exists only in a secure context and tm web is served over plain http.
+async function copyText(value) {
+  if (window.isSecureContext && navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {}
+  }
+  const from = document.activeElement;
+  const area = document.createElement('textarea');
+  try {
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+    document.body.appendChild(area);
+    area.select();
+    return document.execCommand('copy') === true;
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+    from?.focus?.();
+  }
+}
+
 document.addEventListener('click', (e) => {
   const el = e.target.closest?.('#panel [data-act]');
   if (!el) return;
@@ -409,8 +434,8 @@ document.addEventListener('click', (e) => {
   else if (act === 'close') go({ item: null, tab: null });
   else if (act === 'tab') go({ tab: k });
   else if (act === 'copy') {
-    navigator.clipboard?.writeText(v);
-    refusalToast('Copied');
+    el.focus();
+    copyText(v).then((ok) => refusalToast(ok ? 'Copied' : 'Copy failed'));
   } else if (act === 'takeback') store.takeBack(id);
   else return;
   e.preventDefault();
