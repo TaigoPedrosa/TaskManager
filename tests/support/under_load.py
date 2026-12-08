@@ -12,11 +12,10 @@ SPIN = "while True: pass"
 
 
 def main(command: list[str]) -> int:
-    spinners = [
-        subprocess.Popen([sys.executable, "-c", SPIN], start_new_session=True)
-        for _ in range(2 * (os.cpu_count() or 1))
-    ]
+    spinners: list[subprocess.Popen[bytes]] = []
     try:
+        for _ in range(2 * (os.cpu_count() or 1)):
+            spinners.append(subprocess.Popen([sys.executable, "-c", SPIN], start_new_session=True))
         return subprocess.run(command, check=False).returncode
     finally:
         for spinner in spinners:

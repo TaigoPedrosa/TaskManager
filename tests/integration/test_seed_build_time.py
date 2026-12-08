@@ -5,14 +5,15 @@ from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from support.durations import check_budget, cpu_seconds, shared
+from support.durations import calibration_seconds, check_scaled_budget, cpu_seconds, shared
 from support.seeds import VARIANTS, variant_dir
 
 TESTS = Path(__file__).parents[1]
-# CPU seconds, each about twice the idle measurement: wall time under a loaded runner proves
-# nothing about the build.
-BUDGET = {"empty": 2, "full": 8, "overflow": 20}
-RECORD_BUDGET = 13
+# Calibrations (calibration_seconds(), 0.39 CPU seconds here), each about twice the idle cost
+# here divided by it: empty 0.99, full 3.64, overflow 9.37 and record_frames 6.39 CPU seconds.
+# The runner spends about 2.3 times the CPU on the same work and scales its calibration alike.
+BUDGET = {"empty": 5, "full": 19, "overflow": 48}
+RECORD_BUDGET = 33
 
 
 def naming(root: Path) -> list[str]:
@@ -52,7 +53,7 @@ def test_a_variant_builds_cold_within_its_budget_and_leaves_no_process(
     cold_build: tuple[str, float], tmp_path: Path
 ) -> None:
     variant, seconds = cold_build
-    check_budget(variant, seconds, BUDGET[variant])
+    check_scaled_budget(variant, seconds, BUDGET[variant], calibration_seconds())
     assert naming(tmp_path) == []
 
 
@@ -63,4 +64,4 @@ def test_the_frame_recorder_runs_cold_within_its_budget_and_leaves_no_process(
     assert naming(scratch) == []
     assert list(scratch.iterdir()) == []
     assert stdout
-    check_budget("record_frames", seconds, RECORD_BUDGET)
+    check_scaled_budget("record_frames", seconds, RECORD_BUDGET, calibration_seconds())
