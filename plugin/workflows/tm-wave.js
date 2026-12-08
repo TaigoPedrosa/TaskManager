@@ -30,7 +30,7 @@ for (const key of Object.keys(RETIRED)) {
 }
 // The plugin and the tm it drives ship together: a run against another version could pass a flag
 // the installed tm lacks, so the first op compares them. Kept equal to pyproject.toml's version.
-const PLUGIN_VERSION = '0.3.29'
+const PLUGIN_VERSION = '0.3.30'
 const SPECS = A.specs || []
 // A hold on a landing is stored on the node, so discovery needs no list of ids from the caller.
 if (A.holdMerge !== undefined) {
