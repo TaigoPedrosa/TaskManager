@@ -28,18 +28,41 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.monitor import Clock, SystemClock
 
 
-def _find_available_port(host: str, starting_port: int, max_attempts: int = 20) -> int:
+def _port_binds_as_uvicorn_does(host: str, port: int) -> bool:
     import socket
 
-    # The family uvicorn binds `host` with, so the probe opens the socket uvicorn will.
-    family = socket.AF_INET6 if ":" in host else socket.AF_INET
-    for p in range(starting_port, starting_port + max_attempts):
-        with socket.socket(family, socket.SOCK_STREAM) as s:
+    # uvicorn's loop binds every getaddrinfo result with SO_REUSEADDR (posix, not cygwin) and
+    # IPV6_V6ONLY, skipping a family the kernel cannot open; a bare bind would refuse a TIME-WAIT port.
+    reuse = os.name == "posix" and sys.platform != "cygwin"
+    try:
+        infos = socket.getaddrinfo(
+            host, port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_PASSIVE
+        )
+    except OSError:
+        return False
+    bound = False
+    for family, kind, proto, _canon, address in infos:
+        try:
+            sock = socket.socket(family, kind, proto)
+        except OSError:
+            continue
+        with sock:
             try:
-                s.bind((host, p))
-                return p
+                if reuse:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if family == socket.AF_INET6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                sock.bind(address)
             except OSError:
-                continue
+                return False
+        bound = True
+    return bound
+
+
+def _find_available_port(host: str, starting_port: int, max_attempts: int = 20) -> int:
+    for p in range(starting_port, starting_port + max_attempts):
+        if _port_binds_as_uvicorn_does(host, p):
+            return p
     raise RuntimeError(
         f"Could not find an available port in range {starting_port}..{starting_port + max_attempts}"
     )

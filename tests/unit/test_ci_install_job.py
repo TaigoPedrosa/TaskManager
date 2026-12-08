@@ -62,3 +62,22 @@ def test_ci_install_job_runs_on_every_push_and_pull_request_apart_from_the_gates
     assert "pull_request" in triggers
     assert "needs" not in flow["jobs"]["install"]
     assert not any("./install.sh" in s for s in runs(flow["jobs"]["gates"]))
+
+
+def test_ci_install_job_serves_tm_web_from_the_installed_tm_and_stops_it() -> None:
+    scripts = runs(workflow()["jobs"]["install"])
+    check = next(i for i, s in enumerate(scripts) if "tm --version" in s)
+    serve = scripts[check + 1]
+
+    assert "./install.sh status" in scripts[check + 2]
+    assert "./install.sh" not in serve
+    assert "tm --version" not in serve
+    commands = [line.strip() for line in serve.splitlines()]
+    assert commands == [
+        "estate=$(mktemp -d)",
+        'tm init -C "$estate"',
+        "trap 'tm web stop -C \"$estate\"' EXIT",
+        'tm web --bg --no-open -C "$estate"',
+        'curl -fsS "$(jq -r .url "$estate/.taskmanager/web.json")/api/estate"',
+    ]
+    assert "--host" not in serve

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -97,7 +98,24 @@ case "$*" in
     "tool list")
         if [ -x "$UV_TOOL_BIN_DIR/tm" ]; then printf 'taskmanager v%s\\n- tm\\n' "$STUB_TM_VERSION"; fi
         ;;
+    "export "*)
+        out=
+        dir=
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -o) out=$2; shift ;;
+                --directory) dir=$2; shift ;;
+            esac
+            shift
+        done
+        [ -z "${STUB_UV_EXPORT_EXIT:-}" ] || exit "$STUB_UV_EXPORT_EXIT"
+        printf 'directory=%s lock-sha256=%s\\n' "$dir" "$(sha256sum "$dir/uv.lock" | cut -d' ' -f1)" >"$out"
+        ;;
     "tool install "*)
+        while [ $# -gt 0 ]; do
+            [ "$1" != -c ] || cat "$2" >> "$UV_LOG.constraints"
+            shift
+        done
         mkdir -p "$UV_TOOL_BIN_DIR"
         printf '#!/bin/sh\\necho "tm %s"\\n' "$STUB_TM_VERSION" >"$UV_TOOL_BIN_DIR/tm"
         chmod +x "$UV_TOOL_BIN_DIR/tm"
@@ -105,6 +123,51 @@ case "$*" in
     "tool uninstall taskmanager") rm -f "$UV_TOOL_BIN_DIR/tm" ;;
 esac
 """
+
+
+GITHUB = "https://github.com/TaigoPedrosa/TaskManager.git"
+TAG = "v1.0.0"
+LOCKS = {"main": "lock of main\n", "other": "lock of other\n", "tagged": "lock of the tag\n"}
+
+
+def git_in(repo: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+def commit_lock(repo: Path, lock: str, message: str) -> None:
+    (repo / "pyproject.toml").write_text('[project]\nname = "taskmanager"\n')
+    (repo / "uv.lock").write_text(lock)
+    git_in(repo, "add", ".")
+    git_in(repo, "commit", "-q", "-m", message)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def github_stand_in(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    repo = tmp_path_factory.mktemp("github") / "TaskManager"
+    repo.mkdir()
+    git_in(repo, "init", "-q", "-b", "main")
+    commit_lock(repo, LOCKS["tagged"], "tagged")
+    git_in(repo, "tag", "-a", TAG, "-m", TAG)
+    commit_lock(repo, LOCKS["main"], "main")
+    git_in(repo, "checkout", "-q", "-b", "other")
+    commit_lock(repo, LOCKS["other"], "other")
+    git_in(repo, "checkout", "-q", "main")
+    global GITHUB_STAND_IN
+    GITHUB_STAND_IN = repo
+    yield repo
+
+
+GITHUB_STAND_IN: Path
+
+
+def lock_sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -198,7 +261,12 @@ def scratch_env(tmp_path: Path, *, claude: bool = True, uv: bool = True) -> Scra
         "UV_LOG": str(tmp_path / "uv-calls.log"),
         "TM_ROOT": os.environ["TM_ROOT"],
         "NO_COLOR": "1",
+        "TMPDIR": str(tmp_path / "tmp"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": f"url.file://{GITHUB_STAND_IN}.insteadOf",
+        "GIT_CONFIG_VALUE_0": GITHUB,
     }
+    (tmp_path / "tmp").mkdir()
     return Scratch(home, profile, tool_bin, tmp_path / "claude-calls.log", env)
 
 
@@ -259,8 +327,134 @@ def test_install_at_another_source_moves_tm_and_the_plugin_to_it(tmp_path: Path)
     installs = [
         c for c in (tmp_path / "uv-calls.log").read_text().splitlines() if "tool install" in c
     ]
-    assert installs[-1].endswith("git+https://github.com/TaigoPedrosa/TaskManager@other")
+    assert installs[-1].endswith(
+        f"git+{GITHUB[:-4]}@{git_in(GITHUB_STAND_IN, 'rev-parse', 'other')}"
+    )
     assert install_sh(scratch, "status").returncode == 0
+
+
+def uv_calls(scratch: Scratch, prefix: str) -> list[str]:
+    log = Path(scratch.env["UV_LOG"])
+    calls = log.read_text().splitlines() if log.exists() else []
+    return [c for c in calls if c.startswith(prefix)]
+
+
+def tool_installs(scratch: Scratch) -> list[str]:
+    return uv_calls(scratch, "tool install")
+
+
+def exports(scratch: Scratch) -> list[str]:
+    return uv_calls(scratch, "export")
+
+
+def constraints(scratch: Scratch) -> list[str]:
+    return Path(scratch.env["UV_LOG"] + ".constraints").read_text().splitlines()
+
+
+def export_dir(call: str) -> Path:
+    argv = call.split()
+    return Path(argv[argv.index("-o") + 1]).parent
+
+
+def work_dirs_left(scratch: Scratch) -> list[str]:
+    return [p.name for p in Path(scratch.env["TMPDIR"]).iterdir()]
+
+
+def test_install_from_a_checkout_installs_with_the_versions_its_uv_lock_pins(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+
+    res = install_sh(scratch, "install", "--from", str(REPO))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (call,) = exports(scratch)
+    assert "--locked" in call and "--no-dev" in call and "--no-emit-project" in call
+    assert f"--directory {REPO}" in call
+    (install,) = tool_installs(scratch)
+    assert install.startswith("tool install --force --reinstall -c ")
+    assert install.endswith(f" {REPO}")
+    lock = hashlib.sha256((REPO / "uv.lock").read_bytes()).hexdigest()
+    assert constraints(scratch) == [f"directory={REPO} lock-sha256={lock}"]
+    assert not export_dir(call).exists()
+    assert work_dirs_left(scratch) == []
+
+
+def test_install_at_an_annotated_tag_installs_the_commit_the_tag_names(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
+    commit = git_in(GITHUB_STAND_IN, "rev-parse", f"{TAG}^{{commit}}")
+    tag_object = git_in(GITHUB_STAND_IN, "rev-parse", TAG)
+    assert commit != tag_object
+
+    res = install_sh(scratch, "--ref", TAG)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (install,) = tool_installs(scratch)
+    assert install.endswith(f" git+{GITHUB[:-4]}@{commit}")
+    assert tag_object not in install
+    assert constraints(scratch)[0].endswith(f"lock-sha256={lock_sha(LOCKS['tagged'])}")
+    assert work_dirs_left(scratch) == []
+
+
+def test_install_at_another_ref_installs_its_commit_with_its_uv_lock_pins(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
+    assert LOCKS["other"] != LOCKS["main"]
+
+    res = install_sh(scratch, "--ref", "other")
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    (install,) = tool_installs(scratch)
+    assert install.endswith(f" git+{GITHUB[:-4]}@{git_in(GITHUB_STAND_IN, 'rev-parse', 'other')}")
+    (pins,) = constraints(scratch)
+    assert pins.endswith(f"lock-sha256={lock_sha(LOCKS['other'])}")
+    assert not export_dir(exports(scratch)[0]).exists()
+    assert work_dirs_left(scratch) == []
+
+
+def test_install_stops_before_uv_tool_install_when_uv_lock_cannot_be_read(tmp_path: Path) -> None:
+    scratch = scratch_env(tmp_path)
+    scratch.env["STUB_UV_EXPORT_EXIT"] = "2"
+
+    res = install_sh(scratch, "--ref", "other")
+
+    assert res.returncode != 0
+    assert "uv.lock" in res.stderr
+    assert "uv lock" in res.stderr and "uv self update" in res.stderr
+    assert len(exports(scratch)) == 1
+    assert tool_installs(scratch) == []
+    assert not export_dir(exports(scratch)[0]).exists()
+    assert work_dirs_left(scratch) == []
+
+
+def test_install_from_a_checkout_without_a_uv_lock_stops_naming_the_missing_file(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+    checkout = tmp_path / "no-lock-checkout"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+
+    res = install_sh(scratch, "install", "--from", str(checkout))
+
+    assert res.returncode != 0
+    assert "no uv.lock" in res.stderr and "uv self update" not in res.stderr
+    assert exports(scratch) == []
+    assert tool_installs(scratch) == []
+    assert work_dirs_left(scratch) == []
+
+
+def test_install_stops_before_uv_tool_install_when_the_ref_cannot_be_fetched(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+
+    res = install_sh(scratch, "--ref", "no-such-ref")
+
+    assert res.returncode != 0
+    assert "no-such-ref" in res.stderr
+    assert exports(scratch) == []
+    assert tool_installs(scratch) == []
+    assert work_dirs_left(scratch) == []
 
 
 def seed_marketplace(scratch: Scratch, source: str) -> None:
@@ -478,7 +672,14 @@ def test_install_repoints_the_gemini_link_it_made_and_uninstall_removes_it(tmp_p
     scratch = scratch_env(tmp_path)
     other = tmp_path / "other-checkout"
     other.mkdir()
-    for name in ("plugin", "src", "pyproject.toml", "README.md", "gemini-extension.json"):
+    for name in (
+        "plugin",
+        "src",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "gemini-extension.json",
+    ):
         (other / name).symlink_to(REPO / name)
     (scratch.home / ".gemini" / "extensions").mkdir(parents=True)
 

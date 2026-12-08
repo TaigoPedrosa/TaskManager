@@ -8,6 +8,9 @@ REPO=TaigoPedrosa/TaskManager
 PLUGIN=taskmanager@taskmanager
 MARKETPLACE=taskmanager
 CODEGRAPH_FIX="npm install -g @colbymchenry/codegraph"
+# Script-level, not local: the EXIT trap runs after install() returns.
+WORK=
+trap 'rm -rf "${WORK:-}"' EXIT
 
 usage() {
     cat <<EOF
@@ -66,7 +69,7 @@ if [ -n "$FROM" ]; then
     TOOL_SOURCE=$FROM
     MARKETPLACE_SOURCE=$FROM
 else
-    TOOL_SOURCE="git+https://github.com/$REPO@$REF"
+    TOOL_SOURCE=
     MARKETPLACE_SOURCE="https://github.com/$REPO.git#$REF"
 fi
 
@@ -163,8 +166,28 @@ install() {
     has uv || fail "uv is required: https://docs.astral.sh/uv/getting-started/installation/"
     has git || fail "git is required: https://git-scm.com/downloads"
 
-    say "tm: uv tool install $TOOL_SOURCE"
-    uv tool install --force --reinstall "$TOOL_SOURCE"
+    WORK=$(mktemp -d)
+    local pins_dir
+    if [ -n "$FROM" ]; then
+        pins_dir=$FROM
+    else
+        pins_dir=$WORK/src
+        git -C "$WORK" init -q
+        git -C "$WORK" fetch -q --depth 1 "https://github.com/$REPO.git" "$REF" \
+            || fail "could not fetch $REF from github.com/$REPO"
+        mkdir "$pins_dir"
+        git -C "$WORK" show FETCH_HEAD:pyproject.toml >"$pins_dir/pyproject.toml"
+        git -C "$WORK" show FETCH_HEAD:uv.lock >"$pins_dir/uv.lock"
+        # An annotated tag's FETCH_HEAD is the tag object; the install needs the commit it names.
+        TOOL_SOURCE="git+https://github.com/$REPO@$(git -C "$WORK" rev-parse 'FETCH_HEAD^{commit}')"
+    fi
+    [ -f "$pins_dir/uv.lock" ] || fail "$TOOL_SOURCE has no uv.lock to read the pinned versions from"
+    uv export --quiet --locked --no-dev --no-emit-project --no-hashes \
+        --directory "$pins_dir" -o "$WORK/constraints.txt" \
+        || fail "could not read the versions uv.lock pins at $TOOL_SOURCE; if uv.lock is out of date with pyproject.toml run: uv lock; if this uv is too old to read it run: uv self update"
+
+    say "tm: uv tool install $TOOL_SOURCE with the versions uv.lock pins"
+    uv tool install --force --reinstall -c "$WORK/constraints.txt" "$TOOL_SOURCE"
 
     if has claude; then
         say "plugin: $PLUGIN from $MARKETPLACE_SOURCE into $PROFILE"

@@ -62,6 +62,13 @@ jobs:
           want=$(jq -r '.plugins[] | select(.name == "taskmanager") | .version' .claude-plugin/marketplace.json)
           got=$(tm --version | awk '{print $NF}')
           [ "$got" = "$want" ] || { echo "tm $got, marketplace $want" >&2; exit 1; }
+      - name: The installed tm web serves requests and is stopped
+        run: |
+          estate=$(mktemp -d)
+          tm init -C "$estate"
+          trap 'tm web stop -C "$estate"' EXIT
+          tm web --bg --no-open -C "$estate"
+          curl -fsS "$(jq -r .url "$estate/.taskmanager/web.json")/api/estate"
       - run: ./install.sh status
       - run: ./install.sh install --from "$GITHUB_WORKSPACE"
       - run: ./install.sh uninstall

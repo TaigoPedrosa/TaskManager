@@ -238,3 +238,22 @@ def test_foreground_exit_removes_only_its_own_record(
         other.wait()
 
     assert record.exists() is (recorded == "other")
+
+
+def test_bg_takes_back_its_port_while_time_wait_holds_it(web_root: Path) -> None:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = int(listener.getsockname()[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+            client.recv(1)
+    started = _tm_process(web_root, "web", "--bg", "--no-open", "--port", str(port))
+    assert started.returncode == 0, started.stdout
+    record = json.loads((web_root / ".taskmanager" / "web.json").read_text())
+    assert record["url"].endswith(f":{port}")
+    stopped = _tm_process(web_root, "web", "stop")
+    assert stopped.returncode == 0, stopped.stdout
+    assert not _alive(record["pid"])
