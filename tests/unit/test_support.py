@@ -303,3 +303,28 @@ def test_under_load_kills_the_busy_loops_already_started_when_a_later_one_fails(
         for process in started:
             process.kill()
             process.wait()
+
+
+def test_under_load_returns_the_command_exit_code_and_leaves_no_busy_loop_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from support import under_load
+
+    started: list[subprocess.Popen[bytes]] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        process = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(under_load.subprocess, "Popen", popen)
+    try:
+        code = under_load.main([sys.executable, "-c", "raise SystemExit(3)"])
+        assert code == 3
+        assert len(started) >= 2
+        assert all(process.poll() is not None for process in started)
+    finally:
+        for process in started:
+            process.kill()
+            process.wait()
