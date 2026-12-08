@@ -38,3 +38,11 @@ def test_the_calibration_is_measured_once_and_positive() -> None:
     assert first > 0
     assert calibration_seconds() == first
     assert durations._calibration == [first]
+
+
+def test_the_calibration_charges_the_child_workload_not_just_the_fork() -> None:
+    with cpu_seconds() as in_process:
+        total = 0
+        for i in range(6_000_000):
+            total += i * i % 7
+    assert calibration_seconds() >= 0.5 * in_process.seconds
