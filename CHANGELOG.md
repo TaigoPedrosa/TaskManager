@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-08
+
 ### Added
 
 - A verification run builds one venv for each commit of a uv project that two or more of its
@@ -156,6 +158,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   restore` of an older export skips them and prints one line per kind.
 - The verification run after a target moves, and the `or attest the task` clause of `tm verify run`'s
   exit-2 message.
+
+### Fixed
+
+- `install.sh` installs tm with the versions `uv.lock` pins, read through `uv export --locked`,
+  so a fresh install no longer resolves a newer FastAPI whose telemetry breaks `tm web`. CI's
+  install job starts the installed `tm web` and requests a page from it.
+- `tm web` probes a port the way uvicorn binds it, so a port held only by TIME-WAIT connections
+  after `tm web stop` is taken again instead of skipped.
+- Every `tm db migrate` lists each refused row of an open node, read as the runner runs it.
+  Migration 12 and `tm restore` raise `verify_timeout` to the largest timeout they strip from a row.
+- The row rule and the row strip read a quoted heredoc's body as text.
+- `tm verify add` of a row already stored exits 1, or answers 409, and writes nothing.
 
 ## [0.3.29] - 2026-12-04
 
@@ -1153,7 +1167,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...HEAD
+[0.3.30]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...v0.3.30
 [0.3.29]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...v0.3.29
 [0.3.28]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...v0.3.28
 [0.3.27]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.26...v0.3.27
