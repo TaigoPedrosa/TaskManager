@@ -44,7 +44,3 @@ def test_the_full_view_keeps_the_landing_log(root: Path) -> None:
     out = tm("render", TASK, "--view", "full", "-C", str(root))
     assert "merge line 0" in out
     assert out.index("merge line 0") < out.index("acceptance text")
-
-
-def test_the_fix_guide_sends_a_fixer_to_the_landing_log() -> None:
-    assert "tm section get <node-id>:merge" in tm("guide", "fix")

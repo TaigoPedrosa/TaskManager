@@ -1,20 +1,17 @@
 # The plan checklist
 
-Go through every item against the import document before `tm import`, and fix each miss in the document. Each item that cites a `tm guide plan` section points at the rule there, and the guide wins where the two differ; an item with no citation states its rule in full.
+Go through every item against the import document before `tm import`, and fix each miss in the document. Each item cites the `tm guide plan` section that holds its rule, and the guide wins where the two differ; the items that read what `tm import` or `tm verify run` prints are read once they have run.
 
-- [ ] **`target_repo` on every task.** It is not inherited from the plan or spec; a task without one cannot be implemented. (`tm guide plan` §1)
-- [ ] **`declared_files` complete and disjoint.** Every path each task creates or modifies, tests included, and no path listed by two tasks that can run together. (`tm guide plan` §2)
-- [ ] **A verification that fails before the change.** Every task carries at least one verification that checks its own deliverable, and after the import `tm verify run <task-id>` shows it failing on the landing target. (`tm guide plan` §6)
-- [ ] **A joined verification on a reviewed plan.** A plan whose document sets `review: true` carries its own verification that runs its tasks' behaviour together. (`tm guide plan` §6)
-- [ ] **Contracts and shared decisions in the plan's `overview`.** A shape, name or id scheme one task writes and another reads, and a ruling several tasks share, sit on the plan, where every child's brief reads them. (`tm guide plan` §2, §8)
-- [ ] **An invariant names every write path.** Acceptance of an invariant or a refusal names the one function every write passes through, or each write path by name, with a check for each. (`tm guide plan` §8)
-- [ ] **A bug fix replays its reproduction first.** The first acceptance line of a fix replays the reproduction the defect was reported with and fails when the fix is reverted. (`tm guide plan` §8)
-- [ ] **Limits name a config key.** A limit or default a tm config key covers is written as the project's key, never as a number. (`tm guide plan` §8)
+- [ ] **`target_repo` on every task.** It is not inherited from the plan or spec; a task without one cannot be implemented. (`tm guide plan` §4)
+- [ ] **`declared_files` is the whole write set.** Every path each task creates, changes, deletes or moves, tests included. (`tm guide plan` §1)
+- [ ] **Every `test_command` runs only its own tests.** It names test files in its task's `declared_files`, never a directory, a glob or a runner given no test file. Its command is single-process (no `-n`, `--numprocesses` or `--dist`, no `node --test-concurrency` above 1), has no `timeout` or `systemd-run` since tm wraps and times every row, and no command substitution but `$(mktemp -d)`; a guide or skill test only in a task that edits that guide or skill. (`tm guide plan` §5)
+- [ ] **Every verification fails before the change.** Every task carries at least one verification that checks its own deliverable, and after the import `tm verify run <task-id>` shows each one failing for want of that deliverable on the landing target, which tm's `unproved` hold waits for. (`tm guide plan` §5, §6)
+- [ ] **Contracts and shared rulings in the plan's `context`.** A shape, name or id scheme one task writes and another reads, and a ruling several tasks share, sit in the plan's `context` with the file, the writer and every reader, where every child's brief reads them. (`tm guide plan` §4)
+- [ ] **A closed line names each member.** An acceptance line that says every, none, unchanged, matches or replaces names each member it covers, each proved the same way, and a value that can change is named by its source, never copied. (`tm guide plan` §4)
+- [ ] **A bug fix replays its reproduction first.** The first acceptance line of a fix replays the reproduction the defect was reported with and fails when the fix is reverted. (`tm guide plan` §4)
 - [ ] **A node read against a design frame `requires` its tools.** A node that builds, fixes or reviews against a design frame names in `requires` the design tool and the browser tool the project uses. (`tm guide plan` §3)
-- [ ] **A migration is marked sensitive.** A node that writes a migration carries `sensitive: migration` in its frontmatter. (`tm guide plan` §2)
-- [ ] **A squash subject per repository.** The spec's `commit` frontmatter names each repository's subject as `<type>(<spec-id>): <goal in this repo>`. (`tm guide plan` §2)
-- [ ] **Tests sit with their implementation.** Each seam, boot or end-to-end test task is in the plan of the code it covers and depends on the task whose code it runs; implementation tasks carry no coverage obligations. (`tm guide plan` §6)
-- [ ] **The graph's shape is read.** The depth and ready-per-level line `tm import` prints shows no chain that a shared file or call does not explain. (`tm guide plan` §5)
-- [ ] **Landings follow the graph, critical tasks marked.** `review`, `fix` and `merge` are written only where a chain crosses plans or the design asks for it; a critical task carries `sensitive:`. (`tm guide plan` §4)
-- [ ] **A shared contract is a first task or a verbatim block.** Each contract the design lists under seams and contracts is a task the others depend on, or the same block copied into every brief that touches it. (`tm guide plan` §2, §8)
-- [ ] **A test-count row says at least.** A verification that counts tests asserts at least N ran, none failed or skipped, never an exact count. (`tm guide plan` §6)
+- [ ] **A migration task declares its migration file's path.** The path makes the task sensitive and a migration writer; the key alone joins no turn. (`tm guide plan` §1, §3)
+- [ ] **A squash subject per repository.** The spec's `commit` frontmatter names each repository's subject as `<type>(<spec-id>): <goal in this repo>`. (`tm guide plan` §3)
+- [ ] **Tests sit with their implementation.** Each seam, boot or end-to-end test task is in the plan of the code it covers and depends on every task whose code it runs. (`tm guide plan` §1)
+- [ ] **The graph's shape is read.** The depth and ready-per-level lines `tm import` prints, which count each wait discovery imposes (an edge, a shared path, a migration turn), show no chain that your cut did not intend. (`tm guide plan` §6)
+- [ ] **Reviews and landings are bought on purpose.** `review`, `fix`, `merge` and `sensitive` appear only with the cost the plan's `body` states, and every review bought runs on the model it is worth: a sensitive node's, a plan's and a spec's run on `strong` unless `review_models` names another. (`tm guide plan` §3)

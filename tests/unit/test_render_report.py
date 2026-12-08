@@ -5,8 +5,8 @@ from claims_estate import copy_estate, seal
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.models import Check, NodeSection, Note
-from taskmanager.core.status import CheckResult, Status
+from taskmanager.core.models import NodeSection, Note
+from taskmanager.core.status import Status
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
 from taskmanager.engine.operations import Operations
@@ -46,22 +46,11 @@ def seeded(root: Path) -> Path:
                 content=content,
             )
         )
-    ops.node_repo.add_check(
-        Check(node_id=TASK, deleted="a.py:guard", result=CheckResult.RED, test="test_guard")
-    )
-    ops.node_repo.add_check(Check(node_id=TASK, deleted="a.py:escape", result=CheckResult.GREEN))
-    ops.node_repo.add_check(
-        Check(node_id=TASK, deleted="a.py:7", result=CheckResult.WAIVED, test="a log line")
-    )
     ops.node_repo.add_note(Note(node_id=TASK, text="the implementer's note"))
     seal(root)
     return root
 
 
-CHECKS = (
-    "### Checks\n- #1 `a.py:guard`: red, `test_guard` failed\n- #2 `a.py:escape`: green\n"
-    "- #3 `a.py:7`: waived: a log line\n\n"
-)
 NOTES = "### Notes\n- the implementer's note\n"
 
 
@@ -77,17 +66,19 @@ def brief(root: Path, status: Status, claimed_from: Status) -> str:
     ("status", "claimed_from"),
     [(Status.REVIEWING, Status.IMPLEMENTED), (Status.FIXING, Status.REVIEWED)],
 )
-def test_the_brief_keeps_the_report_checks_and_notes(
+def test_the_brief_keeps_the_report_and_notes(
     root: Path, status: Status, claimed_from: Status
 ) -> None:
     out = brief(root, status, claimed_from)
     assert "the acceptance line" in out
     assert "the implementer's report" in out
-    assert CHECKS + NOTES in out
+    assert NOTES in out
+    assert "### Checks" not in out
 
 
 def test_full_view_of_a_review_keeps_the_report(root: Path) -> None:
     brief(root, Status.REVIEWING, Status.IMPLEMENTED)
     out = tm("render", TASK, "--view", "full", "-C", str(root))
     assert "the implementer's report" in out
-    assert CHECKS + NOTES in out
+    assert NOTES in out
+    assert "### Checks" not in out

@@ -17,6 +17,7 @@ from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.routing import resolve
+from taskmanager.engine.selection.select import tier_caps
 from taskmanager.engine.stepgraph import Snapshot
 
 # Long enough for a wave to claim what it chose; a run that dies frees its ids by this.
@@ -55,6 +56,10 @@ def discover(
     hold_merge: list[str] | None = None,
     reserve: str | None = None,
     harness: str | None = None,
+    reserve_limit: int | None = None,
+    *,
+    max_standard: int | None = None,
+    max_light: int | None = None,
 ) -> tuple[str, int]:
     claims.sweep()
     snap = claims.snapshots.build()
@@ -67,6 +72,7 @@ def discover(
         next_step=claims.next_step,
         blocked_reason=claims.blocked_reason,
         gated=selection.gated_repos(claims.config),
+        unproved=claims.gate_unproved,
     )
     strong = claims.config.models.strong
     with claims.runtime.db.spec_transaction() if reserve else nullcontext():
@@ -94,17 +100,23 @@ def discover(
         reserved = claims.runtime.live_reservations(now)
         leased = {lease.task_id for lease in running}
         pending = [_model(claims, snap, node_id) for node_id in reserved if node_id not in leased]
-        free, strong_free = selection.free_width(
-            slots, max_strong, [lease.route for lease in running], pending, strong
+        caps = tier_caps(slots, max_strong, max_standard, max_light)
+        free, tier_free = selection.free_width(
+            slots, caps, [lease.route for lease in running], pending, strong
         )
+        if reserve_limit is not None:
+            # Capping the width, not the result, keeps the files of nodes left over out of the
+            # wave's file locks, so the next run is offered them.
+            free = min(free, reserve_limit)
         # A reserved id takes its files as an excluded one does, but no "excluded by args" line.
         result = selection.select(
             [c for c in found if c.node.id not in reserved],
             snap,
             free,
-            strong_free,
-            [*(exclude or []), *reserved],
+            tier_free,
+            exclude or [],
             hold_merge or [],
+            reserved=list(reserved),
             strong=strong,
         )
         if reserve:

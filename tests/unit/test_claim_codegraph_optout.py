@@ -9,15 +9,19 @@ from support.clock import FakeClock
 from test_claims_codegraph import FakeCodegraph, install_codegraph, make_estate
 
 from taskmanager.core.status import Action
-from taskmanager.engine import claims as claims_module
 from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims import codegraph as codegraph_helpers
 from taskmanager.engine.config import ConfigError, ConfigStore, Gate, RepoConfig
 from taskmanager.engine.verification import run_in_group
 
 
 @pytest.fixture
 def codegraph(clock: FakeClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeCodegraph:
-    clock.into("taskmanager.engine.claims")
+    clock.into(
+        "taskmanager.engine.claims.core",
+        "taskmanager.engine.claims.sweep",
+        "taskmanager.engine.claims.codegraph",
+    )
     return install_codegraph(clock, monkeypatch, tmp_path)
 
 
@@ -59,8 +63,8 @@ def test_a_claim_whose_codegraph_blocks_returns_granted_inside_one_budget(
     clock: FakeClock, codegraph: FakeCodegraph, estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     codegraph.answers["blocks"] = "init"
-    monkeypatch.setattr(claims_module, "CODEGRAPH_BUDGET", 1)
-    monkeypatch.setattr(claims_module, "CODEGRAPH_INIT_TIMEOUT", 600)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_BUDGET", 1)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_INIT_TIMEOUT", 600)
     began = clock.monotonic()
 
     _, lines = claimed(estate)
@@ -73,8 +77,8 @@ def test_the_budget_is_one_deadline_across_init_and_sync_not_a_timeout_per_call(
     clock: FakeClock, codegraph: FakeCodegraph, estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     codegraph.answers.update(blocks="sync", init_seconds=1)
-    monkeypatch.setattr(claims_module, "CODEGRAPH_BUDGET", 3)
-    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 600)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_BUDGET", 3)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_TIMEOUT", 600)
     began = clock.monotonic()
 
     _, lines = claimed(estate)

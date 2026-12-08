@@ -21,6 +21,7 @@ from seed_estate import Seed, base
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web.live import LiveHub
@@ -86,6 +87,10 @@ async def frames(root: Path) -> dict[str, Any]:
         ("spec", "add", "Second spec", "--slug", "S2"),
     ]
     for args in writes:
+        if args[:2] == ("section", "set"):
+            lease = container.get(RuntimeRepository).get_lease(TASK)
+            assert lease is not None
+            args = (*args, "--token", lease.token)
         s.tm(*args)
         await hub.refresh()
     await hub.handle_frame(session, subscribe(2, False, {**WINDOWS, "item": {"node": "S1"}}))

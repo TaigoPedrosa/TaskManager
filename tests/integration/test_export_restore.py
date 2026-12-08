@@ -8,7 +8,9 @@ import pytest
 from typer.testing import CliRunner
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
-from taskmanager.cli.main import EXPORT_FORMAT, EXPORT_FORMATS_MERGE_MAIN, app
+from taskmanager.cli.commands.restore import EXPORT_FORMATS_MERGE_MAIN
+from taskmanager.cli.common import EXPORT_FORMAT
+from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import ConditionStage, Merge
 from taskmanager.db.connection import DatabaseManager
@@ -16,7 +18,8 @@ from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import create_container
 from taskmanager.engine.archive import archive_schedule
-from taskmanager.engine.operations import MERGE_REFUSAL, Operations
+from taskmanager.engine.operations import Operations
+from taskmanager.engine.operations.core import MERGE_REFUSAL
 from taskmanager.renderers.importers import BulkImporter
 
 runner = CliRunner()
@@ -25,6 +28,8 @@ CHECK = "curl -fsS https://staging.example/health"
 
 def seeded(root: Path) -> None:
     initialised(root)
+    for repo in ("api", "web"):
+        (root / repo / ".git").mkdir(parents=True)
     ops = create_container(root).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True, merge=Merge.SPEC)

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from taskmanager.core.status import EXITS, IN_STEP, SET_ASIDE, STABLE, DisplayStatus, Status
-from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.connection import DB_BUSY_TIMEOUT, DatabaseManager
 
 
 def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
@@ -15,7 +15,7 @@ def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
         busy_timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
         foreign_keys = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
         assert journal_mode == "wal"
-        assert busy_timeout == 5000
+        assert busy_timeout == DB_BUSY_TIMEOUT * 1000
         assert foreign_keys == 1
 
         vec_ver = conn.execute("SELECT vec_version();").fetchone()
@@ -27,7 +27,7 @@ def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
         busy_timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
         foreign_keys = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
         assert journal_mode == "wal"
-        assert busy_timeout == 5000
+        assert busy_timeout == DB_BUSY_TIMEOUT * 1000
         assert foreign_keys == 1
 
     with db_mgr.get_ledger_connection() as conn:
@@ -35,7 +35,7 @@ def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
         busy_timeout = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
         foreign_keys = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
         assert journal_mode == "wal"
-        assert busy_timeout == 5000
+        assert busy_timeout == DB_BUSY_TIMEOUT * 1000
         assert foreign_keys == 1
 
 
@@ -220,34 +220,6 @@ def test_fresh_estate_defaults_merge_to_spec_and_refuses_main(
     assert rows == [("T1", "spec")]
 
 
-@pytest.mark.parametrize(
-    "values",
-    [
-        "('T1', 1, 'a.py:g', 'red', NULL)",
-        "('T1', 1, 'a.py:g', 'red', ' ')",
-        "('T1', 1, 'a.py:g', 'green', 'test_g')",
-        "('T1', 1, ' ', 'green', NULL)",
-        "('T1', 1, 'a.py:g', 'amber', NULL)",
-        "('T1', 0, 'a.py:g', 'green', NULL)",
-    ],
-)
-def test_a_check_row_holds_a_deletion_and_a_test_exactly_when_red(
-    memory_estate: DatabaseManager, values: str
-) -> None:
-    db_mgr = memory_estate
-
-    with db_mgr.get_state_connection() as conn:
-        conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T1', 'task', 'T')")
-        conn.execute(
-            "INSERT INTO node_checks (node_id, number, deleted, result, test) "
-            "VALUES ('T1', 9, 'a.py:g', 'red', 'test_g'), ('T1', 8, 'a.py:g', 'green', NULL)"
-        )
-        with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
-            conn.execute(
-                f"INSERT INTO node_checks (node_id, number, deleted, result, test) VALUES {values}"
-            )
-
-
 @pytest.mark.parametrize("values", ["('T1', 1, ' ')", "('T1', 0, 'x')"])
 def test_a_note_row_holds_text_and_a_positive_number(
     memory_estate: DatabaseManager, values: str
@@ -261,16 +233,11 @@ def test_a_note_row_holds_text_and_a_positive_number(
             conn.execute(f"INSERT INTO node_notes (node_id, number, text) VALUES {values}")
 
 
-@pytest.mark.parametrize("table", ["node_checks", "node_notes"])
-def test_inserting_updating_or_deleting_a_check_or_note_moves_its_nodes_rev(
-    memory_estate: DatabaseManager, table: str
+def test_inserting_updating_or_deleting_a_note_moves_its_nodes_rev(
+    memory_estate: DatabaseManager,
 ) -> None:
     db_mgr = memory_estate
-    row = (
-        "(node_id, number, deleted, result) VALUES ('T1', 1, 'a.py:g', 'green')"
-        if table == "node_checks"
-        else "(node_id, number, text) VALUES ('T1', 1, 'x')"
-    )
+    table, row = "node_notes", "(node_id, number, text) VALUES ('T1', 1, 'x')"
 
     with db_mgr.get_state_connection() as conn:
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T1', 'task', 'T')")

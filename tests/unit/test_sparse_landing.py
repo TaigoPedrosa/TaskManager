@@ -18,6 +18,7 @@ from lifecycle_estate import (
     push_main,
     unsynced,  # noqa: F401
 )
+from support.owned import job_tok
 from test_sparse_cut import FILES, KEY, push_files, with_frontmatter
 
 from taskmanager.core.enums import NodeKind
@@ -108,7 +109,7 @@ def test_a_conflict_outside_the_cone_parks_the_landing_and_add_sparse_resolves_i
     assert plain.returncode == 1
     git(tree, "add", "--sparse", "relacoes/r.yaml")
     git(tree, "commit", "-q", "--no-edit")
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
     git(api, "fetch", "-q", "origin")
     assert git(api, "show", "origin/main:relacoes/r.yaml") == "both"
 

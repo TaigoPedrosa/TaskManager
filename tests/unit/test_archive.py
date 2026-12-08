@@ -10,11 +10,11 @@ import pytest
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
-from taskmanager.cli import main as cli_main
+from taskmanager.cli import common
+from taskmanager.cli.commands import task_read
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
-    Check,
     Condition,
     Finding,
     Job,
@@ -26,7 +26,7 @@ from taskmanager.core.models import (
     NodeVerification,
     Note,
 )
-from taskmanager.core.status import CheckResult, DecisionStatus, JobKind, JobState, Severity, Status
+from taskmanager.core.status import DecisionStatus, JobKind, JobState, Severity, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
@@ -213,7 +213,6 @@ HOT_TABLES = (
     "node_verifications",
     "node_conditions",
     "node_findings",
-    "node_checks",
     "node_notes",
     "jobs",
 )
@@ -239,7 +238,6 @@ def rich_spec(estate: Estate, spec_id: str = "S") -> list[str]:
     estate.nodes.add_finding(
         Finding(node_id=t1, severity=Severity.BLOCKING, at="a.py:1", breaks="it breaks")
     )
-    estate.nodes.add_check(Check(node_id=t1, deleted="a guard", result=CheckResult.GREEN))
     estate.nodes.add_note(Note(node_id=t1, text="a note"))
     estate.nodes.add_verification(
         NodeVerification(
@@ -783,13 +781,13 @@ def test_task_get_on_a_node_archived_before_its_snapshot_prints_the_archived_hin
     estate: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     estate.spec("S")
-    real_view = cli_main._view
+    real_view = task_read._view
 
     def archived_first(container: object) -> object:
         archive_spec(estate.root, "S")
         return real_view(container)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(cli_main, "_view", archived_first)
+    monkeypatch.setattr(task_read, "_view", archived_first)
     res = tm(estate.root, "task", "get", "S-task")
 
     assert res.exit_code == 1
@@ -817,13 +815,13 @@ def test_spec_get_after_the_spec_was_archived_prints_the_hint(
     estate: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     estate.spec("S")
-    real = cli_main._view
+    real = common._view
 
     def archived_first(arg: object) -> object:
         archive_spec(estate.root, "S")
         return real(arg)
 
-    monkeypatch.setattr(cli_main, "_view", archived_first)
+    monkeypatch.setattr(common, "_view", archived_first)
     res = tm(estate.root, "spec", "get", "S")
 
     assert res.exit_code == 1

@@ -1,12 +1,16 @@
 import hashlib
 import json
+import sqlite3
 from datetime import UTC, datetime
 from typing import NamedTuple
 
 from taskmanager.core.models import GateRun
+from taskmanager.db.cache_schema import GATE_BASELINES_TESTS_RAN_SQL
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.schema import GATE_RUNS_SQL, VERIFY_RUNS_SQL
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
+
+BASELINES_READ = 50
 
 
 def _command_hash(command: str) -> str:
@@ -26,34 +30,79 @@ class CacheRepository:
 
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr
+        self._baselines_counted = False
+
+    def _count_baselines(self, conn: sqlite3.Connection) -> None:
+        """Gives a `gate_baselines` table made before baselines kept their test count the
+        column. The write lock is taken before the read, so two processes never both add it."""
+        if self._baselines_counted:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(gate_baselines)")}
+        if "tests_ran" not in columns:
+            conn.execute(GATE_BASELINES_TESTS_RAN_SQL)
+        conn.commit()
+        self._baselines_counted = True
 
     def get_baseline(self, repo: str, sha: str, template_hash: str) -> GateRun | None:
+        """The stored run at `sha`; its `tests_ran` is None for a row stored before baselines
+        kept their count, and a count of 0 carries the `no_tests` a run would."""
         with self.db.get_cache_connection() as conn:
+            self._count_baselines(conn)
             row = conn.execute(
-                "SELECT exit_code, failing_json, tail FROM gate_baselines "
+                "SELECT exit_code, failing_json, tail, tests_ran FROM gate_baselines "
                 "WHERE repo = ? AND target_sha = ? AND template_hash = ?",
                 (repo, sha, template_hash),
             ).fetchone()
         if row is None:
             return None
         failing = None if row[1] is None else frozenset(json.loads(row[1]))
-        return GateRun(exit_code=row[0], failing=failing, tail=row[2])
+        return GateRun(
+            exit_code=row[0],
+            failing=failing,
+            tail=row[2],
+            no_tests="its stored run counted 0 tests" if row[3] == 0 else None,
+            tests_ran=row[3],
+        )
+
+    def baselines(self, repo: str, template_hash: str) -> list[tuple[str, int | None]]:
+        """The commit and test count of each stored baseline of the gate, newest first, at most
+        `BASELINES_READ`."""
+        with self.db.get_cache_connection() as conn:
+            self._count_baselines(conn)
+            rows = conn.execute(
+                "SELECT target_sha, tests_ran FROM gate_baselines "
+                "WHERE repo = ? AND template_hash = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (repo, template_hash, BASELINES_READ),
+            ).fetchall()
+        return [(row[0], row[1]) for row in rows]
 
     def put_baseline(self, repo: str, sha: str, template_hash: str, run: GateRun) -> None:
         failing = None if run.failing is None else json.dumps(sorted(run.failing))
         with self.db.get_cache_connection() as conn:
+            self._count_baselines(conn)
             conn.execute(
                 """
-                INSERT INTO gate_baselines
-                    (repo, target_sha, template_hash, exit_code, failing_json, tail, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO gate_baselines (repo, target_sha, template_hash, exit_code,
+                    failing_json, tail, created_at, tests_ran)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(repo, target_sha, template_hash) DO UPDATE SET
                     exit_code = excluded.exit_code,
                     failing_json = excluded.failing_json,
                     tail = excluded.tail,
-                    created_at = excluded.created_at
+                    created_at = excluded.created_at,
+                    tests_ran = excluded.tests_ran
                 """,
-                (repo, sha, template_hash, run.exit_code, failing, run.tail, to_db_timestamp(None)),
+                (
+                    repo,
+                    sha,
+                    template_hash,
+                    run.exit_code,
+                    failing,
+                    run.tail,
+                    to_db_timestamp(None),
+                    run.tests_ran,
+                ),
             )
             conn.commit()
 

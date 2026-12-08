@@ -14,10 +14,13 @@ import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
 from support.clock import FakeClock
+from support.owned import owned_args
+from support.proofs import prove_estate
 from typer.testing import CliRunner
 
-import taskmanager.cli.main as cli_main
 from integration.flow_estate import copied, quick_tm  # noqa: F401
+from taskmanager.cli.commands import job as job_cmd
+from taskmanager.cli.commands import task_heartbeat
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind, JobState, Status
@@ -37,7 +40,7 @@ runner = CliRunner()
 
 
 def tm(root: Path, *args: str) -> Result:
-    return runner.invoke(app, [*args, "-C", str(root)])
+    return runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -120,6 +123,10 @@ def test_a_step_is_claimed_closed_and_released_only_by_the_agent_and_token_that_
     assert tm(root, "task", "heartbeat", "S1-P1-a").exit_code == 0
     leases = json.loads(tm(root, "run", "list", "--json").stdout)["leases"]
     assert [(lease["task_id"], lease["action"]) for lease in leases] == [("S1-P1-a", "implement")]
+    assert leases[0]["claim_ready_at"]
+    assert get(root, "S1-P1-a")["lease"]["claim_ready_at"] == leases[0]["claim_ready_at"]
+    body = TestClient(create_app(root)).get("/api/nodes/S1-P1-a").json()["lease"]
+    assert body["claim_ready_at"] == parse_db_datetime(leases[0]["claim_ready_at"]).isoformat()
     assert get(root, "S1-P1-a")["next_action"] is None
 
     for verb in ("complete", "release"):
@@ -184,9 +191,10 @@ def test_a_blocked_start_exits_3_and_writes_nothing(root: Path) -> None:
 
 
 def test_a_review_records_numbered_findings_and_its_fix_answers_each(root: Path) -> None:
-    for flags in ([], ["--approve", "--reject"]):
-        res = tm(root, "task", "review", "S1-P1-a", *flags)
-        assert res.exit_code == 2 and "--approve or --reject" in res.output
+    both = tm(root, "task", "review", "S1-P1-a", "--approve", "--reject")
+    assert both.exit_code == 2 and "at most one of --approve or --reject" in both.output
+    unclaimed = tm(root, "task", "review", "S1-P1-a")
+    assert unclaimed.exit_code == 1, unclaimed.output
     start(root, "S1-P1-a")
     assert tm(root, "task", "complete", "S1-P1-a").exit_code == 0
     start(root, "S1-P1-a")
@@ -207,8 +215,6 @@ def test_a_review_records_numbered_findings_and_its_fix_answers_each(root: Path)
         "--breaks",
         "n hides its unit",
         "--minor",
-        "--rule",
-        "a quantity names its unit",
     )
     assert (blocking.stdout, minor.stdout) == ("1\n", "2\n")
     refused = tm(root, "task", "review", "S1-P1-a", "--approve")
@@ -233,9 +239,9 @@ def test_a_review_records_numbered_findings_and_its_fix_answers_each(root: Path)
     assert tm(root, "task", "complete", "S1-P1-a").exit_code == 0
 
     listed = json.loads(tm(root, "finding", "list", "S1-P1-a", "--json").stdout)
-    assert [(f["number"], f["severity"], f["state"], f["answer"], f["rule"]) for f in listed] == [
-        (1, "blocking", "closed", sha, None),
-        (2, "minor", "disputed", evidence[1], "a quantity names its unit"),
+    assert [(f["number"], f["severity"], f["state"], f["answer"]) for f in listed] == [
+        (1, "blocking", "closed", sha),
+        (2, "minor", "disputed", evidence[1]),
     ]
     table = tm(root, "finding", "list", "S1-P1-a")
     assert table.exit_code == 0 and "reads every tenant" in table.stdout
@@ -260,6 +266,7 @@ def test_a_release_returns_the_node_with_a_step_failure_or_the_dependency_it_wai
 
     tm(root, "task", "add", "c", "--plan", "S1-P1", "--slug", "c")
     tm(root, "task", "update", "S1-P1-c", "--repo", "core")
+    prove_estate(root, "S1-P1-c")
     assert start(root, "S1-P1-c")[0] == 0
     bare = tm(root, "task", "release", "S1-P1-c", "--blocked")
     assert bare.exit_code == 2 and "--depends" in bare.output
@@ -343,6 +350,7 @@ def test_condition_add_and_remove_and_prose_is_refused(root: Path) -> None:
 
 
 def test_task_update_sets_flags_merge_requires_and_land_order(root: Path) -> None:
+    (root / "web" / ".git").mkdir(parents=True)
     plan = tm(root, "task", "update", "S1-P1", "--review", "--fix", "--land-order", "core,web")
     assert plan.exit_code == 0, plan.output
     tm(root, "task", "add", "d", "--plan", "S1-P1", "--slug", "d")
@@ -461,7 +469,7 @@ def test_task_get_reads_a_merge_the_job_needs_an_agent_for(root: Path) -> None:
 def test_job_status_waits_while_the_job_runs_and_returns_once_it_leaves_running(
     root: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock.into("taskmanager.cli.main")
+    clock.into("taskmanager.cli.commands.job", "taskmanager.cli.common")
     jobs = JobRepository(DatabaseManager(root / ".taskmanager"))
     job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-a", repo="core", target="main"))
 
@@ -475,7 +483,7 @@ def test_job_status_waits_while_the_job_runs_and_returns_once_it_leaves_running(
         clock.advance(seconds)
         jobs.set_state(job.model_copy(update={"state": JobState.SUCCEEDED}))
 
-    monkeypatch.setattr(cli_main.time, "sleep", finish)
+    monkeypatch.setattr(job_cmd.time, "sleep", finish)
     began = clock.monotonic()
     res = tm(root, "job", "status", job.id, "--wait", "60")
     assert res.exit_code == 0, res.output
@@ -545,54 +553,21 @@ def test_next_leaves_out_a_task_whose_claim_condition_last_failed(root: Path) ->
     assert "S1-P1-a" not in [t["task_id"] for t in ranked]
 
 
-def test_an_implement_records_checks_and_notes_and_completes_with_a_green_check_standing(
-    root: Path,
-) -> None:
+def test_an_implement_records_notes_and_completes(root: Path) -> None:
     start(root, "S1-P1-a")
-    deleted = ("--deleted", "core/a.py:guard")
-    for flags in (
-        (),
-        ("--red", "test_guard", "--green"),
-        ("--green", "--waive", "no guard"),
-        ("--red", "test_guard", "--waive", "no guard"),
-    ):
-        res = tm(root, "check", "add", "S1-P1-a", *deleted, *flags)
-        assert res.exit_code == 2, res.output
-        assert "exactly one of --red <test>, --green or --waive <why>" in res.output
-    green = tm(root, "check", "add", "S1-P1-a", *deleted, "--green")
-    assert (green.exit_code, green.stdout.strip()) == (0, "1")
     note = tm(root, "note", "add", "S1-P1-a", "verify row 1 red: the gate needs docker")
     assert (note.exit_code, note.stdout.strip()) == (0, "1")
-
-    red = tm(root, "check", "add", "S1-P1-a", *deleted, "--red", "test_guard")
-    assert (red.exit_code, red.stdout.strip()) == (0, "2")
-    waived = tm(root, "check", "add", "S1-P1-a", "--deleted", "core/b.py:3", "--waive", "a log")
-    assert (waived.exit_code, waived.stdout.strip()) == (0, "3")
     assert tm(root, "task", "complete", "S1-P1-a").exit_code == 0
 
     doc = get(root, "S1-P1-a")
-    assert doc["checks"] == [
-        {"number": 1, "deleted": "core/a.py:guard", "result": "green", "test": None},
-        {"number": 2, "deleted": "core/a.py:guard", "result": "red", "test": "test_guard"},
-        {"number": 3, "deleted": "core/b.py:3", "result": "waived", "test": "a log"},
-    ]
+    assert "checks" not in doc
     assert doc["notes"] == ["verify row 1 red: the gate needs docker"]
-    listed = json.loads(tm(root, "check", "list", "S1-P1-a", "--json").stdout)
-    assert listed == doc["checks"]
-    table = tm(root, "check", "list", "S1-P1-a")
-    assert table.exit_code == 0 and "test_guard" in table.stdout
     notes = tm(root, "note", "list", "S1-P1-a")
     assert notes.stdout == "1. verify row 1 red: the gate needs docker\n"
-    for group in ("check", "note"):
-        missing = tm(root, group, "list", "S1-P1-z")
-        assert missing.exit_code == 1 and "S1-P1-z" in missing.output
+    missing = tm(root, "note", "list", "S1-P1-z")
+    assert missing.exit_code == 1 and "S1-P1-z" in missing.output
     events = json.loads(tm(root, "audit", "list", "--json").stdout)
-    assert [e["command"] for e in events if e["command"].split()[0] in ("check", "note")] == [
-        "check add",
-        "check add",
-        "note add",
-        "check add",
-    ]
+    assert [e["command"] for e in events if e["command"].split()[0] == "note"] == ["note add"]
 
 
 class _Wrapped:
@@ -621,7 +596,7 @@ class _Wrapped:
 def _wrapping(monkeypatch: pytest.MonkeyPatch, *beats: Any) -> _Wrapped:
     wrapped = _Wrapped(list(beats))
     monkeypatch.setattr(
-        cli_main,
+        task_heartbeat,
         "subprocess",
         types.SimpleNamespace(
             Popen=lambda argv: wrapped,
@@ -633,7 +608,9 @@ def _wrapping(monkeypatch: pytest.MonkeyPatch, *beats: Any) -> _Wrapped:
 
 
 def _heartbeat(root: Path, *args: str) -> Result:
-    return runner.invoke(app, ["task", "heartbeat", *args, "-C", str(root), "--", "cmd"])
+    return runner.invoke(
+        app, [*owned_args(root, ("task", "heartbeat", *args)), "-C", str(root), "--", "cmd"]
+    )
 
 
 def _state(root: Path, sql: str) -> list[Any]:
@@ -704,7 +681,6 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
         return step
 
     claim("impl-1")
-    tm(root, "check", "add", "S1-P1-a", "--deleted", "core/a.py:guard", "--red", "test_guard")
     tm(root, "note", "add", "S1-P1-a", "gate needs docker")
     assert tm(root, "task", "complete", "S1-P1-a").exit_code == 0
     claim("rev-1")
@@ -740,7 +716,7 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
         ("review", "rev-2", "reject", "FAILED", 2),
     ]
     assert [s["items"] for s in steps] == [
-        [{"kind": "check", "number": 1, "result": "red"}, {"kind": "note", "number": 1}],
+        [{"kind": "note", "number": 1}],
         [
             {"kind": "raised", "number": 1, "severity": "blocking"},
             {"kind": "raised", "number": 2, "severity": "minor"},

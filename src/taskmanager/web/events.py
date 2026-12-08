@@ -196,6 +196,15 @@ def _finding(verb: str, state: IconState) -> Wording:
     return wording
 
 
+def _ruled(c: _Ctx) -> Reading:
+    """The owner's ruling on a finding, or its lifting when the decision is reopened."""
+    number, ruling, decision = c.p["number"], c.p["ruling"], c.p["decision"]
+    if ruling is None:
+        return IconState.WAITING, f"Finding {number} no longer ruled", [f"{decision} reopened"]
+    state = IconState.DONE if ruling == "dismissed" else IconState.FINDINGS
+    return state, f"Finding {number} ruled {ruling}", [decision]
+
+
 # Each command a ledger write records: the type it files under, and how it reads.
 WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     # steps
@@ -215,6 +224,10 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     LedgerCommand.TASK_STOP: (EventType.STEPS, _static(IconState.READY, "Stopped")),
     "task reopen": (EventType.STEPS, lambda c: (IconState.READY, f"Reopened to {c.p['to']}", [])),
     "task reset": (EventType.STEPS, lambda c: (IconState.READY, f"Reset to {c.p['to']}", [])),
+    "claim refused": (
+        EventType.STEPS,
+        lambda c: (IconState.FAILED, "Claim refused", [c.p["error"]]),
+    ),
     "task defer": (EventType.STEPS, _static(IconState.BLOCKED, "Deferred")),
     "task abandon": (EventType.STEPS, _static(IconState.WITHDRAWN, "Abandoned")),
     "rollup": (EventType.STEPS, _rolled_up),
@@ -239,6 +252,14 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
             IconState.NOTE,
             f"Gate flaky: {len(c.p['ids'])} tests passed on rerun",
             [f"`{i}`" for i in c.p["ids"]],
+        ),
+    ),
+    "push on red": (
+        EventType.LANDINGS,
+        lambda c: (
+            IconState.MERGE,
+            f"Pushed on red: {len(c.p['base_failing'])} failures on the target",
+            [f"`{i}`" for i in c.p["tip_failing"]],
         ),
     ),
     "job sync": (EventType.LANDINGS, _static(IconState.DONE, "Branch synced")),
@@ -279,12 +300,9 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     "finding open": (EventType.FINDINGS, _finding("reopened", IconState.FINDINGS)),
     "finding closed": (EventType.FINDINGS, _finding("closed", IconState.DONE)),
     "finding disputed": (EventType.FINDINGS, _finding("disputed", IconState.FINDINGS)),
+    "finding ruled": (EventType.FINDINGS, _ruled),
     # checks
     LedgerCommand.VERIFICATION_RUN: (EventType.CHECKS, _verified),
-    "check add": (
-        EventType.CHECKS,
-        lambda c: (IconState.DONE, f"Check {c.p['number']} recorded, {c.p['result']}", []),
-    ),
     "condition met": (
         EventType.CHECKS,
         lambda c: (IconState.DONE, f"Condition {c.p['idx']} met", [c.p["needs"]]),
@@ -353,6 +371,10 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
         EventType.EDITS,
         lambda c: (IconState.EDIT, f"Section {c.section} set", []),
     ),
+    LedgerCommand.SECTION_APPEND: (
+        EventType.EDITS,
+        lambda c: (IconState.EDIT, f"Entry added to section {c.section}", []),
+    ),
     LedgerCommand.SECTION_REMOVE: (
         EventType.EDITS,
         lambda c: (IconState.EDIT, f"Section {c.section} removed", []),
@@ -364,6 +386,14 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     "verify remove": (
         EventType.EDITS,
         lambda c: (IconState.EDIT, f"Verification {c.p['verification_id']} removed", []),
+    ),
+    "verify replace": (
+        EventType.EDITS,
+        lambda c: (
+            IconState.EDIT,
+            f"Verification {c.p['verification_id']} replaced for finding #{c.p['finding']}",
+            [f"{c.p['type']} `{c.p['target']}`"],
+        ),
     ),
     LedgerCommand.CONDITION_ADD: (
         EventType.EDITS,

@@ -80,6 +80,23 @@ const CHROME_FLAGS = (dir) => ['--headless=new', '--remote-debugging-port=0', `-
 // Chrome blocks up to 25 s on a session bus that is absent or unreachable before it opens a page.
 const CHROME_ENV = { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
 
+// A SIGKILLed or SIGTERMed test process runs no exit handler and its signal never reaches Chrome's own process group,
+// so a detached sentinel outlives it, ends the group, then removes the profile.
+const SENTINEL = `
+const [parent, group, dir] = process.argv.slice(1);
+const up = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+while (up(Number(parent)) && up(-Number(group))) await new Promise((r) => setTimeout(r, 200));
+try { process.kill(-Number(group), 'SIGKILL'); } catch {}
+await new Promise((r) => setTimeout(r, 300));
+(await import('node:fs')).rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+`;
+
+function sentinel(chromePid, dir) {
+  const guard = spawn(process.execPath, ['--input-type=module', '-e', SENTINEL, String(process.pid), String(chromePid), dir], { stdio: 'ignore', detached: true });
+  guard.unref();
+  return guard;
+}
+
 let shared = null;
 
 // One Chrome per test process: a page costs a browser context, not a launch.
@@ -87,7 +104,9 @@ function sharedChrome(binary) {
   shared ??= (async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-'));
     const child = spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV });
+    const guard = sentinel(child.pid, dir);
     const stop = () => {
+      try { process.kill(guard.pid, 'SIGKILL'); } catch {}
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     };
@@ -154,6 +173,7 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
   const server = await serve(body);
   const dir = own ? mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-')) : null;
   const child = own ? spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV }) : null;
+  const guard = own ? sentinel(child.pid, dir) : null;
   const exited = own ? new Promise((resolve) => child.once('exit', resolve)) : null;
   let ws;
   let context = null;
@@ -161,6 +181,7 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
     try { ws?.close(); } catch {}
     if (own) {
       // Chrome's renderer and zygote children keep writing into the profile until the whole group is gone.
+      try { process.kill(guard.pid, 'SIGKILL'); } catch {}
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       await Promise.race([exited, new Promise((r) => setTimeout(r, 5000).unref())]);
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });

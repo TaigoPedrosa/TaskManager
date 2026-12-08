@@ -28,6 +28,7 @@ from taskmanager.core.models import (
     NodeVerification,
 )
 from taskmanager.core.status import DecisionStatus, FindingState, JobKind, Severity, Status
+from taskmanager.db import schema as state_schema
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooNew, StateSchemaTooOld
 from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.job_repo import JobRepository
@@ -98,8 +99,8 @@ def _sqlite_master_rows(db: DatabaseManager) -> list[tuple[str, str, str, str]]:
     with db.get_state_connection() as conn:
         return conn.execute(
             "SELECT type, name, tbl_name, sql FROM sqlite_master "
-            "WHERE name IN ('nodes', 'node_findings', 'node_checks', 'reservations', 'leases', "
-            "'file_locks') "
+            "WHERE name IN ('nodes', 'node_findings', 'reservations', 'leases', "
+            "'file_locks', 'jobs', 'idx_jobs_node') "
             "OR name LIKE 'trg_%rev%' "
             "ORDER BY name"
         ).fetchall()
@@ -120,7 +121,7 @@ def test_migrated_v1_estate_matches_a_fresh_init(
     migrated = DatabaseManager(old)
     assert migrated.migrate_state() == 1
     with migrated.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
         assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
 
     with memory_estate.get_state_connection() as conn:
@@ -230,8 +231,13 @@ def _as_migrated(
 ) -> dict[str, list[tuple[object, ...]]]:
     """`rows` as the current schema stores them: a node's `merge` of `main` reads `spec`;
     schema 5's `on_target` is set on a node landed, completed or in a review claimed from LANDED,
-    whose `rev` that write moves on by one; and schema 11's `investigations` and `resume_at` follow
-    it unset, since these rows hold no answered failure."""
+    whose `rev` that write moves on by one; schema 11's `investigations` and `resume_at` follow
+    it unset, since these rows hold no answered failure; schema 13's `fix_disputed` unset;
+    schema 14's `stage` on every relation, each holding every step; and schema 22's proof of each
+    verification row, whose insert moves its node's `rev` on by one."""
+    proofs: dict[object, int] = {}
+    for row in rows["node_verifications"]:
+        proofs[row[1]] = proofs.get(row[1], 0) + 1
 
     def schema_5(r: tuple[object, ...]) -> tuple[object, ...]:
         landed = r[_STATUS_AT] in ("LANDED", "COMPLETED") or (
@@ -244,13 +250,18 @@ def _as_migrated(
             *r[:_MERGE_AT],
             merge,
             *r[_MERGE_AT + 1 : -1],
-            rev + landed,
+            rev + landed + proofs.get(r[1], 0),
             int(landed),
             0,
             None,
+            0,
         )
 
-    return {**rows, "nodes": [schema_5(r) for r in rows["nodes"]]}
+    return {
+        **rows,
+        "nodes": [schema_5(r) for r in rows["nodes"]],
+        "node_relations": [(*r, "claim") for r in rows["node_relations"]],
+    }
 
 
 def _write_landed(state_db: Path, status: str, claimed_from: str | None) -> None:
@@ -373,12 +384,16 @@ def _dump(state_db: Path) -> list[str]:
         conn.close()
 
 
-def _dump_as_schema_11(state_db: Path, scratch: Path) -> list[str]:
+def _dump_as_migrated(state_db: Path, scratch: Path) -> list[str]:
     """`state_db`'s dump with every `main` merge value, and the column's CHECK, read as schema
     4 holds them, then schema 5's `on_target`, schema 6's findings, schema 7's checks and notes,
-    schema 8's rebuilt checks, schema 9's reservations and schema 11's rebuilt nodes and leases
-    added; every other line as it is, since schema 10 rewrites only Claude ids and these rows hold
-    none."""
+    schema 8's rebuilt checks, schema 9's reservations, schema 11's rebuilt nodes and leases,
+    schema 13's `fix_disputed`, schema 14's relation `stage`, schema 15's `verification_results`
+    and schema 16's finding `tip` added, schema 17's `jobs` rebuilt, schema 18's finding `rule`
+    and checks dropped, schema 19's lease `investigate_hash`, schema 20's finding ruling and
+    schema 21's lease `claim_ready_at` added, and schema 22's proof of each verification row; every
+    other line as it is, since schema 10 rewrites only Claude ids and schema 12 only wrapped
+    commands, and these rows hold neither."""
     shutil.copyfile(state_db, scratch)
     conn = sqlite3.connect(scratch)
     try:
@@ -397,14 +412,35 @@ def _dump_as_schema_11(state_db: Path, scratch: Path) -> list[str]:
         conn.executescript(STATE_MIGRATIONS[8])
         conn.executescript(STATE_MIGRATIONS[9])
         conn.executescript(STATE_MIGRATIONS[11])
+        conn.executescript(STATE_MIGRATIONS[13])
+        relation_stage = STATE_MIGRATIONS[14]
+        assert callable(relation_stage)
+        relation_stage(conn)
+        conn.commit()
+        conn.executescript(STATE_MIGRATIONS[15])
+        conn.executescript(STATE_MIGRATIONS[16])
+        conn.executescript(STATE_MIGRATIONS[17])
+        retired = STATE_MIGRATIONS[18]
+        assert callable(retired)
+        retired(conn)
+        conn.commit()
+        conn.executescript(STATE_MIGRATIONS[19])
+        conn.executescript(STATE_MIGRATIONS[20])
+        conn.executescript(STATE_MIGRATIONS[21])
+        proofs = STATE_MIGRATIONS[22]
+        assert callable(proofs)
+        proofs(conn)
+        conn.commit()
     finally:
         conn.close()
     return sorted(line.replace(_MERGE_COLUMN_V3, _MERGE_COLUMN_V4) for line in _dump(scratch))
 
 
 def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Both migrations of this estate stamp their proofs, so the two dumps compare at one instant.
+    monkeypatch.setattr(state_schema, "to_db_timestamp", lambda: "2026-12-01T09:30:00+00:00")
     old = tmp_path / "old"
     _build_v3_estate(old)
     state_db = old / "state.db"
@@ -413,7 +449,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
     on_main = sorted(row[1] for row in before["nodes"] if row[_MERGE_AT] == "main")
     assert {"M1", "D-OPEN"} <= set(on_main)
     assert any(row[_MERGE_AT] == "parent" for row in before["nodes"])
-    expected = _dump_as_schema_11(state_db, tmp_path / "expected.db")
+    expected = _dump_as_migrated(state_db, tmp_path / "expected.db")
     assert expected != before_dump
 
     db = DatabaseManager(old)
@@ -422,7 +458,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
 
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
         merges = dict(conn.execute("SELECT id, merge FROM nodes").fetchall())
     finally:
         conn.close()
@@ -533,7 +569,7 @@ def _write_v7_estate(taskmanager_dir: Path) -> None:
 _WAIVED = "INSERT INTO node_checks VALUES ('T1', 3, 'a.py:9', 'waived', 'a log line')"
 
 
-def test_migrate_schema_7_estate_keeps_every_check_and_then_takes_a_waived_one(
+def test_schema_8_keeps_every_check_a_schema_7_estate_holds_and_then_takes_a_waived_one(
     tmp_path: Path,
 ) -> None:
     old = tmp_path / "old"
@@ -546,16 +582,19 @@ def test_migrate_schema_7_estate_keeps_every_check_and_then_takes_a_waived_one(
     finally:
         conn.close()
 
-    db = DatabaseManager(old)
-    assert db.migrate_state() == 7
-    with db.get_state_connection() as conn:
+    rebuilt = STATE_MIGRATIONS[8]
+    assert isinstance(rebuilt, str)
+    conn = sqlite3.connect(old / "state.db")
+    try:
+        conn.executescript(rebuilt)
         assert conn.execute("SELECT * FROM node_checks ORDER BY number").fetchall() == before
         rev = conn.execute("SELECT rev FROM nodes WHERE id = 'T1'").fetchone()[0]
         conn.execute(_WAIVED)
         assert conn.execute("SELECT rev FROM nodes WHERE id = 'T1'").fetchone()[0] == rev + 1
         with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
             conn.execute("INSERT INTO node_checks VALUES ('T1', 4, 'a.py:9', 'waived', ' ')")
-    db.close()
+    finally:
+        conn.close()
 
 
 def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path) -> None:
@@ -564,7 +603,7 @@ def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path
 
     again = DatabaseManager(estate)
     with again.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
     again.close()
 
     assert (estate / "state.db").read_bytes() == before
@@ -741,7 +780,7 @@ _ESTATE_COMMANDS: dict[str, list[str]] = {
     "web export": ["web", "export", "-o", "out.html"],
     "decision": ["decision", "list"],
     "finding": ["finding", "list", "S1"],
-    "check": ["check", "list", "S1"],
+    "gate": ["gate", "run", "api", "--spec", "S1"],
     "note": ["note", "list", "S1"],
     "job": ["job", "status", "J1"],
     "land": ["land", "start", "S1"],

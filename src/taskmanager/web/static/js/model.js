@@ -40,9 +40,18 @@ function specOf(id, E = store.estate) {
 
 const isDone = (t) => t.status === 'COMPLETED' || t.status === 'LANDED';
 
+// A landing hold holds only its own node, and only once that node's next step is its landing: a
+// merge to claim, or a parked landing job, which the server shows as awaiting a decision.
+function landingNext(n) {
+  if (!n) return false;
+  if (n.status === 'MERGING') return n.state === 'AWAITING_DECISION';
+  return n.sched.find((x) => x[2] === 'planned')?.[1] === 'merge';
+}
+
 function openDecsFor(id, E = store.estate) {
   const up = ancestors(id, E);
-  return E.decisions.filter((d) => d.state === 'open' && d.holds.some((h) => h === id || up.includes(h)));
+  const holds = (d, h) => (d.landing || []).includes(h) ? h === id && landingNext(E.nodes[id]) : h === id || up.includes(h);
+  return E.decisions.filter((d) => d.state === 'open' && d.holds.some((h) => holds(d, h)));
 }
 
 const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every(isDone));
@@ -94,7 +103,7 @@ function attention(n, E = store.estate) {
     waiting: ds.size,
     held: ts.filter((t) => taskState(t, E) === 'held').length,
     findings: ts.reduce((a, t) => a + t.findings_open, 0),
-    failed: ts.filter((t) => t.verify && !t.verify.passed && !isDone(t) && runsOf(t.id, E).length).length,
+    failed: ts.filter((t) => t.verify_failing && !isDone(t) && runsOf(t.id, E).length).length,
   };
 }
 

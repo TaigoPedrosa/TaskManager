@@ -17,7 +17,7 @@ Scale: <bounded | architectural> — <why, in one line>
 
 ### Seams and contracts
 
-Every value that crosses a service or plan boundary, one entry each:
+Every value that crosses a service or plan boundary, and every stored field with a reader outside the component that writes it, one entry each with its readers:
 
 - `<value>`: owner <component>; shape <the exact shape, name, id scheme or signature>. Risks, from the checklist below; write "none" with the reason where one does not apply.
   - tenant scoping;
@@ -26,9 +26,10 @@ Every value that crosses a service or plan boundary, one entry each:
   - rollback and replay;
   - composition-root boot;
   - secrets and personal data in logs;
+  - concurrent writers: what serialises them;
   - existing callers whose behaviour changes.
 
-Each shared contract becomes either a first task that the others depend on, or a block copied verbatim into every brief that touches it; say which.
+Each shared contract is written once in the plan's `context`.
 
 ### Prior issues
 
@@ -44,7 +45,7 @@ Each shared contract becomes either a first task that the others depend on, or a
 
 ### Components and contracts
 
-- `<component or file>`: <what it owns>. Contract: <the shape, name, id scheme or signature others build on> (source: "<quoted line>")
+- `<component or file>`: <what it owns>. Contract: <a pointer to its Seams entry, or the shape when it crosses no seam> (source: "<quoted line>")
 
 ### Data flow
 
@@ -71,5 +72,5 @@ Each shared contract becomes either a first task that the others depend on, or a
 
 ### Decisions
 
-- <decision id>: <question> — <answer, or open>
+- <decision id>: <question>
 ```

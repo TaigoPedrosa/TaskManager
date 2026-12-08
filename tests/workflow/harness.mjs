@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
+export const TM_VERSION = readFileSync(new URL('../../pyproject.toml', import.meta.url), 'utf8').match(/^version = "([^"]+)"/m)[1]
 export const SOURCE = readFileSync(new URL('../../plugin/workflows/tm-wave.js', import.meta.url), 'utf8')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const META_START = 'export const meta = '
@@ -109,12 +110,16 @@ function queue(list) {
 
 // `parked` names jobs already stopped for an agent before the run starts, as an earlier tick left them.
 // `lists` maps a list command, as `task list --plan P1`, to the ids of the rows it prints; a list not named prints none.
-export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, releaseExit = 0, releaseErr = '', discover, corrupt = () => false, reshape = (inner, stdout) => stdout } = {}) {
+export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, releaseExit = 0, releaseErr = '', discover, corrupt = () => false, reshape = (inner, stdout) => stdout, worktreeDir = 'worktrees', removeExit = 0, installedVersion = TM_VERSION, rules = {}, rulesExit = 0 } = {}) {
   const state = structuredClone(nodes)
   const starts = Object.fromEntries(Object.entries(start).map(([id, list]) => [id, queue(list)]))
+  // Each launch is a file of its own, as tm names one, so a second claim never reads the first's result.
+  const results = {}
+  let launches = 0
   const jobs = Object.fromEntries(Object.entries(job).map(([id, list]) => [id, queue(list)]))
   // As tm does, a job stopped for an agent is parked, and only a claim made while it is stopped
   // hands it over: `tm job resume` refuses every other caller.
+  const removed = []
   const stopped = new Set(parked)
   const handed = new Set()
   // Each run id the fake mints is new, as /dev/urandom's would be.
@@ -148,11 +153,22 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
     }
     m = inner.match(/^\S+ ((?:task|plan) list --(?:plan|spec) \S+) --json$/)
     if (m) return json((lists[m[1]] || []).map(id => ({ id, kind: m[1].split(' ')[0] })))
-    m = inner.match(/^\S+ task start (\S+) --agent wf-\S+ --session \S+(?: --worktree-dir \S+)? --harness claude-code --json$/)
-    if (m && starts[m[1]]) {
-      const reply = starts[m[1]]()
+    m = inner.match(/^\S+ rules (\S+) --dir (\S+)$/)
+    if (m) return { text: (rules[m[1]] || []).map(f => `${m[2]}/${f}`).join('\n'), exit: rulesExit }
+    m = inner.match(/^\{ \S+ config get worktree_dir && \{ cd (\S+) && pwd; \}; \}$/)
+    if (m) return { text: `${worktreeDir}\n${m[1]}`, exit: 0 }
+    // A detached claim answers with the file its result lands in, and `task start-result` reads the
+    // scripted replies in order: an entry with exit 4 is the claim still running, and the first
+    // other one is the result, which every later read of the file repeats.
+    m = inner.match(/^\S+ task start (\S+) --agent wf-\S+ --session \S+(?: --worktree-dir \S+)? --harness claude-code --json --detach$/)
+    if (m && starts[m[1]]) return { text: `/est/.taskmanager/starts/${++launches}-${m[1]}.json`, exit: 0 }
+    m = inner.match(/^\S+ task start-result \/est\/.taskmanager\/starts\/(\d+)-(\S+)\.json --wait \d+$/)
+    if (m && starts[m[2]]) {
+      if (results[m[1]]) return results[m[1]]
+      const reply = starts[m[2]]()
       const c = parse(reply.text)
       if ((c.action === 'merge' || c.action === 'sync') && stopped.has(c.job)) handed.add(c.job)
+      if (reply.exit !== 4) results[m[1]] = reply
       return reply
     }
     if (/^\{ \S+ task release \S+ --agent wf-\S+(?: --token \S+)? >\/dev\/null; \}$/.test(inner)) return { text: releaseExit === 0 ? '' : releaseErr, exit: releaseExit }
@@ -177,10 +193,13 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
       handed.delete(id)
       stopped.delete(id)
     },
+    removed,
     reply(cmd) {
-      const m = cmd.match(/^out=\$\((.*) 2>&1\); rc=\$\?; /)
+      let m = cmd.match(/^out=\$\((.*) 2>&1\); rc=\$\?; /)
       if (m) {
-        const { text, exit } = /^\S+ wave discover --lines\b/.test(m[1])
+        const { text, exit } = /^\S+ --version$/.test(m[1])
+          ? { text: `tm ${installedVersion}`, exit: 0 }
+          : /^\S+ wave discover --lines\b/.test(m[1])
           ? { text: discover ? discover(m[1]) : discovery(chosen), exit: 0 }
           : answer(m[1])
         // corrupt's return is either falsy (send the real check), true (mangle it), or a check
@@ -189,6 +208,11 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
         const check = typeof bad === 'string' ? bad : bad ? wrongCksum(realCksum(text)) : realCksum(text)
         // reshape stands in for a runner that retypes the right bytes in a different layout.
         return { stdout: reshape(m[1], `${text}\n__CHECK ${check}\n__EXIT:${exit}\n`) }
+      }
+      m = cmd.match(/^git -C \S+ worktree remove --force (\S+) >\/dev\/null 2>&1; test ! -e \S+$/)
+      if (m) {
+        removed.push(m[1])
+        return { stdout: `__EXIT:${removeExit}\n` }
       }
       if (cmd === "od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'; echo") return { stdout: `${String(++runs).padStart(32, '0')}\n__EXIT:0\n` }
       if (/^\S+ wave unreserve --session \S+( \S+)+ >\/dev\/null 2>&1$/.test(cmd)) return { stdout: '__EXIT:0\n' }

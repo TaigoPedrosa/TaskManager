@@ -24,6 +24,7 @@ DENIED: Final = frozenset(
     {
         "task_heartbeat",
         "section_set",
+        "section_append",
         "section_remove",
         "note add",
         "check add",
@@ -83,6 +84,9 @@ def ledger_changes(claims: Claims) -> Callable[[], int]:
 
 
 _DECISION_EVENTS = frozenset({"decision_add", "decision_answer", "decision_withdraw"})
+# What a discovery writes while it sweeps: the session that ran it reads these as news, unlike
+# the rest of what its own actor writes.
+_SWEPT: Final = frozenset({"lease sweep", "decision_add"})
 
 
 class Monitor:
@@ -112,7 +116,9 @@ class Monitor:
         own: list[str] = []
         watched: set[str] | None = None
         for event in events:
-            if event.command in DENIED or event.actor_id == session:
+            if event.command in DENIED:
+                continue
+            if event.actor_id == session and event.command not in _SWEPT:
                 continue
             if newest is not None and newest - event.timestamp > STALE_AFTER:
                 continue
@@ -124,7 +130,7 @@ class Monitor:
                 if event.target_id not in watched:
                     continue
             mine = session is not None and self._own_decision(snap, event, session)
-            (own if mine else lines).append(_line(event))
+            (own if mine else lines).append(_line(event, self._decision_state(snap, event)))
         lines = [*own, *lines]
         due = self._due(snap, specs)
         # A due line is a state, not a row: it prints once and again only after it cleared.
@@ -167,6 +173,21 @@ class Monitor:
     def _scoped(self, snap: Snapshot, node_id: str, specs: list[str] | None) -> bool:
         node = snap.graph_data().nodes.get(node_id)
         return node is not None and _in_scope(snap, node, specs)
+
+    @staticmethod
+    def _decision_state(snap: Snapshot, event: LedgerEvent) -> list[str]:
+        """How the decision a `decision_add` row opened stands now, so a batch that also holds
+        its answer does not print it as open."""
+        if event.command != "decision_add":
+            return []
+        found = snap.graph_data().nodes.get(event.target_id or "")
+        if found is None or found.kind != NodeKind.DECISION or found.status == "OPEN":
+            return []
+        fields = [f"status={str(found.status).lower()}"]
+        answer = DecisionData.model_validate(found.frontmatter.get("decision", {})).answer
+        if answer is not None and answer.option is not None:
+            fields.append(f"option={_token(answer.option)}")
+        return fields
 
     @staticmethod
     def _own_decision(snap: Snapshot, event: LedgerEvent, session: str) -> bool:
@@ -273,9 +294,10 @@ def _token(value: object) -> str:
     return json.dumps(value, separators=(",", ":"))
 
 
-def _line(event: LedgerEvent) -> str:
+def _line(event: LedgerEvent, state: list[str] | None = None) -> str:
     free = next((k for k in _FREE_TEXT if k in event.payload), None)
     fields = [f"{k}={_token(v)}" for k, v in event.payload.items() if k != free]
+    fields += state or []
     parts = [event.command, event.target_id or "-", *fields]
     if free is not None:
         parts.append(json.dumps(str(event.payload[free])))

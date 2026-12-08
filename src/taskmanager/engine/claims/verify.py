@@ -1,0 +1,63 @@
+"""Running a node's verifications against a ref."""
+
+from dataclasses import replace
+from typing import NamedTuple
+
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models import NodeVerification
+from taskmanager.core.status import Status
+from taskmanager.engine.claims.core import ClaimsCore
+from taskmanager.engine.verification import result_line
+
+
+class Verified(NamedTuple):
+    passed: bool
+    report: str
+    timed_out: bool = False
+
+
+class ClaimsVerify(ClaimsCore):
+    def verify(self, node_id: str, ref: str, repo: str | None = None) -> Verified:
+        """The node's verifications at `ref` (a container's: every descendant task's), limited to
+        `repo` when given. An empty set passes and says so."""
+        checks, repo_for = self.verification_rows(node_id)
+        if repo is not None:
+            checks = [v for v in checks if repo_for[v.node_id] == repo]
+        if not checks:
+            return Verified(True, f"no verifications to run at {ref}: an empty set passes")
+        results = self.ops.verification_engine.verify_all(
+            checks,
+            repo_for,
+            ref,
+            timeout=self.config.verify_timeout,
+            jobs=self.config.verify_jobs,
+            budget=self.config.verify_budget,
+        )
+        self.ops.record_results(checks, results)
+        if self.is_container(self.node(node_id)):
+            # A row's label names its node; the first `: ` of a line still starts its output.
+            results = [
+                replace(r, target_path=f"[{v.node_id}] {r.target_path}")
+                for v, r in zip(checks, results, strict=True)
+            ]
+        report = "\n".join(result_line(r) for r in results)
+        return Verified(all(r.passed for r in results), report, any(r.timed_out for r in results))
+
+    def replace_verification(
+        self,
+        node_id: str,
+        verification_id: int,
+        verification_type: VerificationType,
+        target: str,
+        pattern: str | None,
+        finding: int,
+        agent: str | None = None,
+        token: str | None = None,
+    ) -> NodeVerification:
+        """Rewrites one row of the node the fix step holds, for the finding it answers."""
+        _, lease = self._held(node_id, (Status.FIXING,), agent, token)
+        with self.nodes.transaction():
+            self._still_held(node_id, lease, agent, token)
+            return self.ops.replace_verification(
+                node_id, verification_id, verification_type, target, pattern, finding
+            )

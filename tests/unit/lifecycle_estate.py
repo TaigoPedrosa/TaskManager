@@ -18,6 +18,8 @@ from typing import Any
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from support.owned import proved, worked  # noqa: F401
+from support.proofs import checked, prove  # noqa: F401
 from support.repos import copy_repo
 from support.seeds import checkpoint, relocate
 
@@ -197,10 +199,12 @@ def add(
     models: list[str] | None = None,
     files: list[str] | None = None,
     depends: tuple[str, ...] = (),
+    checks: bool = True,
     **columns: object,
 ) -> None:
     """Saves a node straight through the repository: these tests exercise the claims engine,
-    not the write-time validation in front of it."""
+    not the write-time validation in front of it. A task gets a proved check unless `checks` is
+    off, so the hold on unproved work holds only a test's own."""
     container = kind in CONTAINERS
     reviewed = (not container) if review is None else review
     claims.nodes.save_node(
@@ -226,6 +230,8 @@ def add(
         claims.nodes.add_relation(
             NodeRelation(source_id=node_id, target_id=dep, relation_type=RelationType.DEPENDS_ON)
         )
+    if kind == NodeKind.TASK and checks:
+        checked(claims.nodes, node_id)
 
 
 def declare(claims: Claims, node_id: str, *paths: str) -> None:

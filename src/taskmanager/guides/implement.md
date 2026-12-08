@@ -1,10 +1,10 @@
 # Implementing a task
 
-For the agent that builds a task `tm task start` claimed for `implement`, and closes the step with the work committed on the task's own branch.
+For the agent holding a task's `implement` step, which is done when every acceptance line holds, every verification the task's landing runs passes at its branch's last commit, and `tm task complete` has moved the task to `IMPLEMENTED`.
 
 ## 1. The claim
 
-A dispatcher's workflow usually claims the step for you and says so in the prompt: then skip to step 2, and never run `tm task start` yourself. On your own, claim it:
+A dispatcher's workflow usually claims the step for you and its prompt carries the claim: skip to §2, and never run `tm task start` yourself. On your own, claim it:
 
 ```
 tm task start <task-id> --agent <name> --session <id> --worktree-dir <dir> --yaml
@@ -13,20 +13,15 @@ tm task start <task-id> --agent <name> --session <id> --worktree-dir <dir> --yam
 ```yaml
 action: implement
 model: sonnet
-route: standard
-repos: [backend]
 branch: tm/<task-id>
 base: main
-bases: {backend: main}
+remotes: {backend: null}
 worktree: <dir>/backend-<task-id>
-worktrees: {backend: <dir>/backend-<task-id>}
 sparse: {}
 token: <token>
 ```
 
-`model` is the model the step runs on, resolved for the harness from `route`, the tier the plan chose (`null` with a `model_note` when the harness maps that tier to nothing: run on the harness's own default model); `<name>` is the agent the lease is held under and `<token>` names this one claim, and every verb that closes or releases the step passes them back with `--agent <name> --token <token>`. The token matters because an agent name can repeat: a later claim of the same node under the same name gets a new token, and tm refuses the old one. When the workflow claimed for you, its prompt carries both flags. The claim locks every path the task declares until the step closes. The branch is cut from `base` in the task's own `target_repo`, with no upstream: `base` is the branch the task's spec lands on, or for a task with `merge: parent` the container branch it lands on. A spec's target is a local branch unless `repos.<repo>.push` is on: the claim seeds a missing one from its remote (the branch itself, else the repository's default branch) and never touches one that exists, and with `push` on it is read as `<remote>/<base>` (`repos.<repo>.remote`, `origin` unless set). `bases` names the same branch by repository. A task with no `target_repo` is refused. Any other `action` is another role's step: read that role's guide instead.
-
-`action: blocked` exits 3 and writes nothing. Its `reason` names what the task waits on — an edge, a decision, a condition, a sync, or a lease holding one of its files. Report it and start nothing.
+All the work happens in `worktree`, on `branch`, which was cut from `base`, the branch the task lands on. `<name>` and `token` name this claim: every verb that renews, records under or ends the step takes `--agent <name> --token <token>`, and tm refuses the token of an earlier claim of the same task. A verb that ends the step, records under it or renews its lease refuses a call without both flags, and every command that passes that check also renews the lease. Until the step ends, the claim locks every path in the task's `declared_files`. `uncommitted:` appears only when the worktree handed over holds changes a dead run left, naming their paths, those of a tree it moved aside to `<path>@<n>` (named in `:merge`) by absolute path; read them before you commit. `action: blocked` exits 3 and claims nothing: report its `reason` and start nothing. Any other `action` is another role's step, with its own guide.
 
 ## 2. Read the brief
 
@@ -34,99 +29,66 @@ token: <token>
 tm render <task-id> --view subagent
 ```
 
-That is the whole assignment: the task's frontmatter, its parent's context, its sections and its verifications. Then, only as needed:
+The brief is the assignment: the task's frontmatter, sections and verifications, under its parent's `context` and `overview`. `tm task get <task-id> --yaml` adds the status, edges, `declared_files` and lease, and `tm section get <task-id>:<key>` prints one section.
 
-- `tm task get <task-id> --yaml` — status, `next_action`, flags, `target_repo`, `depends_on`, `declared_files`, verifications, conditions, lease.
-- `tm section get <task-id>:<key>` — one section; `tm section get <task-id>` prints them all. Content only goes to stdout, the header to stderr, so `tm section get id:key > f` then `tm section set id:key -f f` round-trips without folding the header back into the content.
+- No decision appears in the brief. Each one the task waited on is in its `depends_on`; read its answer with `tm decision get <decision-id> --yaml` and build to it as you would to the brief.
+- A task reopened to implement carries a `:reopen` note, its open findings (`tm finding list <task-id> --open`) and, on its branch, the earlier work: keep what still holds. tm refuses the close while a finding is open, so answer each as `tm guide fix` §3 does.
+- Where the brief contradicts the tree or a third-party artifact (a file it names is missing, an interface already differs, an API orders its output otherwise), check the thing itself. When the answer changes what you build, or the brief leaves two readings open, release on a decision (§7) at once: a note reaches nobody who can decide. A drift that changes nothing you build, such as a moved line, needs nothing.
 
-A task that was reopened to implement carries a `:reopen` note and its earlier findings, and its branch still holds the earlier work: read `tm finding list <task-id> --open` and the note, and decide what to keep. tm refuses `tm task complete` while a finding is open: answer each as `tm guide fix` §2 does, with `tm finding close` or `tm finding dispute`.
+## 3. Build it
 
-An instruction about a third-party artifact's structure (which layers a style holds, the order an API returns) is checked against the artifact itself before you follow it. When the artifact contradicts the brief, release blocked on a decision (below) instead of following the brief.
+Every read, edit, command and commit happens in the claim's worktree: the project's own checkout holds the same files, so check each path's prefix, not its basename. Leave `.taskmanager/` alone; the CLI is its only writer. Stage the paths you changed by name, so an edit listed in `uncommitted:` is never committed by accident; the codegraph index is excluded from git. You may rewrite the branch until its first review, never after.
 
-## 3. Work in that worktree and nowhere else
+Change only the paths `declared_files` lists. Before you edit another, run `tm task declare <task-id> --add <path> --agent <name> --token <token>`, `--add` repeated for each path; it appends them to the list and locks them, and refuses a path another started, unlanded task declares, naming that task, and you release on it (§7). That list is the only part of the task you change: its sections, acceptance and verifications are the plan's.
 
-Every read, edit, command and commit happens under the printed worktree path. Check the prefix of each path you edit, not just its basename: the same file exists in the project's own checkout. Commit on the branch with an explicit pathspec. Do not merge and do not push: tm lands the branch. You may rewrite your own branch until its first review, never after.
+Never push the branch or merge it into another: tm lands it. A claim of a task whose branch already exists merges the base into it first, so the work builds on what landed while it waited, and a conflict goes to a sync agent before your claim. Merge the base into it yourself only when the work needs what landed after your claim (`<remote>/<base>` where the claim's `remotes` names a remote).
+
+A generated file (a built stylesheet, a lockfile, a schema dump) is rebuilt by its generator, never edited: change one of its inputs and rebuild it. A conflict made only of files that `repos.<repo>.generated` names, a glob to its rebuild command, tm rebuilds itself and never hands to you; after a merge you made, rebuild the rest on the merged tree.
 
 The worktree may be sparse: `sparse` in the claim names each repository's cone, and `git sparse-checkout list` run in the worktree prints it. A path outside the cone is not on disk, and `git add` of it exits 1. Before reading or writing there, widen the tree with `git sparse-checkout add <dir>`; never run `git sparse-checkout set` or `git sparse-checkout disable`, which narrow or drop what the claim cut.
 
-Create, modify or delete nothing outside `declared_files`. Before touching another file, read the locks in `tm run list --yaml`. When another live node holds the file, release blocked and name that node (below). Otherwise add the file with `tm task update <task-id> --set declared_files='[...]'` before the edit, and name it in a note. That update locks the file for your lease, and tm refuses it, naming the holder, when another live node took the file first: release blocked then.
+## 4. Prove it
 
-## 4. Keep the lease alive
-
-```
-tm task heartbeat <task-id>
-tm task heartbeat <task-id> -- <command>
-```
-
-An implement lease lasts `lease_ttl.implement` seconds (three hours by default), and only a heartbeat extends it: a lease that lapses while you work is swept, and the finished step can no longer close. Heartbeat between steps of the work, and run every build, gate or test that may run or queue for more than a few minutes as the command of the second form: it heartbeats every minute until the command exits, exits with its code, and stops the command when the lease is gone. A refused heartbeat means the lease is gone and the step was swept back to `READY`: stop editing and report.
-
-## 5. Verify
+Every behaviour the task adds or changes, each acceptance line first, is held by a test that runs the code (calls the function, drives the page, runs the command) and asserts what comes out; a search of the source for a call or a string tests nothing. Write one test per behaviour, never one per line, and see it red for the reason it names before you build on it. It stays red while that behaviour is absent and green once it holds, whatever the hour, the load or the run order. A test that compares an artifact with the generator that made it fails when the generator is missing, since a skip reads as a pass.
 
 ```
 tm verify run <task-id> --ref tm/<task-id>
 ```
 
-A table of the task's checks against your branch, exit 1 if any failed. What each type asserts:
+It runs the task's verifications at the branch's last commit and never reads your worktree, so commit first, and stores each result with the commit it read. Exit 1 names each failed row; exit 2 says the task has none, which no claim of it starts with: a row was removed since, so the step is a release (§7). `tm task complete` runs no row: it refuses unless every row the landing runs has a passing stored result at the branch's last commit, so a result at an older commit counts for nothing and any commit after the run needs a new one. One you cannot turn green is a release (§7), on a decision when the row itself is wrong.
 
-- `file_exists` / `file_absent` — the path is there, or is not.
-- `test_command` — the command runs in a shell from the project root; exit 0 passes.
-- `codegraph_query` — `codegraph query --json` for the search in `target_path`, run over the ref's tree, matches the regex in `expected_pattern`.
+Your branch is yours to prove: its verifications and the tests your change can break. The tree where work meets is tm's, which runs the gate and the verifications on the merged tip when it lands the task, so never run another node's verifications or the whole suite in its place.
 
-The path checks and codegraph queries read the ref, never your worktree, so without `--ref` they read the task's own branch until the task lands, then the branch the task's spec lands on (`<remote>/<branch>` where the repository pushes); a row that fails where neither resolves names both. A `test_command` reads the same ref from `TM_VERIFY_REF`, which every run exports: the `--ref` given, the ref read without one, and the landing target when tm lands the task. So write `"${TM_VERIFY_REF:-origin/main}"` into the command rather than a branch name. `No verifications to run.` exits 2: a task with no checks has not passed anything, and that is worth a note.
+## 5. Keep the lease
 
-- A generated file (a built stylesheet, a lockfile, a schema dump) is regenerated, never edited or hand-merged: a branch that changes any of its inputs rebuilds it before closing, and a conflict on it is resolved by rebuilding it on the merged tree.
-- A UI test reaches a control another file owns by what it shows the user (role, accessible name), never by its implementation.
-- After removing something, search for every file, symbol, field, and computation or load whose last reader was the removed code, and delete each one in the same step, a payload field's producer included. Name them in a note.
-- When the task writes or reads a format another task also writes or reads (an id scheme, a URL key, a payload), run the round trip across both ends before closing the step: write it with one end, read it back with the other, get back the same thing, and put that run in a note. A mismatch with the other end is a decision (below), never a local reinterpretation.
+```
+tm task heartbeat <task-id> --agent <name> --token <token>
+tm task heartbeat <task-id> --agent <name> --token <token> -- <command>
+tm task heartbeat <task-id> --agent <name> --token <token> --detach -- <command>
+```
 
-## Waiting on something that takes time
+The lease lasts {{lease_ttl.implement}} seconds, the `implement` entry of the `lease_ttl` config key, and only a heartbeat renews it. Renew it between pieces of work. Anything you run that can take minutes, a build, a test run or a queued job, runs as the second form, which renews the lease until the command exits and exits with its code. The third starts the command as a job and prints its id: wait with `tm job status <job> --wait <seconds>` until it leaves `running`, read its output with `tm job log <job>`, and the job renews the lease every 30 seconds meanwhile and stops once the lease is gone. Anything you wait on but do not run is a blocked release (§7). Do not end your turn before a command you started has exited, since no notification resumes a turn that ended.
 
-A gate, a build, an external state change — pick by duration, because duration is what you actually know:
+When tm refuses your token, or stops a wrapped command because the lease lapsed, the task was swept back to `READY` and is no longer yours: edit, commit and record nothing more.
 
-| The wait is | Do |
-|:--|:--|
-| under 10 minutes | a single foreground call to completion: the tool's own blocking `wait` where one exists, else `timeout 540 bash -c 'until <cond>; do sleep 15; done'; echo $?` |
-| 10–30 minutes | a Monitor with a filter matching every terminal state, not only success |
-| over 30 minutes | it is a condition, not a wait: release the step naming it (below) |
+## 6. Record and close
 
-Never end your turn to wait on a background run "until notified." A background command's completion notification reaches you only while you are still working — ending your turn is what loses it, and nothing resumes you afterward.
-
-A command that waits inside itself (a build queued on a slot, a long test run) runs as `tm task heartbeat <task-id> -- <command>`, so the lease outlives the wait.
-
-## Something outside this step must happen first
-
-Release the step and name what it waits on, in one call; the task returns to `READY` with its branch and worktree intact, and becomes claimable again the moment the named thing clears:
-
-- Another node must land first: `tm task release <task-id> --agent <name> --token <token> --blocked --depends <other-id>`.
-- Only the owner can answer: `tm task release <task-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Do X|why" --option "b|Do Y|why" --recommend a`. Name the options you considered and the one you recommend. A blocker that turns on "the brief doesn't say" or "which of these is correct" is that same call, raised at once — never a guess spent on a review cycle.
-- A state outside the corpus: `tm task release <task-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<a command that exits 0 once it holds>"`.
-
-`--blocked` with nothing named is refused. `tm task release <task-id> --agent <name> --token <token>` alone is a failed step, counted towards `FAILED`: use it only when you cannot go on and nothing names why, and say why in a note. A release or close refused for `--agent` or `--token` means the step is no longer yours: stop and report.
-
-## 6. Report
-
-The step's report is records, not prose: one line per fact the code and the checks do not carry:
+No step reads your final message. A fact the next step on this task needs and no commit or verification carries is one line of a note, which only this task's later briefs show; whatever someone else must act on is a release (§7).
 
 ```
 tm note add <task-id> --agent <name> --token <token> "<one line>"
-```
-
-A note for each `tm verify run` row that failed, and for anything you could not do. Where the brief contradicts the tree — a file that does not exist, an interface that already differs — note the discrepancy, implement against the tree, and keep going. The branch and its commits need no note: tm and git hold them.
-
-A step that fixes a contract its dependents build on (a shape, a name, an id scheme) adds the contract to what `tm section get <plan-id>:overview` prints, or replaces the earlier wording of the same contract, and writes the whole of it back with `tm section set <plan-id>:overview --file <path>` before the step closes. Only the parent's `context` and `overview` reach a dependent's brief, and no step runs between tasks to copy it there.
-
-## 7. Close the step
-
-```
 tm task complete <task-id> --agent <name> --token <token>
 ```
 
-After the last commit, check and note, on every path that finished the work. The task moves to `IMPLEMENTED`, and what follows — a review, or the landing — is tm's to choose. Leave the worktree in place: a fix round reuses it.
+Close after the last commit, with every verification green at it. The close also refuses a branch with no commit its target lacks, naming the branch and its tip: the work is committed on `tm/<task-id>` inside the claim's worktree, never in the project's checkout. The task moves to `IMPLEMENTED` and tm chooses what follows, a review or the landing. Leave the worktree in place for a fix round.
 
-## Never
+## 7. When the step cannot close
 
-- Never open, copy or edit anything under `.taskmanager/`; the CLI is the only writer.
-- Never claim, close or release a step you do not hold, and never hold two.
-- Never edit outside your worktree, and never merge or push anything: tm lands the branch.
-- Never change a task's definition to match what you built.
-- Never end your turn with the step open: close it, or release it naming why. Never end it while a command you started in the background still runs: wait for it, read its result, then close.
+Commit what is done and note what the next claim must know, then release, naming what the task waits on. It returns to `READY` with its branch and worktree, claimable once that clears, and no failed step is counted:
+
+- Another node must land first, or holds a path you need: `tm task release <task-id> --agent <name> --token <token> --blocked --depends <other-id>`.
+- Only the owner can answer: `tm task release <task-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`, with every route you weighed as an option.
+- A long or quoted question is read from a file: `tm task release <task-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`, the question read from that file.
+- A state outside tm must hold: `tm task release <task-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<exits 0 once it holds>"`.
+
+With nothing to name, note why and run `tm task release <task-id> --agent <name> --token <token>`: a failed step, as a lapsed lease or a step left open is, and `max_step_failures` ({{max_step_failures}}) failed steps in a row fail the task.

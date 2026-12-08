@@ -260,7 +260,7 @@ def test_a_red_tip_reruns_its_failing_ids_at_the_base_to_attribute_them(
     assert ledgered(claims, "gate flaky") == []
 
 
-def test_a_tip_past_its_timeout_runs_no_base_and_stops_unattributed(
+def test_a_tip_past_its_timeout_runs_no_base_and_stops_on_the_gate_timeout(
     estate: Path, script: Path, control: Control
 ) -> None:
     control.hang = "tip"
@@ -268,13 +268,13 @@ def test_a_tip_past_its_timeout_runs_no_base_and_stops_unattributed(
 
     job, state = land(claims, "T1", {"red.txt": f"{ONE}\n"})
 
-    assert (state, job.result["reason"]) == (JobState.NEEDS_AGENT, "unattributed")
-    assert str(job.result["detail"]).startswith("the tip ran past 60 s; no base run")
+    assert (state, job.result["reason"]) == (JobState.NEEDS_AGENT, "gate timeout")
+    assert str(job.result["detail"]).startswith("the tip run ran past 60 s")
     assert [t.split(":")[0] for t in job.result["gate_times"]] == ["gate tip"]
 
 
 @pytest.mark.parametrize("side", ["tip", "base"])
-def test_a_rerun_past_the_timeout_stops_unattributed_naming_which_rerun(
+def test_a_rerun_past_the_timeout_stops_on_the_gate_timeout_naming_which_rerun(
     estate: Path, script: Path, control: Control, side: str
 ) -> None:
     control.hang = side
@@ -282,8 +282,9 @@ def test_a_rerun_past_the_timeout_stops_unattributed_naming_which_rerun(
 
     job, state = land(claims, "T1", {"red.txt": f"{ONE}\n"})
 
-    assert (state, job.result["reason"]) == (JobState.NEEDS_AGENT, "unattributed")
+    assert (state, job.result["reason"]) == (JobState.NEEDS_AGENT, "gate timeout")
     assert str(job.result["detail"]).startswith(f"the {side} rerun ran past 60 s")
+    assert str(job.result[side]).endswith("timed out after 60s")
 
 
 @pytest.mark.parametrize(

@@ -14,10 +14,12 @@ from typing import Any
 import pytest
 import yaml
 from support.clock import FakeClock
+from support.proofs import prove_estate
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
-from taskmanager.cli import main as cli_main
+from taskmanager.cli import common
+from taskmanager.cli.commands import monitor
 from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.utils import to_db_timestamp
@@ -27,7 +29,8 @@ from taskmanager.engine.landing import Landing
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
-from lifecycle_estate import attach_landing, declare, push_main
+from lifecycle_estate import attach_landing, declare
+from support.owned import owned_args
 
 runner = CliRunner()
 SENTINEL = "config set config key=verify_timeout"
@@ -65,7 +68,7 @@ class Estate:
         self.clock = Clock()
 
     def tm(self, *args: str) -> str:
-        res = runner.invoke(app, [*args, "-C", str(self.root)])
+        res = runner.invoke(app, [*owned_args(self.root, args), "-C", str(self.root)])
         assert res.exit_code == 0, res.output
         return res.stdout
 
@@ -82,7 +85,8 @@ class Estate:
         (worktree / (name or f"{node}.txt")).write_text(node)
         git(worktree, "add", "-A")
         git(worktree, "commit", "-q", "-m", node)
-        declare(cli_main._claims(self.root), node, name or f"{node}.txt")
+        declare(common._claims(self.root), node, name or f"{node}.txt")
+        self.tm("verify", "run", node, "--ref", f"tm/{node}")
         self.tm("task", "complete", node, "--agent", "ag", "--token", claim["token"])
 
     def land(self, node: str) -> JobState:
@@ -91,7 +95,7 @@ class Estate:
         return Landing.open(self.root).run(claim["job"])
 
     def newest(self) -> int:
-        events = cli_main._claims(self.root).ops.ledger_repo.after(0)
+        events = common._claims(self.root).ops.ledger_repo.after(0)
         return events[-1].id or 0
 
     def monitor(self, *flags: str, after: int | None = None) -> tuple[list[str], int]:
@@ -104,7 +108,7 @@ class Estate:
         assert res.exit_code == 0, res.output
         out = res.stdout.splitlines()
         stop = next(i for i, line in enumerate(out) if line.startswith("cursor "))
-        return out[:stop], int(out[stop].split()[1])
+        return [line for line in out[:stop] if line != "start"], int(out[stop].split()[1])
 
     def printed(self, *flags: str, sentinel: bool = True) -> list[str]:
         """What the monitor prints for the rows written since the last call."""
@@ -127,6 +131,7 @@ class Estate:
                 "task", "add", slug, "--plan", f"{spec}-{plan}", "--slug", slug, "--repo", "core",
                 *flags.split(),
             )  # fmt: skip
+        prove_estate(self.root, *(f"{spec}-{plan}-{slug}" for slug in tasks))
 
 
 def build(root: Path) -> None:
@@ -136,8 +141,8 @@ def build(root: Path) -> None:
 @pytest.fixture(name="estate")
 def estate_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
     found = Estate(copied("monitor-seams", build, tmp_path / "estate"))
-    monkeypatch.setattr(cli_main, "SystemClock", lambda: found.clock)
-    monkeypatch.setattr(cli_main, "ledger_changes", lambda _claims: lambda: 0)
+    monkeypatch.setattr(monitor, "SystemClock", lambda: found.clock)
+    monkeypatch.setattr(monitor, "ledger_changes", lambda _claims: lambda: 0)
     # A merge claim spawns its own runner; the tests run each job in-process, and a second runner
     # on the same job would count a stop twice.
     monkeypatch.setattr(Landing, "_launch", lambda _self, _job: None)
@@ -222,14 +227,15 @@ def test_a_landing_that_lands_and_the_rollup_it_causes_print_one_line_each(estat
 def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estate: Estate) -> None:
     estate.plan(A="--no-review --no-fix --merge spec")
     estate.implement("S1-P1-A", "a.txt")
-    push_main(estate.root / "core", "a.txt", "main")
+    estate.tm("config", "set", "repos.core.gates.main.command", "false")
+    estate.tm("config", "set", "repos.core.gates.main.failing_pattern", r"^(FAIL \S+)$")
     estate.mark()
 
     assert estate.land("S1-P1-A") == JobState.NEEDS_AGENT
     parked = estate.printed()
     assert len(parked) == 1
     assert parked[0].startswith("job parked S1-P1-A job=land-")
-    assert parked[0].endswith(' "conflict"')
+    assert parked[0].endswith(' "unattributed"')
 
     claim = estate.start("S1-P1-A", agent="fx")
     assert estate.printed() == []
@@ -240,8 +246,6 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     (resolved / "a.txt").write_text("resolved")
     git(resolved, "add", "-A")
     git(resolved, "commit", "-q", "-m", "resolve")
-    estate.tm("config", "set", "repos.core.gates.main.command", "false")
-    estate.tm("config", "set", "repos.core.gates.main.failing_pattern", r"^(FAIL \S+)$")
     estate.mark()
     landing = attach_landing(Claims.open(estate.root, actor="fx"))
 
@@ -249,7 +253,9 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     assert estate.printed() == ["job stopped again S1-P1-A step_failures=1"]
 
 
-def test_a_lease_sweep_prints_one_line_and_never_to_the_session_that_ran_it(estate: Estate) -> None:
+def test_a_lease_sweep_prints_one_line_to_every_session_including_the_one_that_ran_it(
+    estate: Estate,
+) -> None:
     estate.plan(A="--no-review --no-fix")
     estate.start("S1-P1-A")
     expired = datetime(2000, 1, 1, tzinfo=UTC)
@@ -267,8 +273,9 @@ def test_a_lease_sweep_prints_one_line_and_never_to_the_session_that_ran_it(esta
 
     own, _ = estate.monitor("--session", "W", after=before)
     other, _ = estate.monitor("--session", "V", after=before)
-    assert own == [SENTINEL]
-    assert other == ["lease sweep S1-P1-A event=expired from=IMPLEMENTING to=READY", SENTINEL]
+    line = "lease sweep S1-P1-A event=expired from=IMPLEMENTING to=READY"
+    assert own == [line, SENTINEL]
+    assert other == [line, SENTINEL]
 
 
 def test_an_overdue_lease_prints_once_in_a_batch_and_not_again_on_the_next_invocation(
@@ -309,7 +316,9 @@ def test_a_condition_flip_prints_one_line(estate: Estate) -> None:
     assert estate.printed() == ['condition met S1-P1-A idx=1 "ready"']
 
 
-def test_what_an_agent_writes_while_it_works_prints_nothing(estate: Estate) -> None:
+def test_what_an_agent_writes_prints_nothing_and_a_claim_it_cannot_make_prints_one_line(
+    estate: Estate,
+) -> None:
     estate.plan(A="--review --fix", B="--no-review --no-fix", C="--no-review --no-fix")
     git(
         estate.root / "core",
@@ -327,9 +336,8 @@ def test_what_an_agent_writes_while_it_works_prints_nothing(estate: Estate) -> N
     claim = estate.start("S1-P1-B")
     token = ("--agent", "ag", "--token", claim["token"])
     estate.tm("task", "heartbeat", "S1-P1-B")
-    estate.tm("section", "set", "S1-P1-B:x", "--content", "x")
+    estate.tm("section", "set", "S1-P1-B:x", "--content", "x", "--token", claim["token"])
     estate.tm("note", "add", "S1-P1-B", "a note", *token)
-    estate.tm("check", "add", "S1-P1-B", "--deleted", "a.py:1", "--green", *token)
     undone = runner.invoke(
         app, ["task", "start", "S1-P1-C", "--agent", "ag", "--session", "S", "-C", str(estate.root)]
     )
@@ -350,7 +358,10 @@ def test_what_an_agent_writes_while_it_works_prints_nothing(estate: Estate) -> N
         review["token"],
     )
 
-    assert estate.printed() == []
+    refused = estate.printed()
+    assert len(refused) == 1
+    assert refused[0].startswith('claim refused S1-P1-C error="claim of S1-P1-C undone')
+    assert refused[0].endswith("step_failures=1")
 
 
 def test_after_a_spec_is_archived_and_restored_only_the_new_rows_print(estate: Estate) -> None:

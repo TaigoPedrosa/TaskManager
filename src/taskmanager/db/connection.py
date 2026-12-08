@@ -22,6 +22,7 @@ from taskmanager.db.schema import (
 )
 from taskmanager.db.utils import job_process_alive, lease_alive, parse_db_datetime
 
+DB_BUSY_TIMEOUT = 60
 _SQLITE_HEADER = b"SQLite format 3\x00"
 # The database files a pre-lifecycle tm kept; an archive moves each with its WAL and shared memory.
 _LEGACY_FILES = ("spec.db", "runtime.db", "ledger.db")
@@ -32,8 +33,8 @@ _LEGACY_FILES = ("spec.db", "runtime.db", "ledger.db")
 _TOMBSTONES = ("spec.db", "runtime.db", "ledger.db")
 
 PRE_LIFECYCLE_MESSAGE = (
-    "this directory holds a pre-lifecycle estate: run `tm init --archive` to move it to "
-    "`.taskmanager/archive-<timestamp>/` and start fresh, then re-import the ongoing work"
+    "this directory holds a pre-lifecycle estate: the owner moves it with `tm init --archive` to "
+    "`.taskmanager/archive-<timestamp>/` and re-imports the ongoing work; stop and report"
 )
 
 
@@ -223,6 +224,30 @@ class DatabaseManager:
         # Each `systemd-run` sequence the last `migrate_state` took out of a stored row, in
         # order. Recording the first as `run_wrapper` is its caller's, under the config's lock.
         self.wrappers: list[str] = []
+        # (row name, seconds) for each stored row the last `migrate_state` took a `timeout` out
+        # of; its caller raises `verify_timeout` with them, under the config's lock.
+        self.row_timeouts: list[tuple[str, int]] = []
+        self._busy_timeout: int | None = None
+
+    @property
+    def busy_timeout(self) -> int:
+        """Seconds a connection waits for the write lock: `db.busy_timeout`, or its default while
+        the stored config does not read, which is the state a migration starts from."""
+        if self._busy_timeout is None:
+            # Function-level: engine.config imports this module.
+            from taskmanager.engine.config import ConfigError, ConfigStore
+
+            try:
+                value = ConfigStore(self.taskmanager_dir.parent).resolve("db.busy_timeout").value
+            except ConfigError:
+                value = DB_BUSY_TIMEOUT
+            self._busy_timeout = int(value)
+        return self._busy_timeout
+
+    def _plain_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.state_db), timeout=self.busy_timeout)
+        conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout * 1000};")
+        return conn
 
     def is_pre_lifecycle(self) -> bool:
         return not self.state_db.exists() and _is_sqlite(self.taskmanager_dir / "spec.db")
@@ -238,11 +263,11 @@ class DatabaseManager:
         is_state = db_path == self.state_db
         conn = sqlite3.connect(
             str(db_path),
-            timeout=5.0,
+            timeout=self.busy_timeout,
             check_same_thread=False,
             factory=StateConnection if is_state else sqlite3.Connection,
         )
-        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout * 1000};")
         if is_state:
             try:
                 self._migrate_state(conn)
@@ -279,10 +304,9 @@ class DatabaseManager:
         if not self.state_db.exists():
             # Before connecting: sqlite3.connect creates the file it is pointed at.
             raise StateNotInitialized(self.state_db)
-        self.migrated, self.wrappers = [], []
-        conn = sqlite3.connect(str(self.state_db), timeout=5.0)
+        self.migrated, self.wrappers, self.row_timeouts = [], [], []
+        conn = self._plain_connection()
         try:
-            conn.execute("PRAGMA busy_timeout = 5000;")
             return self._migrate_state(
                 conn, migrate=True, before_commit=before_commit, jobs_hold=jobs_hold
             )
@@ -292,9 +316,8 @@ class DatabaseManager:
     def live_leases(self) -> list[str]:
         """Each live lease in `state.db`, as `<node> (<agent>)`. Read through a plain connection,
         as `migrate_state` reads, so it never opens the estate through the schema check."""
-        conn = sqlite3.connect(str(self.state_db), timeout=5.0)
+        conn = self._plain_connection()
         try:
-            conn.execute("PRAGMA busy_timeout = 5000;")
             return _live_leases(conn)
         finally:
             conn.close()
@@ -352,6 +375,7 @@ class DatabaseManager:
                 elif (done := step(conn)) is not None:
                     self.migrated.extend(done.lines)
                     self.wrappers.extend(done.wrappers)
+                    self.row_timeouts.extend(done.timeouts)
                 conn.execute(f"PRAGMA user_version = {target}")
             if before_commit is not None:
                 before_commit(version)
@@ -366,7 +390,7 @@ class DatabaseManager:
         # Read through a second connection: SQLite's backup API answers SQLITE_BUSY, which
         # Python's backup() retries forever, from a source that holds a write transaction. The
         # caller holds one, so nothing commits between this copy and the migration.
-        source = sqlite3.connect(str(self.state_db), timeout=5.0)
+        source = self._plain_connection()
         try:
             target = sqlite3.connect(str(self.state_backup(schema)))
             try:

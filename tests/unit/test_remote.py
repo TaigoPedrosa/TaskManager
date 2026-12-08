@@ -8,6 +8,8 @@ from lifecycle_estate import (
     commit,
     git,
     make_estate,
+    prove,
+    proved,
     stored,
     unsynced,  # noqa: F401
 )
@@ -79,7 +81,10 @@ def subcommands(log: Path) -> list[list[str]]:
 
 
 def verified(claims: Claims, ref: str) -> None:
-    """T1 checks its file and that `TM_VERIFY_REF` is `ref`."""
+    """T1 checks its file and that `TM_VERIFY_REF` is its merge commit, each row proved.
+
+    `ref` is the target the merge lands on, named in the merge commit's subject.
+    """
     claims.nodes.add_verification(
         NodeVerification(
             node_id="T1",
@@ -92,15 +97,20 @@ def verified(claims: Claims, ref: str) -> None:
             node_id="T1",
             verification_type=VerificationType.TEST_COMMAND,
             target_path="verify-ref",
-            expected_pattern=f'test "$TM_VERIFY_REF" = {ref}',
+            expected_pattern=(
+                'git -C api log -1 --format=%s "$TM_VERIFY_REF"'
+                f' | grep -qx "merge(T1): land tm/T1 on {ref.rpartition("/")[2]}"'
+            ),
         )
     )
+    prove(claims.nodes, "T1")
 
 
 def implement_and_land(claims: Claims) -> JobState:
     claimed = claims.start("T1", "builder", "s1")
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None, claimed.reason
     commit(Path(claimed.worktree), "feature.py", "x = 1\n", "feature")
+    proved(claims, "T1")
     claims.complete("T1", token=claimed.token)
     landing = attach_landing(claims)
     merge = claims.start("T1", "merger", "s1")

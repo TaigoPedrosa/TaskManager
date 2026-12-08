@@ -1,5 +1,5 @@
-"""Gate commands, the failing set a JUnit report or a failing_pattern names, whether a green run ran any test, the
-reruns of failing ids, and the attribution of a red tip."""
+"""Gate commands, the failing set a JUnit report or a failing_pattern names, how many tests a
+finished run ran, the reruns of failing ids, and the attribution of a red tip."""
 
 import argparse
 import glob
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
@@ -73,6 +73,24 @@ def baseline_key(gate: Gate, cone: tuple[str, ...] | None) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def proved(
+    cache: CacheRepository,
+    repo_dir: Path,
+    repo: str,
+    gate: Gate,
+    cone: tuple[str, ...] | None,
+    head: str,
+) -> bool:
+    """Whether a baseline of `gate` that ran tests sits at `head` or a commit `head` contains. A
+    gate that counts no test proves by having run; a stored count of 0, or an unknown one where
+    the gate counts, proves nothing."""
+    for sha, tests_ran in cache.baselines(repo, baseline_key(gate, cone)):
+        ran = not counts_tests(gate) if tests_ran is None else tests_ran > 0
+        if ran and gitops.is_ancestor(repo_dir, sha, head):
+            return True
+    return False
+
+
 def _reports(cwd: Path, junit_glob: str | None) -> list[Path]:
     if not junit_glob:
         return []
@@ -96,10 +114,16 @@ def case_id(cwd: Path, classname: str, name: str, file: str | None) -> str:
     return "::".join([path.as_posix(), *([past.replace(".", "::")] if past else []), name])
 
 
-def _cases(cwd: Path, reports: list[Path]) -> list[GateCase]:
+def _cases(cwd: Path, reports: list[Path]) -> tuple[list[GateCase], int]:
+    """The testcases that ran, and how many more the reports name as skipped: a skipped case
+    ran nothing, so it neither passes, fails nor counts."""
     cases: list[GateCase] = []
+    skipped = 0
     for report in reports:
         for case in ET.parse(report).getroot().iter("testcase"):
+            if case.find("skipped") is not None:
+                skipped += 1
+                continue
             name = case.get("name", "")
             try:
                 seconds = float(case.get("time") or 0)
@@ -108,7 +132,12 @@ def _cases(cwd: Path, reports: list[Path]) -> list[GateCase]:
             failed = case.find("failure") is not None or case.find("error") is not None
             ident = case_id(cwd, case.get("classname", ""), name, case.get("file"))
             cases.append(GateCase(ident, name, seconds, failed))
-    return cases
+    return cases, skipped
+
+
+def failing_ids(output: str, failing_pattern: str | None) -> frozenset[str]:
+    """The test ids `failing_pattern` reads from `output`."""
+    return _matched(output, failing_pattern)
 
 
 def _matched(output: str, failing_pattern: str | None) -> frozenset[str]:
@@ -117,29 +146,43 @@ def _matched(output: str, failing_pattern: str | None) -> frozenset[str]:
     return frozenset(m[1] for m in re.finditer(failing_pattern, output, re.MULTILINE) if m[1])
 
 
-def _no_tests(
+def counts_tests(gate: Gate) -> bool:
+    """Whether a finished run of `gate` says how many tests it ran: a report or a count pattern
+    is declared."""
+    return gate.junit is not None or gate.tests_ran is not None
+
+
+def _counted(
     cwd: Path,
     output: str,
     reports: list[Path],
-    cases: list[GateCase] | None,
+    read: tuple[list[GateCase], int] | None,
     junit_glob: str | None,
     tests_ran: str | None,
-) -> str | None:
+) -> tuple[int | None, str | None]:
+    """The tests a finished run ran, and why it ran none; a count tm could not read is none.
+    No count when the gate declares neither a report nor a count pattern."""
+    count: int | None = None
     if junit_glob:
         if not reports:
-            return f"no test report matches {junit_glob}"
+            return 0, f"no test report matches {junit_glob}"
         names = ", ".join(str(report.relative_to(cwd)) for report in reports)
-        if cases is None:
-            return f"test report {names} could not be read"
+        if read is None:
+            return 0, f"test report {names} could not be read"
+        cases, skipped = read
+        if not cases and skipped:
+            return 0, f"test report {names} holds {skipped} tests, every one skipped"
         if not cases:
-            return f"test report {names} holds 0 tests"
+            return 0, f"test report {names} holds 0 tests"
+        count = len(cases)
     if tests_ran:
         found = re.search(tests_ran, output)
         if found is None or not found[1].isdigit():
-            return f"the gate's output never matched tests_ran {tests_ran!r} with a count"
+            return 0, f"the gate's output never matched tests_ran {tests_ran!r} with a count"
         if int(found[1]) == 0:
-            return f"the gate ran 0 tests (tests_ran {tests_ran!r})"
-    return None
+            return 0, f"the gate ran 0 tests (tests_ran {tests_ran!r})"
+        count = int(found[1]) if count is None else count
+    return count, None
 
 
 def keep_output(log: Path | None, label: str, output: str) -> None:
@@ -199,11 +242,12 @@ def run_gate(
     if proc.returncode != 0:
         keep_output(log, label, output)
     reports = _reports(cwd, junit_glob)
-    cases: list[GateCase] | None
+    read: tuple[list[GateCase], int] | None
     try:
-        cases = _cases(cwd, reports)
+        read = _cases(cwd, reports)
     except ET.ParseError:
-        cases = None
+        read = None
+    cases = None if read is None else read[0]
     failing: frozenset[str] | None = None
     if reports and cases is not None:
         failing = frozenset(c.id for c in cases if c.failed)
@@ -214,11 +258,7 @@ def run_gate(
         # A red run whose report and pattern name no failure failed where neither looks (a
         # build, a crash), so its set says nothing about which tests broke.
         failing = None
-    no_tests = (
-        _no_tests(cwd, output, reports, cases, junit_glob, tests_ran)
-        if proc.returncode == 0
-        else None
-    )
+    count, no_tests = _counted(cwd, output, reports, read, junit_glob, tests_ran)
     return GateRun(
         proc.returncode,
         failing,
@@ -226,6 +266,7 @@ def run_gate(
         no_tests,
         seconds=seconds,
         cases=tuple(cases or ()),
+        tests_ran=count,
     )
 
 
@@ -271,6 +312,24 @@ def attribute(tip: GateRun, base: GateRun) -> Attribution:
     if tip.failing < base.failing:
         return "push"
     return "red_target"
+
+
+def parent_failures(
+    tip: GateRun, parents: Mapping[str, GateRun]
+) -> tuple[frozenset[str], dict[str, frozenset[str]]] | None:
+    """A merge's red tip split by who owns each failure: the ids no parent fails (the merge's
+    own) and, per parent, the ids it already fails. None when the tip or a red parent names no
+    failing set, so nothing can be attributed."""
+    if tip.failing is None:
+        return None
+    held: dict[str, frozenset[str]] = {}
+    for name, run in parents.items():
+        failing = frozenset() if run.exit_code == 0 else run.failing
+        if failing is None:
+            return None
+        held[name] = tip.failing & failing
+    new = tip.failing.difference(*(run.failing or frozenset() for run in parents.values()))
+    return new, {name: ids for name, ids in held.items() if ids}
 
 
 def red_target_cleared(

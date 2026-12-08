@@ -697,8 +697,8 @@ def test_defer_and_abandon_refuse_a_node_already_set_aside_and_say_what_to_do(
     ("to", "outcome", "after"),
     [
         (S.READY, None, Cycle(S.READY, review_cycles=2)),
-        (S.IMPLEMENTED, None, Cycle(S.IMPLEMENTED, review_cycles=2)),
-        (S.REVIEWED, REJECT, Cycle(S.REVIEWED, outcome=REJECT, review_cycles=2)),
+        (S.REVIEWED, REJECT, Cycle(S.REVIEWED, outcome=REJECT)),
+        (S.IMPLEMENTED, None, Cycle(S.IMPLEMENTED)),
         (
             S.FIXED,
             MERGE_FAILED,
@@ -711,23 +711,37 @@ def test_defer_and_abandon_refuse_a_node_already_set_aside_and_say_what_to_do(
 def test_reset_moves_a_stable_node_and_keeps_its_review_count(
     to: Status, outcome: Outcome | None, after: Cycle
 ) -> None:
-    failed = Cycle(S.FAILED, outcome=APPROVE, review_cycles=2, step_failures=3)
-    assert reset(failed, to, outcome) == after
+    reviewed = to not in (S.IMPLEMENTED, S.REVIEWED)
+    start = Cycle(S.LANDED, outcome=APPROVE, review_cycles=2 if reviewed else 0, step_failures=3)
+    assert reset(start, to, outcome) == after
+
+
+@pytest.mark.parametrize("to", [S.IMPLEMENTED, S.REVIEWED])
+def test_reset_refuses_to_buy_a_review_on_a_node_that_was_reviewed(to: Status) -> None:
+    outcome = REJECT if to == S.REVIEWED else None
+    with pytest.raises(LifecycleError, match="another review without a count"):
+        reset(Cycle(S.LANDED, review_cycles=1), to, outcome)
+
+
+@pytest.mark.parametrize("to", [S.READY, S.IMPLEMENTED, S.COMPLETED])
+def test_reset_refuses_to_leave_failed_and_names_reopen(to: Status) -> None:
+    with pytest.raises(LifecycleError, match="tm task reopen"):
+        reset(Cycle(S.FAILED), to, None)
 
 
 @pytest.mark.parametrize(
     ("cycle", "to", "outcome", "message"),
     [
         (Cycle(S.REVIEWING), S.READY, None, "in a step"),
-        (Cycle(S.FAILED), S.MERGING, None, "reset goes to"),
-        (Cycle(S.FAILED), S.DEFERRED, None, "reset goes to"),
-        (Cycle(S.FAILED), S.REVIEWED, None, "needs --outcome"),
-        (Cycle(S.FAILED), S.FIXED, None, "needs --outcome"),
-        (Cycle(S.FAILED), S.READY, REJECT, "applies to"),
-        (Cycle(S.FAILED), S.LANDED, REJECT, "applies to"),
-        (Cycle(S.FAILED), S.FIXED, APPROVE, "never approve"),
-        (Cycle(S.FAILED, **NO_FIX), S.FIXED, REJECT, "fix off"),
-        (Cycle(S.FAILED, **NO_FIX), S.REVIEWED, MERGE_FAILED, "fix off"),
+        (Cycle(S.COMPLETED), S.MERGING, None, "reset goes to"),
+        (Cycle(S.COMPLETED), S.DEFERRED, None, "reset goes to"),
+        (Cycle(S.COMPLETED), S.REVIEWED, None, "needs --outcome"),
+        (Cycle(S.COMPLETED), S.FIXED, None, "needs --outcome"),
+        (Cycle(S.COMPLETED), S.READY, REJECT, "applies to"),
+        (Cycle(S.COMPLETED), S.LANDED, REJECT, "applies to"),
+        (Cycle(S.COMPLETED), S.FIXED, APPROVE, "never approve"),
+        (Cycle(S.COMPLETED, **NO_FIX), S.FIXED, REJECT, "fix off"),
+        (Cycle(S.COMPLETED, **NO_FIX), S.REVIEWED, MERGE_FAILED, "fix off"),
     ],
 )
 def test_reset_refuses_a_target_the_cycle_cannot_route(

@@ -4,6 +4,8 @@ from pathlib import Path
 import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
+from support.owned import owned_args
+from support.proofs import prove_estate
 from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
@@ -14,7 +16,7 @@ runner = CliRunner()
 
 
 def tm(root: Path, *args: str) -> Result:
-    return runner.invoke(app, [*args, "-C", str(root)])
+    return runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
 
 
 def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landing_the_cli_parked(
@@ -30,6 +32,7 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
     assert tm(estate, "task", "update", "S1-P1-t", "--repo", "core").exit_code == 0
     declared = tm(estate, "task", "update", "S1-P1-t", "--set", 'declared_files=["a.py"]')
     assert declared.exit_code == 0, declared.output
+    prove_estate(estate)
     git(core, "checkout", "-q", "-b", "tm/S1-P1-t")
     (core / "a.py").write_text("branch\n")
     git(core, "add", "a.py")

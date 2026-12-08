@@ -9,7 +9,6 @@ INSTRUCTIONS = [
     "GEMINI.md",
     "plugin/skills/taskmanager/SKILL.md",
     "plugin/skills/dispatcher/SKILL.md",
-    "src/taskmanager/guides/overview.md",
 ]
 # A pinned tool install bypasses install.sh, and a `v<version>` tag does not exist before 1.0.0.
 FORBIDDEN = ["uv tool install git+", "@v<", "@v{", "TaskManager@v"]

@@ -18,11 +18,13 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import tok
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, JobState, Merge, Outcome, Severity, Status
 from taskmanager.engine import git as gitops
-from taskmanager.engine.claims import ClaimResult, Claims
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.git import GitManager
 from taskmanager.engine.operations import OperationError
@@ -67,8 +69,8 @@ def landed(templates: Templates, tmp_path: Path) -> tuple[Claims, Path]:
 def reject(claims: Claims) -> None:
     review = claims.start("S", "reviewer", "s1")
     assert review.action == Action.REVIEW, review
-    claims.add_finding("S", Severity.BLOCKING, "f.py", "f is wrong")
-    assert claims.review("S", approve=False) == Status.REVIEWED
+    claims.add_finding("S", Severity.BLOCKING, "f.py", "f is wrong", token=tok(claims, "S"))
+    assert claims.review("S", approve=False, token=tok(claims, "S")) == Status.REVIEWED
 
 
 def fix(claims: Claims) -> ClaimResult:
@@ -144,14 +146,14 @@ def test_a_branch_already_holding_the_base_head_is_not_moved_notes_nothing_and_r
     push_main(api, "later.py", "later\n")
     reject(claims)
     fix(claims)
-    claims.release("S")
+    claims.release("S", token=tok(claims, "S"))
     continued, note = git(api, "rev-parse", "tm/S"), merge_note(claims)
 
     fix(claims)
 
     assert git(api, "rev-parse", "tm/S") == continued
     assert merge_note(claims) == note
-    claims.release("S")
+    claims.release("S", token=tok(claims, "S"))
     assert claims.reset("S", Status.COMPLETED, "the fix found nothing to change") == (
         Status.COMPLETED
     )

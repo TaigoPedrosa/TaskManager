@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from typer.testing import CliRunner
+from unit.import_seed import seed_import
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
@@ -114,13 +115,10 @@ def test_import_stores_an_investigation_and_a_reimport_omitting_it_keeps_it(
 ) -> None:
     root = tmp_path / "estate"
     failed, again = seeded(root)
-    document = tmp_path / "doc.json"
 
     def imported(task: dict[str, Any]) -> None:
         plan = {"id": "S1-P1", "title": "P", "tasks": [task]}
-        document.write_text(json.dumps({"plans": [plan]}))
-        res = runner.invoke(app, ["import", "-f", str(document), "-C", str(root)])
-        assert res.exit_code == 0, res.output
+        seed_import(root, {"plans": [plan]})
 
     imported({"id": again, "title": "again", "investigations": 0})
     imported({"id": failed, "title": "failed", "investigations": 3, "resume_at": "FIXED"})
@@ -134,13 +132,10 @@ def test_import_stores_an_investigation_and_a_reimport_omitting_it_keeps_it(
 def test_import_stating_a_status_out_of_failed_drops_where_it_resumed(tmp_path: Path) -> None:
     root = tmp_path / "estate"
     failed, _ = seeded(root)
-    document = tmp_path / "doc.json"
     plan = {"id": "S1-P1", "title": "P", "tasks": [{"id": failed, "status": "READY"}]}
-    document.write_text(json.dumps({"plans": [plan]}))
 
-    res = runner.invoke(app, ["import", "-f", str(document), "-C", str(root)])
+    seed_import(root, {"plans": [plan]})
 
-    assert res.exit_code == 0, res.output
     assert investigation(nodes(root), failed) == (0, None)
 
 
@@ -156,12 +151,11 @@ def stored_resume_at(root: Path, node_id: str) -> str | None:
     "verb",
     [
         ["supersede", "{failed}", "{again}"],
-        ["reset", "{failed}", "--to", "READY", "--note", "repair"],
         ["defer", "{failed}", "--note", "later"],
         ["abandon", "{failed}", "--note", "dropped"],
         ["reopen", "{failed}", "--note", "retry"],
     ],
-    ids=["supersede", "reset", "defer", "abandon", "reopen"],
+    ids=["supersede", "defer", "abandon", "reopen"],
 )
 def test_a_verb_moving_a_node_off_failed_stores_no_resume_at(
     tmp_path: Path, verb: list[str]
@@ -173,6 +167,18 @@ def test_a_verb_moving_a_node_off_failed_stores_no_resume_at(
 
     assert res.exit_code == 0, res.output
     assert stored_resume_at(tmp_path, failed) is None
+
+
+def test_a_reset_of_a_failed_node_is_refused_and_keeps_where_it_resumes(tmp_path: Path) -> None:
+    failed, _ = seeded(tmp_path)
+
+    res = runner.invoke(
+        app, ["task", "reset", failed, "--to", "READY", "--note", "repair", "-C", str(tmp_path)]
+    )
+
+    assert res.exit_code != 0
+    assert "tm task reopen" in res.output
+    assert investigation(nodes(tmp_path), failed) == (0, Status.REVIEWED)
 
 
 @pytest.mark.parametrize(
@@ -189,10 +195,7 @@ def test_an_import_stores_no_resume_at_on_a_node_off_failed(
     root = tmp_path / "estate"
     failed, again = seeded(root)
     task = {k: v.format(failed=failed, again=again) for k, v in task.items()}
-    document = tmp_path / "doc.json"
-    document.write_text(json.dumps({"plans": [{"id": "S1-P1", "title": "P", "tasks": [task]}]}))
 
-    res = runner.invoke(app, ["import", "-f", str(document), "-C", str(root)])
+    seed_import(root, {"plans": [{"id": "S1-P1", "title": "P", "tasks": [task]}]})
 
-    assert res.exit_code == 0, res.output
     assert stored_resume_at(root, task["id"]) is None

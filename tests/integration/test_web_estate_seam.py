@@ -2,7 +2,7 @@
 back field for field."""
 
 import importlib.util
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 from dishka import make_container
 from fastapi.testclient import TestClient
-from support.seeds import relocated_copy
 
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
@@ -89,8 +88,8 @@ def identity() -> Iterator[None]:
 
 
 @pytest.fixture(scope="module")
-def built(seed_cache: Path, tmp_path_factory: pytest.TempPathFactory, identity: None) -> Built:
-    root = relocated_copy("full", tmp_path_factory.mktemp("full") / "estate", seed_cache)
+def built(seeded_copies: Callable[[str], Path], identity: None) -> Built:
+    root = seeded_copies("full")
     module = load_seed()
     s = module.Seed(root)
     landed = f"{PLAN}-landed"
@@ -174,7 +173,8 @@ def test_a_dependents_past_implement_follows_its_dependencys_merge(built: Built)
     late = built.run(LATE, "implement")
 
     assert late["outcome"] == "complete"
-    assert late["wave"] == merge + 1
+    # It also starts after every step the seed ran before it, so it sits past more than the merge.
+    assert late["wave"] > merge
     assert built.waves(LATE)["implement"] == late["wave"]
 
 

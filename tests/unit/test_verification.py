@@ -12,7 +12,6 @@ from taskmanager.engine.verification import (
     VerificationEngine,
     VerificationResult,
     result_line,
-    row_key,
 )
 
 
@@ -210,14 +209,14 @@ def test_two_rows_share_a_key_only_when_every_part_of_them_is_equal() -> None:
         node_id="A", verification_type=kind, target_path="q", expected_pattern="x"
     )
 
-    assert row_key(base) == row_key(base.model_copy(update={"node_id": "B", "id": 9}))
+    assert base.row_key == base.model_copy(update={"node_id": "B", "id": 9}).row_key
     for change in (
         {"target_path": "r"},
         {"expected_pattern": "y"},
         {"codegraph_query_json": '{"kind": "function"}'},
         {"verification_type": VerificationType.TEST_COMMAND},
     ):
-        assert row_key(base) != row_key(base.model_copy(update=change))
+        assert base.row_key != base.model_copy(update=change).row_key
 
 
 def test_a_default_branch_that_cannot_be_fetched_for_a_branch_nothing_created_fails_closed(

@@ -4,6 +4,8 @@ import base64
 import json
 import re
 import shutil
+import socket
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,7 +15,8 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import _find_available_port, app
+from taskmanager.cli.commands.web import _find_available_port
+from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
     FileLock,
@@ -151,6 +154,98 @@ def test_find_available_port() -> None:
     port = _find_available_port("127.0.0.1", 6701)
     assert isinstance(port, int)
     assert port >= 6701
+
+
+def _time_wait_port() -> int:
+    """A port whose only holder is a TIME-WAIT connection: the accepting side closes first."""
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = int(listener.getsockname()[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+            client.recv(1)
+    return port
+
+
+def _listener(family: socket.AddressFamily, address: tuple[Any, ...]) -> socket.socket:
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    if family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    sock.bind(address)
+    sock.listen()
+    return sock
+
+
+def test_find_available_port_takes_a_port_only_time_wait_holds() -> None:
+    port = _time_wait_port()
+    assert _find_available_port("127.0.0.1", port) == port
+
+
+def test_find_available_port_skips_a_port_a_listener_holds() -> None:
+    with _listener(socket.AF_INET, ("127.0.0.1", 0)) as held:
+        port = int(held.getsockname()[1])
+        assert _find_available_port("127.0.0.1", port) > port
+
+
+def test_find_available_port_skips_a_port_busy_on_any_address_of_localhost() -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = int(probe.getsockname()[1])
+    infos = socket.getaddrinfo(
+        "localhost", port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_PASSIVE
+    )
+    assert infos
+    for family, _kind, _proto, _canon, address in infos:
+        try:
+            held = _listener(family, address)
+        except OSError:
+            continue
+        with held:
+            assert _find_available_port("localhost", port) > port
+
+
+def test_find_available_port_takes_the_ipv6_wildcard_beside_an_ipv4_listener() -> None:
+    with _listener(socket.AF_INET, ("0.0.0.0", 0)) as held:
+        port = int(held.getsockname()[1])
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as v6:
+                v6.bind(("::", 0))
+        except OSError:
+            pytest.skip("the kernel cannot bind ::")
+        assert _find_available_port("::", port) == port
+
+
+def test_find_available_port_without_reuse_address_refuses_a_time_wait_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    port = _time_wait_port()
+    monkeypatch.setattr(sys, "platform", "cygwin")
+    assert _find_available_port("127.0.0.1", port) > port
+
+
+def test_find_available_port_refuses_a_host_it_cannot_resolve_or_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unresolvable(*_args: Any) -> list[Any]:
+        raise socket.gaierror("no such host")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unresolvable)
+    with pytest.raises(RuntimeError, match="Could not find an available port"):
+        _find_available_port("nowhere.invalid", 6701, max_attempts=2)
+
+    def unopenable(*_args: Any) -> list[Any]:
+        return [(socket.AF_UNIX, socket.SOCK_STREAM, 0, "", ("x", 0))]
+
+    def refuse(*_args: Any, **_kw: Any) -> socket.socket:
+        raise OSError("family not supported")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unopenable)
+    monkeypatch.setattr(socket, "socket", refuse)
+    with pytest.raises(RuntimeError, match="Could not find an available port"):
+        _find_available_port("nowhere.invalid", 6701, max_attempts=2)
 
 
 def test_cli_web_export_command(estate: Path) -> None:
@@ -383,6 +478,7 @@ def test_a_task_lists_its_dependencies_with_their_own_status(client: TestClient)
             "kind": "task",
             "status": "IMPLEMENTING",
             "finished": False,
+            "stage": "claim",
         },
         {
             "id": "T-SUPERSEDED",
@@ -390,6 +486,7 @@ def test_a_task_lists_its_dependencies_with_their_own_status(client: TestClient)
             "kind": "task",
             "status": "SUPERSEDED",
             "finished": True,
+            "stage": "claim",
         },
     ]
     assert [d["id"] for d in blocked["dependency_details"] if not d["finished"]] == [
@@ -407,6 +504,7 @@ def test_dependency_details_carry_kind_so_the_page_can_tell_a_decision_apart(
             "kind": "decision",
             "status": "OPEN",
             "finished": False,
+            "stage": "claim",
         }
     ]
 

@@ -22,6 +22,7 @@ class RelationType(StrEnum):
 class VerificationType(StrEnum):
     FILE_EXISTS = "file_exists"
     FILE_ABSENT = "file_absent"
+    FILE_CONTAINS = "file_contains"
     SYMBOL_SIGNATURE = "symbol_signature"
     AST_EXPORT = "ast_export"
     TEST_COMMAND = "test_command"
@@ -66,6 +67,7 @@ class LedgerCommand(StrEnum):
     TASK_ADD = "task_add"
     TASK_SUPERSEDE = "task_supersede"
     SECTION_SET = "section_set"
+    SECTION_APPEND = "section_append"
     VERIFICATION_ADD = "verification_add"
     VERIFICATION_RUN = "verification_run"
     TASK_START = "task_start"

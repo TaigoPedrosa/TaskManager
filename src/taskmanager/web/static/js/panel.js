@@ -38,12 +38,13 @@ function pnRows(items, draw) {
   return items.length ? items.map(draw).join('') : pnDash;
 }
 
-function pnRow(id, ctx) {
+// `tag` marks a decision row: only a decision holds a node's landing alone.
+function pnRow(id, ctx, tag = '') {
   const E = store.estate;
   const n = E.nodes[id];
   if (!n) {
     const d = E.decisions.find((x) => x.id === id);
-    return d ? `<button class="rrow" data-act="open" data-id="${esc(d.id)}">${SI(pnDecIcon(d))}<span class="id mono trunc">${esc(d.slug)}</span><span class="trunc">${pnInl(d.question)}</span><span></span></button>` : '';
+    return d ? `<button class="rrow" data-act="open" data-id="${esc(d.id)}">${SI(pnDecIcon(d))}<span class="id mono trunc">${esc(d.slug)}</span><span class="trunc">${pnInl(d.question)}</span>${tag ? `<span class="tag">${esc(tag)}</span>` : '<span></span>'}</button>` : '';
   }
   return `<button class="rrow" data-act="open" data-id="${esc(id)}">${SI(nodeState(n))}<span class="id mono trunc" data-tip="${esc(id)}">${esc(rel(id, ctx))}</span><span class="trunc">${esc(n.title)}</span>${pnWspan(span(n))}</button>`;
 }
@@ -67,6 +68,13 @@ function pnNotes(notes) {
   if (!notes.length) return '';
   return `<div class="sect"><h3>Notes<span class="n">${notes.length}</span></h3>${notes
     .map((x, i) => `<div class="crow" style="grid-template-columns:28px minmax(0,1fr);align-items:start"><span class="mono sec">${i + 1}</span><div>${md(x)}</div></div>`)
+    .join('')}</div>`;
+}
+
+function pnDecisions(decisions) {
+  if (!decisions.length) return '';
+  return `<div class="sect"><h3>Decisions<span class="n">${decisions.length}</span></h3>${decisions
+    .map((d) => `<div class="crow" style="grid-template-columns:minmax(0,1fr);align-items:start"><div><div>${pnInl(d.question)}</div><div class="mono sec">${esc(d.id)}${d.stage === 'landing' ? ' · landing' : ''}</div><div class="ans"><span class="sec">${esc(d.label)}</span></div>${d.note ? md(d.note) : ''}</div></div>`)
     .join('')}</div>`;
 }
 
@@ -94,8 +102,11 @@ function pnConditions(conds) {
 }
 
 function pnStripTip(c, b) {
-  if (c.cur && b.lease) return `held by ${b.lease.agent_id}\nlast heartbeat ${pnT(Date.parse(b.lease.last_heartbeat))}`;
-  const job = (b.jobs || []).at(-1);
+  if (c.cur && b.lease) {
+    const claim = b.lease.claim_ready_at === null ? '\nclaim running' : b.lease.claim_ready_at ? `\nclaim ready ${pnT(Date.parse(b.lease.claim_ready_at))}` : '';
+    return `held by ${b.lease.agent_id}\nlast heartbeat ${pnT(Date.parse(b.lease.last_heartbeat))}${claim}`;
+  }
+  const job = (b.jobs || []).filter((x) => x.kind === 'land').at(-1);
   if (c.k === 'merge' && job) return `landing ${job.state.replace(/_/g, ' ')}\nstep ${job.step || '—'}\n${pnDT(Date.parse(job.heartbeat))}`;
   return '';
 }
@@ -118,7 +129,8 @@ function pnStrip(t) {
     .join('')}</div>`;
 }
 
-// What holds a task: the decisions it waits on, the lease its step runs under, a landing job in flight.
+// What holds a task: the decisions it waits on, the lease its step runs under, a landing job in flight
+// and a command its step runs detached.
 function pnHeld(t) {
   const b = pnBody(t.id);
   const chips = openDecsFor(t.id).map((d) => `<button class="chip" data-act="open" data-id="${esc(d.id)}">${SI('waiting', 's14', '')}<span>${esc(d.slug)}</span></button>`);
@@ -127,7 +139,8 @@ function pnHeld(t) {
     chips.push(`<button class="btn sm heldb" data-act="takeback" data-id="${esc(t.id)}">Take back</button>`);
   }
   for (const j of (b.jobs || []).filter((x) => x.state === 'running' || x.state === 'needs_agent')) {
-    chips.push(`<span class="chip" data-tip="${esc(j.id)}">${SI('merge', 's14', '')}<span>${esc(j.state.replace(/_/g, ' '))}</span></span>`);
+    if (j.kind === 'command') chips.push(`<span class="chip" data-tip="${esc(j.id)}">${SI('running', 's14', '')}<span class="mono trunc">${esc(j.result.command.join(' '))}</span></span>`);
+    else chips.push(`<span class="chip" data-tip="${esc(j.id)}">${SI('merge', 's14', '')}<span>${esc(j.state.replace(/_/g, ' '))}</span></span>`);
   }
   return chips.length ? `<div class="facts"><span class="k">Held by</span><span class="v">${chips.join('')}</span></div>` : '';
 }
@@ -144,6 +157,25 @@ function pnInvestigation(n) {
   const rows = [['Investigations', `<span class="mono">${n.investigations}</span>`]];
   if (n.resume_at) rows.push(['Resumes at', `<span class="mono">${esc(n.resume_at)}</span>`]);
   return `<div class="facts">${rows.map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join('')}</div>`;
+}
+
+// A fix that disputed a blocking finding lands only after a review reads the dispute.
+function pnDispute(n) {
+  if (!pnBody(n.id).node?.fix_disputed) return '';
+  return '<div class="facts"><span class="k">Dispute</span><span class="v">awaiting re-review</span></div>';
+}
+
+// The commit each repository's branch stood at when the finding was filed; only a later commit closes it.
+function pnFindingTip(tip) {
+  const at = Object.entries(tip || {});
+  if (!at.length) return '';
+  return `<div class="mono sec">${at.map(([repo, sha]) => `<span data-tip="${esc(`filed at ${repo} ${sha}`)}">${esc(at.length > 1 ? `${repo} ` : '')}${esc(sha.slice(0, 7))}</span>`).join(' · ')}</div>`;
+}
+
+// The owner's ruling on a finding and the decision that carried it; no later review files or reopens it.
+function pnFindingRuling(f) {
+  if (!f.ruling) return '';
+  return `<div class="ans" data-ruling="${esc(f.ruling)}"><span class="sec">Ruled</span> ${esc(f.ruling)} <span class="mono sec">${esc(f.ruled_by)}</span></div>`;
 }
 
 function pnFindings(b) {
@@ -164,7 +196,7 @@ function pnFindings(b) {
   return (
     groups
       .map((g) => `<div class="sect"><h3>${esc(g.label)}${g.at ? `<span class="mono" style="font-weight:400">${pnDT(g.at)}</span>` : ''}<span class="n">${g.items.length}</span></h3>${g.items
-        .map((f) => `<div class="crow" style="grid-template-columns:16px 28px minmax(0,1fr) auto;align-items:start">${SI(icon(f))}<span class="mono sec">${f.number}</span><div style="min-width:0"><div>${pnInl(f.breaks)}</div>${f.at ? `<div class="mono sec trunc" data-tip="${esc(f.at)}">${esc(f.at)}</div>` : ''}${f.rule ? `<div class="sec">${pnInl(f.rule)}</div>` : ''}${f.answer ? `<div class="ans"><span class="sec">${f.state === 'disputed' ? 'Disputed' : 'Answer'}</span> ${pnInl(f.answer)}</div>` : ''}</div><span class="tag">${esc(f.severity)}</span></div>`)
+        .map((f) => `<div class="crow" style="grid-template-columns:16px 28px minmax(0,1fr) auto;align-items:start">${SI(icon(f))}<span class="mono sec">${f.number}</span><div style="min-width:0"><div>${pnInl(f.breaks)}</div>${f.at ? `<div class="mono sec trunc" data-tip="${esc(f.at)}">${esc(f.at)}</div>` : ''}${pnFindingTip(f.tip)}${f.answer ? `<div class="ans"><span class="sec">${f.state === 'disputed' ? 'Disputed' : 'Answer'}</span> ${pnInl(f.answer)}</div>` : ''}${pnFindingRuling(f)}</div><span class="tag">${esc(f.severity)}</span></div>`)
         .join('')}</div>`)
       .join('') || pnDash
   );
@@ -188,21 +220,26 @@ function pnFiles(t) {
   return head + tree + (att ? `<div style="margin-top:20px">${att}</div>` : '');
 }
 
-function pnChecks(t, b) {
-  const lv = t.verify;
+const pnLastState = (last) => (last ? (last.passed ? 'done' : 'failed') : 'pending');
+
+// A row's last run: the commit it read, marked when that commit holds the task's own work.
+function pnLastRun(last) {
+  if (!last) return '';
+  const sha = last.commit_sha ? last.commit_sha.slice(0, 7) : '—';
+  const where = last.on_own_branch ? 'own branch' : 'base';
+  return `<span class="mono sec" data-tip="${esc(`${where} · ${last.ran_by} · ${pnDT(Date.parse(last.ran_at))}`)}">${esc(sha)}</span>`;
+}
+
+function pnChecks(b) {
   const verifs = b.verifications || [];
-  const checks = b.checks || [];
-  const res = { red: 'done', green: 'failed' };
+  const runs = verifs.map((v) => v.last).filter(Boolean);
+  const newest = runs.reduce((a, r) => (a && a > r.ran_at ? a : r.ran_at), null);
+  const state = runs.some((r) => !r.passed) ? 'failed' : runs.length === verifs.length ? 'done' : 'pending';
   return (
-    `<div class="sect"><h3>Verifications${lv ? `<span class="ic st-${lv.passed ? 'done' : 'failed'}" style="gap:4px;align-items:center;font-weight:400">${I(lv.passed ? 'circle-check' : 'octagon-x', 's14')}<span class="mono">${pnDT(Date.parse(lv.at))}</span></span>` : ''}</h3>${
-      verifs.map((v) => `<div class="crow">${SI(lv ? (lv.passed ? 'done' : 'failed') : 'pending')}<span class="mono trunc" data-tip="${esc(v.target_path)}">${esc(v.target_path)}</span><span class="sec">${esc(v.verification_type.replace(/_/g, ' '))}</span></div>`).join('') || pnDash
+    `<div class="sect"><h3>Verifications${newest ? `<span class="ic st-${state}" style="gap:4px;align-items:center;font-weight:400">${I(STATE_ICON[state], 's14')}<span class="mono">${pnDT(Date.parse(newest))}</span></span>` : ''}</h3>${
+      verifs.map((v) => `<div class="crow">${SI(pnLastState(v.last))}<span class="mono trunc" data-tip="${esc(v.target_path)}">${esc(v.target_path)}</span><span class="sec">${esc(v.verification_type.replace(/_/g, ' '))}</span>${pnLastRun(v.last)}</div>`).join('') || pnDash
     }</div>` +
-    pnConditions(b.conditions || []) +
-    (checks.length
-      ? `<div class="sect"><h3>Deletion runs<span class="n">${checks.length}</span></h3>${checks
-        .map((c) => `<div class="crow" style="align-items:start">${SI(res[c.result] || 'pending')}<div><div>${pnInl(c.deleted)}</div>${c.test ? `<div class="mono sec">${esc(c.test)}</div>` : ''}</div><span class="mono sec">${esc(c.result)}</span></div>`)
-        .join('')}</div>`
-      : '')
+    pnConditions(b.conditions || [])
   );
 }
 
@@ -211,26 +248,28 @@ function pnTaskItem(t) {
   const evs = pnEventsOf(t.id);
   const fs = b.findings || [];
   // The body names what a task waits on beyond its own edges; the estate's lists serve until it arrives.
-  const deps = (b.dependency_details || t.deps.map((id) => ({ id }))).map((d) => d.id);
-  const dependents = (b.dependent_details || t.dependents.map((id) => ({ id }))).map((d) => d.id);
+  const depRows = b.dependency_details || t.deps.map((id) => ({ id }));
+  const dependentRows = b.dependent_details || t.dependents.map((id) => ({ id }));
+  const deps = depRows.map((d) => d.id);
+  const dependents = dependentRows.map((d) => d.id);
   const [cur, tabs] = pnTabs([
     ['overview', 'Overview'],
     ['relations', 'Relations', deps.length + dependents.length],
     ['files', 'Files', (t.files || []).length + (b.node?.frontmatter?.attachments || []).length],
-    ['checks', 'Checks', (b.verifications || []).length + (b.checks || []).length + (b.conditions || []).length],
+    ['checks', 'Checks', (b.verifications || []).length + (b.conditions || []).length],
     ['findings', 'Findings', fs.length],
     ['events', 'Events', evs.length],
   ]);
   let c;
-  if (cur === 'overview') c = pnSections(b.sections || []) + pnNotes(b.notes || []);
+  if (cur === 'overview') c = pnSections(b.sections || []) + pnDecisions(b.decisions || []) + pnNotes(b.notes || []);
   else if (cur === 'relations') {
-    const group = (title, ids) => `<div class="sect"><h3>${title}<span class="n">${ids.length || ''}</span></h3>${pnRows(ids, (d) => pnRow(d))}</div>`;
-    c = group('Depends on', deps) + group('Unblocks', dependents);
+    const group = (title, rows) => `<div class="sect"><h3>${title}<span class="n">${rows.length || ''}</span></h3>${pnRows(rows, (d) => pnRow(d.id, undefined, d.stage === 'landing' ? 'landing' : ''))}</div>`;
+    c = group('Depends on', depRows) + group('Unblocks', dependentRows);
   } else if (cur === 'files') c = pnFiles(t);
-  else if (cur === 'checks') c = pnChecks(t, b);
+  else if (cur === 'checks') c = pnChecks(b);
   else if (cur === 'findings') c = pnFindings(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnBlockers(t)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${tabs}${c}`;
 }
 
 function pnContainerItem(n) {
@@ -240,19 +279,22 @@ function pnContainerItem(n) {
   const evs = pnEventsOf(n.id);
   const kids = n.children.filter((c) => E.nodes[c]);
   const decs = E.decisions.filter((d) => d.spec === n.id);
+  const checks = (b.verifications || []).length + (b.conditions || []).length;
   const [cur, tabs] = pnTabs([
     ['children', kids.some((c) => E.nodes[c].kind === 'plan') ? 'Plans' : 'Tasks', kids.length],
     ['overview', 'Overview'],
     ...(decs.length ? [['decisions', 'Decisions', decs.length]] : []),
+    ...(checks ? [['checks', 'Checks', checks]] : []),
     ['events', 'Events', evs.length],
   ]);
   let c;
   if (cur === 'children') c = kids.map((x) => pnRow(x, n.id)).join('') || pnDash;
   else if (cur === 'overview') {
-    c = (pnSections(b.sections || []) + pnConditions(b.conditions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
-  } else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
+    c = (pnSections(b.sections || []) + pnDecisions(b.decisions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
+  } else if (cur === 'checks') c = pnChecks(b);
+  else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnBlockers(n)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnBlockers(n)}${tabs}${c}`;
 }
 
 function pnEventItem(e) {

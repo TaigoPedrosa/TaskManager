@@ -11,6 +11,8 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
+from support.owned import owned_args
+from support.proofs import prove_estate
 from support.repos import copy_repo
 from support.seeds import checkpoint
 from typer.testing import CliRunner
@@ -27,7 +29,7 @@ runner = CliRunner()
 
 
 def tm(root: Path, *args: str) -> Any:
-    return runner.invoke(app, [*args, "-C", str(root)])
+    return runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
 
 
 def ok(root: Path, *args: str) -> Any:
@@ -53,6 +55,7 @@ def seeded_estate(estate_template: Path, tmp_path_factory: pytest.TempPathFactor
     for slug in ("a", "b"):
         ok(root, "task", "add", slug, "--plan", "S1-P1", "--slug", slug)
         ok(root, "task", "update", f"S1-P1-{slug}", "--repo", "core")
+    prove_estate(root)
     archived_repo(root)
     gc.collect()
     checkpoint(root)
@@ -419,7 +422,7 @@ def test_a_spec_archived_through_the_cli_reaches_the_window_under_archive_ids(li
     assert [i["name"] for i in sent] == ["item"]
     ids = {e["id"] for e in sent[0]["events"]}
     # A section write keeps its hot row: the archive moves no ledger event for it.
-    rekeyed = {e["id"] for e in before if e["cmd"] != "section_set"}
+    rekeyed = {e["id"] for e in before if e["cmd"] not in {"section_set", "section_append"}}
     assert not ids & rekeyed
     assert {e["id"] for e in sent[0]["events"] if e["cmd"] == "task_add"} <= {
         i for i in ids if i[0] == "a"

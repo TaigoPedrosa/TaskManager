@@ -9,17 +9,20 @@ from lifecycle_estate import (
     git,
     make_estate,
     on_branch,
+    proved,
     push_main,
     stored,
     unsynced,  # noqa: F401
+    worked,
 )
+from support.owned import tok
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Finding, Job
 from taskmanager.core.status import JobKind, JobState, Outcome, Status
-from taskmanager.engine import claims as claims_module
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Blocker, Claims, DecisionSpec
+from taskmanager.engine.claims import sweep as sweep_module
 from taskmanager.engine.operations import OperationError
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -48,10 +51,12 @@ def test_a_refused_blocked_release_leaves_the_landing_job_running(
 ) -> None:
     claims, job = merging_node(tmp_path)
     stopped: list[Job] = []
-    monkeypatch.setattr(claims_module, "_stop_process", stopped.append)
+    monkeypatch.setattr(sweep_module, "_stop_process", stopped.append)
 
     with pytest.raises(OperationError, match="--option takes"):
-        claims.release("T1", Blocker(decision=DecisionSpec("which?", options=["bad"])))
+        claims.release(
+            "T1", Blocker(decision=DecisionSpec("which?", options=["bad"])), token=tok(claims, "T1")
+        )
 
     assert job_state(claims, job) == JobState.RUNNING
     assert stopped == []
@@ -64,9 +69,13 @@ def test_a_release_that_commits_stops_the_landing_job(
 ) -> None:
     claims, job = merging_node(tmp_path)
     stopped: list[Job] = []
-    monkeypatch.setattr(claims_module, "_stop_process", stopped.append)
+    monkeypatch.setattr(sweep_module, "_stop_process", stopped.append)
 
-    claims.release("T1", Blocker(decision=DecisionSpec("which?", options=["a|Option A"])))
+    claims.release(
+        "T1",
+        Blocker(decision=DecisionSpec("which?", options=["a|Option A"])),
+        token=tok(claims, "T1"),
+    )
 
     assert job_state(claims, job) == JobState.EXPIRED
     assert [j.id for j in stopped] == [job.id]
@@ -85,6 +94,8 @@ def test_complete_after_the_lease_was_taken_by_another_claim_changes_nothing(
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
     first = claims.start("T1", "first", "s1")
+    worked(claims, "T1")
+    proved(claims, "T1")
     original = Claims._with_written_migrations
 
     def lapse(self: Claims, node):  # type: ignore[no-untyped-def]
@@ -131,7 +142,7 @@ def failed_node_with_worktree(tmp_path: Path, repos: tuple[str, ...] = ("api",))
     add(claims, "T1")
     started = claims.start("T1", "agent", "s1")
     assert started.worktree is not None
-    claims.release("T1")
+    claims.release("T1", token=tok(claims, "T1"))
     claims.defer("T1", "later")
     return claims
 
@@ -284,6 +295,8 @@ def test_complete_after_the_lease_lapsed_or_was_swept_without_a_new_claim_is_ref
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
     first = claims.start("T1", "first", "s1")
+    worked(claims, "T1")
+    proved(claims, "T1")
     checks: list[bool] = []
 
     def lapses_after_the_first_check(_lease: object) -> bool:

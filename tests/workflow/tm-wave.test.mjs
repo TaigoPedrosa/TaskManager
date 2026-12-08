@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { SOURCE, discovery, djb2, json, landedRepo, makeTm, meta, realCksum, runWave, scriptCksum, squashedRepo } from './harness.mjs'
+import { SOURCE, TM_VERSION, discovery, djb2, json, landedRepo, makeTm, meta, realCksum, runWave, scriptCksum, squashedRepo } from './harness.mjs'
 
 const ARGS = { session: 's1', worktreeDir: '/wt', root: '/est' }
 const T1 = { id: 'T1', kind: 'task', action: 'implement', model: 'claude-sonnet-5-5', repos: ['core'], requires: [], job: null, migration: false }
@@ -24,12 +24,18 @@ const gets = ops => ops.filter(c => / task get /.test(c))
 // The first run id the fake tm mints.
 const RUN1 = '00000000000000000000000000000001'
 const discoverCmd = ops => ops.find(c => / wave discover /.test(c)).match(/^out=\$\((.*) 2>&1\); rc=/)[1]
+// The shell command that frees a failed discovery's reservations; the fake tm answers it as tm does.
+const FREES_RUN = /^ids=\$\(tm wave discover --lines .* 2>\/dev\/null \| awk '\$1=="N"\{print \$2\}'\); \[ -z "\$ids" \] \|\| tm wave unreserve --session s1 \$ids >\/dev\/null 2>&1$/
+const freeingRun = tm => {
+  const reply = tm.reply.bind(tm)
+  tm.reply = cmd => (FREES_RUN.test(cmd) ? { stdout: '__EXIT:0\n' } : reply(cmd))
+  return tm
+}
 // A release the script makes without having read a claim can name only the agent.
 const releaseCmd = (id, args) => `out=$({ tm task release ${id} ${args} >/dev/null; } 2>&1); rc=$?; printf '%s\\n' "$out"; printf '__CHECK '; printf '%s' "$out" | cksum; exit $rc`
 const RELEASE_T1 = releaseCmd('T1', '--agent wf-s1-T1')
 const releaseOf = token => releaseCmd('T1', `--agent wf-s1-T1 --token ${token}`)
 const REVIEWERS = { task: 'task-reviewer', rereview: 'scoped-re-reviewer', container: 'branch-reviewer' }
-const METHOD = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
 const scopeOf = work => work.prompt.split('\n').find(line => line.startsWith('Scope: '))
 
 test('session is required', async () => {
@@ -90,22 +96,96 @@ test('a discovery that exits non-zero logs the first line of its output', async 
   assert.ok(logs.some(l => l.includes(line)), logs.join('\n'))
 })
 
-test('whenToUse names dispatch.slots and no retired width', () => {
+test('whenToUse points at the dispatch guide and names no argument or retired width', () => {
   const { whenToUse } = meta()
-  const list = whenToUse.match(/args: \{([^}]*)\}/)[1].split(',').map(s => s.trim())
-  assert.ok(whenToUse.includes('dispatch.slots'))
-  assert.ok(!list.includes('slots') && !list.includes('maxStrong'), list.join())
-  for (const word of ['--slots', '--max-strong', 'tick_budget']) assert.ok(!whenToUse.includes(word), word)
+  assert.ok(whenToUse.includes('tm guide dispatch'), whenToUse)
+  for (const word of ['slots', 'maxStrong', '--slots', '--max-strong', 'tick_budget', 'Dispatcher tick']) assert.ok(!whenToUse.includes(word), word)
 })
 
-test('discovery is told which merges to hold, so a held merge never takes a slot', async () => {
-  const { ops } = await runWave({ args: { ...ARGS, holdMerge: ['T1', 'T2'] }, tm: makeTm() })
-  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --hold-merge T1 --hold-merge T2`)
+test('discovery reserves at most the run\'s maxBatch', async () => {
+  const { ops } = await runWave({ args: { ...ARGS, maxBatch: 3 }, tm: makeTm() })
+  assert.equal(discoverCmd(ops), `tm wave discover --lines --reserve ${RUN1} --session s1 --harness claude-code --reserve-limit 3`)
+})
+
+test('the plugin version constant equals the version tm ships with', () => {
+  assert.equal(SOURCE.match(/const PLUGIN_VERSION = '([^']+)'/)[1], TM_VERSION)
+})
+
+test('a tm of another version stops the run before any other command', async () => {
+  const tm = makeTm({ chosen: [T1], installedVersion: '0.3.28' })
+  const seen = []
+  const reply = tm.reply
+  tm.reply = cmd => (seen.push(cmd), reply(cmd))
+  await assert.rejects(runWave({ args: ARGS, tm }), e => e.message.includes(TM_VERSION) && e.message.includes('0.3.28'))
+  assert.equal(seen.length, 1)
+  assert.match(seen[0], /tm --version/)
+})
+
+test('a version that cannot be read stops the run before any other command', async () => {
+  const tm = makeTm({ chosen: [T1], corrupt: inner => /--version/.test(inner) })
+  const seen = []
+  const reply = tm.reply
+  tm.reply = cmd => (seen.push(cmd), reply(cmd))
+  await assert.rejects(runWave({ args: ARGS, tm }), /--version could not be read/)
+  assert.ok(seen.every(c => /--version/.test(c)))
 })
 
 test('a discovery transcript whose cksum never matches claims nothing', async () => {
-  const tm = makeTm({ chosen: [T1], corrupt: inner => /wave discover/.test(inner) })
+  const tm = freeingRun(makeTm({ chosen: [T1], corrupt: inner => /wave discover/.test(inner) }))
   await assert.rejects(runWave({ args: ARGS, tm }), /discovery failed three times/)
+})
+
+test('a run whose discovery failed three times frees the reservations its discovery took', async () => {
+  const tm = freeingRun(makeTm({ chosen: [T1], corrupt: inner => /wave discover/.test(inner) }))
+  const seen = []
+  const reply = tm.reply
+  tm.reply = cmd => (seen.push(cmd), reply(cmd))
+  await assert.rejects(runWave({ args: ARGS, tm }), /discovery failed three times/)
+  const frees = seen.filter(c => FREES_RUN.test(c))
+  assert.equal(frees.length, 1)
+  assert.match(frees[0], new RegExp(`--reserve ${RUN1} `))
+})
+
+// Runs the discovery command the script sends in a real shell over a stub tm.
+const shellDiscover = (cmd, body) => {
+  const dir = mkdtempSync(join(tmpdir(), 'held-'))
+  try {
+    execFileSync('sh', ['-c', `cat > ${dir}/tm <<'STUB'\n#!/bin/sh\n${body}\nSTUB\nchmod +x ${dir}/tm`])
+    const out = execFileSync('sh', ['-c', `export PATH=${dir}:$PATH; ( ${cmd} ); echo "__EXIT:$?"`], { encoding: 'utf8', maxBuffer: 1 << 26 })
+    return out
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+const HELD_STUB = `echo 'N T1 implement sonnet task core -'
+i=0
+while [ $i -lt 400 ]; do echo "H NODE-$i: waits for $(printf 'x%.0s' $(seq 1 60))"; i=$((i+1)); done
+echo 'W 3'`
+
+test('a held list over 25 KB passes the discovery checksum and the run claims its nodes', async () => {
+  assert.ok(execFileSync('sh', ['-c', `sh -c '${HELD_STUB.replace(/'/g, `'\\''`)}' | wc -c`], { encoding: 'utf8' }).trim() > 25000)
+  const tm = makeTm({ nodes: { T1: node('READY', 'implement') }, start: { T1: [json({ action: 'blocked', reason: 'x', job: null }, 3)] } })
+  const reply = tm.reply
+  let relayed = 0
+  tm.reply = cmd => {
+    if (!/^out=\$\(tm wave discover /.test(cmd)) return reply(cmd)
+    const stdout = shellDiscover(cmd, HELD_STUB)
+    relayed = stdout.length
+    return { stdout }
+  }
+  const { result, logs, errors } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(errors, [])
+  assert.ok(relayed < 1000, `relayed ${relayed} bytes`)
+  assert.ok(logs.some(l => l.startsWith('wave: T1@implement/')), logs.join('\n'))
+  assert.deepEqual(result.held, ['400 nodes held; tm wave discover --lines --session s1 lists why'])
+  assert.equal(result.waitingForSlot, 3)
+})
+
+test('a discovery that exits non-zero over a held list keeps its exit code and its first line', async () => {
+  const { calls } = await runWave({ args: ARGS, tm: makeTm() })
+  const out = shellDiscover(calls.find(c => c.kind === 'op' && / wave discover /.test(c.cmd)).cmd, 'echo "tm: boom"; echo "H a"; exit 2')
+  assert.match(out, /^tm: boom\nH 1 nodes held; /)
+  assert.match(out, /__EXIT:2\n$/)
 })
 
 const unreserves = ops => ops.filter(c => / wave unreserve /.test(c))
@@ -118,7 +198,7 @@ test('every discovery attempt of a run reserves under the one run id minted befo
   const tm = makeTm({ chosen: [T1], nodes: { T1: node('FAILED', null) }, corrupt: inner => /wave discover/.test(inner) && ++attempts < 3 })
   const { ops, errors } = await runWave({ args: ARGS, tm })
   assert.deepEqual(errors, [])
-  assert.equal(ops[0], "od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'; echo")
+  assert.equal(ops[1], "od -An -N16 -tx1 /dev/urandom | tr -d ' \\n'; echo")
   assert.equal(discovers(ops).length, 3)
   for (const c of discovers(ops)) assert.match(c, new RegExp(`--reserve ${RUN1} `))
 })
@@ -184,7 +264,6 @@ for (const [why, nodes, args] of [
   ['its status cannot be read', {}, ARGS],
   ['it turned terminal', { T1: node('FAILED', null) }, ARGS],
   ['it has no next step', { T1: node('IMPLEMENTING', null) }, ARGS],
-  ['its merge is held', { T1: node('REVIEWED', 'merge', { outcome: 'approve' }) }, { ...ARGS, holdMerge: ['T1'] }],
 ]) {
   test(`a node whose run returns before its claim because ${why} has its reservation freed`, async () => {
     const tm = makeTm({ chosen: [T1], nodes })
@@ -207,7 +286,7 @@ test('a claim whose transcript cannot be read frees the reservation tm task star
 })
 
 test('a discovery line of an unknown shape claims nothing', async () => {
-  const tm = makeTm({ discover: () => 'N T1 implement sonnet task core\nW 0' })
+  const tm = freeingRun(makeTm({ discover: () => 'N T1 implement sonnet task core\nW 0' }))
   await assert.rejects(runWave({ args: ARGS, tm }), /discovery failed three times/)
 })
 
@@ -362,12 +441,6 @@ test('every tm task start the workflow builds names the claude-code harness', as
   for (const c of starts(ops)) assert.match(c, / --harness claude-code --json/)
 })
 
-test('whenToUse says the models alias applies to what tm resolves for claude-code, with no family-name aliasing', () => {
-  const said = meta().whenToUse
-  assert.match(said, /models \(model id -> model id\) is an alias map applied to the model a claim names, which tm resolves for the claude-code harness/)
-  assert.doesNotMatch(said, /family names/)
-})
-
 test('the workflow source holds no dated model id', () => {
   assert.doesNotMatch(SOURCE, /claude-(haiku|sonnet|opus|fable)-\d/)
 })
@@ -380,7 +453,7 @@ test('an implement brief names the worktree, the branch, its base and the verb t
   })
   const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
   const { work } = await runWave({ args: { ...ARGS, agentTypes: { core: 'python-dev' } }, tm, agents })
-  assert.ok(work[0].prompt.includes(REPORT_RECORDS), work[0].prompt)
+  assert.ok(!work[0].prompt.includes('tm note add'), work[0].prompt)
   assert.ok(!work[0].prompt.includes(':report'), work[0].prompt)
   for (const text of ['tm-task: T1', 'tm guide implement', 'Worktree: /wt/core-T1', 'branch tm/T1', 'based on origin/main', 'tm task complete T1 --agent wf-s1-T1 --token k1', 'tm task release T1 --agent wf-s1-T1 --token k1 --blocked', 'tm render T1 --view subagent']) {
     assert.ok(work[0].prompt.includes(text), text)
@@ -424,8 +497,7 @@ for (const [action, { before, during, after }] of Object.entries(STEPS)) {
     })
     const agents = () => (tm.set('T1', { status: after, next_action: null }), 'done')
     const { work } = await runWave({ args: ARGS, tm, agents })
-    assert.ok(work[0].prompt.includes(`Scratch files: write every script, log and temporary file under T1-${action}-k1/ in your scratchpad directory`), work[0].prompt)
-    assert.ok(work[0].prompt.includes('never at its top level'))
+    assert.ok(work[0].prompt.includes(`Scratch files: write every script, log and temporary file under T1-${action}-k1/`), work[0].prompt)
   })
 }
 
@@ -455,21 +527,11 @@ for (const [action, { before, during, after }] of Object.entries(STEPS)) {
     assert.deepEqual(work.map(w => w.opts.label), [`${action}:T1`, `${action}-continue:T1`])
     assert.equal(work[1].opts.model, work[0].opts.model)
     assert.ok(work[1].prompt.startsWith(work[0].prompt), work[1].prompt)
-    assert.ok(work[1].prompt.includes('Continue: an agent on this claim returned with the step open, saying: waiting on the background test run'), work[1].prompt)
-    assert.ok(work[1].prompt.includes(`task get T1 --yaml`), work[1].prompt)
+    assert.ok(work[1].prompt.includes('waiting on the background test run'), work[1].prompt)
+    assert.ok(work[1].prompt.includes(action === 'review' ? 'finding list T1 --yaml' : 'task get T1 --yaml'), work[1].prompt)
+    if (action === 'review') assert.ok(!work[1].prompt.includes('task get T1'), work[1].prompt)
     assert.deepEqual(releases(ops), [])
     assert.ok(result.results[0].trail.includes(`${action} continued on claude-sonnet-5-5: done`))
-  })
-
-  test(`the ${action} brief tells the agent never to end its turn while its background runs still go`, async () => {
-    const tm = makeTm({
-      chosen: [{ ...T1, action }],
-      nodes: { T1: before },
-      start: { T1: [() => (tm.set('T1', { status: during, next_action: null }), claim(action, { worktree: '/wt/core-T1' }))] },
-    })
-    const agents = () => (tm.set('T1', { status: after, next_action: null }), 'done')
-    const { work } = await runWave({ args: ARGS, tm, agents })
-    assert.ok(work[0].prompt.includes('Waiting: never end your turn while a command you started in the background still runs; wait for it in the foreground, or with Monitor past 10 minutes, read its result, then close the step. Run a build, gate or test that may run or queue for minutes as tm task heartbeat T1 -- <command>: it keeps the lease alive until the command exits, and exits with its code.'), work[0].prompt)
   })
 }
 
@@ -553,7 +615,7 @@ test('a claim whose transcription fails its checksum is released and never acted
     chosen: [T1],
     nodes: { T1: node('READY', 'implement') },
     start: { T1: [claim('implement', { worktree: '/wt/core-T1' })] },
-    corrupt: inner => / task start /.test(inner),
+    corrupt: inner => / task start-result /.test(inner),
   })
   const { ops, work } = await runWave({ args: ARGS, tm })
   assert.equal(starts(ops).length, 1)
@@ -566,7 +628,7 @@ test('a claim transcribed with blank lines around its check line is acted on', a
     chosen: [T1],
     nodes: { T1: node('READY', 'implement') },
     start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
-    reshape: (inner, stdout) => (/ task start /.test(inner) ? stdout.replace('\n__CHECK', '\n\n__CHECK').replace('\n__EXIT', '\n\n__EXIT') : stdout),
+    reshape: (inner, stdout) => (/ task start-result /.test(inner) ? stdout.replace('\n__CHECK', '\n\n__CHECK').replace('\n__EXIT', '\n\n__EXIT') : stdout),
   })
   const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
   const { ops, work, result } = await runWave({ args: ARGS, tm, agents })
@@ -575,19 +637,124 @@ test('a claim transcribed with blank lines around its check line is acted on', a
   assert.equal(result.results[0].status, 'IMPLEMENTED')
 })
 
-test('tm task start runs as a long op, so the runner outwaits a slow claim', async () => {
+test('the wait for a claim\'s result is a long op, so the runner outwaits a slow claim', async () => {
   const tm = makeTm({
     chosen: [T1],
     nodes: { T1: node('READY', 'implement') },
     start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
   })
   const { calls } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
-  const start = calls.find(c => c.kind === 'op' && / task start /.test(c.cmd))
-  assert.ok(start.prompt.includes('Set the Bash tool timeout to 600000 ms'), start.prompt)
+  const launch = calls.find(c => c.kind === 'op' && / task start /.test(c.cmd))
+  const result = calls.find(c => c.kind === 'op' && / task start-result /.test(c.cmd))
+  assert.ok(!launch.prompt.includes('Bash tool timeout'), launch.prompt)
+  assert.ok(result.prompt.includes('Set the Bash tool timeout to 600000 ms'), result.prompt)
 })
 
-const LEASE = { agent_id: 'wf-s1-T1', action: 'implement', token: 'k9', route: 'standard', branch_name: 'tm/T1', worktree_path: '/wt/core-T1', repos: ['core'], bases: { core: 'main' }, remotes: { core: 'origin' } }
-const dropAByte = (inner, stdout) => (/ task start /.test(inner) ? stdout.replace('{', '') : stdout)
+const RUNNING = { text: 'the claim is still running: /est/.taskmanager/starts/1-T1.json', exit: 4 }
+const resultReads = ops => ops.filter(c => / task start-result /.test(c))
+const implementing = () => (tm => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' })))
+const worktreeLine = prompt => prompt.split('\n').find(l => l.startsWith('Worktree')).split(',')[0]
+
+test('a claim whose start outlasts the runner is waited for and dispatched once its result is written', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease: { ...LEASE, claim_ready_at: null, worktree_path: null } }) },
+    start: { T1: [RUNNING, RUNNING, () => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
+  assert.equal(starts(ops).length, 1)
+  assert.equal(resultReads(ops).length, 3)
+  assert.ok(resultReads(ops).every(c => c.includes('task start-result /est/.taskmanager/starts/1-T1.json --wait 540')), resultReads(ops).join('\n'))
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work.map(w => worktreeLine(w.prompt)), ['Worktree: /wt/core-T1 — branch tm/T1'])
+  assert.ok(work[0].prompt.includes('--token k1'), work[0].prompt)
+  assert.equal(result.results[0].status, 'IMPLEMENTED')
+})
+
+test('a detached start that tm refuses ends with its reason, no release and no agent', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [{ text: 'T1 declares a file another node holds', exit: 1 }] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['claim refused: T1 declares a file another node holds'])
+})
+
+test('a detached start that tm blocks ends blocked with its reason and no agent', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [json({ action: 'blocked', reason: 'syncing main' }, 3)] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['blocked: syncing main'])
+})
+
+test('a claim whose start outlasts every wait is left to its lease, neither released nor dispatched', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [RUNNING] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.equal(resultReads(ops).length, 8)
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['its claim still runs after 8 waits; its result lands in /est/.taskmanager/starts/1-T1.json'])
+})
+
+test('a detached start whose process died is released, never dispatched', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease: { ...LEASE, claim_ready_at: null, worktree_path: null } }) },
+    start: { T1: [{ text: 'the claim\'s process is gone and wrote no result', exit: 5 }] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(releases(ops), [releaseOf('k9')])
+  assert.ok(ops.some(c => / wave unreserve /.test(c) && c.includes(' T1 ')), ops.join('\n'))
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['released, its claim process died before writing a result'])
+})
+
+test('a detached start whose process died with no lease of this agent releases nothing', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { lease: { ...LEASE, agent_id: 'wf-other-T1' } }) },
+    start: { T1: [{ text: 'gone', exit: 5 }] },
+  })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['its claim process died before writing a result; no lease of this agent could be read'])
+})
+
+test('a launch tm refuses ends with its reason and starts no wait', async () => {
+  const refuse = (inner, stdout) => (/ task start T1 /.test(inner) ? `no such estate\n__CHECK ${realCksum('no such estate')}\n__EXIT:1\n` : stdout)
+  const tm = makeTm({ chosen: [T1], nodes: { T1: node('READY', 'implement') }, start: { T1: [implementing()] }, reshape: refuse })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(resultReads(ops), [])
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.deepEqual(result.results[0].trail, ['claim refused: no such estate'])
+})
+
+test('a launch that printed no usable path is read from the lease like an unreadable claim', async () => {
+  const spaced = (inner, stdout) => (/ task start T1 /.test(inner) ? `a b\n__CHECK ${realCksum('a b')}\n__EXIT:0\n` : stdout)
+  const tm = makeTm({ chosen: [T1], nodes: { T1: node('READY', 'implement', { lease: { ...LEASE, claim_ready_at: null } }) }, start: { T1: [implementing()] }, reshape: spaced })
+  const { ops, work, result } = await runWave({ args: ARGS, tm })
+  assert.deepEqual(resultReads(ops), [])
+  assert.deepEqual(releases(ops), [])
+  assert.deepEqual(work, [])
+  assert.ok(JSON.stringify(result).includes('its claim could not be read; the lease it holds lapses'), JSON.stringify(result))
+})
+
+const LEASE = { agent_id: 'wf-s1-T1', action: 'implement', token: 'k9', route: 'standard', branch_name: 'tm/T1', worktree_path: '/wt/core-T1', claim_ready_at: '2026-12-05T10:00:00+00:00', repos: ['core'], bases: { core: 'main' }, remotes: { core: 'origin' } }
+const dropAByte = (inner, stdout) => (/ task start-result /.test(inner) ? stdout.replace('{', '') : stdout)
 
 test('a claim whose output reached the runner one byte short is dispatched from its live lease and never released', async () => {
   const tm = makeTm({
@@ -606,10 +773,10 @@ test('a claim whose output reached the runner one byte short is dispatched from 
 })
 
 for (const action of ['implement', 'fix']) {
-  test(action === 'fix' ? 'a fix claim rebuilt from a lease with no worktree is not dispatched and not released' : 'a claim rebuilt from an implement lease with no worktree is not dispatched and not released', async () => {
+  test(action === 'fix' ? 'a fix claim rebuilt from a lease whose claim has not finished is not dispatched and not released' : 'a claim rebuilt from an implement lease whose claim has not finished is not dispatched and not released', async () => {
     const tm = makeTm({
       chosen: [T1],
-      nodes: { T1: node('READY', action, { lease: { ...LEASE, action, worktree_path: '' } }) },
+      nodes: { T1: node('READY', action, { lease: { ...LEASE, action, claim_ready_at: null } }) },
       start: { T1: [() => claim(action, { worktree: '/wt/core-T1' })] },
       reshape: dropAByte,
     })
@@ -670,7 +837,7 @@ test('a check line shaped like a djb2 rather than a cksum is rejected', async ()
     chosen: [T1],
     nodes: { T1: node('READY', 'implement') },
     start: { T1: [claim('implement', { worktree: '/wt/core-T1' })] },
-    corrupt: (inner, text) => (/ task start /.test(inner) ? `${djb2(text)} ${text.length}` : false),
+    corrupt: (inner, text) => (/ task start-result /.test(inner) ? `${djb2(text)} ${text.length}` : false),
   })
   const { ops, work } = await runWave({ args: ARGS, tm })
   assert.equal(starts(ops).length, 1)
@@ -683,7 +850,7 @@ test('a check line hashed over a payload one byte off is rejected', async () => 
     chosen: [T1],
     nodes: { T1: node('READY', 'implement') },
     start: { T1: [claim('implement', { worktree: '/wt/core-T1' })] },
-    corrupt: (inner, text) => (/ task start /.test(inner) ? realCksum(`${text} `) : false),
+    corrupt: (inner, text) => (/ task start-result /.test(inner) ? realCksum(`${text} `) : false),
   })
   const { ops, work } = await runWave({ args: ARGS, tm })
   assert.equal(starts(ops).length, 1)
@@ -732,25 +899,6 @@ test('a release tm accepts leaves no note on the trail', async () => {
 test('a release that exits 1 without printing says so by its exit', async () => {
   const { result } = await runWave({ args: ARGS, tm: unreadableClaim({ releaseExit: 1 }) })
   assert.equal(releasedTrail(result), 'released, its claim printed no step: action: implement (tm refused the release: exit 1)')
-})
-
-test('holdMerge stops a node before its merge claim', async () => {
-  const tm = makeTm({ chosen: [{ ...T1, action: 'merge' }], nodes: { T1: node('REVIEWED', 'merge', { outcome: 'approve' }) } })
-  const { ops, result } = await runWave({ args: { ...ARGS, holdMerge: ['T1'] }, tm })
-  assert.deepEqual(starts(ops), [])
-  assert.ok(result.results[0].trail.includes('merge held by args.holdMerge'))
-})
-
-test('holdMerge does not stop the steps before the merge', async () => {
-  const tm = makeTm({
-    chosen: [T1],
-    nodes: { T1: node('READY', 'implement') },
-    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
-  })
-  const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: 'merge' }), 'done')
-  const { ops, work } = await runWave({ args: { ...ARGS, holdMerge: ['T1'] }, tm, agents })
-  assert.deepEqual(work.map(w => w.opts.label), ['implement:T1'])
-  assert.equal(starts(ops).length, 1)
 })
 
 test('a node at FAILED is not claimed', async () => {
@@ -1017,7 +1165,6 @@ test('a spec review from LANDED fans out per repo and the seam reviewer closes',
     assert.ok(!prompt.includes('tm task review'), prompt)
     assert.ok(!prompt.includes('tm task release'), prompt)
     assert.ok(prompt.includes('You do not close the step'), prompt)
-    assert.ok(prompt.includes(METHOD), prompt)
     assert.ok(prompt.includes('tm finding add S1 --agent wf-s1-S1 --token k1'), prompt)
   }
   assert.ok(a.includes('/wt/a-S1-review-k1') && !a.includes('/wt/b-S1-review'), a)
@@ -1087,8 +1234,6 @@ test('no review prompt sends the reviewer to the brief', async () => {
   const container = landedSpec(['a', 'b'])
   prompts.push(...(await runWave({ args: ARGS, tm: container, agents: closesOn(container) })).work)
   assert.equal(prompts.length, 5)
-  assert.equal(prompts.filter(({ prompt }) => prompt.includes(METHOD)).length, 4)
-  assert.ok(prompts.every(({ prompt }) => !prompt.includes('code-review')))
   for (const { prompt } of prompts) {
     assert.doesNotMatch(prompt, BRIEF_READERS)
     assert.ok(!prompt.includes('Sections:'), prompt)
@@ -1269,10 +1414,10 @@ for (const [kind, id] of [['task', 'T1'], ['plan', 'P1']]) {
     const agents = () => (tm.set(id, { status: 'REVIEWED', next_action: null }), 'done')
     const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents })
     assert.equal(work[0].opts.agentType, 'scoped-re-reviewer')
-    assert.equal(
-      scopeOf(work[0]),
-      `Scope: judge only the findings tm finding list ${id} shows with their answers, a failed landing's included. You read the whole diff of tm/${id} from its base (${repos.map(r => `git -C /wt/${r}-${id}-review-k1 diff origin/main...HEAD`).join('; ')}). Establish each closure by reading the fix, and open one that still holds again with tm finding reopen ${id} <n> --agent wf-s1-${id} --token k1. Record nothing outside those findings.`,
-    )
+    const scope = scopeOf(work[0])
+    assert.ok(scope.includes(`tm finding list ${id}`), scope)
+    assert.ok(scope.includes(`tm finding reopen ${id} <n> --agent wf-s1-${id} --token k1`), scope)
+    for (const r of repos) assert.ok(scope.includes(`git -C /wt/${r}-${id}-review-k1 diff origin/main...HEAD`), scope)
     assert.doesNotMatch(work[0].prompt, BRIEF_READERS)
     assert.ok(!work[0].prompt.includes('container review'))
     assert.ok(work[0].prompt.includes(`tm task review ${id} --agent wf-s1-${id} --token k1 --approve or --reject`))
@@ -1297,11 +1442,7 @@ test('a container fix across repositories names the worktree tm cut in each', as
   assert.ok(!work[0].prompt.includes('worktree add'))
 })
 
-const REPORT_RECORDS = 'Report: record one line per fact the code and the checks do not carry with tm note add T1 --agent wf-s1-T1 --token k1 "<line>".'
-
-const OPEN_FINDINGS = 'Findings: every one tm finding list T1 --open shows, a failed landing\'s included. Fix each one, commit on the branch, and answer each with tm finding close T1 <n> --agent wf-s1-T1 --token k1 --commit <sha>, or tm finding dispute T1 <n> --agent wf-s1-T1 --token k1 --evidence "<what was read>".'
 for (const outcome of ['merge_failed', 'reject', 'approve']) {
-  const pointer = OPEN_FINDINGS
   test(`a fix answering ${outcome} is pointed at the node's open findings`, async () => {
     const tm = makeTm({
       chosen: [{ ...T1, action: 'fix' }],
@@ -1310,9 +1451,14 @@ for (const outcome of ['merge_failed', 'reject', 'approve']) {
     })
     const agents = () => (tm.set('T1', { status: 'FIXED', next_action: null }), 'done')
     const { work } = await runWave({ args: ARGS, tm, agents })
-    assert.ok(work[0].prompt.includes(pointer), pointer)
-    assert.ok(work[0].prompt.includes(REPORT_RECORDS), work[0].prompt)
+    for (const text of ['tm finding list T1 --open --yaml', 'tm finding close T1 <n> --agent wf-s1-T1 --token k1', 'tm finding dispute T1 <n> --agent wf-s1-T1 --token k1', '--evidence "<what was read or run>"']) {
+      assert.ok(work[0].prompt.includes(text), text)
+    }
+    assert.ok(!work[0].prompt.includes('Sections:'), work[0].prompt)
+    assert.ok(!work[0].prompt.includes('tm note add'), work[0].prompt)
     assert.ok(work[0].prompt.includes('tm guide fix'))
+    assert.ok(work[0].prompt.includes('only the claim command of its section 1 is done'), work[0].prompt)
+    assert.ok(!work[0].prompt.includes('from the step after its claim'), work[0].prompt)
   })
 }
 
@@ -1335,7 +1481,7 @@ test('every op runs the tm the caller names', async () => {
   const { ops } = await runWave({ args: { ...ARGS, tm: '/opt/tm-new/bin/tm' }, tm })
   assert.ok(ops.length >= 3)
   // The run id is the one op that is not a tm command.
-  for (const cmd of ops.slice(1)) assert.ok(cmd.startsWith('/opt/tm-new/bin/tm ') || cmd.startsWith('out=$(/opt/tm-new/bin/tm '), cmd)
+  for (const cmd of ops.filter(c => !/urandom/.test(c))) assert.ok(cmd.startsWith('/opt/tm-new/bin/tm ') || cmd.startsWith('out=$(/opt/tm-new/bin/tm '), cmd)
 })
 
 // op() names the estate by exporting TM_ROOT ahead of the command it runs, so the runner's own
@@ -1408,7 +1554,7 @@ test('every command runner is briefed on haiku and runs on it', async () => {
   for (const c of ops) assert.match(c.prompt, /^Model: haiku$/m)
 })
 
-test('the dispatch guide and skill name the workflow by its plugin name and by the scriptPath of this script', () => {
+test('the dispatch guide and skill name the workflow by its plugin name, and the plugin ships this script', () => {
   const read = rel => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
   const [entry] = JSON.parse(read('.claude-plugin/marketplace.json')).plugins
   const plugin = JSON.parse(read(`${entry.source}/.claude-plugin/plugin.json`))
@@ -1418,7 +1564,6 @@ test('the dispatch guide and skill name the workflow by its plugin name and by t
   for (const doc of ['src/taskmanager/guides/dispatch.md', `${entry.source}/skills/dispatcher/SKILL.md`]) {
     const text = read(doc)
     assert.ok(text.includes(`\`Workflow({name: '${name}', args: {`), doc)
-    assert.ok(text.includes("with the plugin installed, or by `scriptPath`, the plugin's `workflows/tm-wave.js`"), doc)
   }
 })
 
@@ -1438,7 +1583,7 @@ test('a session that does not know taskmanager:tm-op runs every command on tm-op
   const { calls, logs } = await runWave({ args: ARGS, tm, refuse: o => o.agentType === 'taskmanager:tm-op' })
   assert.ok(opTypes(calls).length >= 2)
   assert.deepEqual([...new Set(opTypes(calls))], ['tm-op'])
-  assert.deepEqual(runnerSwitches(logs), ['run:id: the taskmanager:tm-op runner returned nothing; tm-op takes the rest of this run'])
+  assert.deepEqual(runnerSwitches(logs), ['version:tm: the taskmanager:tm-op runner returned nothing; tm-op takes the rest of this run'])
 })
 
 test('a session that knows neither runner type runs every command on the generic runner', async () => {
@@ -1448,8 +1593,8 @@ test('a session that knows neither runner type runs every command on the generic
   assert.ok(opTypes(calls).length >= 2)
   assert.deepEqual([...new Set(opTypes(calls))], [undefined])
   assert.deepEqual(runnerSwitches(logs), [
-    'run:id: the taskmanager:tm-op runner returned nothing; tm-op takes the rest of this run',
-    'run:id: the tm-op runner returned nothing; the generic runner takes the rest of this run',
+    'version:tm: the taskmanager:tm-op runner returned nothing; tm-op takes the rest of this run',
+    'version:tm: the tm-op runner returned nothing; the generic runner takes the rest of this run',
   ])
 })
 
@@ -1459,35 +1604,9 @@ test('two commands failing on one runner type at once move past that type only',
   const refuse = o => o.agentType === 'taskmanager:tm-op' && o.phase !== 'Discover'
   const { calls, logs, result } = await runWave({ args: ARGS, tm, refuse })
   assert.deepEqual(result.results.map(r => r.status), ['FAILED', 'FAILED'])
-  // the run id and discover, then each node's read and the unreserve of a node it will not claim
-  assert.deepEqual(opTypes(calls), ['taskmanager:tm-op', 'taskmanager:tm-op', 'tm-op', 'tm-op', 'tm-op', 'tm-op'])
+  // the version, run id and discover, then each node's read and the unreserve of a node it will not claim
+  assert.deepEqual(opTypes(calls), ['taskmanager:tm-op', 'taskmanager:tm-op', 'taskmanager:tm-op', 'tm-op', 'tm-op', 'tm-op', 'tm-op'])
   assert.equal(runnerSwitches(logs).length, 1)
-})
-
-test('a brief leaves comment, test-name and review-format rules to the project guide addendum', async () => {
-  const tm = makeTm({
-    chosen: [T1],
-    nodes: { T1: node('READY', 'implement') },
-    start: {
-      T1: [
-        () => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' })),
-        () => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review')),
-      ],
-    },
-  })
-  const agents = (prompt, opts) => {
-    if (opts.label === 'implement:T1') tm.set('T1', { status: 'IMPLEMENTED', next_action: 'review' })
-    if (opts.label === 'review:T1') tm.set('T1', { status: 'REVIEWED', next_action: null })
-    return 'done'
-  }
-  const briefs = []
-  for (let i = 0; i < 2; i++) briefs.push(...(await runWave({ args: ARGS, tm, agents })).work.map(w => w.prompt))
-  assert.equal(briefs.length, 2)
-  for (const brief of briefs) {
-    assert.ok(!brief.includes('never name a ruling'), brief)
-  }
-  assert.match(briefs[0], /^Sections: before any tm section set, tm section get the same key\. Append an entry to :merge; rewrite any other section whole, in the present tense, with every sentence it overrides gone\.$/m)
-  assert.match(briefs[1], /^Findings: record each one with tm finding add T1 --agent wf-s1-T1 --token k1 --blocking or --minor --at "<file>:<symbol>" --breaks "<what breaks>"; with none, close with --clean\.$/m)
 })
 
 test("a container fix claim covering one repository works in that repository's tree, not the container directory", async () => {
@@ -1572,6 +1691,100 @@ test("a review's scratch worktree path is unique to the claim, so a dead reviewe
   assert.equal(await scratchFor('k2'), '/wt/core-T1-review-k2')
 })
 
+const workOf = async (tm, agents, args = ARGS) => (await runWave({ args, tm, agents })).work
+
+const stoppedLanding = kind => {
+  const stopped = jobAt('needs_agent', { id: 'J1', kind, target: 'tm/P1', step: 'build', result: 'conflict' })
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'merge' }],
+    nodes: { T1: node('REVIEWED', 'merge', { outcome: 'approve', merge: 'parent' }) },
+    start: {
+      T1: kind === 'sync'
+        ? [json({ action: 'blocked', reason: 'syncing tm/P1', job: 'J1' }, 3), claim('sync', { job: 'J1', base: 'tm/P1' })]
+        : [
+            () => (tm.set('T1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1' })),
+            () => (tm.set('T1', { next_action: null }), claim('merge', { job: 'J1', token: 'k2' })),
+          ],
+    },
+    job: { J1: [() => (tm.set('T1', { next_action: 'merge' }), stopped), stopped, jobAt('running', { id: 'J1', kind }), jobAt('succeeded', { id: 'J1', kind })] },
+  })
+  return tm
+}
+
+for (const kind of ['land', 'sync']) {
+  test(`a ${kind} agent's prompt reads the merge guide whole, offers the blocked release and the resume forms tm accepts on it`, async () => {
+    const tm = stoppedLanding(kind)
+    const agents = (prompt, opts) => (/-agent:/.test(opts.label) && tm.resume('J1'), 'done')
+    await runWave({ args: ARGS, tm, agents })
+    const second = await runWave({ args: ARGS, tm, agents })
+    const prompt = second.work.find(w => /-agent:/.test(w.opts.label))?.prompt
+    assert.ok(prompt, 'a landing agent ran')
+    const token = kind === 'land' ? 'k2' : 'k1'
+    assert.ok(prompt.includes('Read tm guide merge and follow it.'), prompt)
+    assert.ok(!prompt.includes('from the step after its claim'), prompt)
+    assert.ok(prompt.includes(`tm task release T1 --agent wf-s1-T1 --token ${token} --blocked naming the decision or condition its node waits on`), prompt)
+    assert.ok(prompt.includes(`tm task heartbeat T1 --agent wf-s1-T1 --token ${token} -- <command>`), prompt)
+    assert.ok(prompt.includes('keeps its lease itself'), prompt)
+    assert.ok(prompt.includes(`tm section append T1:merge --agent wf-s1-T1 --token ${token} --file <path> before the resume or the release`), prompt)
+    assert.ok(prompt.includes(`--push --tip-failing <ids> --base-failing <ids>`), prompt)
+    assert.equal(prompt.includes('--own-defect "<finding>"'), kind === 'land', prompt)
+    assert.ok(!prompt.includes('<container-id>'), prompt)
+    assert.equal(prompt.includes('neither side of the merge is its work'), kind === 'sync', prompt)
+    assert.ok(!prompt.includes('one line'), prompt)
+  })
+}
+
+test('an investigate prompt offers the owner-decision release and no release on an edge or a condition', async () => {
+  const tm = investigating()
+  const [w] = await workOf(tm, () => (tm.set('T1', { status: 'FAILED', next_action: null }), 'done'))
+  assert.ok(w.prompt.includes('tm task release T1 --agent wf-s1-T1 --token k1 --blocked --decision'), w.prompt)
+  assert.ok(!w.prompt.includes('naming the edge'), w.prompt)
+  assert.ok(!w.prompt.includes('Report:'), w.prompt)
+})
+
+test('an implement prompt shows the heartbeat with the lease flags, the gate lane for what it is, and a git form for the worktree', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+  })
+  const [w] = await workOf(tm, () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done'), { ...ARGS, gateLane: 'ssh runner' })
+  assert.ok(w.prompt.includes('tm task heartbeat T1 --agent wf-s1-T1 --token k1 -- <command>'), w.prompt)
+  assert.ok(w.prompt.includes('Gate lane, where every suite, build or gate you run goes: ssh runner'), w.prompt)
+  assert.ok(w.prompt.includes('git -C <worktree>'), w.prompt)
+  assert.ok(w.prompt.includes('Sections:'), w.prompt)
+})
+
+test('a split review: repository reviewers get an exit for a question the code cannot answer that never releases, and the seam reviewer asks only the seam', async () => {
+  const tm = landedSpec(['a', 'b'])
+  const [a, , seam] = (await workOf(tm, closesOn(tm), { ...ARGS, reviewerTypes: REVIEWERS })).map(w => w.prompt)
+  assert.ok(a.includes('A question the code cannot answer is not a finding: name it in your reply.'), a)
+  assert.ok(a.includes('Never release the step'), a)
+  assert.ok(a.includes('read it as a whole'), a)
+  assert.ok(a.includes('read the whole diff') || a.includes('then end your turn'), a)
+  assert.ok(!a.includes('then close the step'), a)
+  assert.ok(seam.includes('asked of what is true only between the repositories'), seam)
+  assert.ok(!seam.includes('every question on every change'), seam)
+})
+
+test('a one-repository container review reads every part whole as well as what lies between parts', async () => {
+  const tm = landedSpec(['a'])
+  const [w] = await workOf(tm, closesOn(tm), { ...ARGS, reviewerTypes: REVIEWERS })
+  assert.ok(w.prompt.includes('read every part whole'), w.prompt)
+  assert.ok(!w.prompt.includes('only between its parts'), w.prompt)
+})
+
+test('a re-review names no finding-add line, and tells the reviewer to record none of its own', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('FIXED', 'review', { outcome: 'reject' }) },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review')) ] },
+  })
+  const [w] = await workOf(tm, () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done'), { ...ARGS, reviewerTypes: REVIEWERS })
+  assert.ok(w.prompt.includes('Record no finding of your own'), w.prompt)
+  assert.ok(!w.prompt.includes('finding add'), w.prompt)
+})
+
 test('a review of a sparse repository sets the claimed cone between the add and the reset', async () => {
   const tm = makeTm({
     chosen: [{ ...T1, action: 'review' }],
@@ -1630,4 +1843,44 @@ test('implement, fix and land prompts name the cone of each sparse repository an
   assert.ok(byLabel['fix:T1'].includes(WIDEN('/wt/core-T1', 'core', 'only the files at its root')), byLabel['fix:T1'])
   assert.ok(byLabel['merge-agent:T1'].includes(`${'Worktree: /est/.worktrees/land-T1'}`), byLabel['merge-agent:T1'])
   assert.ok(byLabel['merge-agent:T1'].includes(WIDEN('/est/.worktrees/land-T1', 'core', 'cobertura/A')), byLabel['merge-agent:T1'])
+})
+
+const rulesRun = async (extra, args = { ...ARGS, rulesDir: '/r' }) => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement') },
+    start: { T1: [() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1' }))] },
+    ...extra,
+  })
+  const run = await runWave({ args, tm, agents: () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done') })
+  return { ops: run.ops, rules: run.work[0].prompt.split('\n').filter(l => l.startsWith('Rules:')) }
+}
+
+test('the rules line lists the files tm rules names for the node', async () => {
+  const { rules } = await rulesRun({ rules: { T1: ['a.md', 'b.md'] } })
+  assert.deepEqual(rules, ['Rules: read /r/a.md, /r/b.md yourself before your first edit or probe; path-scoped rules do not load in a worktree.'])
+})
+
+test('a node no rule file applies to gets no rules line', async () => {
+  assert.deepEqual((await rulesRun({ rules: { T1: [] } })).rules, [])
+})
+
+test('a tm rules that fails leaves the agent the whole directory', async () => {
+  const { rules } = await rulesRun({ rulesExit: 1 })
+  assert.deepEqual(rules, ['Rules: read every file in /r yourself before your first edit or probe; path-scoped rules do not load in a worktree.'])
+})
+
+test('without rulesDir tm rules is never run and the prompt has no rules line', async () => {
+  const { ops, rules } = await rulesRun({}, ARGS)
+  assert.deepEqual(rules, [])
+  assert.ok(!ops.some(c => / rules /.test(c)))
+})
+
+test('a container reviewer and the seam reviewer may list the nodes under it, and each may read a job', async () => {
+  const tm = landedSpec(['a', 'b'])
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
+  const isolation = prompt => prompt.split('\n').find(l => l.startsWith('Isolation:'))
+  const [a, , seam] = work.map(w => isolation(w.prompt))
+  for (const verb of ['task list', 'plan list', 'job status']) assert.ok(a.includes(verb), `${verb}: ${a}`)
+  for (const verb of ['task list', 'plan list', 'job status']) assert.ok(seam.includes(verb), `${verb}: ${seam}`)
 })

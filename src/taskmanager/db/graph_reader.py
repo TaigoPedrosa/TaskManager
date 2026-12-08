@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 
 from taskmanager.core.enums import RelationType, VerificationType
 from taskmanager.core.models import (
-    Check,
     Condition,
     FileLock,
     Finding,
@@ -19,11 +18,9 @@ from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
 from taskmanager.db.job_repo import _row_to_job
 from taskmanager.db.node_repo import (
     _NODE_COLUMNS,
-    CHECK_COLUMNS,
     FINDING_COLUMNS,
     NOTE_COLUMNS,
     NodeRepository,
-    row_to_check,
     row_to_finding,
     row_to_note,
 )
@@ -34,8 +31,8 @@ _LIVE_JOB_STATES = (JobState.RUNNING.value, JobState.NEEDS_AGENT.value)
 
 @dataclass(frozen=True)
 class GraphData:
-    """Every node, relation, verification, condition, lease, file lock, live job, finding, check
-    and note: one read of `state.db`, grouped the way every reader already asks for it, so
+    """Every node, relation, verification, condition, lease, file lock, live job, finding, note
+    and proved row: one read of `state.db`, grouped the way every reader already asks for it, so
     `SnapshotBuilder` and its callers need no query per node."""
 
     nodes: dict[str, Node]
@@ -49,8 +46,11 @@ class GraphData:
     file_locks: list[FileLock]
     jobs: dict[str, list[Job]]
     findings: dict[str, list[Finding]]
-    checks: dict[str, list[Check]]
     notes: dict[str, list[Note]]
+    # The `depends_on` pairs of `relations` that hold only the source's own landing.
+    landing_edges: frozenset[tuple[str, str]] = frozenset()
+    # Each `(node_id, row_key)` some run saw red where the node's own work was absent.
+    proved: frozenset[tuple[str, str]] = frozenset()
     # One instant for the whole snapshot: every lease's liveness is judged against it, not
     # against the time each reader happens to ask.
     built_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
@@ -75,10 +75,14 @@ def read_graph(db: DatabaseManager) -> GraphData:
             revs = dict(conn.execute("SELECT id, rev FROM nodes").fetchall())
 
             relations: dict[RelationType, list[tuple[str, str]]] = {t: [] for t in RelationType}
-            for source, target, rel_type in conn.execute(
-                "SELECT source_id, target_id, relation_type FROM node_relations ORDER BY rowid ASC"
+            landing_edges: set[tuple[str, str]] = set()
+            for source, target, rel_type, stage in conn.execute(
+                "SELECT source_id, target_id, relation_type, stage FROM node_relations "
+                "ORDER BY rowid ASC"
             ).fetchall():
                 relations[RelationType(rel_type)].append((source, target))
+                if stage == ConditionStage.LANDING:
+                    landing_edges.add((source, target))
 
             verifications: dict[str, list[NodeVerification]] = {}
             for r in conn.execute(
@@ -142,12 +146,13 @@ def read_graph(db: DatabaseManager) -> GraphData:
                 finding = row_to_finding(r)
                 findings.setdefault(finding.node_id, []).append(finding)
 
-            checks: dict[str, list[Check]] = {}
-            for r in conn.execute(
-                f"SELECT {CHECK_COLUMNS} FROM node_checks ORDER BY node_id, number"
-            ).fetchall():
-                check = row_to_check(r)
-                checks.setdefault(check.node_id, []).append(check)
+            # A run that timed out says nothing about the code, so its red proves nothing.
+            proved = frozenset(
+                conn.execute(
+                    "SELECT DISTINCT node_id, row_key FROM verification_results "
+                    "WHERE passed = 0 AND timed_out = 0 AND on_own_branch = 0"
+                ).fetchall()
+            )
 
             notes: dict[str, list[Note]] = {}
             for r in conn.execute(
@@ -162,13 +167,14 @@ def read_graph(db: DatabaseManager) -> GraphData:
         nodes=nodes,
         revs=revs,
         relations=relations,
+        landing_edges=frozenset(landing_edges),
+        proved=proved,
         verifications=verifications,
         conditions=conditions,
         leases=leases,
         file_locks=file_locks,
         jobs=jobs,
         findings=findings,
-        checks=checks,
         notes=notes,
         built_at=built_at,
     )

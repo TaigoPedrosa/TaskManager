@@ -21,10 +21,20 @@ from pydantic import (
 
 from taskmanager.core.enums import EmbeddingProviderType
 from taskmanager.core.status import Action
+from taskmanager.db.connection import DB_BUSY_TIMEOUT
 from taskmanager.db.schema import claude_ids_as_tiers
-from taskmanager.db.strip import LIMIT_CAP, VERIFY_BUDGET, rewrite_stored, write_document
+from taskmanager.db.strip import (
+    LIMIT_CAP,
+    VERIFY_BUDGET,
+    VERIFY_TIMEOUT,
+    rewrite_stored,
+    write_document,
+)
 from taskmanager.engine.git import valid_branch
 from taskmanager.engine.sparse import check_directory
+
+# Defined beside the migration that reads it; re-exported so the engine reads one default.
+__all__ = ["VERIFY_TIMEOUT"]
 
 DEFAULT_KEY_ENV: Final = "TASKMANAGER_OPENAI_API_KEY"
 # Where a chain lands at the top when neither its spec's `land_on` nor its repository's
@@ -65,9 +75,6 @@ MIGRATIONS: Final = (
 # What a `sensitive:` key may name: a fix touching one of these gets one review scoped to its
 # findings before it lands.
 SENSITIVE_AREAS: Final = ("tenant", "rls", "crypto", "migration")
-# Seconds a test_command verification may run. The clock starts with the command, so a wait
-# for a shared runner's slot inside it counts too.
-VERIFY_TIMEOUT: Final = 60
 # Rows run at once, and the seconds one node's whole row set may take.
 VERIFY_JOBS: Final = 2
 GATE_BUDGET: Final = 180
@@ -126,9 +133,12 @@ KEYS: Final = (
     "repos",
     "dispatch.slots",
     "dispatch.max_strong",
+    "dispatch.max_standard",
+    "dispatch.max_light",
     "dispatch.wave_size",
     "codegraph.cache_commits",
     "archive.automatically_after_hours",
+    "db.busy_timeout",
     "sensitive_areas",
     "models.default",
     "models.merge",
@@ -137,9 +147,11 @@ KEYS: Final = (
     "harnesses",
 )
 
-# The estate's width, printed by `tm guide dispatch`: slots is how many steps its sessions hold at
-# once together, max_strong how many of those run on a models.strong id, and wave_size one tm-wave
-# run's batch, never above slots.
+# The estate's width. `tm guide dispatch` prints each value as a token and tells the dispatcher to
+# pass wave_size as a run's maxBatch: slots is how many steps its sessions hold at once together,
+# max_strong how many of those run on a models.strong id (max_standard and max_light cap the other
+# tiers the same way, unset meaning no cap below slots), and wave_size one tm-wave run's batch,
+# never above slots.
 DISPATCH_DEFAULTS: Final = {
     "slots": 10,
     "max_strong": 5,
@@ -186,6 +198,7 @@ _REPO_MAPPINGS: Final = (
     "push",
     "codegraph",
     "sparse",
+    "generated",
 )
 _VALID: Final = ", ".join(
     (
@@ -193,7 +206,7 @@ _VALID: Final = ", ".join(
         "harnesses.<name>.models.<light|standard|strong>",
         "repos.<repo>[.default_branch|.gates[.<main|parent>[."
         + "|.".join(GATE_KEYS)
-        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph|.sparse]",
+        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph|.sparse|.generated]",
     )
 )
 
@@ -331,6 +344,19 @@ class RepoConfig(BaseModel):
     # filled from the node's frontmatter. Unset: a full checkout.
     sparse: list[str] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
 
+    # Glob of the repository's generated files (`uv.lock`, `**/*.snap`) to the command that
+    # rebuilds them. A conflict made only of matching paths takes the target's side of each, runs
+    # the commands in the worktree and continues without an agent.
+    generated: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    @field_validator("generated")
+    @classmethod
+    def _are_globs_and_commands(cls, value: dict[str, str]) -> dict[str, str]:
+        for glob, command in value.items():
+            if not glob.strip() or not command.strip():
+                raise ValueError("a generated entry needs a glob and a command")
+        return value
+
     @field_validator("sparse")
     @classmethod
     def _are_cone_directories(cls, value: list[str] | None) -> list[str] | None:
@@ -364,6 +390,8 @@ class DispatchConfig(BaseModel):
 
     slots: int = Field(default=DISPATCH_DEFAULTS["slots"], gt=0)
     max_strong: int = Field(default=DISPATCH_DEFAULTS["max_strong"], gt=0)
+    max_standard: int | None = Field(default=None, gt=0)
+    max_light: int | None = Field(default=None, gt=0)
     wave_size: int = Field(default=DISPATCH_DEFAULTS["wave_size"], gt=0)
 
 
@@ -379,6 +407,13 @@ class ArchiveConfig(BaseModel):
 
     # 0 never archives on its own; `tm spec archive` still moves a spec by hand.
     automatically_after_hours: int = Field(default=72, ge=0)
+
+
+class DbConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Seconds a connection to state.db waits for the write lock; 0 fails at once.
+    busy_timeout: int = Field(default=DB_BUSY_TIMEOUT, ge=0, le=LIMIT_CAP)
 
 
 class ModelsConfig(BaseModel):
@@ -434,6 +469,7 @@ class ProjectConfig(BaseModel):
     dispatch: DispatchConfig = Field(default_factory=DispatchConfig)
     codegraph: CodegraphConfig = Field(default_factory=CodegraphConfig)
     archive: ArchiveConfig = Field(default_factory=ArchiveConfig)
+    db: DbConfig = Field(default_factory=DbConfig)
     sensitive_areas: list[str] = Field(default_factory=lambda: list(SENSITIVE_AREAS))
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     harness: str = Field(default=DEFAULT_HARNESS, pattern=f"^{HARNESS_NAME.pattern}$")
@@ -534,6 +570,7 @@ def _repo_key(key: str) -> RepoKey | None:
         "push",
         "codegraph",
         "sparse",
+        "generated",
     } & set(repo.split(".")):
         return None
     return RepoKey(repo, tuple(below.split(".")) if below else ())
@@ -733,13 +770,16 @@ class ConfigStore:
         }
         return _carry_wave_size_over(flat)
 
-    def migrate_stored(self, wrappers: Sequence[str]) -> list[str]:
+    def migrate_stored(
+        self, wrappers: Sequence[str], timeouts: Sequence[tuple[str, int]] = ()
+    ) -> list[str]:
         """Rewrites the stored file as state migration 12 does, `run_wrapper`, while unset, taking
-        the first of `wrappers`, and returns one line per key it changed; with none, the file is
-        not written. Read and written raw, under the lock: the file may not read through the
-        model until it is rewritten."""
+        the first of `wrappers` and `verify_timeout` raised to the largest of the row `timeouts`
+        taken out, and returns one line per key it changed and per row above the limit; with no
+        key changed, the file is not written. Read and written raw, under the lock: the file may
+        not read through the model until it is rewritten."""
         with self._locked():
-            done = rewrite_stored([], self._load(), wrappers)
+            done = rewrite_stored([], self._load(), wrappers, timeouts)
             if done.document is not None:
                 write_document(self.path, done.document)
             return done.lines

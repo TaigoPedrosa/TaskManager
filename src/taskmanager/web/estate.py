@@ -6,6 +6,7 @@ and every dependency's merge; what is still to come is read off `simulate`; a st
 """
 
 import hashlib
+import heapq
 import json
 import logging
 import subprocess
@@ -21,9 +22,11 @@ from typing import Any, Final, cast
 from taskmanager.core.enums import CONTAINERS, LedgerCommand, NodeKind, RelationType
 from taskmanager.core.lifecycle import Caps, advance, claim, next_action
 from taskmanager.core.models import LedgerEvent, Node
-from taskmanager.core.status import IN_STEP, Action, Event, FindingState, Status
+from taskmanager.core.models.verification import VerificationRecord
+from taskmanager.core.status import IN_STEP, Action, ConditionStage, Event, FindingState, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
+from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine.archive import FINISHED
@@ -117,9 +120,11 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
     work = [i for i, n in nodes.items() if n.kind != NodeKind.DECISION]
 
     deps, dependents, missing = _depends_on(stores, nodes)
+    landing = _landing_edges(stores)
     blocked = {i: _blocked(nodes[i], home[i], missing.get(i, [])) for i in work}
     sections = {k: v for s in reversed(stores) for k, v in _sections(s).items()}
     events = {k: v for s in stores for k, v in _events(s, home).items()}
+    last = {k: v for s in stores for k, v in _last_results(s).items()}
 
     runs: dict[str, list[dict[str, Any]]] = {}
     for node_id in work:
@@ -153,7 +158,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             instances[node_id],
             lands.get(node_id),
             _files(nodes[node_id], home, sections, git),
-            events.get(node_id, []),
+            _failing(nodes[node_id], home[node_id], last),
         )
 
     decisions = []
@@ -163,7 +168,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         if node.kind == NodeKind.DECISION:
             with _at(node_id):
                 decisions.append(
-                    _decision(node, home, dependents, sections, events.get(node_id, []))
+                    _decision(node, home, dependents, landing, sections, events.get(node_id, []))
                 )
 
     document: dict[str, Any] = {
@@ -220,6 +225,20 @@ def _depends_on(
     return deps, dependents, missing
 
 
+def _landing_edges(stores: list[_Store]) -> set[tuple[str, str]]:
+    """Every `depends_on` pair that holds only its source's landing, in either store."""
+    found = {e for s in stores for e in s.snap.graph_data().landing_edges}
+    with stores[1].db.get_state_connection() as conn:
+        found.update(
+            conn.execute(
+                "SELECT source_id, target_id FROM external_relations "
+                "WHERE relation_type = ? AND stage = ?",
+                (RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
+            ).fetchall()
+        )
+    return found
+
+
 def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
     """What `node` waits on as `[id, kind]`, in the order `tm task get` prints `blocked_by`:
     `edge` its own dependency (a missing one first), `inherited` one of a container above it,
@@ -253,6 +272,18 @@ def _sections(store: _Store) -> dict[tuple[str, str], str]:
 
 def _events(store: _Store, home: Mapping[str, _Store]) -> dict[str, list[LedgerEvent]]:
     return LedgerRepository(store.db).events_of(i for i, s in home.items() if s is store)
+
+
+def _last_results(store: _Store) -> dict[tuple[str, str], VerificationRecord]:
+    return NodeRepository(store.db).last_verification_results()
+
+
+def _failing(node: Node, store: _Store, last: Mapping[tuple[str, str], VerificationRecord]) -> int:
+    """How many of the node's rows failed on their latest run."""
+    rows = store.snap.graph_data().verifications.get(node.id, [])
+    return sum(
+        1 for v in rows if (r := last.get((node.id, v.row_key))) is not None and not r.passed
+    )
 
 
 def _runs(
@@ -326,7 +357,8 @@ def _simulated(
     hot: Stores, project: ProjectConfig, now: datetime, open_steps: int
 ) -> dict[str, list[tuple[int, str]]]:
     """Each node's steps `simulate` schedules past the one in flight, as (k, step), k = 1 now.
-    Every wave is `dispatch.slots` wide, `dispatch.max_strong` of it on a strong id. The first
+    Every wave is `dispatch.slots` wide, at most `dispatch.max_strong`, `dispatch.max_standard` and
+    `dispatch.max_light` of it on each tier, and every spec's steps count. The first
     chooses only what every session's running steps and reservations leave free, as
     `tm wave discover` does: each lease with a TTL alive at `now` fills a slot, since the web never
     sweeps a lapsed one, and so does each reserved node; the running steps then settle in it.
@@ -340,6 +372,8 @@ def _simulated(
         view.snapshot,
         size=project.dispatch.slots,
         max_strong=project.dispatch.max_strong,
+        max_standard=project.dispatch.max_standard,
+        max_light=project.dispatch.max_light,
         specs=None,
         cached_conditions=repos.cache.all_conditions(repos.condition_ttl),
         gated=gated_repos(project),
@@ -465,11 +499,26 @@ def _place(
     # A dependency is placed before what waits on it. Finished instances first: they never wait
     # on one that is not, and an instance not yet placed reads as wave 0.
     order = list(TopologicalSorter(waits).static_order())
-    for node_id in order:
-        wave, floor = 0, after(node_id)
-        for inst in instances[node_id]:
-            if inst.state == "done":
-                inst.wave = wave = max(wave + 1, floor)
+    # In the order the steps ran, so a step lands past every step that had ended when its own
+    # run began; a dependency that ran later than its dependent still places first.
+    rank = {n: i for i, n in enumerate(order)}
+    finished = sorted(
+        (
+            (datetime.fromisoformat(inst.runs[-1]["start"]), rank[node_id], pos, node_id, inst)
+            for node_id in order
+            for pos, inst in enumerate(instances[node_id])
+            if inst.state == "done"
+        ),
+        key=lambda item: item[:3],
+    )
+    ended: list[tuple[datetime, int]] = []
+    settled, last = 0, dict.fromkeys(instances, 0)
+    for began, _, _, node_id, inst in finished:
+        while ended and ended[0][0] < began:
+            settled = max(settled, heapq.heappop(ended)[1])
+        inst.wave = max(last[node_id] + 1, after(node_id), settled + 1)
+        last[node_id] = inst.wave
+        heapq.heappush(ended, (datetime.fromisoformat(inst.runs[-1]["end"]), inst.wave))
     hist_max = max((i.wave for insts in instances.values() for i in insts), default=0)
     for node_id in order:
         floor = max(after(node_id), hist_max + last_k + 1)
@@ -487,8 +536,8 @@ def _place(
     lands: dict[str, int | None] = {}
     for node_id, node in nodes.items():
         if node.kind in CONTAINERS:
-            last = max((merged(c) for c in snap(node_id).children(node_id)), default=0)
-            lands[node_id] = last + 1 if last else None
+            landed = max((merged(c) for c in snap(node_id).children(node_id)), default=0)
+            lands[node_id] = landed + 1 if landed else None
     total = max([hist_max + 1, *(i.wave for insts in instances.values() for i in insts)])
     return hist_max, total, lands
 
@@ -502,10 +551,9 @@ def _node(
     instances: list[_Instance],
     land: int | None,
     files: list[list[Any]],
-    events: list[LedgerEvent],
+    failing: int,
 ) -> dict[str, Any]:
     snap, data = store.snap, store.snap.graph_data()
-    verify = next((e for e in reversed(events) if e.command == "verification_run"), None)
     return {
         "id": node.id,
         "kind": node.kind.value,
@@ -533,13 +581,7 @@ def _node(
         "findings_open": sum(
             1 for f in data.findings.get(node.id, []) if f.state == FindingState.OPEN
         ),
-        "verify": None
-        if verify is None
-        else {
-            "passed": verify.payload.get("passed"),
-            "count": verify.payload.get("count"),
-            "at": verify.timestamp.isoformat(),
-        },
+        "verify_failing": failing,
     }
 
 
@@ -553,6 +595,7 @@ def _decision(
     node: Node,
     home: Mapping[str, _Store],
     dependents: Mapping[str, list[str]],
+    landing: set[tuple[str, str]],
     sections: Mapping[tuple[str, str], str],
     events: list[LedgerEvent],
 ) -> dict[str, Any]:
@@ -560,7 +603,7 @@ def _decision(
     answer = data.answer
     subject = data.subject or data.raised_by
     holds = dependents.get(node.id, [])
-    about = subject or (holds[0] if holds else None)
+    about = data.subject or (holds[0] if holds else data.raised_by)
     at = answer.answered_at if answer else data.withdrawn_at
     return {
         "id": node.id,
@@ -579,6 +622,7 @@ def _decision(
         "withdrawn_reason": data.withdrawn_reason,
         "attachments": node.frontmatter.get("attachments") or [],
         "holds": holds,
+        "landing": [h for h in holds if (h, node.id) in landing],
         "subject": subject,
         "spec": _top_of(about, home) if about is not None and about in home else None,
         "previous": _previous_answer(events),

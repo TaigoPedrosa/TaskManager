@@ -12,6 +12,7 @@ from lifecycle_estate import (
     git,
     make_estate,
     on_branch,
+    proved,
     stored,
     unsynced,  # noqa: F401
 )
@@ -78,6 +79,7 @@ def landing(claims: Claims) -> Completion:
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None
     worktree = Path(claimed.worktree)
     commit(worktree, "feature.py", "x = 1\n", "feature")
+    proved(claims, "T1")
     claims.complete("T1", token=claimed.token)
     engine = attach_landing(claims)
 

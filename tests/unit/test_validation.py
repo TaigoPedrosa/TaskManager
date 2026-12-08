@@ -308,10 +308,9 @@ BUSY_T = SnapNode("T", TASK, status=Status.IMPLEMENTING, busy=True)
         (replace(BUSY_T, status=Status.DEFERRED), [("T", "X")]),
         (replace(BUSY_T, status=Status.READY), [("T", "X")]),
         (replace(BUSY_T, parent="P"), [("T", "X")]),
-        (BUSY_T, [("T", "X"), ("T", "D")]),
         (BUSY_T, []),
     ],
-    ids=["deferred", "reset", "moved", "decision-linked", "edge-dropped"],
+    ids=["deferred", "reset", "moved", "edge-dropped"],
 )
 def test_a_busy_node_refuses_every_change_of_state_place_or_waits(
     after_node: SnapNode, after_edges: list[tuple[str, str]]
@@ -325,6 +324,13 @@ def test_a_busy_node_refuses_every_change_of_state_place_or_waits(
 def test_a_busy_node_may_gain_a_dependency_for_its_next_claim() -> None:
     before = snap(BUSY_T, SnapNode("X", TASK))
     after = snap(BUSY_T, SnapNode("X", TASK), edges=[("T", "X")])
+    assert rules(before, after, {"T"}) == []
+
+
+def test_a_busy_node_may_gain_a_decision_that_takes_effect_when_its_step_ends() -> None:
+    others = [SnapNode("X", TASK), SnapNode("D", DECISION, status=DecisionStatus.OPEN)]
+    before = snap(BUSY_T, *others, edges=[("T", "X")])
+    after = snap(BUSY_T, *others, edges=[("T", "X"), ("T", "D")])
     assert rules(before, after, {"T"}) == []
 
 

@@ -29,8 +29,8 @@ def _row_to_job(row: tuple[Any, ...]) -> Job:
 
 
 class JobRepository:
-    """Landing and sync jobs, and the branch locks their compare-and-swap runs under. Both live in
-    `state.db`, so a job row and the node status it moves commit together."""
+    """Landing, sync and command jobs, and the branch locks a landing's compare-and-swap runs
+    under. Both live in `state.db`, so a job row and the node status it moves commit together."""
 
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr

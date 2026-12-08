@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from taskmanager.core.lifecycle import Caps, Cycle, advance, claim, next_action, reopen, reset
+from taskmanager.core.lifecycle import Caps, Cycle, advance, claim, next_action, reopen
 from taskmanager.core.status import Action, Event, Outcome, Status
 
 S = Status
@@ -164,13 +164,10 @@ def test_an_investigation_that_ends_without_closing_stays_spent(event: Event) ->
     assert next_action(failed) is None
 
 
-def test_reopen_and_reset_keep_the_count_and_clear_the_resume_point() -> None:
+def test_reopen_keeps_the_count_and_clears_the_resume_point() -> None:
     failed = Cycle(S.FAILED, resume_at=S.REVIEWED, investigations=1)
     assert reopen(failed, False).investigations == 1
     assert reopen(failed, False).resume_at is None
-    reset_to = reset(failed, S.READY, None)
-    assert reset_to.investigations == 1
-    assert reset_to.resume_at is None
 
 
 def test_progress_clears_a_stale_resume_point() -> None:

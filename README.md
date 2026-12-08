@@ -225,9 +225,33 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   wrapper they carried in `run_wrapper`, and clamps every stored limit to 600 s.
 - Each gate declares `junit` or `failing_pattern`; until one is set, the repository's nodes are
   held.
-- A check row that names tests outside its task's `declared_files`, runs them in parallel, or
+- A verification row that names tests outside its task's `declared_files`, runs them in parallel, or
   substitutes anything but `$(mktemp -d)` is refused, and holds its task's next claim. Rewrite it
   with `tm verify add` and `tm verify remove`.
+
+## Upgrading to 0.3.30
+
+- `state.db` and `archive.db` move to schema 23. Run `tm db migrate` once in each existing
+  project; it keeps every lease. It keys the `investigate` option of every stored failed decision
+  `reopen`, records a proving result for every verification that exists, so
+  no existing task is held as unproved, folds each finding's `rule` into its text as a last line
+  `rule: <text>`, and drops the checks table, which `tm check` and `tm finding add --rule` no longer
+  write. An `attestation` section and the `gate_lane` and `soft_depends_on` keys are refused;
+  `tm restore` of an older export skips them.
+- Every command run under a claim is refused without the claim's `--token`, or with an `--agent` or `--token` other than the live lease's, and renews
+  the lease: `tm task complete`, `release`, `heartbeat`, `review`, `declare`, `tm finding
+  add|close|dispute`, `tm note add`, `tm section append`, `tm verify replace` and `tm job resume`.
+- A task is held until each verification has been seen red where its work is absent
+  (`tm verify run <id>`), and a spec's first claim waits for `tm gate run <repo> --spec <spec-id>`.
+  `tm task complete` refuses a branch whose verifications did not pass at its tip.
+- The dispatch width has a cap per tier: `dispatch.max_standard <n>` and `dispatch.max_light <n>`
+  beside `dispatch.max_strong`, each unset meaning no cap below `dispatch.slots`. The web's wave
+  total is the schedule over every spec at that width. `db.busy_timeout <seconds>` sets how long a
+  write waits for the lock (60 by default). A downgrade below 0.3.30 first removes
+  `dispatch.max_standard`, `dispatch.max_light` and `db.busy_timeout` from
+  `.taskmanager/config.yaml`. `repos.<repo>.generated` maps a glob to the command that rebuilds a
+  generated file a landing conflict touches.
+- A `tm-wave` workflow of this release refuses a `tm` of another version: reinstall both together.
 
 ## Development
 

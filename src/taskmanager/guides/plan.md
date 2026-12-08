@@ -1,202 +1,147 @@
 # Writing a plan
 
-For the agent authoring new work: turn an intent into a document `tm import` accepts, so every node is claimable, lands where it should and is provable without asking its author anything.
+For the session that turns an approved design into plans and tasks, or adds a task later: work cut so that an agent holding only what tm prints for its task can build it, tm can prove it, and as many tasks as possible run at once.
 
-## 1. Write the document
+A spec holds the design and lands on a branch, its **target**; a plan is a branch of work under it; a task is one implementer's change. All three are **nodes**, and a plan or a spec is a **container**. tm moves a node through steps (implement, review, fix, landing), each started by a **claim**. What you write has three readers:
 
-One YAML file (`--format json` and `markdown` parse the same shape). A `spec` is the standing intent, a `plan` is a shippable slice of it, a `task` is one agent's unit of work.
+- The task's implementer, and whoever fixes or investigates it later, reads its **brief**, which `tm render <task-id> --view subagent` prints: the task's frontmatter, sections and verifications, and its direct parent's `context` and `overview` sections. It shows no dependency; its `decisions:` give each answered **decision**, a question put to **the owner** (the human who answers them), on the node's or an ancestor's `depends_on`, with the option chosen and the owner's note.
+- A reviewer reads the code and never the brief.
+- A **landing**, tm merging a node's branch into the branch it lands on, reads no section: it runs verifications and a **gate**, the repository's `repos.<repo>.gates.main` command at a landing on the target, whatever that branch is called, and `repos.<repo>.gates.parent`, where set, at any other.
 
-```
-spec:     one; required for any plan not already under a spec
-plans:    a list; each carries its own tasks
-  tasks:  a list; also allowed at top level, where the tasks hang off the spec
-```
+So what must hold is an `acceptance` line in a brief with a **verification**, an entry of the task's `verifications`, that fails without it, and what a task waits on is a record tm evaluates (§2). A sentence in the design, a report or a section the brief does not print reaches none of the three.
 
-To add plans under a spec already in the database, write `spec: {id: <spec-id>}`: a spec named by its id alone keeps its title, its other fields and its sections, and the plans land under it. Without `spec:`, a plan already under a spec stays there, and a document holding any other plan is refused, since that plan would belong to no spec.
+The plan is done when `tm import` has accepted it, every verification has failed for want of its deliverable, each repository's gate has passed on the target, every brief reads as a whole assignment and `tm wave discover` offers the first tasks, or, while a decision you raised is open, when everything it does not block is in that state: the session then stays on the monitor (§8) and is done once the answer is written into every node it binds (§7).
 
-Every node takes the fields below; `verifications` and `target_repo` act only on tasks, and `land_order` only on plans and specs.
+## 1. Cut the work into tasks
 
-| Field | What it means |
-|:--|:--|
-| `id` | Yours to choose and permanent. Prefix a child with its parent (`NOTIFY`, `NOTIFY-EMAIL`, `NOTIFY-EMAIL-SENDER`): it reads as a path and sorts with its siblings. |
-| `title` | One line, what the change is. |
-| `priority` | 1-100, default 50. Raise it to break a tie in discovery, not to express importance. |
-| `ordinal` | Display order; the position in the list when omitted. |
-| `target_repo` | The directory, under the tm root, the task's branch is cut in; `.` when the tm root is itself the repository. Per node and **not inherited**: set it on every task. A task without one cannot be implemented. `tm import`, `tm task add --repo` and `tm task update --repo` refuse a directory that is not a git working tree under the tm root, and name the ones that are. |
-| `acceptable_models` | Tiers, cheapest first, or a pinned model id. See §3. |
-| `review`, `fix`, `merge` | How the node reaches its spec's target branch. See §4. |
-| `requires` | Capabilities the agent needs, such as `figma`. See §3. |
-| `conditions` | States outside the corpus the node waits on, each with its command. See §5. |
-| `land_order` | On a plan or spec: the order its repositories land in. See §4. |
-| `frontmatter` | Free keys, rendered into the brief's frontmatter. See §2. |
-| `sections` | A map of key to text, in the order they appear in the brief. See §2. |
-| `depends_on` | Ids this node cannot start before. See §5. |
-| `verifications` | Machine checks. See §6. |
+A task is the smallest change after which its branch is correct and complete on top of the tasks it depends on and nothing else, so that it **stands alone**: a stored value (a field, an enum member, a config key) lands with everything that writes, reads and tests it, however large that makes the task, because a value nothing reads is unproved. A function is correct with no caller, so code that only calls new code is a task that depends on it (§2), and so is a reader in another repository, since a task changes only one.
 
-Never write `kind`: position decides it. Never write `status`: a new node is `READY`, and only the claim and its verbs move it. Any key a document omits keeps the node's current value on a re-import: frontmatter merges key by key; set a key to null to remove it.
+`declared_files`, in the task's frontmatter, is its whole write set: every repo-relative path it creates, changes, deletes or moves (both names), tests included, written literally. A claim locks them, `tm task complete` refuses a branch that changed any other, a migration file aside, and a task that declares a path a started task declares waits until that task's code is on a branch it builds on: changes that share a path run in turn whatever the cut. Weigh two cuts below: one task for both, or the shared path's edits moved into the task that joins them, so each side is proved without that path and both run at once. Two tasks in a row on one path are right only where another task waits on only one of them. Two kinds of path stand apart:
 
-## 2. Sections and frontmatter
+- A file whose name `tm config get repos.<repo>.unlocked_files` lists (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`, `Gemfile`, `build.gradle`, `build.gradle.kts` and their lockfiles unless set) is never locked and needs no entry and no wait; any other manifest is declared.
+- A declared path matching `repos.<repo>.migrations` (`**/migrations/**` among them unless set) makes the task a migration writer; tm reads this from declared paths and declares an unlisted migration file only when the step that wrote it closes, after the turn it owed, so the plan names each migration file. A repository's migration writers run one at a time, each waiting until the one before is on a branch it builds on, which across plans is that whole plan's landing, in the order their edges set: draw an edge wherever one migration's number or parent revision follows another's.
 
-Section keys, in this order where they apply: `objective` (what is true when it is done), `acceptance` (what must hold when it is done, one line each, each proved by a verification or by the spec's test plan), `body` (how, where the how is not obvious), `context` (what the agent would otherwise have to go and read), `attestation` (a signed claim for work no assertion can measure). The header is `## <Key>` unless a section is given as `{header, content, ordinal}` instead of plain text. tm writes `:merge`, `:reopen` and `:deferral` itself, or its agents do; a review's findings and an implement's checks and notes are records (`tm finding list`, `tm check list`, `tm note list`), not sections.
+A plan is a branch, `tm/<plan-id>`: its tasks land on it and it lands on the spec's branch, `tm/<spec-id>`, which lands on the target. A task that depends on a task of another plan waits until that whole plan has landed on the spec's branch. So tasks that build side by side share a plan, and a second plan is cut only for work that must land or be reviewed apart.
 
-Work this node deliberately leaves open is never a section: it is its own spec, plan or task, with `depends_on` naming this node so it waits on it instead of hiding in prose nobody discovers. tm refuses a section keyed `owed` and says so.
+Two things are not tasks: a question only the owner can settle is a decision (§8), and a fact you can find out is found now, by you, and written into the brief that uses it. Work a task leaves for later is a task of its own whose `depends_on` names the first.
 
-Put shared context on the **plan**. Only the direct parent's `context` and `overview` reach `tm render <id> --view subagent`; a spec's sections never do.
+A **contract** is a signature, format or id scheme one task writes and another reads. Its round trip through the real writer and the real reader, like each seam test (the real producer run into the real consumer), boot test (a composition root started) and end-to-end flow in the design's test plan, belongs to a task that depends on every task whose code it runs: the task that joins them, else a task of its own.
 
-Frontmatter keys the estate reads:
+Before writing the document, lay out the cuts the work admits (where it admits only one, say why) and state for each what it commits (the tasks, and what each leaves on its branch), what it forecloses (the order work lands in, each contract fixed before any code exists), which tasks wait, and the code you read that shows each task stands alone. Of the cuts in which every task stands alone, take the one that finishes soonest with every ready task running at once: the one whose longest chain of waits holds the least work, a shared path and a migration writer's turn counting as waits. Write each plan's cut, the cuts you rejected for it and the reason into that plan's `body`, and the cut into plans into the first plan's `body` alone: `tm render <plan-id> --view full` prints a `body`, and no task's brief shows it.
 
-- `declared_files`: every repo-relative path the task will create or modify. This is what an implement or fix claim locks and what discovery keeps disjoint, so an unlisted file is a collision nobody sees and a listed file nobody touches holds a task out of a wave for nothing. Tests count.
-- `review_models`: who reviews this node, as tiers (or pinned model ids), cheapest first; tm runs the review on the first. A task that is cheap to write can be expensive to check, and a migration, a row-level security policy or a crypto boundary is reviewed on the strongest model whatever wrote it.
-- `sensitive`: where a fix of this node is re-reviewed before it lands, as one of the areas `tm config` key `sensitive_areas` lists (`tenant`, `rls`, `crypto` and `migration` unless set), or a list of them: `sensitive: migration`, `sensitive: [tenant, rls]`. tm refuses any other name. A node that writes a migration, a path matching one of its repository's `repos.<repo>.migrations` globs (`**/migrations/**` among them unless set) in its `declared_files` or in a step's commits, is sensitive without the key. A sensitive node's fix gets one re-review, scoped to its open findings; every other fix lands without one.
-- `soft_depends_on`: ids this task builds against a stub until they land. It creates no edge and holds nothing back; it tells the implementer what the stub is for.
-- `gate_lane`: where this task's own gate can run. It is a claim about this task's files, so its author owns it.
-- `commit`: on a spec only, the subject of the one commit the spec lands as in each repository, a string or a map from repository name to string. `/taskmanager:plan` writes it as `<type>(<spec-id>): <goal in this repo>`; absent, the subject is `<spec-id>: <spec title>`, and a plan's is always `<plan-id>: <plan title>`. No body or trailer is added. On a spec already in the database, `tm task update <spec-id> --set commit='{core: "feat(NOTIFY): send email"}'`.
-- `land_on`: on a spec only, the branch every node under it lands on, such as `feature/notify`, `release/2.4` or `fix/login-timeout` (§4). tm refuses it on a plan or task, and refuses a name `git check-ref-format --branch` rejects. On a spec already in the database, `tm task update <spec-id> --set land_on=<branch>`; on a new one, `tm spec add "<title>" --land-on <branch>`.
+## 2. Draw the waits
 
-## 3. Models and capabilities
+Every wait takes a task out of what can run now, so draw one only where the task is wrong without it.
 
-`acceptable_models` lists tiers, cheapest first, and decides the implement route: tm takes the first. An **empty list reads as the project's `models.default`**, not the strongest model. A tier is `light`, `standard` or `strong`, and the claim's harness profile turns it into a model (`tm guide dispatch`, §3); a pinned model id of any vendor is also accepted and runs as written, so reach for one only when a node needs that exact model. `review_models` takes the same values. Reviews, fixes and landings follow from it, from `review_models` and from `models.merge` and `models.strong`, as `tm guide dispatch` lists; tm prints the resolved model and the tier it came from (`route`) with every claim.
+- **An edge**, `depends_on: [<id>]`: the task calls that node's code, edits a file after it, or reads a schema or a generated file it produces. Two tasks that change one schema or one shared table are not disjoint whatever their file lists say: give them an edge, or one task that owns it. tm holds the task until that code is on a branch it builds on. A container's own `depends_on` holds every node under it, and an edge to a container waits until the whole container has landed. Two tasks that meet only at a contract and run none of each other's code take no edge: each builds against the contract in their plan's `context` (§4), and no task lands a stand-in for another task's code.
+- **A decision**: `--blocks` when it is raised (§8), or its id in `depends_on`.
+- **A condition**, for a state outside tm that a command can test (an approval, a credential, a tag another repository cuts): `conditions: [{needs, command, stage}]`, where `command` exits 0 once the state holds and `stage` is `claim` (the default: the task does not start) or `landing` (only its landing waits). A state no command can test is a decision.
 
-`requires` names what the agent must be able to reach — `figma` for a node read against a design frame, say. The dispatcher routes the node to an agent type that serves it, or to the default agent, which reaches every connected tool.
+`priority` (1 to 100, default 50) orders the nodes waiting for the same kind of step when the dispatcher, the session that starts the steps, has fewer free slots than nodes to start: raise it on the task the longest chain waits on.
 
-## 4. Where a node lands: `review`, `fix`, `merge`
+## 3. Choose where code lands and what reviews it
 
-Every spec lands on a target branch, and so in the end does every node under it. Its `land_on` (§2) names that branch, and that is the normal case: a spec's work belongs on a feature, release or fix branch of its own, and tm lands it there and goes no further. Taking that branch on to environments and to `main` is the developer's. A spec with no `land_on` lands on `repos.<repo>.default_branch` in each repository it touches, `main` unless the project sets it. A landing is local: `repos.<repo>.push` (default `false`) decides whether tm pushes it, and with it off the target is a local branch that tm uses as it is and never fast-forwards. A target that does not exist yet is cut at the first claim from `<remote>/<target>` when the remote has that branch, else from `<remote>/<default_branch>`; with `push` on, the first landing creates it on the remote with its push. `tm task get <id> --yaml` prints the branch a node's chain lands on as `lands_on`.
+A review and a landing each cost waiting and agent time, so each is placed by what a miss there costs.
 
-- `merge: parent` (the default for every child) cuts the node's branch from the branch of the plan or spec above it, `tm/<parent-id>`, and lands it there. It reaches the spec's target only when that parent lands, as part of the parent's one squashed commit (`tm guide overview`, "Plans and specs"). A spec cannot land on a parent.
-- `merge: spec` cuts the node's branch from the target (the local branch, or `<remote>/<target>` where the repository pushes) and lands it there directly, as a `--no-ff` merge. A spec's own `merge` is `spec`, and `main` is a branch, never a `merge` value.
-- `review` puts a review after implement, or for a plan or spec, after its landing; `fix` makes this node fix its own rejections, and needs `review`. A spec has both on by default, and so does a task with no reviewed plan or spec above it; a plan has both off. A child under a reviewed ancestor, the nearest one at any depth, takes `review: false` and `fix: false` and `merge: parent`, because that ancestor's one review covers what lands on its branch; a sensitive child (§2) keeps `review` and `fix` on, and an explicit flag still wins. A child there with `review` off and `merge: spec` is refused: its code would reach the target unreviewed.
+The spec's target is the branch its frontmatter `land_on` names, else each repository's `repos.<repo>.default_branch`. Three fields route every node to it: `merge` (`parent`, onto the branch of the plan or spec above it, or `spec`, onto the target), `review` (a review follows a task's implement step, or a container's landing) and `fix` (the node fixes what that review rejects). Written nowhere, they give the first row:
 
-One wait never joins two targets. A `depends_on` edge from a node whose spec lands on one branch to a node whose spec lands on another is refused where it is written (an import, `tm task depends`, the web), naming both branches, and so are two open migration writers in one repository landing on different targets. Remove the edge, land one first, or land both on one target.
+| Written | Buys | Costs |
+|:--|:--|:--|
+| Nothing | Each task lands on its plan's branch, each plan on the spec's branch, and the spec on its target as one commit per repository, which one review then reads; a rejection's fix continues its own branch with the target merged in. | A defect is found after everything was built on it; until the spec lands, only each task's verifications guard it, and `gates.parent` where the project sets one. |
+| `review: true` and `fix: true` on a task | Its own review, and the fix of what it rejects, before the task lands. | Both, before any dependent starts. |
+| `sensitive: <area>` in a task's frontmatter, or a declared migration path | The row above, and one re-review of the fix. | The row above, the re-review, and a failed task when it rejects; the spec, and a reviewed plan above the task, get the same re-review of their own fix and fail when it rejects. |
+| `review: true` and `fix: true` on a plan | A review of the plan's one commit once it is on the spec's branch. | A second review of code the spec's review reads again. |
+| `merge: spec`, `review: true` and `fix: true` on a task | The task lands on the target alone, so a task of another plan that depends on it waits on it alone. | Its own review is the only one it gets, since the spec's reads only what lands on the spec's branch; its landing runs `gates.main`; every task of the spec it depends on lands the same way. |
 
-A plan is a branch. A task uses another plan's code only after that whole plan has landed on the spec's branch, so an edge to a task in another plan waits like an edge on that plan. Tasks that can build side by side share a plan. Cut a second plan only where its work must land or be reviewed on its own.
+`<area>` is one of the project's `sensitive_areas` (`tenant`, `rls`, `crypto` and `migration` unless set), or a list of them. tm turns `review` and `fix` on for a node once `sensitive` is set on it or a step's close writes a migration path.
 
-Two shapes cover most work:
+tm takes the third row itself for a declared migration path. Take any other row below the first only after writing into the plan's `body` what a defect in that node costs when only the spec's review finds it and which tasks' waits the row changes. Before the last row, weigh its alternatives: one plan for both tasks, or the whole-plan wait.
 
-- **One review for the whole spec** (the default). Write no `review`, `fix` or `merge` anywhere; mark a critical task `sensitive:` so it keeps its own review. Every task lands on its plan's branch, each plan on the spec's branch, and the spec lands on its target as one commit per repository, where its one review reads that commit: `LANDED` until an approval completes it. A rejection's fix continues its own branch with its target merged in, and folds into the spec's one commit while nothing else holds the range (`tm guide merge`).
-- **A plan reviewed on its own.** The plan's document carries `review: true` and `fix: true`, and its landing on the spec's branch is reviewed the same way. A task may keep its own review with `review: true` and `fix: false`: a rejection then lands on its parent's branch unfixed, and the parent's review is where it gets fixed. tm refuses `review` without `fix` anywhere else, because a rejection nobody below fixes must land where a review above will see it.
+`acceptable_models` lists tiers (`light`, `standard`, `strong`), cheapest first: the first implements, the last fixes a rejected review, and an empty list is the project's `models.default`. Name the cheapest tier that can build the task from its brief; on a node whose review runs on `strong`, name `strong` after it, so the fix of what that review rejects runs there. The first of a node's frontmatter `review_models` names its review's model; with none, the review of a sensitive node, a plan and a spec runs on `strong`, and any other on the tier that implemented the task. `requires` names what the agent must reach, such as `figma`.
 
-Map the chain first, landings second. Every task sits in the dependency graph, its edges the code it calls and the files it edits after another task. A task in a chain that crosses plans takes `review`, `fix` and `merge: spec`, so what waits on it waits on it alone. A task with no edge, or whose chain stays inside its plan, lands on its plan. A plan whose work must land as one reviewed unit keeps every task on its branch, and an edge into it waits on the whole plan.
+On a container whose tasks touch several repositories, `land_order` (else the project's `repo_order`) is the order they land in: a repository that has landed stays landed when a later one fails, so each lands before the ones that consume it. `commit`, in the spec's frontmatter, is the subject of the spec's commit (a string, or a map from repository to subject), else `<spec-id>: <spec title>`.
 
-A plan or spec that touched several repositories lands them one at a time, in `land_order` (else the project's `repo_order`). A container whose tasks changed nothing has its code on its target already: it completes, or with `review` on reads `LANDED` and still takes its one review. One whose counted tasks name no `target_repo` has no repository to show that in, so it stays `IMPLEMENTED` rather than complete on a claim nothing proves; once its verification passes, complete it by hand with `tm task reset <id> --to COMPLETED --note "<why nothing lands>"`.
+Settle `merge` and the spec's `land_on` before the first claim of the node or of any node under it: tm refuses a change to where a node lands once its branch exists, unless that branch was cut from the new target. Add `--new-branch` to `tm task update <id> --merge <value>` or `--set land_on=<branch>` and tm sets aside as `tm/<id>@<n>` each branch the change moves off its target, so the next claim cuts it from the new one; a node in a step is refused.
 
-## 5. What a node waits on
+## 4. Write each brief
 
-`depends_on` holds real blockers as explicit ids, each a node or a decision. There is no wildcard and no status gate: an edge to a node is satisfied once that node's code has landed on a branch this node builds on, and an edge on a plan holds every task in it. An id that is neither in the document nor already in the database refuses the whole import, and nothing is written:
+Each task has an `id` (permanent; prefixed with its parent's, as in the worked example), a `title`, a `target_repo` (its repository's directory under the tm root, `.` when the root is the repository; not inherited, and a task without one is held) and `sections`: `objective` (what is true when it is done), `acceptance`, `body` (how, where that is not obvious) and `context` (what the implementer would otherwise go and read). A field this guide does not place in `frontmatter` is a key of the node.
 
-```
-import refused, nothing written: unknown ids ['DOES-NOT-EXIST']
-```
+What several tasks share is written once, in their parent's `context`: the stack and how its tests run, each contract with its file, its writer and every reader, and each **ruling**, the owner's answer on what must hold, that binds more than one of them. Tasks that share a contract share a plan; where they cannot, each plan's `context` carries it in the same words. `overview` is a node's own summary, which `tm render <id> --view summary` prints, and holds no contract.
 
-An edge is code this task calls, or a file it edits after another task. A task whose tests build their inputs by hand depends on the owner of the type, not on everything that produces it.
+Every `acceptance` line is:
 
-A question that gates several unrelated nodes at once is a decision (`tm decision add "<question>" --option "a|Do X" --recommend a --blocks t1,t2`) that each of them depends on, never a transcript of its terms in a section: an edge onto a decision lifts the moment it is answered, and every node waiting on it reads `AWAITING_DECISION` meanwhile.
+- **A fact about this task's deliverable that a verification can fail on.** Where the fact is behaviour, the task writes a test that fails when the code behind the line is deleted, and a verification runs it; where it is a presence or a removal, a verification reads the ref (§5). A line nothing can fail on is rewritten until something can, or raised as a decision (§8); a line only a test too slow for a verification can fail on stays, under the last rule of §5. A bug fix's first line replays the reported reproduction and expects the corrected result. A screen's line names, for each action, every one of these that applies: what it writes and shows, where focus lands, its keyboard route, what a live update does to a field mid-edit and what a reload keeps. A line that says only how it looks is not one.
+- **Closed.** A line that says every, none, unchanged, matches or replaces names each member it covers (each path that writes a guarded value, each caller of a changed shape, each input a matched thing reads, everything a removal leaves without a reader, each state of a screen with the route or fixture that forces it, the whole of what an action must leave unchanged, by its bytes or their hash taken before the action and after it), and each member is proved the same way. A repository file the task must not touch is left out of `declared_files` and takes no line: `tm task complete` refuses a change to it unless `unlocked_files` names it.
+- **Read, not assumed.** What a brief says of existing code, or of an artifact the task builds on, is what you read there at the spec's target. A value that can change is named by its source (a config key, a file still under review), never copied.
 
-A state outside the corpus — an approval, a credential, a tag another repository must cut — is a **condition**: `{needs, command, stage}`, where `command` exits 0 once the state holds and `stage` is `claim` (the default: nothing starts until it holds) or `landing` (the work proceeds, and only the landing waits). A condition with no runnable command is refused: that is a decision.
+## 5. Write each verification
 
-Every write is checked against a graph of each node's start, implement and landing, and refused when it would close a cycle, with the cycle printed as a path:
+tm runs each verification against a git ref of the task's `target_repo`:
 
-```
-A.start ← P.landed ← P.implemented ← A.landed ← A.start
-```
+| `type` | `target_path` | `expected_pattern` | Passes when |
+|:--|:--|:--|:--|
+| `test_command` | a label | a shell command | the command exits 0 |
+| `file_exists`, `file_absent` | a repo-relative path, which counts as declared | | the ref holds the path, or does not |
+| `file_contains` | a repo-relative path, which counts as declared | a regex | some line of the file at the ref matches |
+| `codegraph_query` | a search | a regex | the output of `codegraph query --json` for that search matches, on an index tm builds for each new commit |
 
-The usual cause is an edge from a container to its own child, or between two children that land on each other's parent.
+A `test_command` runs from the tm root with the ref in `TM_VERIFY_REF`; with `tree: true` on its row (`tm verify add --tree`) it runs with its cwd at a detached worktree of `target_repo` at that ref, removed afterwards. Every row that runs code sets `tree: true`, and at a uv project's ref the row runs in the venv tm built for it without syncing, so a row never syncs. A row proving tests ran sets `count_pattern` (a regex; its one group reads the count) and `min_tests` (`tm verify add --count-pattern --min-tests`): it fails below that count, or when none is read.
 
-## 6. Verifications
+- **It fails when the behaviour its acceptance lines name breaks, and only then**: it runs the code and asserts what comes out, the same whatever the wall clock and the machine's load; where a line names time or order, the task's `body` names what its test moves instead of waiting (the worked example's clock). Reading the source proves only that something is there, which is all a deliverable with no behaviour has (`file_exists`, `file_contains` for the line an existing file gains, or `codegraph_query`), or that it is gone: `file_absent` for a removed file, and for a removed name a `test_command` that fails when `git grep` finds it at the ref in the task's declared files.
+- **It has failed before the work**, for want of what this task alone adds (§6): in a file a task it depends on creates, the command selects this task's tests by name, since that file's absence is the other task's.
+- **Every task carries at least one**, and a plan's or spec's own rows run at its landing, in the first repository it lands in, with every task's under it (`tm verify run <container-id>` runs it, each row labelled by its node); a check of joined behaviour is a row of the task that joins it (§1).
+- **It runs at its task's landing and again at the landing of every container above it**, on code later tasks have changed, each time within the project's `verify_timeout` ({{verify_timeout}} seconds), and one that runs out stops that landing. So it names only test files in the task's `declared_files`, never a directory or a glob (a guide or skill test only in a task editing it), runs single-process (no `-n`, `--numprocesses` or `--dist`, no `node --test-concurrency` above 1), sets no `timeout` and no `systemd-run` since tm wraps and times every row, holds no command substitution but `$(mktemp -d)`, and asserts only what stays true until the spec lands. The rule skips a quoted heredoc's body only where `cat`, or `python3` taking it as its program, reads it outside any compound command and prints to no file, no descriptor but 1 and 2 and no other command, in a row where no word, quoted text included, names a shell or starts with a path, and no command is `source`, `.`, `eval`, `exec`, `command`, `builtin`, or holds a `/` or `$`. A test too slow for `verify_timeout` is left to a gate, and its task's verification proves only that the test is there (`file_exists`); where no gate's command runs it, that is a decision (§8).
 
-A verification is the node's own proof. `file_exists` and `file_absent` take a repo-relative path in `target_path` and count towards `declared_files`. A symbol or a line the file must hold, in any language, is a `test_command` that greps the ref, as the worked example's first check does: `git -C <repo> grep -qE '<regex>' "${TM_VERIFY_REF:-origin/main}" -- <path>`. `test_command` puts a label in `target_path` and the command in `expected_pattern`, and counts towards nothing. `codegraph_query` puts a search in `target_path` and a regex in `expected_pattern`, and counts towards nothing: tm runs `codegraph query --json` for that search and passes when the output matches the regex. `codegraph_query_json` optionally carries the query's other flags as a JSON object, such as `{"kind": "function", "limit": 20}`, set with `--query-json` on `tm verify add`. tm refuses a `codegraph_query` whose `expected_pattern` is missing or is not a regex, and query flags that are not a JSON object. It fails where it cannot run: without the `codegraph` CLI, or when the target repo's checkout has no `.codegraph/` index, which `codegraph init -y <repo>` creates.
+## 6. Import it, prove it, read it back
 
-A good check exits 0 exactly when this task's own deliverable exists: content this change makes true, never a path another task creates and never the whole suite. Write it, then run it once against the open task and watch it fail:
+One YAML document, kept outside the repository, holds `spec` (`{id: <spec-id>}` and the keys this plan sets, for a spec already in tm) and `plans`, a list, each with its `tasks`; `{id: <plan-id>, tasks: [...]}` adds tasks to a plan already in tm. On a node that exists, an import changes what the document states (and its display order) and keeps the rest: frontmatter merges key by key and `null` removes a key, a stated section replaces that section, and a stated `verifications` or `conditions` list replaces the whole list. An edge, a section or a node the document no longer states stays: an edge or a section until it is removed in place (§7), a node until `tm task abandon <id> --note "<why>"`. `<session>` below is one name you choose for this session.
 
 ```
-$ tm verify run NOTIFY-EMAIL-SENDER --ref tm/NOTIFY-EMAIL-SENDER
-sender-defined  test_command  FAILED  Test command failed with exit code 1
-```
-
-The path checks and `codegraph_query` read a ref of the task's `target_repo` and never a working tree: with no `--ref`, the task's own branch until the task lands there, then the branch its spec lands on (the local branch, or `<remote>/<branch>` fetched first where the repository pushes), or the repository's default branch while that branch does not exist yet (a spec's `land_on` before its first landing creates it); `--ref` names another. codegraph indexes a directory, so tm exports the ref's commit to `.taskmanager/cache/codegraph/<sha>`, indexes it there once, and every later query at that commit reuses it. The cache keeps the `codegraph.cache_commits` (3) most recently queried commits, and indexing another deletes the least recently queried. `test_command` runs from the tm root with that ref in `TM_VERIFY_REF`, and a landing sets it to the landing target — the parent's branch for `merge: parent` — so a command reads `"${TM_VERIFY_REF:-origin/main}"` instead of naming a branch; tm refuses one that names `origin/main` itself on a task read anywhere else: one landing on its parent, or under a spec whose target is not `main`. The target repository is a directory under the tm root, and the ref is not checked out anywhere, so a command that runs code checks the ref out itself first, as the worked example's do.
-
-A verification that counts tests says that at least N ran and none failed or skipped, read from the class's own report: its test report's per-test records, not a module total. It never says an exact count, which goes stale and fails a landing.
-
-The design's **Test plan** becomes tasks in the plan of the implementation it covers, never a plan of its own: each seam test (the real producer run into the real consumer), boot test and end-to-end flow it lists depends on the task whose code it runs. Implementation tasks keep the one small verification above and carry no coverage obligations of their own.
-
-A plan with `review: true` carries a verification of its own that runs its children's joined behaviour, the one test that exercises them together, so its review has a check beyond the children's suites.
-
-## 7. Size a task to one agent
-
-A task's deliverable is code or an artifact that must land. A question whose answer is a ruling is a `tm decision add`. A measurement is one read-only agent whose result goes into that decision's context or a section, with no implement, review or fix cycle. Before filing either, look for the answer where it may already be: an agent's report, a section, an earlier decision. When it exists, raise the decision with that data in its context.
-
-Scale review and fix to what the deliverable risks: a document or research deliverable is `review: false`, or not a task at all.
-
-Two small changes to one file from one finding are one task, not two tasks serialized on that file with a review cycle each.
-
-One agent, one sitting, one branch: an objective of a sentence, acceptance of a handful of lines, and a `declared_files` list short enough that no sibling wants any of it. Two objectives joined by "and" are two tasks.
-
-A task's range passes the whole suite on its own: a value one task adds and the code that first reaches or reads it (an enum member and its paths, a stored field and its readers) land in the same task.
-
-## 8. Write the review into the node
-
-- **`acceptance` is the implementer's contract.** One line per fact that must hold, each about *this* node's deliverable and each proved by a verification or by the test plan. "The suite is green" is not a line. A reviewer reads code only, never the brief, so a line is proved by a check, never by the reviewer.
-- **`review_models` is who reviews it.** Set it wherever checking is harder than writing.
-- **A landing precondition is an edge or a condition, never a sentence.** Written into `acceptance` it reads as a review check, passes review, and is found only when the landing is already under way.
-- An acceptance that something is left unchanged names its measurement: the file's bytes or sha256 before and after, never a field or two read back.
-- A bug fix's first acceptance line replays the reproduction the defect was reported with, expects the corrected result, and fails when the fix is reverted.
-- An invariant or a refusal in acceptance names where it holds: the one function every write or command passes through, or each path by name, with a check for each. An invariant over two fields (a status and a flag, a default and every path that creates the node) names the writes of both fields, not only the one the task touches. A changed shape names every caller.
-- A limit or default a spec states that a tm config key covers is written as the project's key, never a number.
-- An acceptance that one thing matches another ("matches `tm wave discover`", "byte-identical to before") lists every input the reference reads (conditions, locks, config keys such as `repo_order`) and has a test holding each.
-- A task that replaces or removes something names each thing that goes (the implementations one now replaces; a feature's markup, handlers, styles and the state it reset) and everything that loses its last reader with it (components, props, model fields, imports, and computations or loads whose only consumer was the removed code), and deletes each one in the same task, or moves it to where it is still used; its acceptance lists them, each with a check that fails when it comes back.
-- Tasks that write into one directory each declare their own paths, and none deletes a path it did not declare.
-- A task whose own code runs work concurrently names every file or row two workers write, and how those writes serialize. Concurrency across tasks is what `declared_files` and discovery already keep disjoint.
-- A task that consumes another task's derived structure (ids, an ordering, a mapping) names that task and reads its output. It never re-derives the structure. A format one task writes and another reads (an id, a URL key, a file or message shape) is listed in the plan's `context` with every writer and every reader by file, and each reader's acceptance carries its round trip: write it, reload or re-read it, and get back the same thing.
-- A brief that has the implementer step or search over a value names that value's allowed range.
-- A UI task's acceptance names each interaction's behaviour, not only its look: the feedback for every write, where focus lands after it, the keyboard route to every pointer action, what a live update does to a field mid-edit, what survives a reload, and how a reviewer reaches each state (a route, a fixture). Each line has a check that drives it. A panel over lazily loaded data names each of its states (loading, partial, empty, error, ready) and the reads each state depends on.
-- A brief never copies a figure from a source still under review or still being measured; it names the source, and the implementer reads the current value.
-- A brief that places work relative to a third-party artifact (a basemap style's layers, an API's ordering, a vendor file's structure) states that artifact's actual contents, read before the brief is written, never an assumed order.
-- A test of behaviour runs the code it tests: it calls the function, drives the page's scripts, or runs the command, and asserts what comes out. Searching the source for a call or a string is not a test of behaviour, even when it fails once the line is deleted.
-- A test that checks a generated artifact against its generator fails, never skips, when the generator is missing: a skipped check reads as a pass in every gate that runs it.
-
-## 9. Import it, then read it back
-
-```
-tm import --format yaml -f plan.yaml
-tm task list --yaml
-tm wave discover --session <id>
+tm import --format yaml --file <document> --dry-run
+tm import --format yaml --file <document>
+tm verify run <task-id>
 tm render <task-id> --view subagent
+tm wave discover --session <session> --spec <spec-id> --lines
 ```
 
-Read the brief before dispatching anyone: a section you meant to write and did not is invisible in the database and obvious here.
+- `--dry-run` runs every check and writes nothing. `tm import` refuses `kind`, `status`, a step's own keys, and a write over a node not `READY` or changed in tm since its import; it prints `shape <spec-id>: depth <n>; ready per level: <counts>`, counting every wait discovery imposes (`depends_on` edges, a shared declared path, a migration writer's turn, an edge to a `merge: spec` task as a wait on its plan), and a `crosses plans:` line for each edge into another plan: a depth or a cross-plan wait your cut did not intend is a wrong edge.
+- `tm verify run <task-id>`, for every task: before the task's first claim it reads the spec's target as tm holds it (the local branch, or `<remote>/<target>` where `repos.<repo>.push` is on), or the repository's default branch while that does not exist. A target only the remote holds reads as the default branch, though the first claim cuts the work from the remote's: fetch it and pass `--ref <remote>/<target>`, here and for the gate's tree. tm holds the task's claim until every row has failed on a commit without its work (`unproved: <label> never seen red`; `no verifications` and `no declared_files` hold it too), a row added or replaced later included, proved at the default ref or the branch's base. Any failure counts, so read why: a row that passes, or fails for another reason than the missing deliverable (a mistyped path, a command that cannot run), is rewritten and run again. One that cannot fail there, because the target already does what its line says, proves no deliverable: the task writes the test that guards it and the verification runs that test, red until it exists, or the line goes. Red is half the proof: run one `test_command` of each repository once with a test file the ref already holds and see it pass, so the checkout and the dependencies work before a landing depends on them.
+- `tm gate run <repo> --spec <spec-id>`, for each repository a task names, runs its `gates.main` on the spec's target (`--ref <ref>` for another) as a landing does, keeps the run as the landing's baseline, and prints the exit code, tests ran and failing ids. tm holds the spec's first claim (`gate unproved on <repo> <target>`) until a baseline that ran tests sits at a commit the target's head contains: a gate that fails or runs no test is raised now (§8).
+- `tm render` prints the brief. Read each as its implementer will: what is only in the design, a sibling's brief or your head is missing.
+- `tm wave discover` prints an `N` line for each task it would start, up to the free slots of `dispatch.slots` ({{slots}}), `W <n>` for those ready beyond them, and an `H` line with the reason for each node it holds. A hold your cut did not intend (a wrong edge or condition, a shared path, a missing `target_repo`) is fixed in the plan. A wait you drew stands, and so does one on the owner: an open decision and an unmet condition name themselves, and a repository with no `gates.main` gets a decision (§8).
 
-## 10. Amend it
+## 7. Change the plan after the import
 
-While you are still authoring, re-importing the same document is safe: it refuses before writing when an id is unknown, a flag rule breaks or a cycle closes, and adds no verification twice. A task whose `verifications` a document states has exactly those afterwards. Once work has started, change it in place:
-
-```
-tm task update <id> --title "<title>" --priority 60 --models a,b --repo <dir>
-tm task update <id> --review --no-fix --merge parent --requires figma
-tm task update <plan-id> --land-order core,web
-tm task depends <id> --add a,b --remove c
-tm task condition add <id> --needs "<what must hold>" --command "<check>" --stage landing
-tm task condition remove <id> <idx>
-tm section set <id>:<key> --file <path> --header "## Context"
-tm verify add <id> --type test_command --target api-suite --pattern "<command>"
-tm verify list <id>
-tm verify remove <id> <verification-id>
-```
-
-A section is rewritten in place, never extended with a second generation: `tm section get <id>:<key>`, edit it, set the whole back, with every sentence the change overrides gone. Only `:merge` grows by appended entries.
-
-A ruling (a decision's answer, or a fix round's instruction) that changes a landed task's approach updates that task's verifications in the same step: `tm verify list <id>`, then `tm verify remove` for each row that checks the old approach, then `tm verify add` for the new one. A verification still checking the old approach fails the plan's landing on a green fix.
-
-A change to where a node lands once its branch exists, through its `merge` or its spec's target, is refused unless that branch was cut from the new target: code cut from a plan's branch must never land on the spec's target carrying the plan's unreviewed work. Set the branch aside and start a new one first; `reopen` takes only a deferred, abandoned or failed node, so defer it before reopening, and wait for (or stop) a step in progress before deferring. A completed node has landed and a superseded one is carried by its replacement: neither is set aside, so file a new task, or change where the replacement lands.
+Until the first claim under the spec, correct the document and import it again; a node not `READY`, or changed in tm since its import, is changed in place.
 
 ```
-tm task defer <id> --note "<why>"
-tm task reopen <id> --note "<why>" --new-branch
-tm task update <id> --merge spec
+tm task update <id> --set declared_files='["<path>", "<path>"]' --unset <key>
+tm task depends <id> --add <id>,<id> --remove <id>
+tm task condition add <id> --needs "<state>" --command "<command>" --stage landing
+tm section set <id>:<key> --file <path>
+tm verify add <id> --type test_command --target <label> --pattern "<command>"
 ```
+
+`tm task condition remove`, `tm section remove` and `tm verify remove` take one away, by the index, key or id that `tm task get <id> --yaml` and `tm verify list <id>` print. `--set` and `tm section set` replace the whole value: read it first (`tm section get <id>:<key>`) and write it back complete, with everything the change overrides gone.
+
+A ruling, a decision's answer included, changes the contract or changes nothing. The answer reaches each node it blocks in its brief's `decisions:`; one that changes what a node must build is also written into that node's acceptance line, or its parent's `context` when it binds several nodes (§4), and the verification of the old line is replaced with one that fails without the new. A node that must not start before then takes a `claim` condition (§2) whose command is `false` until the rewrite is done. A node in a step is rewritten once it ends: tm refuses a write to its acceptance, verifications or review flags while its lease is live, unless the lease's token is passed. A landed task is never claimed again: a new task that depends on it declares the paths it rewrites and carries the new line with its verification, and the landed task's verification of the old line is removed, since it would fail the landing of every container above it.
+
+A task added later, by anyone, is a document that names its plan by `id` and holds the task whole (§1 to §5), imported and proved (§6) before its first claim on the branch it is cut from: `tm verify run <task-id> --ref tm/<plan-id>` once a task of that plan has been claimed, since the spec's target lacks what the plan's tasks landed.
+
+## 8. When the plan cannot be finished
+
+The one exit is a decision, never a guess and never a sentence in a section or a report.
+
+```
+tm decision add "<question>" --context "<the evidence, and what each option commits and forecloses>" --recommend <key> --blocks <id>,<id> --raised-by <session> --option "<key>|<label>|<what it commits>"
+```
+
+Raise one for what only the owner can supply. A ruling: the design is silent, contradicts itself or contradicts the code you read on what a task must build, or gives a line nothing a verification can fail on. A gate: a repository has none, its gate fails on the target or runs no test (§6), or no gate runs a test too slow for a verification (§5). `--option` is given once for each choice. `--blocks` names only the nodes whose brief changes with the answer (for work no node holds yet, a task written with what is known), and the spec itself only when the answer moves work between tasks: plan, import and prove everything else. While a dispatcher runs, a node it names is offered once the answer is written, so one whose acceptance the answer changes takes the `claim` condition of §7. A gate decision takes no `--blocks`: no brief changes with its answer, and tm itself holds a repository with no `gates.main`. Then run `tm monitor --session <session>`, and the `next:` command each run prints, until a `decision_answer <id>` line names the option: `--raised-by` keeps the answer in this session's monitor whatever spec scope it holds. The answer is a ruling (§7).
 
 ## Worked example
 
-Imports as written, with every flag at its default: every task lands on its plan's branch, the plan on the spec's branch, and the spec lands on its `land_on`, `feature/notify`, as one commit in `backend` and is reviewed there once, and `tm wave discover` offers `NOTIFY-EMAIL-SENDER` and `NOTIFY-EMAIL-TEMPLATES` first.
+Imports as written, with every flag at its default, the first row of §3: the spec lands on its `land_on`, `feature/notify`, as one commit in `backend`, reviewed there once and fixed on the `strong` tier. With `repos.backend.gates.main` set, `tm wave discover` offers `NOTIFY-EMAIL-SENDER` and `NOTIFY-EMAIL-TEMPLATES` first; `NOTIFY-EMAIL-API` starts once both have landed, and only its landing waits on the approval.
 
 <!-- tm:example -->
 
@@ -204,25 +149,33 @@ Imports as written, with every flag at its default: every task lands on its plan
 spec:
   id: NOTIFY
   title: Outbound notifications
+  acceptable_models: [strong]
   frontmatter:
     land_on: feature/notify
+    review_models: [strong]
     commit:
       backend: "feat(NOTIFY): send outbound email"
-  sections:
-    context: One service sends every outbound message; delivery and retries are its own concern.
 
 plans:
   - id: NOTIFY-EMAIL
     title: Email channel
-    priority: 60
     sections:
       context: >-
         `backend` is a Python service whose tests run with `pytest`. SMTP only. The provider
         client is injected, so no test opens a socket.
+
+        Contracts, each read by NOTIFY-EMAIL-API: `send(message)` and
+        `Message(to, subject, body)` in `src/notify/email/sender.py`, written by
+        NOTIFY-EMAIL-SENDER; `render(template_id, payload)`, which returns `(subject, body)`,
+        in `src/notify/email/templates.py`, written by NOTIFY-EMAIL-TEMPLATES.
+      body: >-
+        Cut: sender, templates and route, one task each, in one plan. Sender and templates share
+        no file and meet only at the contracts in `context`, so both are ready at once and the
+        route joins them. Rejected: the route in a plan of its own, which waits on this whole
+        plan's landing though nothing lands or is reviewed apart.
     tasks:
       - id: NOTIFY-EMAIL-SENDER
         title: SMTP sender with retry
-        priority: 80
         target_repo: backend
         acceptable_models: [standard]
         frontmatter:
@@ -230,21 +183,15 @@ plans:
         sections:
           objective: "`send(message)` delivers through the injected SMTP client."
           acceptance: |
+            - A message the client accepts is handed to it once.
             - A transient failure is retried three times, then raises `SendFailed`.
             - A permanent failure raises `SendFailed` without a retry.
-          body: Take the clock as an argument so the retry test does not wait.
+          body: Take the clock as an argument, so the retry test moves it and never sleeps.
         verifications:
           - type: test_command
-            target_path: sender-defined
-            expected_pattern: >-
-              git -C backend grep -qE '^def send\(' "${TM_VERIFY_REF:-origin/main}" --
-              src/notify/email/sender.py
-          - type: test_command
             target_path: sender-suite
-            expected_pattern: >-
-              d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT &&
-              git -C backend archive "${TM_VERIFY_REF:-origin/main}" | tar -x -C "$d" &&
-              cd "$d" && pytest tests/notify/test_sender.py -q
+            tree: true
+            expected_pattern: pytest tests/notify/test_sender.py -q
 
       - id: NOTIFY-EMAIL-TEMPLATES
         title: Template rendering
@@ -252,18 +199,16 @@ plans:
         acceptable_models: [standard]
         frontmatter:
           declared_files: [src/notify/email/templates.py, tests/notify/test_templates.py]
-          soft_depends_on: [NOTIFY-EMAIL-SENDER]
         sections:
           objective: "`render(template_id, payload)` returns a subject and a body."
-          acceptance: An unknown template id raises `UnknownTemplate`, never renders an empty span.
-          context: Until the sender lands, type the message against a local stub.
+          acceptance: |
+            - A known template id renders its subject and its body from the payload.
+            - An unknown template id raises `UnknownTemplate`.
         verifications:
           - type: test_command
             target_path: templates-suite
-            expected_pattern: >-
-              d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT &&
-              git -C backend archive "${TM_VERIFY_REF:-origin/main}" | tar -x -C "$d" &&
-              cd "$d" && pytest tests/notify/test_templates.py -q
+            tree: true
+            expected_pattern: pytest tests/notify/test_templates.py -q
 
       - id: NOTIFY-EMAIL-API
         title: POST /notifications/email
@@ -278,23 +223,13 @@ plans:
           declared_files: [src/notify/api/routes.py, tests/notify/test_api.py]
         sections:
           objective: The route renders a template and hands the message to the sender.
-          acceptance: A body missing `template_id` answers 422; an unknown template answers 404.
+          acceptance: |
+            - A valid body hands `send` one `Message` holding what `render` returns for it.
+            - A body missing `template_id` answers 422.
+            - An unknown template id answers 404.
         verifications:
           - type: test_command
             target_path: api-suite
-            expected_pattern: >-
-              d=$(mktemp -d) && trap 'rm -rf "$d"' EXIT &&
-              git -C backend archive "${TM_VERIFY_REF:-origin/main}" | tar -x -C "$d" &&
-              cd "$d" && pytest tests/notify/test_api.py -q
+            tree: true
+            expected_pattern: pytest tests/notify/test_api.py -q
 ```
-
-## Never
-
-- Never import the same document twice to change a landed node; amend it in place.
-- Never leave a task's `declared_files` unwritten, and never list a file two open tasks both claim.
-- Never write a verification that passes before the work starts.
-- Never state a dependency or a precondition in prose: an id in `depends_on`, a decision, or a condition with its command.
-- Never write `status`.
-- Never give a node `review` without `fix` unless it lands on a parent that reviews and fixes.
-- Never write an `owed` section: owed work is its own node, with `depends_on` naming the node
-  that owed it; tm refuses the section.

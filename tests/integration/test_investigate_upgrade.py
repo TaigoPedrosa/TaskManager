@@ -5,10 +5,12 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
+from support.proofs import prove_estate
 from typer.testing import CliRunner, Result
 
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
@@ -20,7 +22,9 @@ runner = CliRunner()
 
 REOPENED = "S1-P-reopened"
 FAILED = "S1-P-failed"
-FAILED_DECISION = "failed: abandon, or investigate?"
+# The failed decision's title as tm writes it, and as the tm that wrote schema 10 did.
+FAILED_DECISION = "failed: abandon, or reopen?"
+SCHEMA_10_FAILED_DECISION = "failed: abandon, or investigate?"
 
 
 def tm(root: Path, *args: str) -> Result:
@@ -76,7 +80,8 @@ def open_decisions(root: Path) -> list[dict[str, Any]]:
     return [
         d
         for d in json.loads(listed.stdout)
-        if FAILED_DECISION in d["title"] and d["status"] == "OPEN"
+        if (FAILED_DECISION in d["title"] or SCHEMA_10_FAILED_DECISION in d["title"])
+        and d["status"] == "OPEN"
     ]
 
 
@@ -120,6 +125,9 @@ def downgrade_to_schema_10(db_file: Path) -> None:
         ]
         for table in tables:
             have = {r[1] for r in conn.execute(f"PRAGMA cur.table_info({table})")}
+            # A table a later schema drops holds nothing the current estate could fill.
+            if not have:
+                continue
             columns = [r[1] for r in conn.execute(f"PRAGMA main.table_info({table})")]
             shared = ", ".join(c for c in columns if c in have)
             if table == "nodes":
@@ -152,6 +160,7 @@ def build(root: Path) -> None:
     }
     (root / "S1.json").write_text(json.dumps(doc), encoding="utf-8")
     ok(root, "import", "--file", str(root / "S1.json"))
+    prove_estate(root)
     for node_id in (REOPENED, FAILED):
         ok(root, "task", "update", node_id, "--repo", "core")
         fail_step(root, node_id)
@@ -161,17 +170,23 @@ def build(root: Path) -> None:
         "answer",
         decision_of(root, REOPENED)["id"],
         "--option",
-        "investigate",
+        "reopen",
     )
     ok(root, "config", "unset", "max_investigations")
     downgrade_to_schema_10(root / ".taskmanager" / "state.db")
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn:
+        conn.execute(
+            "UPDATE nodes SET title = replace(title, ?, ?) WHERE kind = 'decision'",
+            (FAILED_DECISION, SCHEMA_10_FAILED_DECISION),
+        )
+        conn.commit()
     shutil.rmtree(root / "wt")
     git(root / "core", "worktree", "prune")
 
 
 @pytest.fixture
 def estate(tmp_path: Path) -> Path:
-    return copied("investigate-upgrade", build, tmp_path / "estate")
+    return copied("investigate-upgrade", build, tmp_path / "estate", prove=False)
 
 
 def stored(root: Path, node_id: str) -> tuple[Any, ...]:
@@ -192,14 +207,14 @@ def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_an
     assert "tm db migrate" in str(refused.exception)
     query = (
         "SELECT id, status, title FROM nodes WHERE kind = 'decision' "
-        f"AND title = '{FAILED} {FAILED_DECISION}'"
+        f"AND title = '{FAILED} {SCHEMA_10_FAILED_DECISION}'"
     )
     before = rows(state_db, query)
     assert len(before) == 1
 
     ok(estate, "db", "migrate")
 
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(12,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert stored(estate, REOPENED) == ("READY", 1, None)
     assert stored(estate, FAILED) == ("FAILED", 0, None)
     assert rows(state_db, query) == before

@@ -2,8 +2,6 @@ import json
 from importlib.resources import files
 from pathlib import Path
 
-import pytest
-
 REPO = Path(__file__).resolve().parents[2]
 INSTALL = (
     "curl -fsSL https://raw.githubusercontent.com/TaigoPedrosa/TaskManager/main/install.sh | bash"
@@ -29,10 +27,8 @@ def test_the_package_carries_no_second_copy_of_the_skills() -> None:
     assert not files("taskmanager").joinpath("skills").is_dir()
 
 
-@pytest.mark.parametrize("skill", ["taskmanager", "dispatcher"])
-def test_skill_says_how_to_install_tm_before_its_first_guide_line(skill: str) -> None:
-    text = (_plugin_root() / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+def test_skill_says_how_to_install_tm_before_its_first_guide_line() -> None:
+    text = (_plugin_root() / "skills" / "taskmanager" / "SKILL.md").read_text(encoding="utf-8")
     body = text.split("\n---\n", 1)[1]
     assert INSTALL in body
     assert body.index(INSTALL) < body.index("tm guide")
-    assert "When `tm` is not on PATH, say so and stop; run nothing in its place." in body

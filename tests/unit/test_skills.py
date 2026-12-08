@@ -53,35 +53,3 @@ def test_taskmanager_skill_sends_the_agent_to_the_guides() -> None:
     for topic in ("implement", "review", "fix", "merge"):
         assert f"tm guide {topic}" in content, f"the skill does not route {topic} to its guide"
     assert len(content.splitlines()) <= 60, "the skill is restating what the guides already print"
-
-
-def test_dispatcher_skill_runs_waves_through_tm_wave() -> None:
-    content = (REPO / "plugin/skills/dispatcher/SKILL.md").read_text(encoding="utf-8")
-    for needle in (
-        "tm guide dispatch",
-        "tm-wave",
-        "tm wave discover",
-        "tm task start",
-        "holdMerge",
-        "acceptable_models",
-        "disjoint",
-    ):
-        assert needle in content, needle
-
-
-def test_dispatcher_skill_settles_the_brief_and_the_checks_before_a_step_is_claimed() -> None:
-    content = (REPO / "plugin/skills/dispatcher/SKILL.md").read_text(encoding="utf-8")
-    section = content.split("## Before a step is claimed\n", 1)[1].split("\n## ", 1)[0]
-    for line in (
-        (
-            "- A ruling the owner or the dispatcher makes on a task becomes an acceptance line and"
-            " a verification row in that task before its next step is claimed. A ruling that"
-            " exists only in `:context` binds nothing a landing checks."
-        ),
-        (
-            "- When an implementer reports a contradiction in the brief, fix the brief before the"
-            " next step is claimed. A reviewer never sees the brief, so a contradiction it holds"
-            " reaches review only as the code it produced."
-        ),
-    ):
-        assert line in section, line

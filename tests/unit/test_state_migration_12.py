@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -125,11 +126,130 @@ def test_strip_command_takes_out_each_timeout_and_systemd_run_sequence_and_nothi
     assert strip_command(command) == (kept or command, removed)
 
 
+HEREDOC_BODY = "import os\nos.system(cmd)  # under timeout 30 and systemd-run --scope\nPY"
+HEREDOC = f"timeout 60 true && python3 - <<'PY'\n{HEREDOC_BODY}\n) && systemd-run --user true"
+HEREDOC_STRIPPED = f"true && python3 - <<'PY'\n{HEREDOC_BODY}\n) && true"
+
+
+def test_a_timeout_inside_a_quoted_heredoc_body_stays_in_the_row(estate: Path) -> None:
+    state_db = estate / ".taskmanager" / "state.db"
+    conn = sqlite3.connect(state_db)
+    try:
+        conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T', 'task', 'T')")
+        conn.execute(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path, "
+            "expected_pattern) VALUES ('T', 'test_command', 'unit', ?)",
+            (HEREDOC,),
+        )
+        migrated = strip_rows(conn).lines
+        conn.commit()
+    finally:
+        conn.close()
+    restored = rewrite_stored([("T test_command unit", HEREDOC)])
+
+    assert strip_command(HEREDOC) == (HEREDOC_STRIPPED, ["timeout 60", "systemd-run --user"])
+    assert rows(state_db, COMMANDS) == [("T", "unit", HEREDOC_STRIPPED)]
+    assert restored.rows == [HEREDOC_STRIPPED]
+    assert (
+        migrated
+        == restored.lines
+        == ["T test_command unit: removed `timeout 60`, `systemd-run --user`"]
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'X' |\ntimeout 30 true\nX\nbash",
+        "cat <<'X' | busybox ash\ntimeout 30 true\nX",
+        "command . /dev/stdin <<'X'\ntimeout 30 true\nX",
+        "bash -s 'a\nb' <<'X'\ntimeout 30 true\nX",
+        "cat > s.sh <<'X'\ntimeout 30 true\nX\nbash s.sh",
+        "exec > s.sh\ncat <<'X'\ntimeout 30 true\nX",
+        "exec 3>s.sh; cat <<'X' >&3\ntimeout 30 true\nX",
+        "cat <<'X' 1>&3\ntimeout 30 true\nX",
+        "exec > s.sh\npython3 - <<'X'\ntimeout 30 true\nX",
+        *(
+            f"python3 - <<'X'\ntimeout 30 true\nX\n{runs}"
+            for runs in (
+                "bash s.sh",
+                "uv run bash s.sh",
+                "chmod +x s.sh && ./s.sh",
+                '"$SHELL" s.sh',
+                "source s.sh",
+                ". ./s.sh",
+                "eval x",
+            )
+        ),
+    ],
+)
+def test_a_timeout_in_a_body_a_shell_may_read_is_stripped(command: str) -> None:
+    assert strip_command(command) == (command.replace("timeout 30 ", ""), ["timeout 30"])
+
+
 def test_a_run_wrapper_already_set_is_kept() -> None:
     done = rewrite_stored([("r", WRAPPED)], {"run_wrapper": "nice"})
 
-    assert (done.rows, done.document) == ([STRIPPED], None)
-    assert done.lines == [f"r: removed `timeout 240`, `{WRAPPER}`"]
+    assert (done.rows, done.document) == (
+        [STRIPPED],
+        {"run_wrapper": "nice", "verify_timeout": 240},
+    )
+    assert done.lines == [
+        f"r: removed `timeout 240`, `{WRAPPER}`",
+        "verify_timeout: set to 240, the largest timeout taken out of a row",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("commands", "seconds"),
+    [
+        (["timeout -k 10 60s make"], 60),
+        (["timeout --kill-after=5 60 make"], 60),
+        (["timeout -s KILL 2m make"], 120),
+        (["timeout 1h make"], 3600),
+        (["timeout 1d make"], 86400),
+        (["timeout 0.1h make"], 360),
+        (["timeout 1.5 make"], 2),
+        (["timeout 30 make a && timeout 1.5m make b && timeout 45 make c"], 90),
+        ([f"timeout 10 {WRAPPER} make"], 10),
+        ([WRAPPER + " make", PLAIN], None),
+    ],
+)
+def test_a_stripped_timeouts_seconds_come_from_its_duration(
+    commands: list[str], seconds: int | None
+) -> None:
+    named = [(f"r{at}", command) for at, command in enumerate(commands)]
+    expected = [] if seconds is None else [("r0", seconds)]
+
+    assert rewrite_stored(named).timeouts == expected
+    assert rewrite_stored(named, {}).timeouts == expected
+
+
+def test_a_stored_limit_is_never_lowered_and_a_stored_budget_caps_it() -> None:
+    kept = rewrite_stored([("a", "timeout 90 make a")], {"verify_timeout": 120})
+    budgeted = rewrite_stored(
+        [("a", "timeout 500 make a"), ("b", "timeout 100 make b"), ("c", "timeout 5m make c")],
+        {"verify_budget": 200},
+        timeouts=[("x", 250)],
+    )
+    capped = rewrite_stored(
+        [("a", "timeout 300 make a")], {"verify_timeout": 120, "verify_budget": 120}
+    )
+    unread = rewrite_stored([("a", "timeout 900 make a")], {"verify_timeout": "slow"})
+
+    assert (kept.document, kept.lines) == (None, ["a: removed `timeout 90`"])
+    assert budgeted.document == {"verify_budget": 200, "verify_timeout": 200}
+    assert budgeted.lines[3:] == [
+        "verify_timeout: set to 200, the largest timeout taken out of a row",
+        "x: its timeout of 250 s is above verify_timeout 200",
+        "a: its timeout of 500 s is above verify_timeout 200",
+        "c: its timeout of 300 s is above verify_timeout 200",
+    ]
+    assert (capped.document, capped.lines) == (
+        None,
+        ["a: removed `timeout 300`", "a: its timeout of 300 s is above verify_timeout 120"],
+    )
+    assert (unread.document, unread.lines) == (None, ["a: removed `timeout 900`"])
 
 
 def test_a_row_that_strips_to_another_row_of_its_node_is_deleted(estate: Path) -> None:
@@ -203,8 +323,8 @@ def test_migrate_strips_rows_and_gate_commands_clamps_limits_and_sets_the_wrappe
     ]
     assert yaml.safe_load(config.read_text()) == MIGRATED_CONFIG
     assert ConfigStore(tmp_path).project().run_wrapper == WRAPPER
-    assert rows(state_db, "SELECT * FROM leases") == [LEASE]
-    assert rows(state_db, "PRAGMA user_version") == [(12,)]
+    assert rows(state_db, "SELECT * FROM leases") == [(*LEASE, None, LEASE[6])]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     backup = DatabaseManager(tmp_path / ".taskmanager").state_backup(11)
     assert rows(backup, COMMANDS)[0] == ("T", "unit", WRAPPED)
     changed = [
@@ -253,8 +373,49 @@ def test_a_wrapper_taken_out_where_no_config_file_exists_is_kept_in_a_new_one(
 
     said = tm("db", "migrate", "-C", str(tmp_path)).splitlines()
 
-    assert yaml.safe_load(config.read_text()) == {"run_wrapper": WRAPPER}
+    assert yaml.safe_load(config.read_text()) == {"run_wrapper": WRAPPER, "verify_timeout": 240}
     assert f"run_wrapper: set to `{WRAPPER}`" in said
+
+
+def test_the_largest_stripped_timeout_raises_verify_timeout(tmp_path: Path) -> None:
+    state_db = schema_11_estate(tmp_path)
+    config = tmp_path / ".taskmanager" / "config.yaml"
+    config.write_text(yaml.safe_dump({"run_wrapper": WRAPPER}))
+    with sqlite3.connect(state_db) as conn:
+        conn.executemany(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path, "
+            "expected_pattern) VALUES ('T', 'test_command', ?, ?)",
+            [("long", "timeout 500 make long"), ("longer", "timeout 15m make longer")],
+        )
+    conn.close()
+
+    said = tm("db", "migrate", "-C", str(tmp_path)).splitlines()
+
+    assert yaml.safe_load(config.read_text()) == {
+        "run_wrapper": WRAPPER,
+        "verify_timeout": 600,
+        "verify_budget": 600,
+    }
+    assert "verify_timeout: set to 600, the largest timeout taken out of a row" in said
+    assert "verify_budget: set to 600" in said
+    assert [line for line in said if "is above verify_timeout" in line] == [
+        "T test_command longer: its timeout of 900 s is above verify_timeout 600"
+    ]
+
+
+def test_each_migration_run_holds_only_the_row_timeouts_it_took_out(tmp_path: Path) -> None:
+    schema_11_estate(tmp_path)
+    db = DatabaseManager(tmp_path / ".taskmanager")
+
+    first = (db.migrate_state(), db.row_timeouts)
+    second = (db.migrate_state(), db.row_timeouts)
+    db.close()
+
+    assert first == (
+        11,
+        [("T test_command unit", 240), ("H test_command make lint", 30)],
+    )
+    assert second == (None, [])
 
 
 def test_a_step_after_the_strip_that_fails_leaves_config_yaml_as_it_was(
@@ -353,7 +514,17 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
     archived: Path,
 ) -> None:
     conn = sqlite3.connect(archive_path(archived))
+    # Without the columns later schemas add, as a schema-11 archive is.
+    conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
+    conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
+    conn.execute("ALTER TABLE external_relations DROP COLUMN stage")
+    before_schema_21(conn)
+    before_schema_20(conn)
+    before_schema_19(conn)
+    before_schema_18(conn)
+    conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
     conn.execute("PRAGMA user_version = 11")
+    conn.commit()
     conn.close()
     config = ConfigStore(archived).document()
 
@@ -412,3 +583,105 @@ def test_restore_of_an_export_with_no_config_keeps_its_archives_wrapper_in_the_e
     assert rows(archive_path(restored), COMMANDS) == [("S-T", "unit", STRIPPED)]
     assert ConfigStore(restored).document() == {"run_wrapper": WRAPPER}
     assert f"run_wrapper: set to `{WRAPPER}`" in said
+
+
+def timed_row(nodes: NodeRepository, command: str) -> None:
+    nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
+    nodes.add_verification(
+        NodeVerification(
+            node_id="T",
+            verification_type=VerificationType.TEST_COMMAND,
+            target_path="unit",
+            expected_pattern=command,
+        )
+    )
+
+
+def test_restore_of_an_export_without_config_sets_the_limit_from_its_rows(
+    archived: Path, tmp_path: Path
+) -> None:
+    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 90 {PLAIN}")
+    export = tmp_path / "export"
+    tm("export", str(export), "-C", str(archived))
+    (export / "_config.json").unlink()
+    restored = tmp_path / "restored"
+
+    said = tm("restore", str(export), "-C", str(restored)).splitlines()
+
+    assert rows(restored / ".taskmanager" / "state.db", COMMANDS) == [("T", "unit", PLAIN)]
+    assert rows(archive_path(restored), COMMANDS) == [("S-T", "unit", STRIPPED)]
+    assert ConfigStore(restored).document() == {"run_wrapper": WRAPPER, "verify_timeout": 90}
+    assert "verify_timeout: set to 90, the largest timeout taken out of a row" in said
+
+
+def test_restore_of_an_export_with_config_names_each_row_above_the_limit_once(
+    archived: Path, tmp_path: Path
+) -> None:
+    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 500 {PLAIN}")
+    export = tmp_path / "export"
+    tm("export", str(export), "-C", str(archived))
+    (export / "_config.json").write_text(json.dumps({"verify_budget": 200}))
+    restored = tmp_path / "restored"
+
+    said = tm("restore", str(export), "-C", str(restored)).splitlines()
+
+    assert ConfigStore(restored).document() == {
+        "run_wrapper": WRAPPER,
+        "verify_budget": 200,
+        "verify_timeout": 200,
+    }
+    assert [line for line in said if "verify_timeout" in line] == [
+        "verify_timeout: set to 200, the largest timeout taken out of a row",
+        "T test_command unit: its timeout of 500 s is above verify_timeout 200",
+    ]
+
+
+def test_a_row_above_the_limit_is_named_by_the_label_state_db_holds_once_stripped(
+    tmp_path: Path,
+) -> None:
+    state_db = schema_11_estate(tmp_path)
+    with sqlite3.connect(state_db) as conn:
+        conn.executemany(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path, "
+            "expected_pattern) VALUES ('H', 'test_command', ?, NULL)",
+            [("timeout 900 make slow",), ("timeout 800 make lint",)],
+        )
+    conn.close()
+
+    said = tm("db", "migrate", "-C", str(tmp_path)).splitlines()
+
+    assert rows(state_db, COMMANDS) == [
+        ("T", "unit", STRIPPED),
+        ("T", "plain", PLAIN),
+        ("H", "make lint", None),
+        ("H", "make slow", None),
+    ]
+    assert [line for line in said if "is above verify_timeout" in line] == [
+        "H test_command make slow: its timeout of 900 s is above verify_timeout 600",
+        "H test_command make lint: its timeout of 800 s is above verify_timeout 600",
+    ]
+
+
+def test_restore_names_a_row_above_the_limit_by_the_label_it_restores(
+    archived: Path, tmp_path: Path
+) -> None:
+    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
+    nodes.add_verification(
+        NodeVerification(
+            node_id="T",
+            verification_type=VerificationType.TEST_COMMAND,
+            target_path="timeout 500 make slow",
+        )
+    )
+    export = tmp_path / "export"
+    tm("export", str(export), "-C", str(archived))
+    (export / "_config.json").write_text(json.dumps({"verify_budget": 200}))
+    restored = tmp_path / "restored"
+
+    said = tm("restore", str(export), "-C", str(restored)).splitlines()
+
+    assert rows(restored / ".taskmanager" / "state.db", COMMANDS) == [("T", "make slow", None)]
+    assert [line for line in said if "is above verify_timeout" in line] == [
+        "T test_command make slow: its timeout of 500 s is above verify_timeout 200"
+    ]

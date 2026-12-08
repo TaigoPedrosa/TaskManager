@@ -18,10 +18,10 @@ from support.clock import FakeClock
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind, Status
 from taskmanager.engine import git as gitops
-from taskmanager.engine import landing as landing_module
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
+from taskmanager.engine.landing import push as push_module
 
 WAIT = 10
 
@@ -232,11 +232,11 @@ def test_a_refused_push_into_a_target_nobody_has_checked_out_restores_nothing(
 def test_a_waiter_gives_up_on_a_lock_a_hung_push_holds_and_reports_a_failed_push(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock
 ) -> None:
-    clock.into("taskmanager.engine.landing")
+    clock.into("taskmanager.engine.landing.push")
     claims, landing, repo = setup(tmp_path)
     tree = feature(repo, "f1", "a.txt")
-    monkeypatch.setattr(landing_module, "PUSH_LOCK_WAIT_SECONDS", 0.3)
-    monkeypatch.setattr(landing_module, "PUSH_LOCK_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(push_module, "PUSH_LOCK_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(push_module, "PUSH_LOCK_POLL_SECONDS", 0.01)
     pushed: list[object] = []
     monkeypatch.setattr(gitops, "push", lambda *a, **_k: pushed.append(a))
     lock = claims.root / ".taskmanager" / "locks" / "push-api-main"

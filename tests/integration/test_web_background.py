@@ -15,7 +15,8 @@ import uvicorn
 from support.clock import FakeClock
 from typer.testing import CliRunner
 
-from taskmanager.cli import main as cli
+from taskmanager.cli.app import app
+from taskmanager.cli.commands import web
 
 runner = CliRunner()
 IDLE = "import signal; print('up', flush=True); signal.pause()"
@@ -28,7 +29,7 @@ def _free_port() -> int:
 
 
 def _tm(root: Path, *args: str) -> Any:
-    return runner.invoke(cli.app, [*args, "-C", str(root)])
+    return runner.invoke(app, [*args, "-C", str(root)])
 
 
 def _tm_process(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -118,7 +119,7 @@ def test_a_record_naming_a_dead_pid_is_no_live_server(web_root: Path) -> None:
         json.dumps({"pid": dead.pid, "url": "http://127.0.0.1:1"})
     )
 
-    assert cli._live_web_record(web_root) is None
+    assert web._live_web_record(web_root) is None
 
 
 def test_stop_leaves_a_process_that_reused_the_recorded_pid(web_root: Path) -> None:
@@ -162,12 +163,12 @@ def test_bg_child_that_exits_early_fails_with_the_log_tail(
             super().__init__(*args, **kwargs)
             made.append(self)
 
-    monkeypatch.setattr(cli.subprocess, "Popen", Recording)
+    monkeypatch.setattr(web.subprocess, "Popen", Recording)
     clock = StepClock()
     clock.settle = lambda: made[0].wait()
     command = [sys.executable, "-c", "print('boom'); raise SystemExit(3)"]
     with pytest.raises(typer.Exit) as exit_info:
-        cli._start_web_background(web_root, command, clock)
+        web._start_web_background(web_root, command, clock)
     assert exit_info.value.exit_code == 1
     assert made[0].returncode == 3
     assert "boom" in (web_root / ".taskmanager" / "web.log").read_text()
@@ -178,9 +179,9 @@ def test_bg_child_that_is_never_ready_is_stopped_on_the_injected_clock(web_root:
     clock = StepClock()
     start = clock.now()
     with pytest.raises(typer.Exit) as exit_info:
-        cli._start_web_background(web_root, command, clock)
+        web._start_web_background(web_root, command, clock)
     assert exit_info.value.exit_code == 1
-    assert (clock.now() - start).total_seconds() >= cli._WEB_READY_SECONDS
+    assert (clock.now() - start).total_seconds() >= web._WEB_READY_SECONDS
 
 
 def test_stop_without_a_live_server_removes_a_stale_record(web_root: Path) -> None:
@@ -204,9 +205,9 @@ def test_stop_reports_a_process_that_survives_sigterm(
     try:
         record = web_root / ".taskmanager" / "web.json"
         record.write_text(json.dumps({"pid": stubborn.pid, "url": "http://127.0.0.1:1"}))
-        FakeClock(monkeypatch=monkeypatch).into("taskmanager.cli.main")
+        FakeClock(monkeypatch=monkeypatch).into("taskmanager.cli.commands.web")
         with pytest.raises(typer.Exit) as exit_info:
-            cli.web_stop(web_root)
+            web.web_stop(web_root)
         assert exit_info.value.exit_code == 1
         assert record.exists()
     finally:
@@ -228,12 +229,31 @@ def test_foreground_exit_removes_only_its_own_record(
         record.write_text(json.dumps({"pid": pid, "url": "http://other"}))
 
     monkeypatch.setattr(uvicorn, "run", serve)
-    monkeypatch.setattr(cli, "_find_available_port", lambda host, port: port)
+    monkeypatch.setattr(web, "_find_available_port", lambda host, port: port)
 
     try:
-        cli._run_web_server("127.0.0.1", 6701, False, web_root, False)
+        web._run_web_server("127.0.0.1", 6701, False, web_root, False)
     finally:
         other.kill()
         other.wait()
 
     assert record.exists() is (recorded == "other")
+
+
+def test_bg_takes_back_its_port_while_time_wait_holds_it(web_root: Path) -> None:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = int(listener.getsockname()[1])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+            accepted, _ = listener.accept()
+            accepted.close()
+            client.recv(1)
+    started = _tm_process(web_root, "web", "--bg", "--no-open", "--port", str(port))
+    assert started.returncode == 0, started.stdout
+    record = json.loads((web_root / ".taskmanager" / "web.json").read_text())
+    assert record["url"].endswith(f":{port}")
+    stopped = _tm_process(web_root, "web", "stop")
+    assert stopped.returncode == 0, stopped.stdout
+    assert not _alive(record["pid"])

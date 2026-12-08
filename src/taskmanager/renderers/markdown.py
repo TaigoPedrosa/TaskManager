@@ -2,15 +2,26 @@ import json
 from typing import Any
 
 from taskmanager.core.enums import NodeKind, RelationType, RenderView
-from taskmanager.core.models import Check, Node
-from taskmanager.core.status import CheckResult, DecisionStatus, FindingState, Status
+from taskmanager.core.models import Node
+from taskmanager.core.models.verification import VerificationRecord
+from taskmanager.core.status import DecisionStatus, FindingState, Status
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.decisions import read_decision
+from taskmanager.engine.decisions.model import answered_decisions_of
 from taskmanager.engine.snapshot import display_view, stored_status
 
 _SUBAGENT_LEAD = ("objective", "acceptance", "body", "context")
-# `merge` is the landing log: the brief omits it, a fixer reads it with `tm section get <id>:merge`.
+# `merge` is the landing log: the brief omits it, a fixer reads a landing failure from `tm finding list --open --yaml`.
 _SUBAGENT_LOGS = ("reset", "reopen", "deferral", "merge")
+
+
+def _last_result(record: VerificationRecord | None) -> str:
+    if record is None:
+        return "not run"
+    outcome = "timed out" if record.timed_out else "passed" if record.passed else "failed"
+    sha = record.commit_sha[:7] if record.commit_sha else "no commit"
+    where = "own branch" if record.on_own_branch else "base"
+    return f"{outcome} at {sha}, {where}, by {record.ran_by}"
 
 
 class MarkdownRenderer:
@@ -92,14 +103,25 @@ class MarkdownRenderer:
                 else:
                     out.append(sec.content)
 
+            out.extend(self._decisions(node_id))
             out.extend(self._report(node_id))
 
             verifications = self.node_repo.get_verifications(node_id)
             if verifications:
                 v_lines = ["### Verifications"]
+                results = self.node_repo.last_verification_results([node_id])
                 for ver in verifications:
                     pat_str = f" (pattern: {ver.expected_pattern})" if ver.expected_pattern else ""
-                    v_lines.append(f"- {ver.verification_type.value}: `{ver.target_path}`{pat_str}")
+                    tree_str = " (tree)" if ver.tree else ""
+                    count_str = (
+                        f" (at least {ver.min_tests} tests, counted by {ver.count_pattern})"
+                        if ver.min_tests is not None
+                        else ""
+                    )
+                    v_lines.append(
+                        f"- {ver.verification_type.value}: `{ver.target_path}`{pat_str}"
+                        f"{tree_str}{count_str} (last: {_last_result(results.get((node_id, ver.row_key)))})"
+                    )
                 out.append("\n".join(v_lines))
 
             unfixed = self._children_with_open_findings(node)
@@ -150,21 +172,28 @@ class MarkdownRenderer:
         return "\n\n---\n\n".join(parts)
 
     def _report(self, node_id: str) -> list[str]:
-        out = []
-        checks = self.node_repo.get_checks(node_id)
-        if checks:
-            out.append(
-                "\n".join(
-                    [
-                        "### Checks",
-                        *(f"- #{c.number} `{c.deleted}`: " + _check_result(c) for c in checks),
-                    ]
-                )
-            )
+        out = self._landing_holds(node_id)
         notes = self.node_repo.get_notes(node_id)
         if notes:
             out.append("\n".join(["### Notes", *(f"- {n.text}" for n in notes)]))
         return out
+
+    def _decisions(self, node_id: str) -> list[str]:
+        lines: list[str] = []
+        for d in answered_decisions_of(self.node_repo, node_id):
+            where = " (landing)" if d["stage"] == "landing" else ""
+            lines.append(f"- `{d['id']}`{where}: {d['question']}")
+            lines.append(f"  Chosen `{d['option'] or 'custom'}`: {d['label']}")
+            lines.extend(f"  > {row}" if row else "  >" for row in d["note"].splitlines())
+        return ["\n".join(["### Decisions", *lines])] if lines else []
+
+    def _landing_holds(self, node_id: str) -> list[str]:
+        lines = [
+            f"- `{d.id}` ({stored_status(d).value}): {d.title}"
+            for dep in self.node_repo.landing_dependencies(node_id)
+            if (d := self.node_repo.get_node(dep)) is not None
+        ]
+        return ["\n".join(["### Landing held by", *lines])] if lines else []
 
     def _superseded(self, node: Node) -> list[str]:
         # Ahead of every section, so a superseded node's old deferral reads as history.
@@ -207,6 +236,13 @@ class MarkdownRenderer:
             parts.append("\n".join(opt_lines))
         if not data.allow_custom:
             parts.append("## Custom answers\n\nNot allowed; pick one of the options above.")
+        landing = set(self.node_repo.landing_blocked(node.id))
+        held = [
+            f"- `{n}`: its landing" if n in landing else f"- `{n}`"
+            for n in self.node_repo.get_blocked_by(node.id)
+        ]
+        if held:
+            parts.append("\n".join(["## Holds", *held]))
         if data.answer is not None:
             answer = data.answer
             lines = ["## Answer", f"Chosen: {answer.option or '(custom)'}"]
@@ -232,11 +268,3 @@ class MarkdownRenderer:
                 (node_id, RelationType.CONTAINS.value),
             ).fetchall()
             return [r[0] for r in rows]
-
-
-def _check_result(c: Check) -> str:
-    if c.result == CheckResult.RED:
-        return f"red, `{c.test}` failed"
-    if c.result == CheckResult.WAIVED:
-        return f"waived: {c.test}"
-    return "green"

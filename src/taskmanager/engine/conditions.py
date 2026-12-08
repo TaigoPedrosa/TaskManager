@@ -1,15 +1,18 @@
+import argparse
 import os
 import re
 import shlex
 import shutil
 import signal
 import subprocess
+import sys
 from itertools import dropwhile
 from pathlib import Path
 
 from taskmanager.core.models import Condition, LedgerEvent
-from taskmanager.core.status import ConditionStage
+from taskmanager.core.status import ConditionStage, JobState
 from taskmanager.db.cache_repo import CacheRepository, _command_hash
+from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 
@@ -20,6 +23,7 @@ _SHELL_WORDS = frozenset(
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # What timeout(1) exits with, so a command cut off at the limit reads as unmet like any other.
 _TIMED_OUT = 124
+BRANCH_LOCK = "branch-lock"
 
 
 def is_executable(command: str) -> bool:
@@ -112,3 +116,39 @@ class ConditionRunner:
                 )
             )
         return code
+
+
+def branch_lock_free(db: DatabaseManager, repo: str, branch: str) -> bool:
+    """Whether no running job holds `branch`'s lock; a lock whose holder has ended is stale, as
+    taking the lock treats it."""
+    with db.get_state_connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM branch_locks l JOIN jobs j ON j.id = l.holder "
+            "WHERE l.repo = ? AND l.branch = ? AND j.state = ?",
+            (repo, branch, JobState.RUNNING.value),
+        ).fetchone()
+    return row is None
+
+
+def branch_lock_command(root: Path, repo: str, branch: str) -> str:
+    """The condition command tm stores for a landing parked on a branch lock: tm itself
+    testing the lock."""
+    parts = [sys.executable, "-m", "taskmanager.engine.conditions", BRANCH_LOCK]
+    parts += ["--root", str(root), "--repo", repo, "--branch", branch]
+    return " ".join(shlex.quote(part) for part in parts)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m taskmanager.engine.conditions")
+    commands = parser.add_subparsers(dest="command", required=True)
+    lock = commands.add_parser(BRANCH_LOCK, help="exit 0 once no running job holds the lock")
+    lock.add_argument("--root", type=Path, required=True)
+    lock.add_argument("--repo", required=True)
+    lock.add_argument("--branch", required=True)
+    args = parser.parse_args(argv)
+    free = branch_lock_free(DatabaseManager(args.root / ".taskmanager"), args.repo, args.branch)
+    return 0 if free else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

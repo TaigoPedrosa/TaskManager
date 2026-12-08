@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from import_seed import seed_import
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -78,7 +79,8 @@ def test_completed_and_set_aside_tasks_are_left_out_and_an_empty_document_prints
 
     done = {**_task("S-A"), "status": "COMPLETED"}
     dropped = {**_task("S-X"), "status": "ABANDONED"}
-    plan = _plan("S-P", done, dropped, _task("S-B", "S-A", "S-X"), _task("S-C", "S-B"))
+    seed_import(root, {"spec": {"id": "S", "title": "S"}, "plans": [_plan("S-P", done, dropped)]})
+    plan = {"id": "S-P", "tasks": [_task("S-B", "S-A", "S-X"), _task("S-C", "S-B")]}
     out = _import(root, {"spec": {"id": "S"}, "plans": [plan]})
 
     assert _shape(out) == ["shape S: depth 2; ready per level: 1, 1"]

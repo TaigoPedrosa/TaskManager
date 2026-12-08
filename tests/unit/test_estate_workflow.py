@@ -446,7 +446,7 @@ def test_task_get_json_names_blockers_and_the_lease(tmp_path: Path) -> None:
     root = str(tmp_path)
     doc = json.loads(runner.invoke(app, ["task", "get", "S1-P1-b", "--json", "-C", root]).stdout)
     assert doc["blocked_by"] == ["S1-P1-a"]
-    assert doc["depends_on"] == [{"id": "S1-P1-a", "status": "READY"}]
+    assert doc["depends_on"] == [{"id": "S1-P1-a", "status": "READY", "stage": "claim"}]
     assert doc["lease"] is None
     db = DatabaseManager(tmp_path / ".taskmanager")
     node_repo = NodeRepository(db)
@@ -478,7 +478,7 @@ def test_an_unknown_task_exits_nonzero_for_every_output_form(tmp_path: Path) -> 
 def test_yaml_keeps_multiline_text_readable(capsys: pytest.CaptureFixture[str]) -> None:
     import yaml
 
-    from taskmanager.cli.main import _emit
+    from taskmanager.cli.common import _emit
 
     doc = {"text": "line one\nline two", "n": 3, "none": None}
     _emit(doc, as_yaml=True)

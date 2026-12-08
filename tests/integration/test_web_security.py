@@ -235,7 +235,9 @@ def test_web_prints_an_ipv6_bind_as_a_bracketed_url(
     root: Path, served: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A unique-local address starts with a letter, so unescaped brackets would read as markup.
-    monkeypatch.setattr("taskmanager.cli.main._find_available_port", lambda _host, port: port)
+    monkeypatch.setattr(
+        "taskmanager.cli.commands.web._find_available_port", lambda _host, port: port
+    )
     argv = ["web", "--host", "fd12::5", "--expose", "--no-open", "-C", str(root)]
     res = CliRunner().invoke(cli, argv)
 

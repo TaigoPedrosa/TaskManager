@@ -44,11 +44,8 @@ def test_no_shipped_guide_or_plugin_file_names_a_codegraph_mcp_tool_or_its_wirin
     assert [s for s in MCP_STRINGS if s in text] == []
 
 
-@pytest.mark.parametrize("skill", ["dispatcher", "taskmanager"])
-def test_the_dispatcher_and_taskmanager_skills_point_agents_to_the_codegraph_guide(
-    skill: str,
-) -> None:
-    assert USAGE_LINE + "\n" in _read(f"plugin/skills/{skill}/SKILL.md")
+def test_the_taskmanager_skill_points_agents_to_the_codegraph_guide() -> None:
+    assert USAGE_LINE + "\n" in _read("plugin/skills/taskmanager/SKILL.md")
 
 
 @pytest.mark.parametrize("skill", ["init", "design"])

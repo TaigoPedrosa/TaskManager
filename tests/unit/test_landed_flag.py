@@ -16,7 +16,7 @@ def test_next_action_at_landed_with_review_on_offers_the_review(container: bool)
     assert next_action(Cycle(Status.LANDED, container=container)) == Action.REVIEW
 
 
-@pytest.mark.parametrize("status", [Status.COMPLETED, Status.FAILED, Status.IMPLEMENTED])
+@pytest.mark.parametrize("status", [Status.COMPLETED, Status.IMPLEMENTED])
 def test_reset_to_landed_with_review_off_is_refused_with_its_message(status: Status) -> None:
     with pytest.raises(LifecycleError, match=REVIEW_OFF):
         reset(Cycle(status, container=True, review=False, fix=False), Status.LANDED, None)
@@ -29,6 +29,6 @@ def test_reset_to_landed_with_review_on_lands_the_node_with_its_review_next() ->
 
 def test_reset_to_completed_with_review_off_is_accepted() -> None:
     completed = reset(
-        Cycle(Status.FAILED, container=True, review=False, fix=False), Status.COMPLETED, None
+        Cycle(Status.LANDED, container=True, review=False, fix=False), Status.COMPLETED, None
     )
     assert completed.status == Status.COMPLETED

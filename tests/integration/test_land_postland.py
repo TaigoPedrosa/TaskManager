@@ -17,14 +17,17 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.proofs import prove_tasks
 from typer.testing import CliRunner
+from unit.import_seed import seed_import
 
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.models import Node
 from taskmanager.core.status import Action, FindingState, JobState, Merge, Severity, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.engine.claims import ClaimResult, Claims
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 from taskmanager.renderers.importers import BulkImporter
@@ -43,6 +46,7 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import proved, tok
 
 SPEC = {"id": "S", "title": "Spec"}
 REVIEWED_PLAN = {
@@ -183,8 +187,12 @@ def review(claims: Claims, node_id: str, *blocking: str) -> Status:
     """`node_id`'s review, rejected over each of `blocking`, or approved clean with none."""
     start(claims, node_id, Action.REVIEW)
     for breaks in blocking:
-        claims.add_finding(node_id, Severity.BLOCKING, MIGRATION, breaks)
-    return claims.review(node_id, approve=not blocking, clean=not blocking)
+        claims.add_finding(
+            node_id, Severity.BLOCKING, MIGRATION, breaks, token=tok(claims, node_id)
+        )
+    return claims.review(
+        node_id, approve=not blocking, clean=not blocking, token=tok(claims, node_id)
+    )
 
 
 def land(claims: Claims, landing: Landing, node_id: str) -> Status:
@@ -198,11 +206,13 @@ def build_migration_landed(root: Path) -> Claims:
     """S-P-M, which writes a migration, landed on `tm/S-P`, S-P landed on main with its review owed."""
     claims = make_estate(root, config=MAIN_GATE)
     BulkImporter(claims.nodes, claims.ops).import_dict(copy.deepcopy(MIGRATION_PLAN))
+    prove_tasks(claims.nodes)
     landing = attach_landing(claims)
     built = start(claims, "S-P-M", Action.IMPLEMENT)
     assert built.worktree is not None
     commit(Path(built.worktree), MIGRATION, "create table keys();\n", "S-P-M: keys")
-    assert claims.complete("S-P-M") == Status.IMPLEMENTED
+    proved(claims, "S-P-M")
+    assert claims.complete("S-P-M", token=tok(claims, "S-P-M")) == Status.IMPLEMENTED
     assert review(claims, "S-P-M") == Status.REVIEWED
     assert land(claims, landing, "S-P-M") == Status.COMPLETED
     assert land(claims, landing, "S-P") == Status.LANDED
@@ -228,13 +238,16 @@ def test_a_landed_plan_with_a_migration_under_it_has_its_fix_re_reviewed_once_be
     fix = start(claims, "S-P", Action.FIX)
     keyed = "create table keys(id int primary key);\n"
     fixed = commit(Path(fix.worktrees["api"]), MIGRATION, keyed, "fix")
-    claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed)
-    assert claims.complete("S-P") == Status.FIXED
+    claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed, token=tok(claims, "S-P"))
+    proved(claims, "S-P")
+    assert claims.complete("S-P", token=tok(claims, "S-P")) == Status.FIXED
 
     assert claims.next_step(stored(claims, "S-P"), claims.snapshots.build())[0] == Action.REVIEW
     rereview = start(claims, "S-P", Action.REVIEW)
     assert (rereview.branch, stored(claims, "S-P").status) == ("tm/S-P", Status.REVIEWING)
-    assert claims.review("S-P", approve=True, clean=True) == Status.REVIEWED
+    assert (
+        claims.review("S-P", approve=True, clean=True, token=tok(claims, "S-P")) == Status.REVIEWED
+    )
     assert land(claims, landing, "S-P") == Status.COMPLETED
 
 
@@ -251,6 +264,7 @@ def build_landed_plan(root: Path, reviewed: bool, child_merge: str) -> Claims:
     plain = {"id": "S-P-A", "title": "A", "target_repo": "api", "merge": "parent", **UNREVIEWED}
     plan = {"id": "S-P", "title": "Plan", "review": reviewed, "fix": reviewed, "tasks": [plain]}
     BulkImporter(claims.nodes, claims.ops).import_dict({"spec": SPEC, "plans": [plan]})
+    prove_tasks(claims.nodes)
     # A child stored with `merge: spec` is one a release before squashing created.
     child = stored(claims, "S-P-A")
     claims.nodes.save_node(child.model_copy(update={"merge": Merge(child_merge)}))
@@ -259,7 +273,8 @@ def build_landed_plan(root: Path, reviewed: bool, child_merge: str) -> Claims:
     assert built.worktree is not None
     commit(Path(built.worktree), "a.py", "a\n", "S-P-A: a.py")
     declare(claims, "S-P-A", "a.py")
-    assert claims.complete("S-P-A") == Status.IMPLEMENTED
+    proved(claims, "S-P-A")
+    assert claims.complete("S-P-A", token=tok(claims, "S-P-A")) == Status.IMPLEMENTED
     assert land(claims, landing, "S-P-A") == Status.COMPLETED
     if child_merge == "parent":
         assert land(claims, landing, "S-P") == (Status.LANDED if reviewed else Status.COMPLETED)
@@ -305,7 +320,11 @@ def by_patch(estate: Path) -> tuple[int, str]:
 
 def by_reimport(estate: Path) -> tuple[int, str]:
     plan = {"id": "S-P", "title": "Plan", **UNREVIEWED}
-    return tm(estate, "import", stdin=json.dumps({"spec": SPEC, "plans": [plan]}))
+    try:
+        seed_import(estate, {"spec": SPEC, "plans": [plan]})
+    except ValueError as exc:
+        return 1, " ".join(str(exc).split())
+    return 0, ""
 
 
 REVIEW_TURNED_OFF_AT_LANDED = (
@@ -371,7 +390,7 @@ def test_turning_review_off_during_a_landed_plans_review_is_refused_so_its_end_r
     if swept:
         assert claims.sweep() == ["S-P"]
     else:
-        claims.release("S-P")
+        claims.release("S-P", token=tok(claims, "S-P"))
     back = stored(claims, "S-P")
     assert (back.status, back.review, back.fix) == (Status.LANDED, True, True)
     assert claims.next_step(back, claims.snapshots.build())[0] == Action.REVIEW
@@ -509,12 +528,14 @@ def test_a_fix_claim_keeps_the_branch_of_a_repository_the_red_relanding_never_re
         document["spec"]["frontmatter"] = {"land_on": target}
         document["plans"][0]["merge"] = "spec"
     BulkImporter(claims.nodes, claims.ops).import_dict(document)
+    prove_tasks(claims.nodes)
     landing = attach_landing(claims)
     for task, path in (("S-P-A", "a.py"), ("S-P-B", "b.py")):
         built = start(claims, task, Action.IMPLEMENT)
         commit(Path(built.worktree), path, "one\n", f"{task}: {path}")
         declare(claims, task, path)
-        assert claims.complete(task) == Status.IMPLEMENTED
+        proved(claims, task)
+        assert claims.complete(task, token=tok(claims, task)) == Status.IMPLEMENTED
         assert land(claims, landing, task) == Status.COMPLETED
     assert land(claims, landing, "S-P") == Status.LANDED
     assert stored(claims, "S-P").on_target
@@ -523,13 +544,16 @@ def test_a_fix_claim_keeps_the_branch_of_a_repository_the_red_relanding_never_re
     fix = start(claims, "S-P", Action.FIX)
     commit(Path(fix.worktrees["api"]), "a.py", None, "fix: api drops a.py")
     web_fix = commit(Path(fix.worktrees["web"]), "b.py", "two\n", "fix: web edits b.py")
-    claims.answer_finding("S-P", 1, FindingState.CLOSED, web_fix)
-    assert claims.complete("S-P") == Status.FIXED
+    claims.answer_finding("S-P", 1, FindingState.CLOSED, web_fix, token=tok(claims, "S-P"))
+    proved(claims, "S-P")
+    assert claims.complete("S-P", token=tok(claims, "S-P")) == Status.FIXED
 
     relanding = start(claims, "S-P", Action.MERGE)
     assert relanding.job is not None
-    assert landing.run(relanding.job) == JobState.OWN_DEFECT
     web = claims.root / "web"
+    targets = {name: git(claims.root / name, "rev-parse", target) for name in ("api", "web")}
+    assert landing.run(relanding.job) == JobState.OWN_DEFECT
+    assert targets == {name: git(claims.root / name, "rev-parse", target) for name in targets}
     assert not git(web, "branch", "--list", "--contains", web_fix, target)
     entries = len(reflog(web, "tm/S-P"))
     retired = git(web, "branch", "--list", "tm/S-P@*")
@@ -544,16 +568,7 @@ def test_a_fix_claim_keeps_the_branch_of_a_repository_the_red_relanding_never_re
     assert len(reflog(web, "tm/S-P")) >= entries
     api = claims.root / "api"
     api_cut = Path(second.worktrees["api"])
-    if top:
-        # The squash reached the top target before the verify went red: api's branch holds
-        # nothing past it, so it continues with the target merged in.
-        assert git(api, "branch", "--list", "tm/S-P@*") == retired_api
-        assert git(api, "merge-base", "--is-ancestor", target, "tm/S-P") == ""
-        assert git(api, "rev-parse", "tm/S-P^{tree}") == git(api, "rev-parse", f"{target}^{{tree}}")
-        assert git(api, "rev-parse", "tm/S-P") == git(api_cut, "rev-parse", "HEAD")
-        return
-    # A plan landing on its spec's branch is gated before the push, so the red verify left api's
-    # target unmoved too and api keeps its fix as well.
+    # The verify runs on the merge tree before any target moves, so api keeps its fix as well.
     assert git(api, "branch", "--list", "tm/S-P@*") == retired_api
     assert git(api_cut, "ls-files", "a.py") == ""
     assert git(api, "rev-parse", "tm/S-P") == git(api_cut, "rev-parse", "HEAD")

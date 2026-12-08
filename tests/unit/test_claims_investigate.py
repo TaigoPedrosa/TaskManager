@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, gated, git, make_estate, section, stored, unsynced  # noqa: F401
+from support.owned import tok
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Finding
@@ -44,7 +45,7 @@ def estate(tmp_path: Path, *, failed: bool = False) -> Claims:
 def fail(claims: Claims, node_id: str = "T1") -> None:
     for _ in range(3):
         claims.start(node_id, "agent", "s1")
-        claims.release(node_id)
+        claims.release(node_id, token=tok(claims, node_id))
     assert stored(claims, node_id).status == Status.FAILED
 
 
@@ -79,13 +80,13 @@ def test_a_failed_move_with_no_step_owed_opens_the_failed_decision(tmp_path: Pat
     fail(claims, "T2")
 
     (decision,) = decisions(claims, "T2")
-    assert stored(claims, decision).title == "T2 failed: abandon, or investigate?"
+    assert stored(claims, decision).title == "T2 failed: abandon, or reopen?"
 
 
 def test_an_investigation_released_bare_opens_the_failed_decision(tmp_path: Path) -> None:
     claims = investigating(estate(tmp_path, failed=True))
 
-    assert claims.release("T1") == Status.FAILED
+    assert claims.release("T1", token=tok(claims, "T1")) == Status.FAILED
 
     (decision,) = decisions(claims)
     assert ENDED in section(claims, decision, "context")
@@ -110,7 +111,7 @@ def test_an_investigation_handing_back_leaves_only_its_own_decision(tmp_path: Pa
         recommend="keep",
     )
 
-    assert claims.release("T1", Blocker(decision=spec)) == Status.FAILED
+    assert claims.release("T1", Blocker(decision=spec), token=tok(claims, "T1")) == Status.FAILED
 
     (decision,) = decisions(claims)
     assert stored(claims, decision).title == "Drop the second acceptance line?"
@@ -120,8 +121,11 @@ def test_a_failure_after_a_completed_investigation_carries_its_note_to_the_decis
     tmp_path: Path,
 ) -> None:
     claims = investigating(estate(tmp_path, failed=True))
-    claims.add_note("T1", "the gate needs the fixture the brief never named")
-    assert claims.complete("T1") == Status.READY
+    claims.add_note(
+        "T1", "the gate needs the fixture the brief never named", token=tok(claims, "T1")
+    )
+    claims.ops.set_section("T1", "acceptance", "- the gate's fixture is in place")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.READY
     fail(claims)
 
     (decision,) = decisions(claims)
@@ -190,8 +194,9 @@ def test_completing_an_investigation_returns_the_node_with_its_findings_still_op
         )
     )
     assert claims.start("T2", "investigator", "s1").action == Action.INVESTIGATE
+    claims.ops.set_section("T2", "acceptance", "- a.py:1 is right")
 
-    assert claims.complete("T2") == Status.REVIEWED
+    assert claims.complete("T2", token=tok(claims, "T2")) == Status.REVIEWED
 
     assert [f.state for f in claims.nodes.get_findings("T2")] == [FindingState.OPEN]
     assert claims.runtime.get_lease("T2") is None
@@ -214,5 +219,5 @@ def test_superseded_by_is_refused_outside_an_investigation(tmp_path: Path) -> No
     claims.start("T1", "agent", "s1")
 
     with pytest.raises(OperationError):
-        claims.complete("T1", superseded_by=["N1"])
+        claims.complete("T1", superseded_by=["N1"], token=tok(claims, "T1"))
     assert stored(claims, "T1").status == Status.IMPLEMENTING

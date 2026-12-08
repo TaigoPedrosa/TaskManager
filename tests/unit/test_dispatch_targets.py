@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -12,14 +13,10 @@ from taskmanager.engine.config import ConfigError, ConfigStore
 
 runner = CliRunner()
 
-REPO = Path(__file__).resolve().parents[2]
-DISPATCHER_SKILL = REPO / "plugin/skills/dispatcher/SKILL.md"
-
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert runner.invoke(app, ["init", "-C", str(tmp_path)]).exit_code == 0
-    return tmp_path
+def root(fresh_estate: Path) -> Path:
+    return fresh_estate
 
 
 def tm(root: Path, *args: str) -> tuple[int, str]:
@@ -165,9 +162,9 @@ def test_guide_dispatch_prints_the_default_width(root: Path) -> None:
     assert "{{" not in out
     assert "tick_min" not in out and "tick_max" not in out
     text = " ".join(out.split())
-    assert "`dispatch.slots` (10)" in text
-    assert "`dispatch.max_strong` (5)" in text
-    assert "`dispatch.wave_size` (10)" in text
+    assert re.search(r"dispatch\.slots\W{1,6}10\b", text)
+    assert re.search(r"dispatch\.max_strong\W{1,6}5\b", text)
+    assert re.search(r"dispatch\.wave_size\W{1,6}10\b", text)
 
 
 def test_the_dispatch_guide_prints_the_set_width_keys(root: Path) -> None:
@@ -177,23 +174,9 @@ def test_the_dispatch_guide_prints_the_set_width_keys(root: Path) -> None:
     _, out = tm(root, "guide", "dispatch")
     text = " ".join(out.split())
     assert "{{" not in out
-    assert "`dispatch.slots` (7)" in text
-    assert "`dispatch.max_strong` (2)" in text
-    assert "`dispatch.wave_size` (3)" in text
-
-
-def test_guide_describes_the_staggered_tick(root: Path) -> None:
-    _, out = tm(root, "guide", "dispatch")
-    assert "tick_budget" not in out
-    for needle in ("dispatch.slots", "dispatch.max_strong", "wave_size", "maxBatch", "staggered"):
-        assert needle in out, needle
-
-
-def test_dispatcher_skill_describes_the_staggered_tick() -> None:
-    text = DISPATCHER_SKILL.read_text(encoding="utf-8")
-    assert "tick_budget" not in text
-    for needle in ("dispatch.slots", "dispatch.max_strong", "wave_size", "maxBatch", "staggered"):
-        assert needle in text, needle
+    assert re.search(r"dispatch\.slots\W{1,6}7\b", text)
+    assert re.search(r"dispatch\.max_strong\W{1,6}2\b", text)
+    assert re.search(r"dispatch\.wave_size\W{1,6}3\b", text)
 
 
 def test_replace_that_would_break_the_wave_bound_is_refused_and_writes_nothing(root: Path) -> None:

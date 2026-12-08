@@ -36,18 +36,19 @@ function filled() {
     { key: 'objective', header: '## Objective', content: 'Objective text.', ordinal: 4 },
     { key: 'context', header: '## Context', content: 'Context text.', ordinal: 5 },
   ];
-  b.verifications = [{ id: 1, verification_type: 'test_command', target_path: 'pytest -q', expected_pattern: null }];
+  b.verifications = [{ id: 1, verification_type: 'test_command', target_path: 'pytest -q', expected_pattern: null, last: { passed: true, timed_out: false, commit_sha: 'a1b2c3d4e5f6', on_own_branch: true, ran_at: '2026-11-28T19:25:01+00:00', ran_by: 'cli' } }];
   b.conditions = [{ idx: 1, needs: 'the freeze lifts', command: 'true', stage: 'claim', last_result: 0 }];
-  b.checks = [{ number: 1, deleted: 'the guard', result: 'red', test: 'test_guard' }];
+  b.decisions = [{ id: 'decision-D1', question: 'Ship the wave?', option: 'go', label: 'Go now', note: 'Ship it after the freeze.', stage: 'claim' }];
   b.lease = { agent_id: 'agent-lease', last_heartbeat: '2026-11-28T19:25:01+00:00' };
   b.dependency_details = [{ id: 'S1-P1-blocked', title: 'x', kind: 'task', status: 'READY', finished: false, inherited_from: 'S1-P1' }];
   b.dependent_details = [{ id: 'S1-P1-ready', title: 'x', kind: 'task', status: 'READY', finished: false }, { id: 'S1-P1-reviewing', title: 'y', kind: 'task', status: 'REVIEWING', finished: false }];
   b.node.frontmatter = { attachments: [{ asset: 'a.txt', name: 'figures.txt', caption: 'Figures', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
   d.estate.nodes[id].files = [['src/pkg/new.py', true], ['README.md', false]];
-  d.estate.nodes[id].verify = { passed: true, count: 1, at: '2026-11-28T19:25:01+00:00' };
   for (const c of ['S1', 'S1-P1']) {
     d.bodies[c].sections = [{ key: 'objective', header: '## Objective', content: `${c} objective.`, ordinal: 1 }, { key: 'extra', header: '## Extra', content: `${c} extra.`, ordinal: 2 }];
     d.bodies[c].conditions = [{ idx: 1, needs: `${c} waits`, command: 'false', stage: 'claim', last_result: null }];
+    d.bodies[c].verifications = [{ id: 1, verification_type: 'test_command', target_path: `${c} gate`, expected_pattern: null, last: { passed: true, timed_out: false, commit_sha: 'a1b2c3d4e5f6', on_own_branch: true, ran_at: '2026-11-28T19:25:01+00:00', ran_by: 'cli' } }];
+    d.bodies[c].decisions = [{ id: `decision-${c}`, question: `${c} ready?`, option: 'go', label: 'Go now', note: `${c} owner note`, stage: 'claim' }];
     d.bodies[c].notes = [`${c} note`];
     d.bodies[c].node.frontmatter = { attachments: [{ asset: 'b.txt', name: `${c}.txt`, caption: '', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
   }
@@ -176,7 +177,7 @@ test('the lease shows on the current cell and the latest landing job on the Merg
   try {
     const tip = () => page.eval(`(() => { const t = document.getElementById('tip'); return t && t.style.display === 'block' ? t.textContent : null; })()`);
     await page.eval(`${q('.strip .cell.cur')}.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
-    assert.match(await tip(), /^held by agent-f\nlast heartbeat \d\d:\d\d$/);
+    assert.match(await tip(), /^held by agent-f\nlast heartbeat \d\d:\d\d\nclaim ready \d\d:\d\d$/);
     await page.eval(`document.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
     assert.equal(await tip(), null);
     assert.equal(await page.eval(`${q('.strip .cell.cur')}.tabIndex`), 0, 'the cell takes keyboard focus');
@@ -208,6 +209,19 @@ test('the current cell and the lease chip draw a lease holding only agent_id and
   }
 });
 
+test('the current cell says whether the lease\'s claim has finished', async () => {
+  const d = structuredClone(seeded('full'));
+  const lease = (extra) => ({ agent_id: 'agent-c', last_heartbeat: '2026-11-28T19:25:01+00:00', ...extra });
+  d.bodies['S1-P1-fixing'].lease = lease({ claim_ready_at: null });
+  const page = await openData(d, 'S1-P1-fixing');
+  try {
+    await page.eval(`${q('.strip .cell.cur')}.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
+    assert.match(await page.eval(`document.getElementById('tip').textContent`), /^held by agent-c\nlast heartbeat \d\d:\d\d\nclaim running$/);
+  } finally {
+    await page.close();
+  }
+});
+
 test('Held by shows only when something holds the task, and Take back calls store.takeBack', async () => {
   const page = await open('full', 'S1-P1-ready');
   try {
@@ -230,10 +244,10 @@ test('a task with every tab filled draws Overview, Relations, Files, Checks, Fin
   const data = filled();
   const page = await openData(data, 'S1-P1-landed');
   try {
-    assert.deepEqual(await texts(page, '.tabs button'), ['Overview', 'Relations3', 'Files3', 'Checks3', 'Findings1', 'Events13']);
-    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Acceptance', 'Context', 'Merge', 'Zeta', 'Notes1']);
-    assert.deepEqual(await texts(page, '#pbody .mdx'), ['Objective text.', 'Acceptance text.', 'Context text.', data.bodies['S1-P1-landed'].sections[0].content, 'Zeta text.', 'Totals sum the rows the sources report.']);
-    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['1']);
+    assert.deepEqual(await texts(page, '.tabs button'), ['Overview', 'Relations3', 'Files3', 'Checks2', 'Findings1', 'Events13']);
+    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Acceptance', 'Context', 'Merge', 'Zeta', 'Decisions1', 'Notes1']);
+    assert.deepEqual(await texts(page, '#pbody .mdx'), ['Objective text.', 'Acceptance text.', 'Context text.', data.bodies['S1-P1-landed'].sections[0].content, 'Zeta text.', 'Ship it after the freeze.', 'Totals sum the rows the sources report.']);
+    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['decision-D1', '1']);
 
     await page.click('[data-k="relations"]');
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Depends on1', 'Unblocks2']);
@@ -245,8 +259,8 @@ test('a task with every tab filled draws Overview, Relations, Files, Checks, Fin
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Attachments1']);
 
     await page.click('[data-k="checks"]');
-    assert.deepEqual((await texts(page, '#pbody .sect h3')).map((t) => t.replace(/ [A-Z][a-z]{2} \d+ \d\d:\d\d$/, '')), ['Verifications', 'Conditions1', 'Deletion runs1']);
-    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['pytest -q', 'true', 'test_guard', 'red']);
+    assert.deepEqual((await texts(page, '#pbody .sect h3')).map((t) => t.replace(/ [A-Z][a-z]{2} \d+ \d\d:\d\d$/, '')), ['Verifications', 'Conditions1']);
+    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['pytest -q', 'a1b2c3d', 'true']);
 
     await page.click('[data-k="findings"]');
     assert.match(await text(page, '#pbody .sect h3'), /^Review round 1/);
@@ -282,6 +296,7 @@ test('?tab= selects a tab and survives a reload', async () => {
 test('empty tabs draw a dash and no rows', async () => {
   const data = structuredClone(seeded('full'));
   data.events.events = data.events.events.filter((e) => e.node !== 'S1-P1-blocked');
+  data.bodies['S1-P1-blocked'].verifications = [];
   const page = await openData(data, 'S1-P1-blocked', { tab: 'findings' });
   try {
     for (const tab of ['findings', 'events']) {
@@ -297,16 +312,19 @@ test('empty tabs draw a dash and no rows', async () => {
   }
 });
 
-test('a spec and a plan show every section, conditions, notes and attachments in Overview', async () => {
+test('a spec and a plan show every section, decisions, notes and attachments in Overview and their verifications and conditions in Checks', async () => {
   const page = await openData(filled(), 'S1');
   try {
     assert.deepEqual((await texts(page, '.tabs button')).slice(0, 3), ['Plans3', 'Overview', 'Decisions2']);
     await page.click('[data-k="overview"]');
-    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Conditions1', 'Notes1', 'Attachments1']);
+    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Decisions1', 'Notes1', 'Attachments1']);
+    await page.click('[data-k="checks"]');
+    assert.deepEqual((await texts(page, '#pbody .sect h3')).map((t) => t.replace(/ [A-Z][a-z]{2} \d+ \d\d:\d\d$/, '')), ['Verifications', 'Conditions1']);
+    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['S1 gate', 'a1b2c3d', 'false']);
     await page.click('[data-k="events"]');
     assert.equal(await page.eval(`document.querySelectorAll('#pbody .erow:not(.noid) .id').length > 0`), true, 'a container lists its subtree with node ids');
     await page.eval(`go({ item: 'S1-P1', tab: 'overview' })`);
-    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Conditions1', 'Notes1', 'Attachments1']);
+    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Decisions1', 'Notes1', 'Attachments1']);
     assert.deepEqual(await texts(page, '.facts .k'), ['Progress', 'Waves']);
   } finally {
     await page.close();
@@ -383,8 +401,8 @@ test('every body part the server sends is drawn in the panel', async () => {
     verifications: async () => { await tab('checks'); return texts(page, '#pbody .crow .mono').then((t) => t.includes('pytest -q')); },
     conditions: async () => { await tab('checks'); return texts(page, '#pbody .crow').then((t) => t.some((x) => x.includes('the freeze lifts'))); },
     findings: async () => { await tab('findings'); return text(page, '#pbody .crow').then((t) => t.includes('The total drops')); },
-    checks: async () => { await tab('checks'); return texts(page, '#pbody .crow .mono').then((t) => t.includes('test_guard')); },
     notes: async () => { await tab('overview'); return texts(page, '#pbody .mdx').then((t) => t.includes('Totals sum the rows the sources report.')); },
+    decisions: async () => { await tab('overview'); return texts(page, '#pbody .crow').then((t) => t.some((x) => x.includes('Ship the wave?') && x.includes('Go now') && x.includes('Ship it after the freeze.'))); },
     steps: async () => { await tab('findings'); return text(page, '#pbody .sect h3').then((t) => t.startsWith('Review round 1')); },
     jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('landing succeeded'))`),
     lease: async () => text(page, '.facts .v .chip').then((t) => t.includes('agent-lease')),
@@ -483,9 +501,11 @@ test('a landing job in flight holds the task', async () => {
 });
 
 test('a verification row shows the last run: passed, failed, or pending before any', async () => {
-  for (const [verify, cls] of [[{ passed: true, count: 1, at: '2026-11-28T19:25:01+00:00' }, 'st-done'], [{ passed: false, count: 1, at: '2026-11-28T19:25:01+00:00' }, 'st-failed'], [null, 'st-pending']]) {
+  const at = '2026-11-28T19:25:01+00:00';
+  const last = (passed) => ({ passed, timed_out: false, commit_sha: 'a1b2c3d4e5f6', on_own_branch: false, ran_at: at, ran_by: 'cli' });
+  for (const [run, cls] of [[last(true), 'st-done'], [last(false), 'st-failed'], [null, 'st-pending']]) {
     const d = filled();
-    d.estate.nodes['S1-P1-landed'].verify = verify;
+    d.bodies['S1-P1-landed'].verifications[0].last = run;
     const page = await openData(d, 'S1-P1-landed', { tab: 'checks' });
     try {
       assert.equal(await page.eval(`${q('#pbody .sect .crow .ic')}.className.includes(${JSON.stringify(cls)})`), true, cls);

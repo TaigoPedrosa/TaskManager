@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 from click.testing import Result
+from support.owned import owned_args
+from support.proofs import prove_estate
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
@@ -23,7 +25,7 @@ CAUSE = "the verification names a file the branch never gets"
 
 
 def tm(root: Path, *args: str) -> Result:
-    return runner.invoke(app, [*args, "-C", str(root)])
+    return runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
 
 
 def ok(root: Path, *args: str) -> Result:
@@ -50,13 +52,19 @@ def root_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return copied("investigate-flow", build, tmp_path / "estate")
 
 
-def add_task(root: Path, slug: str, *flags: str) -> str:
+def add_task(root: Path, slug: str, *flags: str, check: str = "") -> str:
+    """The task, its check proved as a planner leaves it: `check` names the file its
+    `file_exists` row reads, else it gets the suite's seeded row."""
     ok(
         root,
         *("task", "add", slug, "--plan", PLAN, "--slug", slug, "--repo", "core"),
         *("--set", 'declared_files=["a.py"]', *flags),
     )
-    return f"{PLAN}-{slug}"
+    node = f"{PLAN}-{slug}"
+    if check:
+        ok(root, "verify", "add", node, "-t", "file_exists", "--target", check)
+    prove_estate(root, node)
+    return node
 
 
 def task(root: Path, node: str) -> dict[str, Any]:
@@ -143,7 +151,9 @@ def investigate(root: Path, node: str, back_to: str, *, note: str = CAUSE) -> No
     assert (step["action"], step["route"], step["worktree"]) == ("investigate", "strong", None)
     held = (*AGENT, "--token", step["token"])
     ok(root, "note", "add", node, note, *held)
-    ok(root, "section", "set", f"{node}:context", "--content", "the file exists on the branch")
+    spent = task(root, node)["investigations"]
+    context = f"the file exists on the branch, as investigation {spent} found"
+    ok(root, "section", "set", f"{node}:context", "--content", context)
     ok(root, "task", "complete", node, *held)
     doc = task(root, node)
     assert (doc["resume_at"], doc["lease"]) == (None, None)
@@ -153,7 +163,7 @@ def investigate(root: Path, node: str, back_to: str, *, note: str = CAUSE) -> No
 def failed_decisions(root: Path, node: str) -> list[dict[str, str]]:
     """The open failed decisions on `node`, each with its id and the context it carries."""
     listed = json.loads(ok(root, "decision", "list", "--status", "open", "--json").stdout)
-    title = f"{node} failed: abandon, or investigate?"
+    title = f"{node} failed: abandon, or reopen?"
     return [
         {"id": d["id"], "context": ok(root, "section", "get", f"{d['id']}:context").stdout}
         for d in listed
@@ -182,8 +192,7 @@ def test_a_landing_failing_its_attempts_is_investigated_and_resumes_at_the_fix(
     root: Path,
 ) -> None:
     ok(root, "config", "set", "max_merge_attempts", "1")
-    node = add_task(root, "t", "--review", "--fix")
-    ok(root, "verify", "add", node, "-t", "file_exists", "--target", "nope.py")
+    node = add_task(root, "t", "--review", "--fix", check="nope.py")
     implement(root, node)
     assert start(root, node)["action"] == "review"
     ok(root, "task", "review", node, "--approve", "--clean")
@@ -283,6 +292,7 @@ def test_a_reviewed_fix_off_container_failing_its_landed_review_reaches_the_owne
     ok(root, "plan", "add", "Q", "--spec", "R1", "--slug", "Q1", *fix_off)
     child = "R1-Q1-q"
     ok(root, "task", "add", "q", "--plan", "R1-Q1", "--slug", "q", "--repo", "core")
+    prove_estate(root, child)
     implement(root, child)
     land(root, child)
     assert task(root, "R1-Q1")["status"] == "LANDED"
@@ -298,8 +308,7 @@ def test_a_reviewed_fix_off_container_failing_its_landed_review_reaches_the_owne
 def test_a_fix_off_nodes_failed_landing_is_investigated_and_resumes_at_the_fix(
     root: Path,
 ) -> None:
-    node = add_task(root, "o", "--no-review", "--no-fix")
-    ok(root, "verify", "add", node, "-t", "file_exists", "--target", "nope.py")
+    node = add_task(root, "o", "--no-review", "--no-fix", check="nope.py")
     implement(root, node)
     land(root, node)
 
@@ -331,7 +340,7 @@ def test_completing_an_investigation_as_superseded_replaces_the_node_with_its_ne
     assert failed_decisions(root, node) == []
 
 
-def test_the_owners_investigate_answer_on_an_investigated_node_reopens_it_and_its_next_failure_asks_again(
+def test_the_owners_reopen_answer_on_an_investigated_node_reopens_it_and_its_next_failure_asks_again(
     root: Path,
 ) -> None:
     ok(root, "config", "set", "max_step_failures", "1")
@@ -341,7 +350,7 @@ def test_the_owners_investigate_answer_on_an_investigated_node_reopens_it_and_it
     stall(root, node, 1)
     first = reaches_the_owner(root, node, investigated=1)
 
-    ok(root, "decision", "answer", first["id"], "--option", "investigate")
+    ok(root, "decision", "answer", first["id"], "--option", "reopen")
 
     assert (task(root, node)["status"], task(root, node)["investigations"]) == ("READY", 1)
     assert offered(root, node) == "implement"

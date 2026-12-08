@@ -22,7 +22,8 @@ from taskmanager.core.status import (
     Severity,
     Status,
 )
-from taskmanager.engine.claims import ClaimResult, Claims
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 from taskmanager.renderers.importers import BulkImporter
@@ -41,6 +42,8 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import proved, tok
+from support.proofs import prove_tasks
 
 MAIN_GATE = ProjectConfig(
     repos={
@@ -54,6 +57,7 @@ MAIN_GATE = ProjectConfig(
         )
     }
 )
+
 MIGRATION = "api/migrations/versions/0001_tenants.py"
 DOCUMENT: dict[str, Any] = {
     "spec": {"id": "S", "title": "Spec", "review": False, "fix": False},
@@ -90,6 +94,7 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 def build_fresh(root: Path) -> Claims:
     claims = make_estate(root, config=MAIN_GATE)
     BulkImporter(claims.nodes, claims.ops).import_dict(copy.deepcopy(DOCUMENT))
+    prove_tasks(claims.nodes)
     return claims
 
 
@@ -123,7 +128,8 @@ def implement(claims: Claims, node_id: str, path: str, content: str) -> None:
     assert result.worktree is not None
     commit(Path(result.worktree), path, content, f"{node_id}: {path}")
     declare(claims, node_id, path)
-    assert claims.complete(node_id) == Status.IMPLEMENTED
+    proved(claims, node_id)
+    assert claims.complete(node_id, token=tok(claims, node_id)) == Status.IMPLEMENTED
 
 
 def land(estate: Estate, node_id: str) -> Status:
@@ -141,8 +147,10 @@ def review(claims: Claims, node_id: str, *blocking: str) -> tuple[ClaimResult, S
     result = claims.start(node_id, "reviewer", "s1")
     assert result.action == Action.REVIEW, result
     for breaks in blocking:
-        claims.add_finding(node_id, Severity.BLOCKING, "a.py", breaks)
-    return result, claims.review(node_id, approve=not blocking, clean=not blocking)
+        claims.add_finding(node_id, Severity.BLOCKING, "a.py", breaks, token=tok(claims, node_id))
+    return result, claims.review(
+        node_id, approve=not blocking, clean=not blocking, token=tok(claims, node_id)
+    )
 
 
 def landed_plan(estate: Estate) -> None:
@@ -189,8 +197,9 @@ def test_a_rejected_landed_plan_is_fixed_on_its_branch_with_main_merged_in_and_c
     assert git(worktree, "rev-parse", "HEAD^{tree}") == git(api, "rev-parse", "origin/main^{tree}")
     git(api, "merge-base", "--is-ancestor", "origin/main", "tm/S-P")
     fixed = commit(worktree, "a.py", "fixed\n", "S-P: fix a.py")
-    claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed)
-    assert claims.complete("S-P") == Status.FIXED
+    claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed, token=tok(claims, "S-P"))
+    proved(claims, "S-P")
+    assert claims.complete("S-P", token=tok(claims, "S-P")) == Status.FIXED
 
     assert land(estate, "S-P") == Status.COMPLETED
     assert git(api, "show", "origin/main:a.py") == "fixed"
@@ -205,8 +214,9 @@ def sensitive_fix(claims: Claims) -> None:
     fix = claims.start("S-MIG", "fixer", "s1")
     assert fix.action == Action.FIX and fix.worktree is not None
     fixed = commit(Path(fix.worktree), MIGRATION, "create table tenants(id int);\n", "S-MIG: fix")
-    claims.answer_finding("S-MIG", 1, FindingState.CLOSED, fixed)
-    assert claims.complete("S-MIG") == Status.FIXED
+    claims.answer_finding("S-MIG", 1, FindingState.CLOSED, fixed, token=tok(claims, "S-MIG"))
+    proved(claims, "S-MIG")
+    assert claims.complete("S-MIG", token=tok(claims, "S-MIG")) == Status.FIXED
 
 
 def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decision(
@@ -216,13 +226,15 @@ def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decisi
     sensitive_fix(claims)
 
     claim = claims.start("S-MIG", "reviewer", "s1")
-    claims.reopen_finding("S-MIG", 1)
-    status = claims.review("S-MIG", approve=False)
+    claims.reopen_finding("S-MIG", 1, token=tok(claims, "S-MIG"))
+    status = claims.review("S-MIG", approve=False, token=tok(claims, "S-MIG"))
 
     assert claim.branch == "tm/S-MIG"
     assert status == Status.FAILED
     assert claims.start("S-MIG", "investigator", "s1").action == Action.INVESTIGATE
-    assert claims.complete("S-MIG") == Status.REVIEWED
+    claims.ops.set_section("S-MIG", "notes", "the rejection asks for a key column")
+    proved(claims, "S-MIG")
+    assert claims.complete("S-MIG", token=tok(claims, "S-MIG")) == Status.REVIEWED
     fix = claims.start("S-MIG", "fixer", "s1")
     fixed = commit(
         Path(fix.worktree or ""),
@@ -230,11 +242,12 @@ def test_a_sensitive_fix_takes_one_review_and_its_rejection_fails_it_to_a_decisi
         "create table tenants(id int, a int);\n",
         "S-MIG: fix 2",
     )
-    claims.answer_finding("S-MIG", 1, FindingState.CLOSED, fixed)
-    assert claims.complete("S-MIG") == Status.FIXED
+    claims.answer_finding("S-MIG", 1, FindingState.CLOSED, fixed, token=tok(claims, "S-MIG"))
+    proved(claims, "S-MIG")
+    assert claims.complete("S-MIG", token=tok(claims, "S-MIG")) == Status.FIXED
     claims.start("S-MIG", "reviewer", "s1")
-    claims.reopen_finding("S-MIG", 1)
-    assert claims.review("S-MIG", approve=False) == Status.FAILED
+    claims.reopen_finding("S-MIG", 1, token=tok(claims, "S-MIG"))
+    assert claims.review("S-MIG", approve=False, token=tok(claims, "S-MIG")) == Status.FAILED
     decisions = [
         dep
         for dep in claims.nodes.get_dependencies("S-MIG")

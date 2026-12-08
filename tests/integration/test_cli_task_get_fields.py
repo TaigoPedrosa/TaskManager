@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 from typer.testing import CliRunner
+from unit.import_seed import seed_import
 
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
@@ -103,11 +104,8 @@ def test_task_get_prints_a_nodes_investigation_count_and_where_it_resumes(
     graph: Path,
 ) -> None:
     task_id = "SPEC-PLAN-A"
-    document = graph / "doc.json"
     task = {"id": task_id, "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
-    document.write_text(json.dumps({"plans": [{"id": "SPEC-PLAN", "tasks": [task]}]}))
-    res = runner.invoke(app, ["import", "-f", str(document), "--path", str(graph)])
-    assert res.exit_code == 0, res.output
+    seed_import(graph, {"plans": [{"id": "SPEC-PLAN", "tasks": [task]}]})
 
     for flag in ("--json", "--yaml"):
         res = runner.invoke(app, ["task", "get", task_id, flag, "--path", str(graph)])

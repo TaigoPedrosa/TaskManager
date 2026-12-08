@@ -1,11 +1,10 @@
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from taskmanager.core.enums import NodeKind, RelationType
-from taskmanager.core.models import Job, Lease, Node, NodeRelation
-from taskmanager.core.status import DecisionEffect, DecisionStatus, JobKind, Outcome, Status
+from taskmanager.core.models import Lease, Node, NodeRelation
+from taskmanager.core.status import DecisionEffect, DecisionStatus, Outcome, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
@@ -107,26 +106,6 @@ def _live_lease(kit: Kit) -> None:
     )
 
 
-def _running_job(kit: Kit) -> None:
-    kit.jobs.create(Job(kind=JobKind.LAND, node_id="T", repo="core", target="main"))
-
-
-@pytest.mark.parametrize("arrange", [_live_lease, _running_job], ids=["lease", "job"])
-def test_a_decision_is_not_linked_to_a_node_mid_step(
-    kit: Kit, arrange: Callable[[Kit], None]
-) -> None:
-    kit.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    arrange(kit)
-    with pytest.raises(OperationError) as refused:
-        kit.ops.add_decision("Q?", slug="d1", blocks=["T"])
-    assert refused.value.status_code == 409
-    decision_id = kit.ops.add_decision("Q?", slug="d2")
-    with pytest.raises(OperationError) as refused:
-        kit.ops.link_decision(decision_id, add=["T"])
-    assert refused.value.status_code == 409
-    assert kit.nodes.get_dependencies("T") == []
-
-
 @pytest.mark.parametrize(
     ("raw", "effect"),
     [
@@ -199,14 +178,15 @@ def test_reopen_returns_a_rejected_task_to_its_fix_with_a_clean_cycle(kit: Kit) 
         branch="tm/T",
     )
     decision_id = open_failed_decision(kit.ops, "T", "review rejected 3 times", "leaks")
-    kit.ops.answer_decision(decision_id, option="investigate", text="split the session fix out")
+    kit.ops.answer_decision(decision_id, option="reopen", text="split the session fix out")
     node = kit.node("T")
     assert node.status == Status.REVIEWED
     assert (node.outcome, node.fix_for, node.verdict) == (Outcome.REJECT, None, None)
     assert (node.review_cycles, node.merge_attempts, node.step_failures) == (0, 0, 0)
     assert node.branch == "tm/T"
     assert kit.section("T", "reopen") == (
-        f"{decision_id} answered Investigate and reopen it: split the session fix out"
+        f"{decision_id} answered Reopen: back to the work, review, landing and failed-step "
+        "counts cleared, the investigation count kept: split the session fix out"
     )
 
 
@@ -227,7 +207,7 @@ def test_reopening_a_container_whose_children_all_landed_returns_it_to_implement
     kit.add("T1", parent="P", status=Status.COMPLETED)
     kit.add("T2", parent="P", status=Status.ABANDONED)
     decision_id = open_failed_decision(kit.ops, "P", "review rejected 4 times", "")
-    kit.ops.answer_decision(decision_id, option="investigate")
+    kit.ops.answer_decision(decision_id, option="reopen")
     assert kit.node("P").status == Status.IMPLEMENTED
 
 
@@ -236,10 +216,10 @@ def test_a_failed_decision_blocks_its_node_and_says_why(kit: Kit) -> None:
     decision_id = open_failed_decision(kit.ops, "T", "merge failed 3 times", "gate: 2 failed")
     decision = kit.node(decision_id)
     data = read_decision(decision)
-    assert decision.title == "T failed: abandon, or investigate?"
+    assert decision.title == "T failed: abandon, or reopen?"
     assert [(o.key, o.effect) for o in data.options] == [
         ("abandon", DecisionEffect.ABANDON),
-        ("investigate", DecisionEffect.REOPEN),
+        ("reopen", DecisionEffect.REOPEN),
     ]
     assert (data.subject, data.raised_by, data.custom_effect) == ("T", "T", DecisionEffect.REOPEN)
     assert kit.nodes.get_dependencies("T") == [decision_id]
@@ -351,7 +331,7 @@ def test_a_reopen_waits_while_another_decision_is_open_on_the_node(kit: Kit) -> 
     failed = open_failed_decision(kit.ops, "T", "3 step failures", "")
     kit.ops.add_decision("Budget?", slug="budget", blocks=["T"])
     with pytest.raises(OperationError, match="decision-budget is open"):
-        kit.ops.answer_decision(failed, option="investigate")
+        kit.ops.answer_decision(failed, option="reopen")
     assert kit.node("T").status == Status.FAILED
 
 

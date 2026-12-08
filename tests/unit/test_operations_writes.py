@@ -13,9 +13,9 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine import operations as operations_module
 from taskmanager.engine.decisions import DecisionOption, read_decision
 from taskmanager.engine.operations import OperationError, Operations
+from taskmanager.engine.operations import attachments as operations_module
 from taskmanager.engine.verification import VerificationEngine
 
 

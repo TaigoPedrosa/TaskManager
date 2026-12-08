@@ -18,10 +18,10 @@ const MIN = 60000;
 const at = (min) => new Date(T0 + min * MIN).toISOString();
 
 function task(id, parent, status, sched, extra = {}) {
-  return { id, kind: 'task', status, parent, children: [], deps: [], review: false, fix: false, land: null, sched, findings_open: 0, verify: null, ...extra };
+  return { id, kind: 'task', status, parent, children: [], deps: [], review: false, fix: false, land: null, sched, findings_open: 0, verify_failing: 0, ...extra };
 }
 function container(id, kind, parent, children, extra = {}) {
-  return { id, kind, status: 'READY', parent, children, deps: [], review: false, fix: false, land: null, sched: [], findings_open: 0, verify: null, ...extra };
+  return { id, kind, status: 'READY', parent, children, deps: [], review: false, fix: false, land: null, sched: [], findings_open: 0, verify_failing: 0, ...extra };
 }
 function run(node, step, round, s, e, outcome, extra = {}) {
   return { node, step, round, start: at(s), end: e === null ? null : at(e), outcome, harness: 'claude', model: 'sonnet', tier: 'standard', wave: 1, ...extra };
@@ -45,9 +45,9 @@ function work() {
       container('S', 'spec', null, ['P'], { land: 6, sched: [[6, 'merge', 'planned']] }),
       container('P', 'plan', 'S', ['a', 'b', 'c', 'd'], { land: 5, sched: [[5, 'merge', 'planned']] }),
       task('a', 'P', 'COMPLETED', [[1, 'implement', 'done'], [2, 'review', 'done'], [3, 'merge', 'done']], { review: true }),
-      task('b', 'P', 'IMPLEMENTING', [[2, 'implement', 'running'], [3, 'merge', 'planned']], { findings_open: 2, verify: { passed: false } }),
-      task('c', 'P', 'READY', [[4, 'implement', 'planned'], [5, 'merge', 'planned']], { deps: ['b'], verify: { passed: false } }),
-      task('d', 'P', 'REVIEWING', [[2, 'implement', 'done'], [3, 'review', 'running'], [4, 'merge', 'planned']], { review: true, findings_open: 1, verify: { passed: false } }),
+      task('b', 'P', 'IMPLEMENTING', [[2, 'implement', 'running'], [3, 'merge', 'planned']], { findings_open: 2, verify_failing: 1 }),
+      task('c', 'P', 'READY', [[4, 'implement', 'planned'], [5, 'merge', 'planned']], { deps: ['b'], verify_failing: 1 }),
+      task('d', 'P', 'REVIEWING', [[2, 'implement', 'done'], [3, 'review', 'running'], [4, 'merge', 'planned']], { review: true, findings_open: 1, verify_failing: 1 }),
     ],
     [
       run('a', 'implement', 1, 10, 40, 'complete', { model: 'sonnet' }),
@@ -102,10 +102,10 @@ function states() {
       task('zm', 'PM', 'IMPLEMENTED', [[1, 'implement', 'done'], [2, 'merge', 'planned']]),
       task('zr', 'PY', 'READY', [[2, 'implement', 'planned']]),
       task('zb', 'PB', 'READY', [[2, 'implement', 'planned']], { deps: ['zq'] }),
-      task('t_nr', 'PA', 'READY', [[1, 'implement', 'planned']], { verify: { passed: false } }),
-      task('t_r', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify: { passed: false } }),
-      task('t_done', 'PA', 'COMPLETED', [[1, 'implement', 'done']], { verify: { passed: false } }),
-      task('t_ok', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify: { passed: true } }),
+      task('t_nr', 'PA', 'READY', [[1, 'implement', 'planned']], { verify_failing: 1 }),
+      task('t_r', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify_failing: 1 }),
+      task('t_done', 'PA', 'COMPLETED', [[1, 'implement', 'done']], { verify_failing: 1 }),
+      task('t_ok', 'PA', 'IMPLEMENTED', [[1, 'implement', 'done']], { verify_failing: 0 }),
       task('ze', 'PS', 'FIXING', [[1, 'implement', 'done'], [2, 'review', 'done'], [3, 'fix', 'planned'], [4, 'merge', 'planned']], { review: true, fix: true, findings_open: 5 }),
       task('zg', 'PS', 'FAILED', [[1, 'implement', 'done'], [2, 'merge', 'done']]),
       task('zg2', 'PS', 'FAILED', [[1, 'implement', 'done'], [2, 'merge', 'done']]),
@@ -599,7 +599,8 @@ test('every function runs over the seeded full estate', () => {
   assert.equal(m('nodeState')(E.nodes.OLD, E), 'landed');
   assert.deepEqual(j(m('attention')(E.nodes.S1, E)), { waiting: 2, held: 1, findings: 1, failed: 0 });
   assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [2, 16]);
-  assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 12]);
+  // The seeded steps ran one after another, so each is its own wave, so the finished steps fill the waves before the first scheduled one and the span ends 15 waves later than it would with parallel runs.
+  assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 27]);
   assert.deepEqual(j(m('stripCells')(E.nodes['S1-P1-fixing'], E).map((c) => [c.k, c.s])), [
     ['implement', 'done'],
     ['review', 'findings'],

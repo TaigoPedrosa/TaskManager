@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import _LEASE_COLUMNS, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
@@ -176,7 +176,7 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
     tables = {
         "nodes": f"SELECT {_COLUMNS_V10} FROM nodes ORDER BY id",
         "nodes_fts": "SELECT rowid, * FROM nodes_fts ORDER BY rowid",
-        "leases": "SELECT * FROM leases",
+        "leases": f"SELECT {_LEASE_COLUMNS} FROM leases",
         "file_locks": "SELECT * FROM file_locks",
         "node_sections": "SELECT * FROM node_sections",
     }
@@ -186,7 +186,7 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
 
     _migrate(estate)
 
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(12,)]
+    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert {name: _rows(state_db, query) for name, query in tables.items()} == before
 
 

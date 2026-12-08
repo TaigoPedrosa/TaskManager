@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from lifecycle_estate import add, gated, stored
+from support.proofs import seeded_check
 from test_estate import fast_templates, make_estate  # noqa: F401
 
 from taskmanager.core.enums import NodeKind
@@ -65,7 +66,7 @@ def test_two_same_repo_tasks_on_the_same_path_collide_in_discovery_heuristics_an
 
     data = batch(claims)
     assert chosen_ids(data) == {"W1"}
-    assert "W2: declared_files overlap a node chosen this wave" in data["held"]
+    assert "W2: declared_files overlap W1" in data["held"]
     assert next_task_ids(claims) == {"W1"}
 
     claims.start("W1", "agent-1", "s1")
@@ -84,8 +85,8 @@ def test_a_container_spanning_two_repositories_locks_each_descendants_files_unde
         tmp_path, repos=("workers", "scheduler"), config=gated("workers", "scheduler")
     )
     add(claims, "PLAN", NodeKind.PLAN)
-    add(claims, "W1", parent="PLAN", repo="workers", files=LOCK_FILES)
-    add(claims, "S1", parent="PLAN", repo="scheduler", files=LOCK_FILES)
+    add(claims, "W1", parent="PLAN", repo="workers", files=LOCK_FILES, checks=False)
+    add(claims, "S1", parent="PLAN", repo="scheduler", files=LOCK_FILES, checks=False)
 
     snap = claims.snapshots.build()
     locked = claims.snapshots.lock_set("PLAN", snap)
@@ -105,7 +106,8 @@ def test_run_list_shows_the_qualified_keys_a_claim_wrote(tmp_path: Path) -> None
     claims.start("W1", "agent-w", "s1")
 
     locked_paths = {lock.file_path for lock in claims.runtime.list_locks()}
-    assert locked_paths == {"workers:src/app.py", "workers:src/db.py"}
+    seeded = f"workers:{seeded_check('W1').target_path}"
+    assert locked_paths == {seeded, "workers:src/app.py", "workers:src/db.py"}
 
 
 def test_a_manifest_or_lockfile_never_holds_back_a_second_claim(tmp_path: Path) -> None:
@@ -124,8 +126,17 @@ def test_a_container_never_locks_a_manifest_or_lockfile_its_descendants_declare(
 ) -> None:
     claims = make_estate(tmp_path, repos=("workers",), config=gated("workers"))
     add(claims, "PLAN", NodeKind.PLAN)
-    add(claims, "W1", parent="PLAN", repo="workers", files=["pyproject.toml", "src/a.py"])
-    add(claims, "W2", parent="PLAN", repo="workers", files=["svc/uv.lock", "src/b.py"])
+    add(
+        claims,
+        "W1",
+        parent="PLAN",
+        repo="workers",
+        files=["pyproject.toml", "src/a.py"],
+        checks=False,
+    )
+    add(
+        claims, "W2", parent="PLAN", repo="workers", files=["svc/uv.lock", "src/b.py"], checks=False
+    )
 
     snap = claims.snapshots.build()
 

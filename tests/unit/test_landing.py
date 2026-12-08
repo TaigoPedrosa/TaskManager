@@ -27,12 +27,22 @@ from lifecycle_estate import (
     unsynced,  # noqa: F401
 )
 from support.clock import FakeClock
+from support.owned import job_tok, tok
 
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import Condition, Job, Lease, NodeVerification
-from taskmanager.core.status import Action, ConditionStage, JobState, Merge, Outcome, Status
+from taskmanager.core.status import (
+    Action,
+    ConditionStage,
+    JobKind,
+    JobState,
+    Merge,
+    Outcome,
+    Status,
+)
 from taskmanager.engine import git as landing_git
-from taskmanager.engine.claims import Claims, Verified
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.operations import OperationError
@@ -112,15 +122,17 @@ def test_a_clean_landing_merges_gates_pushes_verifies_and_completes(tmp_path: Pa
     assert "PASS" in section(claims, "T1", "merge")
 
 
-def test_a_branch_already_on_its_target_completes_without_a_new_commit(tmp_path: Path) -> None:
+def test_a_task_branch_with_no_commit_of_its_own_fails_the_landing_and_completes_nothing(
+    tmp_path: Path,
+) -> None:
     claims, landing = estate_with(tmp_path, TRUE)
     api = claims.root / "api"
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     branch_at(api, "tm/T1")
     before = git(api, "ls-remote", "origin", "refs/heads/main")
 
-    assert land(claims, landing)[1] == JobState.SUCCEEDED
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert land(claims, landing)[1] == JobState.OWN_DEFECT
+    assert stored(claims, "T1").status == Status.REVIEWED
     assert git(api, "ls-remote", "origin", "refs/heads/main") == before
 
 
@@ -164,11 +176,11 @@ def test_a_conflict_is_handed_to_an_agent_who_resolves_commits_and_resumes_only_
     assert handed.worktree is not None and handed.token is not None
     worktree = Path(handed.worktree)
     with pytest.raises(OperationError, match="someone holds no live lease"):
-        landing.resume(job_id, agent="someone")
+        landing.resume(job_id, agent="someone", token=job_tok(landing, job_id))
     with pytest.raises(OperationError, match="another claim holds it"):
         landing.resume(job_id, token="stale")
     with pytest.raises(OperationError, match="not committed"):
-        landing.resume(job_id)
+        landing.resume(job_id, token=job_tok(landing, job_id))
     (worktree / "app.py").write_text("both\n")
     git(worktree, "add", "app.py")
     git(worktree, "commit", "-q", "--no-edit")
@@ -347,14 +359,14 @@ def test_a_resume_refuses_a_tracked_change_left_uncommitted_but_ignores_untracke
     (worktree / "app.py").write_text("edited\n")
 
     with pytest.raises(OperationError, match="not committed") as refused:
-        landing.resume(job_id)
+        landing.resume(job_id, token=job_tok(landing, job_id))
     assert refused.value.status_code == 409
     assert stored(claims, "T1").status == Status.MERGING
 
     git(worktree, "checkout", "--", "app.py")
     (worktree / "report.xml").write_text("<testsuites/>\n")
 
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
     assert stored(claims, "T1").status == Status.COMPLETED
 
 
@@ -454,15 +466,25 @@ def test_an_unattributed_red_is_handed_to_an_agent_who_may_push_it(tmp_path: Pat
     assert job.result["reason"] == "unattributed"
     assert "tip" in job.result and "base" in job.result
     assert claims.start("T1", "judge", "s2").action == Action.MERGE
-    assert landing.resume(job_id, push=True) == JobState.SUCCEEDED
+    pushed = landing.resume(
+        job_id,
+        push=True,
+        tip_failing=frozenset({"a"}),
+        base_failing=frozenset({"a", "b"}),
+        token=job_tok(landing, job_id),
+    )
+    assert pushed == JobState.SUCCEEDED
     assert stored(claims, "T1").status == Status.COMPLETED
 
 
-def test_a_verification_red_after_landing_is_an_own_defect(tmp_path: Path) -> None:
+def test_a_verification_red_on_the_merge_tree_is_an_own_defect_before_the_target_moves(
+    tmp_path: Path,
+) -> None:
     claims, landing = estate_with(tmp_path, TRUE)
     api = claims.root / "api"
     reviewed_task(claims)
     verification(claims, "T1", "api/missing.py")
+    before = git(api, "ls-remote", "origin", "refs/heads/main")
 
     assert land(claims, landing)[1] == JobState.OWN_DEFECT
 
@@ -472,7 +494,7 @@ def test_a_verification_red_after_landing_is_an_own_defect(tmp_path: Path) -> No
         Outcome.MERGE_FAILED,
         1,
     )
-    assert git(api, "show", "origin/main:feature.py") == "x = 1"
+    assert git(api, "ls-remote", "origin", "refs/heads/main") == before
     assert "FAIL" in section(claims, "T1", "merge")
 
 
@@ -489,7 +511,7 @@ def slow_until(claims: Claims, flag: Path) -> None:
     )
 
 
-def test_a_verification_that_times_out_after_landing_waits_for_an_agent_and_resumes_at_verify(
+def test_a_verification_that_times_out_waits_for_an_agent_and_resumes_at_the_gate(
     tmp_path: Path,
 ) -> None:
     logged = Gate(
@@ -513,7 +535,7 @@ def test_a_verification_that_times_out_after_landing_waits_for_an_agent_and_resu
     assert stored(claims, "T1").outcome != Outcome.MERGE_FAILED
     (tmp_path / "free").touch()
     assert claims.start("T1", "agent", "s2").action == Action.MERGE
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
     assert stored(claims, "T1").status == Status.COMPLETED
     assert merges_of(api, "T1") == 1
     assert gate_runs(tmp_path) == ["gate"]
@@ -606,6 +628,38 @@ def test_succeed_writes_the_merge_note_and_next_job_no_later_than_the_first_repo
     assert len(jobs) == 2
     assert "api: landed on main" in merge
     assert stored(claims, "P").status == Status.COMPLETED
+
+
+def test_a_detached_landing_launches_the_next_repository_as_its_own_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gates = {repo: RepoConfig(push=True, gates={"main": TRUE}) for repo in ("api", "web")}
+    claims = make_estate(tmp_path, repos=("api", "web"), config=ProjectConfig(repos=gates))
+    landing = attach(claims, detach=True)
+    add(claims, "P", NodeKind.PLAN, status=Status.REVIEWED, outcome=Outcome.APPROVE)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    on_branch(claims.root / "api", "tm/P", "a.py", "a = 1\n")
+    on_branch(claims.root / "web", "tm/P", "w.py", "w = 1\n")
+    launched: list[Job] = []
+    monkeypatch.setattr(landing, "_launch", launched.append)
+    first = claims.start("P", "merger", "s1").job
+    assert first is not None
+    monkeypatch.setattr(landing, "_launch", lambda job: None)
+
+    assert landing.run(first) == JobState.SUCCEEDED
+
+    following = [j for j in claims.jobs.for_node("P") if j.id != first]
+    assert [(j.repo, j.state) for j in following] == [("web", JobState.RUNNING)]
+    assert stored(claims, "P").status == Status.MERGING
+
+
+def test_a_container_landing_no_child_landed_on_records_no_backup_line(tmp_path: Path) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    add(claims, "P", NodeKind.PLAN)
+    job = claims.jobs.create(Job(kind=JobKind.LAND, node_id="P", repo="api", target="main"))
+
+    assert landing._container_lines(job) == ""
 
 
 def test_succeed_writes_nothing_when_the_job_moved_before_it_ends(
@@ -825,7 +879,7 @@ def test_releasing_a_landing_mid_gate_stops_its_process_expires_its_job_and_push
         assert result.job is not None
         assert ready.read_text() == "up\n"
 
-        claims.release("T1")
+        claims.release("T1", token=tok(claims, "T1"))
 
         started[0].wait(timeout=30)
     stopped = claims.jobs.get(result.job)
@@ -861,13 +915,16 @@ def park_two_on_a_red_main(tmp_path: Path, clock: FakeClock) -> Claims:
     reviewed_task(claims, "T2", path="other.py")
     land(claims, landing, "T1")
     land(claims, landing, "T2")
-    clock.into("taskmanager.engine.claims").advance(2 * 3600)
+    clock.into("taskmanager.engine.claims.core", "taskmanager.engine.claims.sweep").advance(
+        2 * 3600
+    )
     return claims
 
 
 def test_landings_parked_on_one_red_main_past_the_threshold_reach_the_owner_as_one_decision(
     tmp_path: Path, clock: FakeClock
 ) -> None:
+    """A landing held by a step takes the block too, as any block raised mid-step does."""
     claims = park_two_on_a_red_main(tmp_path, clock)
     claims.runtime.acquire_lease(
         Lease(task_id="T2", agent_id="busy", session_id="s", branch_name="tm/T2", ttl_seconds=600),
@@ -876,11 +933,12 @@ def test_landings_parked_on_one_red_main_past_the_threshold_reach_the_owner_as_o
 
     claims.sweep()
 
-    assert [d for d in claims.nodes.get_dependencies("T1") if d.startswith("decision-")]
-    assert not [d for d in claims.nodes.get_dependencies("T2") if d.startswith("decision-")]
+    held = [
+        [d for d in claims.nodes.get_dependencies(n) if d.startswith("decision-")]
+        for n in ("T1", "T2")
+    ]
+    assert held[0] == held[1] and len(held[0]) == 1
     claims.runtime.release_lease("T2")
-
-    claims.sweep()
     claims.sweep()
 
     decisions = {
@@ -911,17 +969,22 @@ def test_a_repair_ends_a_parked_landing_s_red_target_wait(tmp_path: Path, repair
 
 
 def test_a_handed_over_job_that_stops_again_counts_a_step_failure_until_the_node_fails(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing = estate_with(tmp_path, TRUE)
     reviewed_task(claims)
-    job_id, state = land_ungated(claims, landing)
+
+    def broken(_job: object) -> str:
+        raise RuntimeError("the merge step broke")
+
+    monkeypatch.setattr(landing, "_build", broken)
+    job_id, state = land(claims, landing)
     assert state == JobState.NEEDS_AGENT
     assert stored(claims, "T1").step_failures == 0
 
     for failures in (1, 2):
         assert claims.start("T1", "agent", "s1").action == Action.MERGE
-        assert landing.resume(job_id) == JobState.NEEDS_AGENT
+        assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
         node = stored(claims, "T1")
         assert (node.status, node.step_failures) == (Status.MERGING, failures)
         job = claims.jobs.get(job_id)
@@ -930,7 +993,7 @@ def test_a_handed_over_job_that_stops_again_counts_a_step_failure_until_the_node
         assert lease is not None and lease.ttl_seconds is None
 
     assert claims.start("T1", "agent", "s1").action == Action.MERGE
-    landing.resume(job_id)
+    landing.resume(job_id, token=job_tok(landing, job_id))
     node = stored(claims, "T1")
     assert (node.status, node.step_failures) == (Status.FAILED, 3)
     assert claims.runtime.get_lease("T1") is None
@@ -1115,7 +1178,7 @@ def test_a_resolved_container_conflict_still_lands_one_commit(tmp_path: Path) ->
     git(worktree, "add", "app.py")
     git(worktree, "commit", "-q", "--no-edit")
 
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
 
     assert git(api, "rev-list", "--count", f"{before}..tm/S") == "1"
     assert git(api, "rev-list", "--parents", "-n1", "tm/S").split()[1:] == [before]
@@ -1255,7 +1318,7 @@ def test_a_landing_rebuilt_after_an_error_squashes_its_new_merge_and_not_the_one
     on_branch(api, "tm/P", "c.py", "c\n")
     claims.start("P", "resolver", "s2")
 
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
 
     assert git(api, "show", "tm/S:c.py") == "c"
     assert git(api, "show", "tm/S:b.py") == "b"

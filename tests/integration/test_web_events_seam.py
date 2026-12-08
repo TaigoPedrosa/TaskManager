@@ -2,12 +2,12 @@
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from support.seeds import relocated_copy, variant_dir
 
 from taskmanager.web.app import create_app
 
@@ -229,7 +229,7 @@ EXPECTED = [
         "h45",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h46", "section_set", "S1-P1-landed", "edits", "Section merge set", "h45", []),
+    ("h46", "section_append", "S1-P1-landed", "edits", "Entry added to section merge", "h45", []),
     ("h47", "job land", "S1-P1-landed", "landings", "Landed", "h45", []),
     (
         "h48",
@@ -352,7 +352,7 @@ EXPECTED = [
         "decisions",
         "Decision raised",
         None,
-        ["S1-P1-failing failed: abandon, or investigate?"],
+        ["S1-P1-failing failed: abandon, or reopen?"],
     ),
     ("h67", "task release", "S1-P1-failing", "steps", "Released", "h65", []),
     (
@@ -484,7 +484,7 @@ EXPECTED = [
         ["Claimed by `agent-old` on sonnet."],
     ),
     ("a5", "task release", "OLD-P-t", "steps", "Released", "a4", []),
-    ("h93", "section_set", "OLD-P-t", "edits", "Section abandonment set", None, []),
+    ("h93", "section_append", "OLD-P-t", "edits", "Entry added to section abandonment", None, []),
     ("a6", "rollup", "OLD-P", "steps", "Rolled up to ABANDONED", None, []),
     ("a7", "rollup", "OLD", "steps", "Rolled up to ABANDONED", None, []),
     ("a8", "task abandon", "OLD-P-t", "steps", "Abandoned", None, []),
@@ -519,7 +519,7 @@ EXPECTED = [
         "h103",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h104", "section_set", "S2-P-t", "edits", "Section merge set", "h103", []),
+    ("h104", "section_append", "S2-P-t", "edits", "Entry added to section merge", "h103", []),
     ("h105", "rollup", "S2-P", "steps", "Rolled up to IMPLEMENTED", None, []),
     ("h106", "job land", "S2-P-t", "landings", "Landed", "h103", []),
     (
@@ -531,7 +531,7 @@ EXPECTED = [
         "h107",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h108", "section_set", "S2-P", "edits", "Section merge set", "h107", []),
+    ("h108", "section_append", "S2-P", "edits", "Entry added to section merge", "h107", []),
     ("h109", "rollup", "S2", "steps", "Rolled up to IMPLEMENTED", None, []),
     ("h110", "job land", "S2-P", "landings", "Landed", "h107", []),
     (
@@ -543,7 +543,7 @@ EXPECTED = [
         "h111",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h112", "section_set", "S2", "edits", "Section merge set", "h111", []),
+    ("h112", "section_append", "S2", "edits", "Entry added to section merge", "h111", []),
     ("h113", "job land", "S2", "landings", "Landed", "h111", []),
     (
         "h114",
@@ -552,7 +552,7 @@ EXPECTED = [
         "steps",
         "Review started",
         "h114",
-        ["Claimed by `reviewer` on sonnet."],
+        ["Claimed by `reviewer` on opus."],
     ),
     ("h115", "plan_add", "S1-P3", "edits", "Plan added", None, ["Landing"]),
     ("h116", "task_add", "S1-P3-t", "edits", "Task added", None, ["Lands with its plan"]),
@@ -575,7 +575,7 @@ EXPECTED = [
         "h119",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h120", "section_set", "S1-P3-t", "edits", "Section merge set", "h119", []),
+    ("h120", "section_append", "S1-P3-t", "edits", "Entry added to section merge", "h119", []),
     ("h121", "rollup", "S1-P3", "steps", "Rolled up to IMPLEMENTED", None, []),
     ("h122", "job land", "S1-P3-t", "landings", "Landed", "h119", []),
     ("h123", "config set", None, "edits", "Config `repos.core.gates.parent.command` set", None, []),
@@ -598,8 +598,8 @@ Seeded = tuple[dict[str, Any], TestClient]
 
 
 @pytest.fixture(scope="module")
-def seeded(seed_cache: Path, tmp_path_factory: pytest.TempPathFactory) -> Seeded:
-    root = relocated_copy("full", tmp_path_factory.mktemp("full") / "estate", seed_cache)
+def seeded(built_variant: Callable[[str], Path], seeded_copies: Callable[[str], Path]) -> Seeded:
+    root = seeded_copies("full")
     tip = subprocess.run(
         ["git", "-C", str(root / "core"), "rev-parse", "tm/S1-P1-landed"],
         capture_output=True,
@@ -607,7 +607,7 @@ def seeded(seed_cache: Path, tmp_path_factory: pytest.TempPathFactory) -> Seeded
         check=True,
     ).stdout.strip()
     CLOSING_COMMIT[:] = [tip]
-    built = variant_dir("full", seed_cache)
+    built = built_variant("full")
     document = (built / "seed.json").read_text().replace((built / "root").read_text(), str(root))
     return json.loads(document)["events"], TestClient(create_app(root))
 
@@ -634,7 +634,7 @@ def test_each_cli_write_yields_one_event_with_its_type_title_and_run(seeded: See
     assert shape(got) == shape(EXPECTED)
     assert len({e["id"] for e in events}) == len(EXPECTED)
     assert {e["node"] for e in events if e["id"].startswith("a")} == ARCHIVED
-    sections = [e for e in events if e["cmd"] == "section_set" and e["node"] in ARCHIVED]
+    sections = [e for e in events if e["cmd"] == "section_append" and e["node"] in ARCHIVED]
     assert [(e["id"][0], e["node"]) for e in sections] == [("h", "OLD-P-t")]
 
 

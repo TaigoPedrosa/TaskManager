@@ -12,7 +12,9 @@ from taskmanager.engine.config import HarnessConfig, ModelsConfig, ProjectConfig
 TIERS: Final = config.TIERS
 
 
-def model_for(action: Action, node: Node, fix_round: int, models: ModelsConfig) -> str:
+def model_for(
+    action: Action, node: Node, fix_round: int, models: ModelsConfig, *, sensitive: bool = False
+) -> str:
     acceptable = node.acceptable_models
     reviewers = [str(m) for m in node.frontmatter.get("review_models") or []]
     cheapest = acceptable[0] if acceptable else models.default
@@ -22,8 +24,9 @@ def model_for(action: Action, node: Node, fix_round: int, models: ModelsConfig) 
     if action == Action.REVIEW:
         if reviewers:
             return reviewers[0]
-        # A container review is a branch review.
-        return strongest if node.kind in CONTAINERS else cheapest
+        # `acceptable_models` names the tiers that build and fix; checking is hardest on a
+        # container's whole branch and on a sensitive node, so those never run on a cheap tier.
+        return models.strong[0] if sensitive or node.kind in CONTAINERS else cheapest
     if action == Action.FIX:
         if node.fix_for == Outcome.MERGE_FAILED:
             return models.merge

@@ -14,6 +14,7 @@ from lifecycle_estate import (
     git,
     make_estate,
     make_repo,
+    proved,
     stored,
 )
 from typer.testing import CliRunner
@@ -247,6 +248,7 @@ def implemented(claims: Claims, node_id: str = "T1") -> Path:
     assert claimed.action == Action.IMPLEMENT and claimed.worktree is not None
     worktree = Path(claimed.worktree)
     commit(worktree, path, "x = 1\n", "feature")
+    proved(claims, node_id)
     claims.complete(node_id, token=claimed.token)
     return worktree
 

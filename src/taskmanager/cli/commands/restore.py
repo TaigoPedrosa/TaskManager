@@ -1,0 +1,291 @@
+import json
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+from typing import Annotated, Any
+
+import typer
+from pydantic import ValidationError
+from rich import print
+from rich.markup import escape
+
+from taskmanager.cli.app import app
+from taskmanager.cli.common import (
+    EXPORT_FORMAT,
+    MACHINE_LOCAL_KEYS,
+    _get_container,
+    _get_root,
+    _refusing,
+    _RefusingImporter,
+    _stderr,
+    _user_errors,
+)
+from taskmanager.core.enums import LedgerCommand, VerificationType
+from taskmanager.core.models import LedgerEvent
+from taskmanager.core.models.verification import VerificationRecord
+from taskmanager.core.status import Merge, Status
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.ledger_repo import LedgerRepository
+from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.schema import node_models_as_tiers, rekey_failed_decision
+from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
+from taskmanager.db.utils import parse_db_datetime
+from taskmanager.engine.archive import (
+    ARCHIVE_FILE,
+    archive_path,
+    folded_rules_line,
+    merge_archive,
+    refuse_clashing_archive,
+)
+from taskmanager.engine.config import ConfigError, ConfigStore
+from taskmanager.engine.validation import RETIRED_KEYS, RETIRED_SECTIONS
+from taskmanager.renderers.importers import BulkImporter
+
+EXPORT_FORMATS_MERGE_MAIN = (
+    {"format": "tm-lifecycle", "version": 1},
+    {"format": "tm-lifecycle", "version": 2},
+)
+
+
+EXPORT_FORMATS_CLAUDE_IDS = (
+    *EXPORT_FORMATS_MERGE_MAIN,
+    {"format": "tm-lifecycle", "version": 3},
+    {"format": "tm-lifecycle", "version": 4},
+    {"format": "tm-lifecycle", "version": 5},
+)
+
+
+READABLE_EXPORT_FORMATS = (
+    *EXPORT_FORMATS_CLAUDE_IDS,
+    {"format": "tm-lifecycle", "version": 6},
+    EXPORT_FORMAT,
+)
+
+
+def _results_of(node_id: str, exported: list[dict[str, Any]]) -> list[VerificationRecord]:
+    try:
+        return [VerificationRecord.model_validate({**r, "node_id": node_id}) for r in exported]
+    except ValidationError as exc:
+        _stderr.print(f"[red]{escape(node_id)}'s verification results: {escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
+    """Takes the sections, frontmatter keys and check rows tm no longer keeps out of an older
+    export's nodes, one line per kind skipped, and makes each finding's rule the last line of its
+    text, as state migration 18 does."""
+    skipped: dict[str, int] = {}
+    folded = 0
+    rekeyed = 0
+
+    def skip(kind: str) -> None:
+        skipped[kind] = skipped.get(kind, 0) + 1
+
+    for node in nodes:
+        kept = []
+        for section in node.get("sections") or []:
+            key = str(section.get("key", "")).strip().lower()
+            if key in RETIRED_SECTIONS:
+                skip(f"{key} section")
+            else:
+                kept.append(section)
+        if "sections" in node:
+            node["sections"] = kept
+        frontmatter = node.get("frontmatter") or {}
+        for key in RETIRED_KEYS:
+            if key in frontmatter:
+                del frontmatter[key]
+                skip(f"{key} key")
+        for _ in node.pop("checks", None) or []:
+            skip("check row")
+        if rekey_failed_decision(frontmatter):
+            rekeyed += 1
+        for finding in node.get("findings") or []:
+            rule = finding.pop("rule", None)
+            if rule is not None and str(rule).strip():
+                finding["breaks"] = f"{finding.get('breaks', '')}\nrule: {rule}"
+                folded += 1
+    lines = [f"skipped {n} {kind} tm no longer keeps" for kind, n in sorted(skipped.items())]
+    if folded:
+        lines.append(folded_rules_line(folded))
+    if rekeyed:
+        lines.append(f"keyed the investigate option of {rekeyed} failed decision(s) reopen")
+    return lines
+
+
+@app.command("restore")
+def restore_cmd(
+    directory: Path,
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """Rebuild a database from a `tm export` directory (into a root that may be new)."""
+    import copy
+
+    root = _get_root(path, must_exist=False)
+    marker = directory / "_format.json"
+    export_format = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    if export_format not in READABLE_EXPORT_FORMATS:
+        _stderr.print(
+            f"[red]{escape(str(directory))} is a pre-lifecycle export: tm v0.2.0 is the last "
+            "release that restores it. Re-import the ongoing work into this version with "
+            "`tm import`.[/red]"
+        )
+        raise typer.Exit(code=1)
+    settings_file = directory / "_config.json"
+    files = [
+        f
+        for f in sorted(directory.glob("*.json"))
+        if f.name not in ("_config.json", "_decisions.json", "_format.json")
+    ]
+    docs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+    decisions_file = directory / "_decisions.json"
+    decisions_doc = (
+        json.loads(decisions_file.read_text(encoding="utf-8")) if decisions_file.exists() else None
+    )
+
+    def nodes_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
+        plans = doc.get("plans", [])
+        return [
+            *([doc["spec"]] if doc.get("spec") else []),
+            *(n for p in plans for n in [p, *p.get("tasks", [])]),
+            *doc.get("tasks", []),
+        ]
+
+    exported_nodes = [
+        *(n for d in docs for n in nodes_of(d)),
+        *(decisions_doc["decisions"] if decisions_doc else []),
+    ]
+    retired_lines = _drop_retired(exported_nodes)
+    # As state migration 12 rewrites a stored estate, before anything validates them; the
+    # command is the column the runner reads.
+    commands = [
+        (
+            test_command_row(node["id"], row["target_path"], row.get("expected_pattern")),
+            row,
+            "expected_pattern" if row.get("expected_pattern") else "target_path",
+        )
+        for node in exported_nodes
+        for row in node.get("verifications", [])
+        if row.get("type") == VerificationType.TEST_COMMAND.value
+    ]
+    exported = (
+        json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else None
+    )
+    stripped = rewrite_stored([named for named, _, _ in commands], exported)
+    for (_, row, column), command in zip(commands, stripped.rows, strict=True):
+        if command is not None:
+            row[column] = command
+    stripped.lines += retired_lines
+    if stripped.document is not None:
+        exported = stripped.document
+    if exported is not None:
+        store = ConfigStore(root)
+        try:
+            local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
+            store.check_replacement(
+                {k: v for k, v in exported.items() if k not in MACHINE_LOCAL_KEYS} | local
+            )
+        except ConfigError as exc:
+            sys.stderr.write(f"{exc}; change it in {settings_file}\n")
+            raise typer.Exit(code=1) from exc
+    container = _get_container(root)
+    container.get(DatabaseManager).init_all()
+    if (directory / ARCHIVE_FILE).is_file():
+        with _refusing():
+            refuse_clashing_archive(root, directory / ARCHIVE_FILE)
+    importer = _RefusingImporter(container.get(BulkImporter), str(directory))
+
+    if not docs and decisions_doc is None and not (directory / ARCHIVE_FILE).is_file():
+        _stderr.print(f"[red]No export files in {directory}[/red]")
+        raise typer.Exit(code=1)
+
+    if export_format in EXPORT_FORMATS_MERGE_MAIN:
+        for node in exported_nodes:
+            if node.get("merge") == "main":
+                node["merge"] = Merge.SPEC.value
+    claude_ids = export_format in EXPORT_FORMATS_CLAUDE_IDS
+    if claude_ids:
+        for node in exported_nodes:
+            node["acceptable_models"], node["frontmatter"] = node_models_as_tiers(
+                node.get("acceptable_models", []), node.get("frontmatter", {})
+            )
+    # Import has no completion time to store, so it is taken off each node here and recorded in
+    # the ledger once the nodes exist, where the web's archive reads it.
+    completed_at = {n["id"]: n.pop("completed_at") for n in exported_nodes if "completed_at" in n}
+    # Results are keyed by the rows' checks, which import renumbers, so they are stored once
+    # every node exists.
+    results = {
+        n["id"]: _results_of(n["id"], n.pop("verification_results"))
+        for n in exported_nodes
+        if "verification_results" in n
+    }
+    # Documents depend on each other, so the first pass keeps only the edges a document can
+    # satisfy by itself and the second adds the rest; decisions go in between so a task's
+    # depends_on edge onto one resolves in the second pass, then specs go last so their full
+    # data wins over the stub a plan's document carries.
+    plan_docs = [d for d in docs if d.get("plans")]
+    spec_docs = [d for d in docs if not d.get("plans")]
+
+    # One transaction across every document: a refusal partway leaves the estate as it was, so
+    # the restore can be run again once the export is fixed.
+    with container.get(NodeRepository).transaction():
+        for doc in [*plan_docs, *spec_docs]:
+            first = copy.deepcopy(doc)
+            own = {n["id"] for n in nodes_of(first)}
+            for n in nodes_of(first):
+                for edges in ("depends_on", "supersedes"):
+                    # A landing dependency is `{id, stage}`, and waits on a decision.
+                    n[edges] = [d for d in n.get(edges, []) if isinstance(d, str) and d in own]
+            importer.import_dict(first, restoring=True)
+        if decisions_doc is not None:
+            importer.import_dict(decisions_doc, restoring=True)
+        for doc in [*plan_docs, *spec_docs]:
+            importer.import_dict(doc, restoring=True)
+        node_repo = container.get(NodeRepository)
+        for node_id, records in results.items():
+            node_repo.replace_verification_results(node_id, records)
+    assets_dir = directory / "assets"
+    if assets_dir.is_dir():
+        assets_dest = root / ".taskmanager" / "assets"
+        assets_dest.mkdir(parents=True, exist_ok=True)
+        for f in sorted(assets_dir.iterdir()):
+            if f.is_file():
+                (assets_dest / f.name).write_bytes(f.read_bytes())
+    ledger = container.get(LedgerRepository)
+    for node_id, at in sorted(completed_at.items()):
+        ledger.append(
+            LedgerEvent(
+                actor_id="restore",
+                command=LedgerCommand.RESTORE,
+                target_id=node_id,
+                payload={"to": Status.COMPLETED.value},
+                timestamp=parse_db_datetime(at),
+            )
+        )
+    if (directory / ARCHIVE_FILE).is_file():
+        retired = merge_archive(root, directory / ARCHIVE_FILE, claude_ids=claude_ids)
+        stripped.lines += [f"archive.db {line}" for line in retired]
+        with closing(sqlite3.connect(archive_path(root))) as conn, conn:
+            archived = strip_rows(conn)
+        stripped.lines += [f"archive.db {line}" for line in archived.lines]
+        stripped.wrappers += archived.wrappers
+    if exported is not None:
+        with _user_errors():
+            store = ConfigStore(root)
+            local = {k: v for k, v in (store.document() or {}).items() if k in MACHINE_LOCAL_KEYS}
+            store.replace(
+                {k: v for k, v in exported.items() if k not in MACHINE_LOCAL_KEYS} | local
+            )
+            if claude_ids:
+                store.claude_ids_as_tiers()
+    # The export may hold no config, or one whose run_wrapper its rows' wrapper did not reach. One
+    # it held has had its limit raised from the export's rows already, with a line per row above
+    # it; an archived row never runs, so its timeout raises nothing.
+    timeouts = stripped.timeouts if exported is None else []
+    with _user_errors():
+        stripped.lines += ConfigStore(root).migrate_stored(stripped.wrappers, timeouts)
+    for line in stripped.lines:
+        print(escape(line))
+    specs = sum(1 for d in spec_docs if d.get("spec"))
+    print(f"[green]Restored {len(plan_docs)} plans and {specs} specs into {root}[/green]")

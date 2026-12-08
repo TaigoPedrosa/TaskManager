@@ -117,6 +117,7 @@ def cycle_of(node: Node, sensitive: bool, findings: Sequence[Finding]) -> Cycle:
         on_target=node.on_target,
         investigations=node.investigations,
         resume_at=node.resume_at,
+        fix_disputed=node.fix_disputed,
     )
 
 
@@ -146,6 +147,7 @@ def apply_cycle(node: Node, c: Cycle) -> Node:
             "on_target": c.on_target,
             "investigations": c.investigations,
             "resume_at": c.resume_at,
+            "fix_disputed": c.fix_disputed,
             "updated_at": datetime.now(tz=UTC),
         }
     )
@@ -154,7 +156,8 @@ def apply_cycle(node: Node, c: Cycle) -> Node:
 def node_busy(
     runtime_repo: RuntimeRepository, job_repo: JobRepository | None, node_id: str
 ) -> bool:
-    """A live lease or an unfinished job: a step is running, and nothing may move the node."""
+    """A live lease or an unfinished job: a step is running, and nothing may move the node. A
+    running command job counts as the step it runs under, until that step's end expires it."""
     lease = runtime_repo.get_lease(node_id)
     if lease is not None and lease_alive(
         lease.ttl_seconds, lease.last_heartbeat, datetime.now(tz=UTC)
@@ -409,7 +412,11 @@ class SnapshotBuilder:
             (
                 text
                 for v in rows
-                if (text := row_refusal(v.target_path, v.expected_pattern or "", declared))
+                if (
+                    text := row_refusal(
+                        v.target_path, v.expected_pattern or v.target_path, declared
+                    )
+                )
             ),
             None,
         )
@@ -431,6 +438,7 @@ class SnapshotBuilder:
             literal_origin_main=any(names_origin_main(c) for c in commands),
             row_break=row_break,
             land_on=None if (land_on := node.frontmatter.get("land_on")) is None else str(land_on),
+            land_order=tuple(node.land_order),
             on_target=node.on_target,
         )
 
@@ -571,12 +579,27 @@ def children_holders(snapshot: Snapshot, node: Node) -> list[str]:
     return [h for h in held if h not in inside]
 
 
+def landing_next(snapshot: Snapshot, node: Node) -> bool:
+    """Whether `node`'s next step is its landing: a merge to claim, or a landing job parked for
+    an agent to take over."""
+    jobs = snapshot.graph_data().jobs.get(node.id, [])
+    if any(j.kind == JobKind.LAND and j.state == JobState.NEEDS_AGENT for j in jobs):
+        return True
+    return next_action(cycle_in(snapshot, node)) == Action.MERGE
+
+
 def waits_on(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
     """The work `node` waits to see landed and the open decisions it waits on, its containers'
     edges and its migration chain included: every reason its display blocks on, by name."""
     if node.id not in snapshot.nodes or node.kind == NodeKind.DECISION:
         return [], []
-    edges = [d for d in snapshot.inherited_edges(node.id) if d in snapshot.nodes]
+    # Read only for a node with a landing edge of its own: the cycle costs a subtree walk.
+    landing = any(source == node.id for source, _ in snapshot.graph_data().landing_edges)
+    edges = [
+        d
+        for d in snapshot.inherited_edges(node.id, landing=landing and landing_next(snapshot, node))
+        if d in snapshot.nodes
+    ]
     decisions = [d for d in edges if snapshot.nodes[d].kind == NodeKind.DECISION]
     work = [d for d in edges if d not in decisions and not satisfied(snapshot, node.id, d)]
     holder = chain_holder(snapshot, node)

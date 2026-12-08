@@ -3,6 +3,7 @@ BLOCKED_BY_TASK and names those holders, in every reader."""
 
 import pytest
 from lifecycle_estate import unsynced  # noqa: F401
+from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Node, NodeRelation
@@ -64,6 +65,8 @@ class Plans:
                     source_id=node_id, target_id=dep, relation_type=RelationType.DEPENDS_ON
                 )
             )
+        if task:
+            checked(self.nodes, node_id)
         return node_id
 
     def outside(self, slug: str, path: str) -> str:

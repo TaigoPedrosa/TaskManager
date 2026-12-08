@@ -1,105 +1,59 @@
 # Resolving a stopped landing
 
-For the agent handed a landing or a sync that tm stopped because it needs judgement: a conflict, a red it cannot attribute, a refused push, a missing gate, a gate that ran no tests, a locked or missing branch or an error.
+For the agent handed a landing or sync job tm stopped: the step is done when the exit its stop calls for has taken the job out of `needs_agent`: a resume once what stopped it is gone, or a release naming what its node waits on.
 
-## What tm already did
+A landing merges a node's branch (task, plan or spec) into its target; a sync merges the branch a container (plan or spec) lands on into the container's branch (`tm/<container-id>` unless its `branch` field names another). tm runs either as a job in a worktree it builds: it merges, runs the repository's gate (its configured test command: `main` on the branch a spec lands on, `parent`, when one is set, on a container branch) and moves the target; a landing also runs the node's verifications once on the merge tree, before any move. A task branch with no commit of its own is the node's defect: tm lands nothing.
 
-tm lands every node itself, as a job, one repository at a time in the node's landing order:
-
-1. **Already landed?** A branch that is already on its target, or adds nothing to it, skips straight to the verification.
-2. **Landing conditions.** An unmet `landing` condition ends the job; the node waits on it.
-3. **Build.** A fresh merge worktree cut from the target (the local branch when it is the branch the node's spec lands on and the repository does not push, `<remote>/<target>` when it does, or the container branch), and `git merge --no-ff` of the node's branch with the subject `merge(<node-id>): land <branch> on <target>`. A spec's target that does not exist yet was seeded at the first claim from the remote's branch, else from the repository's `default_branch`.
-4. **Gate.** On a container branch: the node's own verifications, then the repository's `parent` gate when one is configured. On the spec's target: the repository's `main` gate, whatever the target is named, and when it is red, the same gate on the untouched target, cached per target commit, to attribute the red. A gate with `rerun` set and 1 to 100 failing ids reruns only those: on the tip first, where each id that passes is flaky (ledgered `gate flaky`) and leaves the set, so an empty set pushes, then on the untouched target in place of its full run, never cached. A tip that ran past its `timeout` runs nothing on the target. A green tip past its `budget` opens a decision for the owner and still pushes; a test over `test_budget` in a file the landing changes reruns alone, and one still over it is the node's own defect. Each run's seconds and tests reach the `:merge` note as `gate tip: <s> s, <n> tests`.
-5. **Squash.** A plan or spec lands as one commit: tm commits the gated merge's tree on the target's old head, with the spec's `commit` frontmatter as its subject (a string, or one per repository), else `<spec-id>: <title>`, and `<plan-id>: <plan title>` for a plan, and asserts the tree is the merge's before it moves the target. A conflict you resolved in the merge therefore needs nothing more. The container's own `tm/<node-id>` branch keeps the granular history: a landed container's fix continues its own branch with its target merged in, so the branch stays a descendant of every tip it had and the fix lands as one more squashed commit. A container with a child landed on it names that branch as `backup` in `tm task get --json` and a `backup:` line of the `:merge` note, or, once `tm task reopen --new-branch` sets it aside as `tm/<node-id>@<n>`, the first such name, which holds the first landing's history. The landing writes `squash: <repo> <sha>` to the `:merge` note once the target moved; a review, a reset and a restore read the latest such line per repository. A task's landing is not squashed.
-6. **Move the target.** To the spec's target in a repository that pushes (`repos.<repo>.push`): re-read the remote, merge it in again and re-gate if it moved, push `HEAD:<target>`, never force; a target its remote does not have yet is created by this push. In a repository that does not push, the same step is a push into the repository itself, which moves the local target branch and, for one checked out in a clean worktree, its files. To a container branch: a compare-and-swap of the local ref.
-7. **Verify.** The node's verifications at the target; a red here is the node's own defect. A `test_command` check runs for at most `verify_timeout` seconds, 60 unless set and at most 600, and one that runs out stops the job for an agent instead, here or at the gate. A node's rows run `verify_jobs` at a time within `verify_budget` seconds; a row that passed on the same commit is reported `cached`, not run.
-8. **Complete.** The merge worktree is removed and the node is `COMPLETED`, or `LANDED` when it is a plan or spec with review on: its one review reads what landed.
-
-A sync merges a target into a container branch the same way, under that branch's lock. Either job stops at `needs_agent` only for something a rule cannot settle, and that is the one moment an agent is dispatched:
-
-| Stopped for | What it needs |
-|:--|:--|
-| `conflict` | resolve the merge in the job's worktree and commit it, then resume |
-| `unattributed` | the tip and the untouched target are both red and neither a report nor the gate's `failing_pattern` names the failures, or the tip ran past its `timeout` (`the tip ran past <timeout> s; no base run`), or a rerun did (`the <tip|base> rerun ran past <timeout> s`): read both outputs (`result.tip` and `result.base` keep only the last 4000 characters; the whole output of every red gate run is in the job log `.taskmanager/jobs/<job id>.log`, under a header naming the run and its commit); if the tip adds a failure, record an own defect, and if it adds none, resume with `--push` |
-| `push_failed` | three failed tries. A move of the spec's target records each in `result.push_errors` with its command, exit code and stderr: an `ls-remote` with no answer is the network or the remote, a refused `push` a permission, a protection rule or a hook. In a repository that does not push, a refused move is a target checked out with uncommitted changes: report it, and resume once the owner has committed or stashed them. A container branch, moved by a landing or a sync, records none: it moved under each of three compare-and-swaps, so other landings or syncs onto it kept moving it. Report it, resume only once the cause is gone, and never force |
-| `no gate` | the repository has no `main` gate, which every landing on a spec's target needs, or the gate the landing reached declares neither `junit` nor `failing_pattern`, so it names no failing test (`result.detail` names the gate): report it; the owner sets it with `tm config set repos.<repo>.gates.main.command "<command>"`, or the gate's `failing_pattern` or `junit` |
-| `no tests` | the test gate exited 0 but ran no tests: its test report is missing or holds 0 tests, or its `tests_ran` pattern never matched the output or captured 0. `result.detail` names the report or the pattern, and the count. Report it; the owner fixes the gate, then resume |
-| `verify timeout` | a `test_command` check ran past `verify_timeout` seconds, or the node's rows ran past `verify_budget` seconds in all (`not run: verification budget of <n> s spent` names a row that never started). Its clock starts with the command, so a wait for a shared runner's slot inside it counts too, and nothing says the code is wrong. `result.report` names the check. Resume once the runner is free; the owner raises it with `tm config set verify_timeout <seconds>`, and a check that times out again is reported |
-| `red` | the container's `parent` gate went red after the target was merged in (its whole output is in the job log `.taskmanager/jobs/<job id>.log`): fix it in the job's worktree, commit, resume |
-| `branch_locked` | another landing or sync held the container branch's lock for 120 seconds. `tm job list` shows the holder; resume once it has ended |
-| `no branch` | the node's branch does not exist in the repository, so there is nothing to land. Report it: a resume starts over and stops here again until the branch is back |
-| `error` | a step raised or the job's process would not launch. `result.error` holds the cause and the job's log the traceback; a resume starts over, so fix the cause first |
-
-A spec's fix landing folds into the spec's one commit when `push` is off and nothing else holds the range: every commit above the first landing's `base_sha` is this spec's own, none is on `<remote>/<target>`, and no branch but the spec's own, its `@<n>` set-asides and `backup/` branches contains one. Before it replaces the target tm keeps its head as `backup/<spec-id>` (`backup/<spec-id>-r<n>` when the name is taken), commits the fold on the first base, asserts the tree is unchanged and moves the target by compare-and-swap, so a target that moved fails the move. When any condition fails, tm skips the fold (deleting the backup branch it set aside if it still points at the head it was cut at, else naming it in the note), lands the fix as its own squash and writes `<repo>: fold skipped, <reason>` to the node's `:merge`; a skip is not a stop and needs no agent.
-
-A gate says how many tests it ran in one of two ways. It writes a test report at the glob its report key names, which tm counts; or it declares `tests_ran`, a regular expression whose one group captures the count from the command's output:
-
-```
-tm config set repos.<repo>.gates.main.command "<your test command>"
-tm config set repos.<repo>.gates.main.tests_ran "<a pattern whose one group captures the count>"
-```
-
-A gate that declares neither is judged by its exit code alone.
-
-After a plan's or spec's move of the spec's target, push or no push, tm runs the repository's `after_land` command in the merge worktree, when one is set, with `{target}`, `{branch}`, `{node}` and `{repo}` filled in. Its exit and output go to the node's `:merge`; the move stands whatever it exits, and a task's landing never runs it. tm calls no git provider itself, so opening a pull or merge request is a hook such as:
-
-```
-tm config set repos.<repo>.after_land "gh pr create --base main --head {target} --fill"
-tm config set repos.<repo>.after_land "glab mr create --target-branch main --source-branch {target} --fill --yes"
-```
-
-## 1. Take the job
-
-A dispatcher's workflow usually hands you the job and says so in the prompt. On your own, claim the stopped node, which hands you the job and its lease:
-
-```
-tm task start <node-id> --agent <name> --session <id> --yaml
-tm job status <job>
-```
-
-The claim prints the lease's `token`; pass it, with your name, to `tm job resume`, which refuses anyone the claim did not hand the job to. The job's `step`, `result`, `repo`, `target` and `worktree` say where it stopped, why, and where the merge in progress is. Run `tm task heartbeat <node-id>` if the work runs long.
-
-## 2. Work in the job's worktree
-
-It is tm's own merge worktree, holding the merge in progress. Resolve there, commit there with an explicit pathspec, and push nothing: tm moves the target when it resumes. Never rebase, never force, and never merge in the project's own checkout or on its local copy of the target.
-
-- The worktree may be sparse (`git sparse-checkout list` prints its cone). A conflict outside the cone is on disk with its markers: resolve it and stage it with `git add --sparse <path>`, since a plain `git add` of it exits 1.
-- A generated file (a built stylesheet, a lockfile, a schema dump) is regenerated, never edited or hand-merged: a branch that changes any of its inputs rebuilds it before closing, and a conflict on it is resolved by rebuilding it on the merged tree.
-
-## 3. Resume
+## The exits
 
 ```
 tm job resume <job> --agent <name> --token <token>
-tm job resume <job> --agent <name> --token <token> --own-defect "<the finding, one line>"
-tm job resume <job> --agent <name> --token <token> --push
+tm job resume <job> --agent <name> --token <token> --own-defect "<finding>"
+tm job resume <job> --agent <name> --token <token> --push --tip-failing <ids> --base-failing <ids>
+tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|<label>|<what it does>" --recommend a
+tm task release <node-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<a command that exits 0 once it holds>"
 ```
 
-- Plain `resume` continues from where the job stopped, gates the tip again and lands it.
-- `--own-defect` records that the node's own change is at fault. The node goes back for a fix with your finding in `:merge`, or to `FAILED` when it has no landing attempt left or does not fix its own defects.
-- `--push` is for `unattributed` only, after you proved the tip adds no failure the target lacks.
+- **Resume** when what stopped the job is gone. The job runs on as tm's own process, which keeps the lease alive. If it stops again tm parks it for the next claim and counts a failed step (`max_step_failures` ({{max_step_failures}}) in a row fail the node) only when it stopped for the same `result.reason` on the same `result.base_sha`, unless only the owner clears the stop (below). A `conflict` after a resume is a new merge, of a target that moved, resolved like the first.
+- **`--own-defect`**, in a landing only and after any stop, when you can show a failure of the merge that the target commit does not have: a build step, test or verification that passes there, or a test the branch adds. tm files your text as a blocking finding and the node goes to a fix, or fails when its `fix` is off or its landing attempts are spent. The fixer gets only your text, so it names the failing test or verification, the command that shows the failure, `result.base_sha` (the target commit the merge was built on) and the job id, whose log `tm job log <job>` prints. A conflict is never one, nor is a failure only a merge an agent resolved has: repair both in the job's worktree.
+- **`--push`**, after `unattributed` only, takes both runs' failing test ids: `--tip-failing` (the merge's run) and `--base-failing` (the target's run at `result.base_sha`), each a comma-separated list or `@<file>` of one id per line; tm refuses `--push` without both. Pass only ids read from a run that ran its whole suite to its summary. tm compares the sets: an id the merge fails and the target does not is filed as the node's own defect, like `--own-defect`; sets that are equal, or both empty, park the job on the red target; only a strict subset of the target's failures moves the target, ledgered as `push on red` with the job, both sets and your name.
+- **Release** when what stopped the job still stands and is not yours to remove: `--decision` (in the table, a decision) for what the owner must do or choose, and `--needs` with `--command` for a state that arrives by itself (a remote answering again, a job ended). tm runs the command by a shell from the directory `tm root` prints, for at most `condition_timeout` seconds, before every later claim of the node, and never drops it: it must keep exiting 0 once the state has arrived. Where a row resumes when a state holds, test it once; release when it does not. The owner gets only the question: name the node, the job and its `target`, quote the stop, say what clears it. When `tm decision list --status open` shows a question already asked about the same target, gate or branch, release with `--needs "<decision-id> is answered" --command "tm decision list --status answered --json | grep -q '\"<decision-id>\"'"`. Either release ends the job, counts no failed step, and the next claim builds the merge anew, so a settled merge is resumed, never released.
 
-A resume runs on in the background. `tm job status <job> --wait 540` blocks until the job leaves `running` or nine minutes pass, and prints where it went. A job that stops again is handed back: tm parks it, counts the stop against the node, and refuses your next `resume`. On your own, claim the node again with `tm task start`, which hands it to you with a new token; under a workflow, report and stop, and the workflow claims it again.
+Ending your turn with none taken is a failed step.
 
-Append what you found and did to the node's `:merge` section (`tm section get <node-id>:merge > <path>` first — content lands on stdout, header on stderr, so this never captures the header — then `tm section set <node-id>:merge --file <path>`).
+## Why it stopped
 
-## Waiting on something that takes time
+`tm job status <job>` prints the job: `result.reason` names the stop and the rest of `result` holds its evidence; once `result.resumed` is above 0, only what this stop wrote is its own: `detail` and `tip` after `red`, those and `base` after `unattributed`, `detail` and whichever of `tip` and `base` it names after `no tests` and `gate timeout`, `detail` after `no gate` and `no branch`, `report` after `verify timeout`, `detail`, `report` and `shared_failing` after `target red`, `error` after `error`, and the newest three entries of `push_errors`. `tm job log <job>` prints the log: the traceback of a step that raised and every red gate run in full; `--run tip` (the merge) or `--run base` (the target) prints that run alone, headed with its commit. A `base` run another landing made is there by its end only, so a comparison needing more runs the merge's failing tests on `result.base_sha`.
 
-| The wait is | Do |
-|:--|:--|
-| under 10 minutes | a single foreground call to completion: `timeout 540 bash -c 'until <cond>; do sleep 15; done'; echo $?` |
-| 10–30 minutes | a Monitor with a filter matching every terminal state, not only success |
-| over 30 minutes | leave the job stopped and report what is pending |
+In a landing the node's brief (`tm render <node-id> --view subagent`) says what its side is for. In a sync neither side is the node's: `target` is a container's branch and `result.source` the branch it lands on. Any other side's briefs are those of the nodes its commit subjects name (`merge(<id>): ...`, or `<id>: <title>` on the one commit a plan or spec lands as, unless the spec set its own subject); a commit naming no node is read from its diff alone. A landing's brief lists, under `decisions:`, each answered decision on the node's or an ancestor's `depends_on`; `tm decision list --status answered` finds a question an earlier agent asked about this node (in a sync, this `target`) that blocks none, and `tm decision get <decision-id> --yaml` prints an answer whole. `tm section get <id>:merge` prints what tm and earlier agents recorded; `<id>` is the node, or in a sync the node's ancestor whose branch is the `target`, since that branch's next sync can run under another node.
 
-A job you leave unresolved counts as a failed step for the node, and its lease returns to the job for the next agent. Never end your turn to wait on a background run "until notified."
+Four stops never wait for an agent's exit, since only the owner clears them: `no gate` (the repository has no `main` gate, or the gate the job reached declares neither `junit` nor `failing_pattern`), `no tests` (a gate run finished with no test run, all-skipped reports included; a merge that runs none where the base runs tests is the node's own defect, which tm files itself), `no branch` (the node's branch is not in the repository) and `push_failed` (every try to move the target was refused for a reason other than a target that moved, or a second round of three tries was lost to one: `result.push_errors` holds each try's command and first five stderr lines, and the decision's context quotes them). tm keeps the job parked, counts no failed step and opens a decision holding the node's landing alone, naming the node, the job, the reason and `result.detail`: answered `fixed`, the next claim hands you the job, and you resume it as the detail says; answered `abandon`, tm expires the job and sets the node aside. A stop after that resume asks the owner again, never you. After `push_failed` the resume tries to move the target three more times.
 
-## 4. Report
+A landing onto a container branch whose lock another job holds for 120 seconds never reaches you: tm ends the job, counts no failed step and holds the node's landing on a condition, `branch-lock: <repo> <branch> is held by another job`, whose command exits 0 once no running job holds the lock; the next claim then builds the merge anew.
 
-The job, where it stopped, what you changed and in which commit, which resume you ran and what `tm job status <job>` printed after it.
+| `result.reason` | What stopped the job | Exit |
+|:--|:--|:--|
+| `conflict` | the merge left conflicted paths | resolve them, commit, resume |
+| `parent red` | a sync only: the `parent` gate failed on the merge and every failing test is one a parent already fails (`tm/<container>` or the source); tm opened a decision, named in `result.detail`, that blocks the node's landing | the owner answers: when the cause is fixed, resume, which gates the merge again and stops here again if a parent still fails the test; abandon expires the job |
+| `red` | a sync only: the `parent` gate failed on the merge with a test neither parent (`target`, `result.source`) fails; `result.tip` holds the end of that run | make the merge pass, commit, resume; `result.detail` names the tests it adds |
+| `unattributed` | the gate failed on the merge and on `result.base_sha`, and tm read no failing test from one run at least; `result.tip` and `result.base` hold each run's end | read both runs in the log: `--own-defect`, or `--push` with both runs' failing ids, when its condition above is met; a plain resume, which gates again, when a run died of a cause outside the code (a runner that was down) that no longer holds; otherwise no comparison can be shown: a decision naming `result.base_sha` and how each run failed, saying the target is red when both fail the same way |
+| `verify timeout` | a verification ran past `verify_timeout` ({{verify_timeout}}) seconds, or the node's rows past `verify_budget` seconds in all (`not run: verification budget of <n> s spent` names a row that never started); no verdict on the code; `result.report` names it | resume, which starts the job over, on this verification's first timeout (`:merge` records none before it); a second is a decision: the owner raises the limit or changes the verification |
+| `target red` | a landing only: the node's verifications failed on the merge tree, every failing test they name is in `result.shared_failing`, and each fails at `result.base_sha` too, so the target's red is the cause, not the node's work; `result.report` holds the rows' output | the target's fix lands first: release with a decision naming the target, `result.base_sha` and the listed tests, or `--needs` an open one's answer as in Release; resume once the target passes them, which reruns the rows |
+| `gate timeout` | a gate run (the merge's, the base's or a rerun, as `result.detail` names) ran past the gate's `timeout` and was killed; no verdict on the code; `result.tip` or `result.base` holds the end of it | resume, which runs the gate again, on this stop's first time (`:merge` records none before it); a second one is a decision: the owner raises the gate's `timeout` or removes what slowed the run |
+| `error` | a step raised or the job's process did not start; `result.error` holds the cause when tm caught one | resume, which discards the worktree and starts over, when the named cause no longer holds; with none in `result.error` or the log, a decision naming the step it stopped at |
 
-## Never
+## In the worktree
 
-- Never push, force-push, rebase or reset anything; tm moves the target.
-- Never merge into, commit on, or push the project checkout's local copy of a spec's target branch.
-- Never set a node `COMPLETED` or resume with `--push` on a red you have not attributed.
-- Never review or fix the node's own code while resolving its landing: that is an own defect, recorded with `--own-defect`.
-- Never open or edit anything under `.taskmanager/`.
+tm lands what is committed at `HEAD` of the job's worktree: check out no other commit there, and resolve the merge tm left in progress, never one you start again: tm can build it on a merge base the history does not give. Change nothing outside it but a detached worktree of your own in your scratch folder, removed after, and move, push, rebase or reset no branch: tm moves the target. Only a `conflict`, a `red` sync and a failure only a resolved merge has are repaired there; after any other stop it stays as built.
+
+Your authority is the merge. The two sides work together, each keeping the behaviour it had apart. You add no behaviour and drop none; where both cannot hold, the choice is the owner's: a decision.
+
+- The worktree may be sparse (`git sparse-checkout list` prints its cone). A conflict outside the cone is on disk with its markers: resolve it and stage it with `git add --sparse <path>`; a plain `git add` exits 1.
+- Stage by name the paths you changed (a gate run can leave files of its own), restore any tracked file it changed, then commit: a resume that continues in the worktree is refused, naming the paths, while a tracked file differs from `HEAD`. Conclude a conflicted merge with `git commit --no-edit`, which keeps the subject tm wrote, by which a review finds the merge.
+- A conflict made only of paths `repos.<repo>.generated` globs name never reaches you: tm rebuilds them. One that does holds other paths too: rebuild its generated files (a lockfile) on the merged tree, never by hand.
+- Before the resume, run the tests that cover the paths you changed, for both sides: in a landing tm files a failure the resumed gate or verifications find and the target lacks as the node's own defect; onto a container branch only the node's verifications and the `parent` gate (where set) run, in a sync that gate alone. A failure a side has without the merge is not the merge's: the node's own in a landing is `--own-defect`; any other is recorded in `:merge` and the merge resumed.
+
+## The lease and the record
+
+- Until you resume or release, your lease lasts the seconds the `<action>` entry of the `lease_ttl` config key gives `merge`, or `sync` in a sync ({{lease_ttl.merge}} and {{lease_ttl.sync}}), and when it lapses the job ends as a failed step. `tm task heartbeat <node-id> --agent <name> --token <token>` extends it; with `-- <command>` it holds the lease while that command runs, and with `--detach` as a job: `tm job status <job> --wait <s>` waits on it.
+- Nothing reads your final message; what a later agent needs that neither the code nor the job shows (the exit you took and why, how you resolved each conflict) is an entry, before the resume or the release, in the `:merge` section of the node your claim holds (in a sync too: tm writes its own entries for the job there, not on the container): `tm section append <id>:merge --file <path> --agent <name> --token <token>` adds one beside tm's own, and `tm section set` replaces the section whole.

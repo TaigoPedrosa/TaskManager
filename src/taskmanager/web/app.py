@@ -782,7 +782,10 @@ def create_app(
     @app.delete("/api/nodes/{node_id}/lease")
     def delete_lease(node_id: str, actor: Actor) -> dict[str, str]:
         with _refusals():
-            claims_as(actor).release(node_id)
+            claims = claims_as(actor)
+            # The owner takes the step back from its holder: the claim it reads is the one it ends.
+            lease = claims.runtime.get_lease(node_id)
+            claims.release(node_id, token=lease.token if lease else None)
         return _moved(node_id)
 
     @app.post("/api/leases/sweep")

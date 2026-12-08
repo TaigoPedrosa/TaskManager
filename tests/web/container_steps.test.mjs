@@ -25,8 +25,8 @@ async function withPage(fn) {
   }
 }
 
-const task = (id, parent, status = 'COMPLETED') => ({ id, kind: 'task', status, parent, children: [], deps: [], sched: [], findings_open: 0, verify: null });
-const plan = (extra = {}) => ({ id: 'P', kind: 'plan', status: 'READY', parent: null, children: ['P-t'], deps: [], sched: [], findings_open: 0, verify: null, ...extra });
+const task = (id, parent, status = 'COMPLETED') => ({ id, kind: 'task', status, parent, children: [], deps: [], sched: [], findings_open: 0, verify_failing: 0 });
+const plan = (extra = {}) => ({ id: 'P', kind: 'plan', status: 'READY', parent: null, children: ['P-t'], deps: [], sched: [], findings_open: 0, verify_failing: 0, ...extra });
 const live = (step, outcome = 'running') => ({ node: 'P', step, round: 1, start: '2026-03-10T09:00:00.000Z', end: null, outcome });
 const world = (p, runs = [], t = task('P-t', 'P')) => ({ nodes: { P: p, 'P-t': t }, runs, decisions: [], meta: { wave: 1 } });
 const own = (p, runs) => stateOf(p, world(p, runs));

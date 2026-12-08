@@ -13,6 +13,7 @@ import pytest
 from lifecycle_estate import make_estate
 from support import seeds
 from support.clock import FakeClock
+from support.proofs import prove_estate
 from support.repos import Repo, copy_repo, git
 from typer.testing import CliRunner
 
@@ -177,6 +178,7 @@ def shared_estate(root: Path) -> Path:
     tm(root, "plan", "add", "P", "--spec", "S1", "--slug", "P1")
     for slug in ("a", "b"):
         tm(root, "task", "add", slug, "--plan", "S1-P1", "--slug", slug, "--repo", "core")
+    prove_estate(root)
     tm(root, "task", "start", "S1-P1-a", "--agent", "x", "--session", "s")
     return root
 

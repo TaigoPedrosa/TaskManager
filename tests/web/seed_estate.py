@@ -2,10 +2,11 @@
 
     uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
 
-Everything is written through the real CLI; the only other writers are `Seed._write_declared` and
-`ConfigStore.set` (straight through the store, so the seeded history holds no extra event), the
-landing jobs `Seed.settled` runs in this process, `archive_due` and `lapse`. The estate document,
-every event and every body print as the `STATIC_DATA` shape.
+Everything is written through the real CLI; the only other writers are `Seed._write_declared`,
+`Seed.prove` and `ConfigStore.set` (straight through the store, so the seeded history holds no
+extra event), the landing jobs `Seed.settled` runs in this process, `archive_spec` and `lapse`; a
+detached command's job is written with no runner launched, so it stays running. The estate
+document, every event and every body print as the `STATIC_DATA` shape.
 
 The estate is built on tmpfs: every tm write commits SQLite and git objects, which costs several
 times more on a journaling disk.
@@ -31,6 +32,11 @@ import yaml
 from click.testing import CliRunner, Result
 from dishka import make_container
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from support.owned import owned_args
+from support.proofs import checked
+
 from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.cache_repo import CacheRepository
@@ -39,7 +45,8 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.di.container import TaskManagerProvider
-from taskmanager.engine.archive import archive_due
+from taskmanager.engine.archive import archive_spec
+from taskmanager.engine.command import CommandJobs
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
@@ -63,7 +70,7 @@ command = typer.main.get_command(app)
 def building() -> Iterator[None]:
     """What a build runs inside. A landing job runs in `Seed.settled`, in this process: a
     detached one is an interpreter importing taskmanager per landing, and the last one outlives
-    the build. A CLI call reads `config.yaml` about 21 times, so the parse is kept while the
+    the build. A detached command launches no runner either. A CLI call reads `config.yaml` about 21 times, so the parse is kept while the
     file's inode, size and times stand; every write replaces the file."""
     parsed: dict[Path, tuple[tuple[int, int, int, int], dict[str, Any]]] = {}
     load = ConfigStore._load
@@ -80,6 +87,7 @@ def building() -> Iterator[None]:
 
     with (
         patch.object(Landing, "_launch", lambda self, job: None),
+        patch.object(CommandJobs, "_launch", lambda self, job, token: None),
         patch.object(ConfigStore, "_load", cached),
     ):
         yield
@@ -91,7 +99,7 @@ class Seed:
         self.declared_before: dict[str, list[str] | None] = {}
 
     def tm(self, *args: str, code: int = 0) -> Result:
-        res = runner.invoke(command, [*args, "-C", str(self.root)])
+        res = runner.invoke(command, [*owned_args(self.root, args), "-C", str(self.root)])
         assert res.exit_code == code, f"tm {' '.join(args)}: {res.output} {res.exception!r}"
         return res
 
@@ -100,9 +108,20 @@ class Seed:
         step: dict[str, Any] = yaml.safe_load(res.stdout)
         return step
 
-    def add(self, plan: str, slug: str, title: str, *extra: str) -> str:
+    def add(self, plan: str, slug: str, title: str, *extra: str, check: str = "") -> str:
+        """The task, its check proved as a planner leaves it: `check` names the file its
+        `file_exists` row reads, else it gets the suite's seeded row."""
         self.tm("task", "add", title, "--plan", plan, "--slug", slug, "--repo", "core", *extra)
-        return f"{plan}-{slug}"
+        node = f"{plan}-{slug}"
+        if check:
+            self.tm("verify", "add", node, "--type", "file_exists", "--target", check)
+        self.prove(node)
+        return node
+
+    def prove(self, node: str) -> None:
+        """Records the red that proves each of `node`'s rows, straight through the store, so
+        the seeded history holds no event for it."""
+        checked(make_container(TaskManagerProvider(self.root)).get(NodeRepository), node)
 
     def _write_declared(self, node: str, files: list[str] | None) -> list[str] | None:
         """Sets `node`'s declared files straight through the store, with no ledger event, so the
@@ -165,6 +184,30 @@ class Seed:
         self.settled(merge["job"])
         return merge
 
+    def archived(self, spec: str) -> None:
+        """Moves `spec` to the archive now, with no clock; a move that fails stops the seed,
+        since a spec left in the hot store reads as not archived."""
+        try:
+            archive_spec(self.root, spec)
+        except Exception as exc:
+            raise RuntimeError(f"the seed could not archive {spec}: {exc!r}") from exc
+
+    def detached(self, node: str, *argv: str) -> str:
+        """`argv` run under `node`'s step as `tm task heartbeat --detach` runs it; its job id.
+        The claim's flags go before `--`: after it, they would be the command's."""
+        db = make_container(TaskManagerProvider(self.root)).get(DatabaseManager)
+        with db.get_state_connection() as conn:
+            agent, token = conn.execute(
+                "SELECT agent_id, token FROM leases WHERE task_id = ?", (node,)
+            ).fetchone()
+        res = runner.invoke(
+            command,
+            ["task", "heartbeat", node, "--agent", agent, "--token", token, "--detach"]
+            + ["-C", str(self.root), "--", *argv],
+        )
+        assert res.exit_code == 0, f"tm task heartbeat --detach: {res.output} {res.exception!r}"
+        return res.stdout.strip()
+
     def settled(self, job: str) -> None:
         """Runs the landing `job` to the state it stops in."""
         Landing.open(self.root).run(job)
@@ -201,6 +244,7 @@ def base(s: Seed, *, review: bool = True) -> Path:
     flags = ("--review", "--fix") if review else ("--no-review", "--no-fix")
     s.tm("spec", "add", "Seeded estate", "--slug", "S1", *flags)
     s.tm("plan", "add", "Reports", "--spec", "S1", "--slug", "P1")
+    s.tm("gate", "run", "core", "--spec", "S1")
     return core
 
 
@@ -222,7 +266,7 @@ def full(s: Seed) -> None:
     queued = s.add(plan, "queued", "Queued for merge", "--no-review", "--no-fix")
     blocked = s.add(plan, "blocked", "Blocked by a task", "--depends-on", implementing)
     waiting = s.add(plan, "waiting", "Waiting on a decision")
-    ready = s.add(plan, "ready", "Ready", "--depends-on", landed)
+    ready = s.add(plan, "ready", "Ready", "--depends-on", landed, check="shared.txt")
     overlap = s.add(plan, "overlap", "Shares a file with a started task")
     for node in (implementing, overlap):
         s.tm("task", "update", node, "--set", 'declared_files=["report.py"]')
@@ -230,7 +274,6 @@ def full(s: Seed) -> None:
     s.tm("task", "depends", "S1-P2", "--add", implementing)
     s.add("S1-P2", "inherited", "Inherits a plan's edge")
 
-    s.tm("verify", "add", ready, "--type", "file_exists", "--target", "shared.txt")
     s.tm(
         "task",
         "condition",
@@ -327,6 +370,9 @@ def full(s: Seed) -> None:
     s.claim("OLD-P-t", "agent-old")
     s.tm("task", "release", "OLD-P-t")
     s.tm("task", "abandon", "OLD-P-t", "--note", "Replaced by the seeded estate.")
+    # Before any landing job that runs on after its claim: a second writer on the estate makes
+    # the move fail with a locked database.
+    s.archived("OLD")
 
     s.tm("verify", "run", ready, "--ref", f"tm/{landed}")
     containers(s)
@@ -406,11 +452,11 @@ def seed(root: Path, variant: str) -> None:
     with building():
         BUILDERS[variant](s)
         if variant == "full":
-            archive_due(root, datetime.now(tz=UTC) + timedelta(days=30))
             s.tm("config", "set", "lease_ttl", str(LEASE_SECONDS))
             # Wide enough that the steps running here leave the ready ones a slot in the wave now.
             s.tm("config", "set", "dispatch.slots", "37")
             s.tm("task", "heartbeat", "S1-P1-implementing")
+            s.detached("S1-P1-implementing", "uv", "run", "pytest", "-q", "tests/test_report.py")
             lapse(root, "S1-P1-held", 2 * LEASE_SECONDS)
 
 

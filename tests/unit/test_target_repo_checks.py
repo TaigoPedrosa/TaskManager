@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.proofs import prove_estate
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -122,6 +123,7 @@ def test_claim_of_a_node_whose_repo_has_no_main_gate_is_refused_with_the_discove
     root: Path, tmp_path: Path
 ) -> None:
     assert import_task(root, ".")[0] == 0
+    prove_estate(root)
     held = (
         "repos...gates.main is not configured, so nothing lands in .; set it with "
         '`tm config set repos...gates.main.command "<your test command>"`'

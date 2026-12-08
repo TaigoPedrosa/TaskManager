@@ -24,7 +24,7 @@ def _view_and_repos(claims: Claims) -> tuple[DisplayView, BodyRepos]:
     return view, repos
 
 
-def test_the_body_and_the_live_lease_part_send_only_the_agent_and_its_last_heartbeat(
+def test_the_body_and_the_live_lease_part_send_the_agent_its_last_heartbeat_and_when_its_claim_was_ready(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path)
@@ -41,7 +41,12 @@ def test_the_body_and_the_live_lease_part_send_only_the_agent_and_its_last_heart
     bodies = build_bodies(view, ids, repos=repos)
     parts = _runtime_parts(repos, view.snapshot.graph_data(), ids)
 
-    expected = {"agent_id": "agent-a", "last_heartbeat": held.last_heartbeat.isoformat()}
+    assert held.claim_ready_at is not None
+    expected = {
+        "agent_id": "agent-a",
+        "last_heartbeat": held.last_heartbeat.isoformat(),
+        "claim_ready_at": held.claim_ready_at.isoformat(),
+    }
     assert bodies["S1-P1-held"]["lease"] == expected
     assert parts["S1-P1-held"]["lease"] == expected
     assert bodies["S1-P1-idle"]["lease"] is None

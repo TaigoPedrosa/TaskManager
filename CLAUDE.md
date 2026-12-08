@@ -47,3 +47,12 @@ CI tags a release: once every job passes on a push to `main`, its `release` job 
 `v<version>` from `pyproject.toml` on that commit, unless the tag exists. Push `main` with the
 version bump and `gh run watch` that run; never push a release tag by hand. A tag push starts no
 CI run. The local gate passes things CI does not.
+
+## A guide changes by principle, not by incident
+
+A guide or addendum line states a principle its reader needs, never one incident, and names the
+narrower lines it replaces.
+A fact tm can hold, run or refuse goes into tm, and the guide line it replaces goes in the same
+change.
+Each fact has one home, the guide of the role that acts on it.
+Tests check a guide's truth and shape, never its sentences.

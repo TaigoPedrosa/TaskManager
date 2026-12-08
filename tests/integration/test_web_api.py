@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from support.seeds import checkpoint
 
-from taskmanager.core.enums import NodeKind, RelationType, VerificationType
+from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType, VerificationType
 from taskmanager.core.models import Job, Lease, LedgerEvent, Node, NodeRelation, NodeVerification
 from taskmanager.core.status import Action, DecisionStatus, JobKind, JobState, Status
 from taskmanager.db.connection import DatabaseManager
@@ -339,6 +339,30 @@ def test_post_and_delete_verification(
     res2 = client.delete(f"/api/nodes/SPEC-P1-T1/verifications/{ver_id}", headers=JSON)
     assert res2.status_code == 200
     assert node_repo.get_verifications("SPEC-P1-T1") == []
+
+
+def test_a_duplicate_verification_answers_409(
+    api: tuple[TestClient, NodeRepository, LedgerRepository],
+) -> None:
+    client, node_repo, ledger_repo = api
+    body = {"type": "file_exists", "target_path": "src/a.py"}
+    first = client.post("/api/nodes/SPEC-P1-T1/verifications", json=body)
+    assert first.status_code == 201
+
+    res = client.post("/api/nodes/SPEC-P1-T1/verifications", json=body)
+
+    assert res.status_code == 409
+    assert res.json()["detail"] == (
+        f"SPEC-P1-T1 already holds this file_exists verification (id {first.json()['id']}); "
+        "nothing added"
+    )
+    assert len(node_repo.get_verifications("SPEC-P1-T1")) == 1
+    adds = [
+        e
+        for e in ledger_repo.list_events("SPEC-P1-T1")
+        if e.command == LedgerCommand.VERIFICATION_ADD
+    ]
+    assert len(adds) == 1
 
 
 def test_delete_verification_missing_is_404_and_writes_nothing(

@@ -11,12 +11,15 @@ from lifecycle_estate import (
     git,
     make_estate,
     on_branch,
+    proved,
     push_main,
     section,
     stored,
     unsynced,  # noqa: F401
+    worked,
 )
 from support.clock import FakeClock
+from support.owned import tok
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
@@ -29,7 +32,6 @@ from taskmanager.core.models import (
 )
 from taskmanager.core.status import (
     Action,
-    CheckResult,
     ConditionStage,
     FindingSource,
     FindingState,
@@ -40,7 +42,8 @@ from taskmanager.core.status import (
     Severity,
     Status,
 )
-from taskmanager.engine.claims import Blocker, ClaimResult, Claims
+from taskmanager.engine.claims import Blocker, Claims
+from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.snapshot import DisplayView
@@ -74,8 +77,8 @@ def test_a_containers_locked_files_are_the_same_set_the_display_builds_from_its_
     """A set-aside child's files are excluded from both: one walk, read two ways."""
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P1", kind=NodeKind.PLAN)
-    add(claims, "T1", parent="P1", files=["api/a.py"])
-    add(claims, "T2", parent="P1", files=["api/b.py"], status=Status.SUPERSEDED)
+    add(claims, "T1", parent="P1", files=["api/a.py"], checks=False)
+    add(claims, "T2", parent="P1", files=["api/b.py"], status=Status.SUPERSEDED, checks=False)
     node = stored(claims, "P1")
     snap = claims.snapshots.build()
 
@@ -139,10 +142,13 @@ def test_an_implement_claim_resumes_an_existing_branch_and_a_fix_reuses_its_work
     assert first.worktree is not None
     assert git(Path(first.worktree), "rev-parse", "HEAD") == earlier
     assert git(api, "rev-parse", "tm/T1") == earlier
-    claims.complete("T1")
+    proved(claims, "T1")
+    claims.complete("T1", token=tok(claims, "T1"))
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a.py needs a docstring")
-    claims.review("T1", approve=False)
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:1", "a.py needs a docstring", token=tok(claims, "T1")
+    )
+    claims.review("T1", approve=False, token=tok(claims, "T1"))
     fix = claims.start("T1", "fixer", "s1")
     assert (fix.action, fix.worktree) == (Action.FIX, first.worktree)
     assert git(Path(fix.worktree), "rev-parse", "HEAD") == earlier
@@ -184,9 +190,11 @@ def test_closing_a_step_with_an_agent_is_refused_unless_that_agent_holds_the_lea
     claims.start("T2", "reviewer", "s1")
 
     for close in (
-        lambda: claims.complete("T1", agent="intruder"),
-        lambda: claims.release("T1", agent="intruder"),
-        lambda: claims.review("T2", approve=True, clean=True, agent="intruder"),
+        lambda: claims.complete("T1", agent="intruder", token=tok(claims, "T1")),
+        lambda: claims.release("T1", agent="intruder", token=tok(claims, "T1")),
+        lambda: claims.review(
+            "T2", approve=True, clean=True, agent="intruder", token=tok(claims, "T2")
+        ),
     ):
         with pytest.raises(OperationError, match="holds no live lease") as refused:
             close()
@@ -194,8 +202,13 @@ def test_closing_a_step_with_an_agent_is_refused_unless_that_agent_holds_the_lea
 
     assert stored(claims, "T1").status == Status.IMPLEMENTING
     assert stored(claims, "T2").status == Status.REVIEWING
-    assert claims.complete("T1", agent="implementer") == Status.IMPLEMENTED
-    assert claims.review("T2", approve=True, clean=True, agent="reviewer") == Status.REVIEWED
+    worked(claims, "T1")
+    proved(claims, "T1")
+    assert claims.complete("T1", agent="implementer", token=tok(claims, "T1")) == Status.IMPLEMENTED
+    assert (
+        claims.review("T2", approve=True, clean=True, agent="reviewer", token=tok(claims, "T2"))
+        == Status.REVIEWED
+    )
 
 
 def test_a_child_landing_on_its_parent_is_cut_from_the_parent_branch(tmp_path: Path) -> None:
@@ -360,8 +373,10 @@ def test_complete_closes_implement_and_releases_the_lease(tmp_path: Path) -> Non
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1")
     claims.start("T1", "agent-1", "s1")
+    worked(claims, "T1")
 
-    assert claims.complete("T1") == Status.IMPLEMENTED
+    proved(claims, "T1")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.IMPLEMENTED
     assert stored(claims, "T1").claimed_from is None
     assert claims.runtime.get_lease("T1") is None
 
@@ -370,7 +385,7 @@ def test_complete_refuses_a_node_that_is_not_mid_implement_or_fix(tmp_path: Path
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1")
     with pytest.raises(OperationError) as refused:
-        claims.complete("T1")
+        claims.complete("T1", token=tok(claims, "T1"))
     assert refused.value.status_code == 409
 
 
@@ -387,10 +402,10 @@ def test_a_review_closes_only_after_recording_a_finding_or_declaring_itself_clea
         None,
     )
     with pytest.raises(OperationError, match="no finding on T1 was recorded") as refused:
-        claims.review("T1", approve=True)
+        claims.review("T1", approve=True, token=tok(claims, "T1"))
     assert refused.value.status_code == 409
 
-    assert claims.review("T1", approve=True, clean=True) == Status.REVIEWED
+    assert claims.review("T1", approve=True, clean=True, token=tok(claims, "T1")) == Status.REVIEWED
     node = stored(claims, "T1")
     assert (node.outcome, node.verdict, node.review_cycles) == (Outcome.APPROVE, "nothing open", 1)
 
@@ -399,10 +414,12 @@ def test_a_clean_review_is_refused_once_a_finding_was_recorded(tmp_path: Path) -
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
+    claims.add_finding(
+        "T1", Severity.MINOR, "a.py:3", "the name hides the unit", token=tok(claims, "T1")
+    )
 
     with pytest.raises(OperationError, match="drop --clean") as refused:
-        claims.review("T1", approve=True, clean=True)
+        claims.review("T1", approve=True, clean=True, token=tok(claims, "T1"))
     assert refused.value.status_code == 409
     assert stored(claims, "T1").status == Status.REVIEWING
 
@@ -411,13 +428,17 @@ def test_an_approve_with_an_open_blocking_finding_is_refused(tmp_path: Path) -> 
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:9", "a null id reads every tenant")
+    claims.add_finding(
+        "T1", Severity.MINOR, "a.py:3", "the name hides the unit", token=tok(claims, "T1")
+    )
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:9", "a null id reads every tenant", token=tok(claims, "T1")
+    )
 
     with pytest.raises(OperationError, match="open blocking findings #2: reject it"):
-        claims.review("T1", approve=True)
+        claims.review("T1", approve=True, token=tok(claims, "T1"))
 
-    assert claims.review("T1", approve=False) == Status.REVIEWED
+    assert claims.review("T1", approve=False, token=tok(claims, "T1")) == Status.REVIEWED
     node = stored(claims, "T1")
     assert (node.outcome, node.verdict) == (Outcome.REJECT, "1 blocking, 1 minor open")
 
@@ -428,12 +449,14 @@ def test_a_reject_with_only_minor_findings_is_refused_and_the_approve_lands(
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.MINOR, "a.py:3", "the name hides the unit")
+    claims.add_finding(
+        "T1", Severity.MINOR, "a.py:3", "the name hides the unit", token=tok(claims, "T1")
+    )
 
     with pytest.raises(OperationError, match="no open blocking finding: approve it"):
-        claims.review("T1", approve=False)
+        claims.review("T1", approve=False, token=tok(claims, "T1"))
 
-    assert claims.review("T1", approve=True) == Status.REVIEWED
+    assert claims.review("T1", approve=True, token=tok(claims, "T1")) == Status.REVIEWED
     node = stored(claims, "T1")
     assert (node.outcome, node.verdict) == (Outcome.APPROVE, "1 minor open")
     claims.landing = FakeLanding()
@@ -450,31 +473,53 @@ def test_a_finding_is_recorded_only_under_the_review_lease_with_where_and_what(
     claims.start("T2", "reviewer", "s1")
 
     with pytest.raises(OperationError, match="IMPLEMENTING"):
-        claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "x")
+        claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "x", token=tok(claims, "T1"))
     with pytest.raises(OperationError, match="holds no live lease"):
-        claims.add_finding("T2", Severity.BLOCKING, "a.py:1", "x", agent="intruder")
+        claims.add_finding(
+            "T2", Severity.BLOCKING, "a.py:1", "x", agent="intruder", token=tok(claims, "T2")
+        )
     for at, breaks in (("", "x"), (" ", "x"), ("a.py:1", ""), ("a.py:1", " ")):
         with pytest.raises(OperationError, match="--at"):
-            claims.add_finding("T2", Severity.BLOCKING, at, breaks)
+            claims.add_finding("T2", Severity.BLOCKING, at, breaks, token=tok(claims, "T2"))
 
-    found = claims.add_finding("T2", Severity.BLOCKING, "a.py:1", "x", rule="scope by tenant")
-    assert (found.number, found.state, found.rule) == (1, FindingState.OPEN, "scope by tenant")
-    assert claims.add_finding("T2", Severity.MINOR, "a.py:2", "y").number == 2
+    found = claims.add_finding("T2", Severity.BLOCKING, "a.py:1", "x", token=tok(claims, "T2"))
+    assert (found.number, found.state, found.breaks) == (1, FindingState.OPEN, "x")
+    assert (
+        claims.add_finding("T2", Severity.MINOR, "a.py:2", "y", token=tok(claims, "T2")).number == 2
+    )
 
 
 def test_a_finding_already_filed_on_the_node_is_refused_naming_it(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.IMPLEMENTED)
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant", token=tok(claims, "T1")
+    )
 
     with pytest.raises(OperationError) as refused:
-        claims.add_finding("T1", Severity.MINOR, " A.py:1 ", "a null  id reads EVERY tenant")
+        claims.add_finding(
+            "T1",
+            Severity.MINOR,
+            " A.py:1 ",
+            "a null  id reads EVERY tenant",
+            token=tok(claims, "T1"),
+        )
     assert refused.value.status_code == 409
     assert str(refused.value) == "T1 already holds this finding as #1 (open): it stands as filed"
 
-    assert claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "the id is logged").number == 2
-    assert claims.add_finding("T1", Severity.BLOCKING, "b.py:1", "the id is logged").number == 3
+    assert (
+        claims.add_finding(
+            "T1", Severity.BLOCKING, "a.py:1", "the id is logged", token=tok(claims, "T1")
+        ).number
+        == 2
+    )
+    assert (
+        claims.add_finding(
+            "T1", Severity.BLOCKING, "b.py:1", "the id is logged", token=tok(claims, "T1")
+        ).number
+        == 3
+    )
     assert len(claims.nodes.get_findings("T1")) == 3
 
 
@@ -486,7 +531,13 @@ def test_a_re_review_refiling_an_answered_finding_is_sent_to_reopen_it(tmp_path:
         OperationError,
         match=r"^T1 already holds this finding as #1 \(disputed\): `tm finding reopen T1 1` when",
     ):
-        claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
+        claims.add_finding(
+            "T1",
+            Severity.BLOCKING,
+            "a.py:1",
+            "a null id reads every tenant",
+            token=tok(claims, "T1"),
+        )
     assert len(claims.nodes.get_findings("T1")) == 2
 
 
@@ -494,9 +545,13 @@ def _rejected_and_fixing(claims: Claims) -> Path:
     """The fix worktree of T1, rejected on one blocking and one minor finding."""
     add(claims, "T1", status=Status.IMPLEMENTED, files=["a.py"])
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
-    claims.add_finding("T1", Severity.MINOR, "a.py:2", "the name hides the unit")
-    claims.review("T1", approve=False)
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant", token=tok(claims, "T1")
+    )
+    claims.add_finding(
+        "T1", Severity.MINOR, "a.py:2", "the name hides the unit", token=tok(claims, "T1")
+    )
+    claims.review("T1", approve=False, token=tok(claims, "T1"))
     fix = claims.start("T1", "fixer", "s1")
     assert fix.action == Action.FIX and fix.worktree is not None
     return Path(fix.worktree)
@@ -507,14 +562,17 @@ def test_a_fix_completes_only_once_every_finding_is_closed_or_disputed(tmp_path:
     fixed = commit(_rejected_and_fixing(claims), "a.py", "a = 2\n", "scope the id")
 
     with pytest.raises(OperationError, match="unanswered findings #1, #2") as refused:
-        claims.complete("T1")
+        claims.complete("T1", token=tok(claims, "T1"))
     assert refused.value.status_code == 409
 
-    claims.answer_finding("T1", 1, FindingState.CLOSED, fixed[:8])
+    claims.answer_finding("T1", 1, FindingState.CLOSED, fixed[:8], token=tok(claims, "T1"))
     with pytest.raises(OperationError, match="unanswered findings #2"):
-        claims.complete("T1")
-    claims.answer_finding("T1", 2, FindingState.DISPUTED, "the unit is in the type")
-    assert claims.complete("T1") == Status.FIXED
+        claims.complete("T1", token=tok(claims, "T1"))
+    claims.answer_finding(
+        "T1", 2, FindingState.DISPUTED, "the unit is in the type", token=tok(claims, "T1")
+    )
+    proved(claims, "T1")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.FIXED
     assert [(f.state, f.answer) for f in claims.nodes.get_findings("T1")] == [
         (FindingState.CLOSED, fixed),
         (FindingState.DISPUTED, "the unit is in the type"),
@@ -528,7 +586,7 @@ def test_a_finding_closes_only_with_a_commit_its_branch_adds(tmp_path: Path) -> 
 
     for ref in ("", "  ", "no-such-ref", "elsewhere", "origin/main"):
         with pytest.raises(OperationError, match="names no commit on tm/T1 that its target lacks"):
-            claims.answer_finding("T1", 1, FindingState.CLOSED, ref)
+            claims.answer_finding("T1", 1, FindingState.CLOSED, ref, token=tok(claims, "T1"))
         assert claims.nodes.get_findings("T1")[0].state == FindingState.OPEN
 
 
@@ -538,9 +596,9 @@ def test_a_dispute_needs_evidence_and_an_unknown_number_is_not_found(tmp_path: P
 
     for evidence in ("", " "):
         with pytest.raises(OperationError, match="carries the evidence"):
-            claims.answer_finding("T1", 1, FindingState.DISPUTED, evidence)
+            claims.answer_finding("T1", 1, FindingState.DISPUTED, evidence, token=tok(claims, "T1"))
     with pytest.raises(OperationError, match="T1 has no finding 9") as refused:
-        claims.answer_finding("T1", 9, FindingState.DISPUTED, "why")
+        claims.answer_finding("T1", 9, FindingState.DISPUTED, "why", token=tok(claims, "T1"))
     assert refused.value.status_code == 404
 
 
@@ -549,9 +607,11 @@ def test_a_finding_is_answered_only_under_the_implement_or_fix_lease(tmp_path: P
     _rejected_and_fixing(claims)
 
     with pytest.raises(OperationError, match="holds no live lease"):
-        claims.answer_finding("T1", 1, FindingState.DISPUTED, "why", agent="intruder")
+        claims.answer_finding(
+            "T1", 1, FindingState.DISPUTED, "why", agent="intruder", token=tok(claims, "T1")
+        )
     with pytest.raises(OperationError, match="FIXING"):
-        claims.reopen_finding("T1", 1)
+        claims.reopen_finding("T1", 1, token=tok(claims, "T1"))
 
 
 def _sensitive_re_review(claims: Claims) -> None:
@@ -560,13 +620,22 @@ def _sensitive_re_review(claims: Claims) -> None:
     sensitive = {"sensitive": "tenant"}
     claims.nodes.save_node(stored(claims, "T1").model_copy(update={"frontmatter": sensitive}))
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant")
-    claims.add_finding("T1", Severity.BLOCKING, "a.py:5", "the cache is never evicted")
-    claims.review("T1", approve=False)
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:1", "a null id reads every tenant", token=tok(claims, "T1")
+    )
+    claims.add_finding(
+        "T1", Severity.BLOCKING, "a.py:5", "the cache is never evicted", token=tok(claims, "T1")
+    )
+    claims.review("T1", approve=False, token=tok(claims, "T1"))
     claims.start("T1", "fixer", "s1")
-    claims.answer_finding("T1", 1, FindingState.DISPUTED, "the id is never null")
-    claims.answer_finding("T1", 2, FindingState.DISPUTED, "nothing caches it")
-    claims.complete("T1")
+    claims.answer_finding(
+        "T1", 1, FindingState.DISPUTED, "the id is never null", token=tok(claims, "T1")
+    )
+    claims.answer_finding(
+        "T1", 2, FindingState.DISPUTED, "nothing caches it", token=tok(claims, "T1")
+    )
+    proved(claims, "T1")
+    claims.complete("T1", token=tok(claims, "T1"))
     assert claims.start("T1", "reviewer", "s1").action == Action.REVIEW
 
 
@@ -575,13 +644,13 @@ def test_a_re_review_that_reopens_a_finding_has_recorded_one(tmp_path: Path) -> 
     _sensitive_re_review(claims)
 
     with pytest.raises(OperationError, match="REVIEWING"):
-        claims.answer_finding("T1", 1, FindingState.DISPUTED, "why")
+        claims.answer_finding("T1", 1, FindingState.DISPUTED, "why", token=tok(claims, "T1"))
     with pytest.raises(OperationError, match="holds no live lease"):
-        claims.reopen_finding("T1", 1, agent="intruder")
-    claims.reopen_finding("T1", 1)
+        claims.reopen_finding("T1", 1, agent="intruder", token=tok(claims, "T1"))
+    claims.reopen_finding("T1", 1, token=tok(claims, "T1"))
     with pytest.raises(OperationError, match="drop --clean"):
-        claims.review("T1", approve=False, clean=True)
-    assert claims.review("T1", approve=False) == Status.FAILED
+        claims.review("T1", approve=False, clean=True, token=tok(claims, "T1"))
+    assert claims.review("T1", approve=False, token=tok(claims, "T1")) == Status.FAILED
     assert stored(claims, "T1").verdict == "1 blocking open"
     assert claims.nodes.get_findings("T1")[0].state == FindingState.OPEN
 
@@ -628,16 +697,19 @@ def test_an_approve_with_minor_findings_lands_then_fixes_them_and_completes(
     claims.landing = FakeLanding()
     add(claims, "T1", status=Status.IMPLEMENTED, files=["a.py"])
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.MINOR, "a.py:2", "the name hides the unit")
-    claims.review("T1", approve=True)
+    claims.add_finding(
+        "T1", Severity.MINOR, "a.py:2", "the name hides the unit", token=tok(claims, "T1")
+    )
+    claims.review("T1", approve=True, token=tok(claims, "T1"))
     assert claims.start("T1", "lander", "s1").action == Action.MERGE
 
     assert claims.landed("T1", "landed", "c0ffee") == Status.REVIEWED
     fix = claims.start("T1", "fixer", "s1")
     assert fix.action == Action.FIX and fix.worktree is not None
     fixed = commit(Path(fix.worktree), "a.py", "seconds = 1\n", "name the unit")
-    claims.answer_finding("T1", 1, FindingState.CLOSED, fixed)
-    assert claims.complete("T1") == Status.FIXED
+    claims.answer_finding("T1", 1, FindingState.CLOSED, fixed, token=tok(claims, "T1"))
+    proved(claims, "T1")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.FIXED
     assert claims.start("T1", "lander", "s1").action == Action.MERGE
     assert claims.landed("T1", "landed", "c0ffee") == Status.COMPLETED
 
@@ -648,9 +720,11 @@ def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.LANDED)
     claims.start("P", "reviewer", "s1")
-    claims.add_finding("P", Severity.MINOR, "a.py:2", "the name hides the unit")
+    claims.add_finding(
+        "P", Severity.MINOR, "a.py:2", "the name hides the unit", token=tok(claims, "P")
+    )
 
-    assert claims.review("P", approve=True) == Status.REVIEWED
+    assert claims.review("P", approve=True, token=tok(claims, "P")) == Status.REVIEWED
     assert claims.start("P", "fixer", "s1").action == Action.FIX
 
 
@@ -831,9 +905,11 @@ def test_a_landed_plan_rejected_with_fix_off_fails_and_opens_a_decision(tmp_path
     add(claims, "P", NodeKind.PLAN, review=True, fix=False, status=Status.LANDED)
 
     assert claims.start("P", "reviewer", "s1").action == Action.REVIEW
-    claims.add_finding("P", Severity.BLOCKING, "gate", "the landed target breaks the gate")
+    claims.add_finding(
+        "P", Severity.BLOCKING, "gate", "the landed target breaks the gate", token=tok(claims, "P")
+    )
 
-    assert claims.review("P", approve=False) == Status.FAILED
+    assert claims.review("P", approve=False, token=tok(claims, "P")) == Status.FAILED
     assert len(decisions_blocking(claims, "P")) == 1
 
 
@@ -844,18 +920,20 @@ def test_transient_releases_count_step_failures_until_the_cap_fails_the_node(
     add(claims, "T1")
     for failures in (1, 2):
         claims.start("T1", "agent-1", "s1")
-        assert claims.release("T1") == Status.READY
+        assert claims.release("T1", token=tok(claims, "T1")) == Status.READY
         assert stored(claims, "T1").step_failures == failures
 
     claims.start("T1", "agent-1", "s1")
-    assert claims.release("T1") == Status.FAILED
+    assert claims.release("T1", token=tok(claims, "T1")) == Status.FAILED
     assert decisions_blocking(claims, "T1") == []
 
     assert claims.start("T1", "investigator", "s1").action == Action.INVESTIGATE
-    assert claims.complete("T1") == Status.READY
+    claims.ops.set_section("T1", "acceptance", "- the step that kept failing is reachable")
+    proved(claims, "T1")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.READY
     for _ in range(3):
         claims.start("T1", "agent-1", "s1")
-        claims.release("T1")
+        claims.release("T1", token=tok(claims, "T1"))
     assert stored(claims, "T1").status == Status.FAILED
     assert len(decisions_blocking(claims, "T1")) == 1
 
@@ -868,7 +946,7 @@ def test_a_blocked_release_writes_what_the_node_waits_on_without_counting_a_fail
     add(claims, "D")
     claims.start("T1", "agent-1", "s1")
 
-    assert claims.release("T1", Blocker(depends=["D"])) == Status.READY
+    assert claims.release("T1", Blocker(depends=["D"]), token=tok(claims, "T1")) == Status.READY
     assert "D" in claims.nodes.get_dependencies("T1")
     assert stored(claims, "T1").step_failures == 0
     assert claims.start("T1", "agent-1", "s1").reason == "waits on D"
@@ -879,7 +957,7 @@ def test_a_blocked_release_naming_nothing_is_refused(tmp_path: Path) -> None:
     add(claims, "T1")
     claims.start("T1", "agent-1", "s1")
     with pytest.raises(OperationError) as refused:
-        claims.release("T1", Blocker())
+        claims.release("T1", Blocker(), token=tok(claims, "T1"))
     assert refused.value.status_code == 400
     assert stored(claims, "T1").status == Status.IMPLEMENTING
 
@@ -896,7 +974,7 @@ def test_a_blocked_release_with_a_prose_condition_is_refused(tmp_path: Path) -> 
         stage=ConditionStage.CLAIM,
     )
     with pytest.raises(OperationError, match="decision"):
-        claims.release("T1", Blocker(condition=prose))
+        claims.release("T1", Blocker(condition=prose), token=tok(claims, "T1"))
     assert stored(claims, "T1").status == Status.IMPLEMENTING
 
 
@@ -906,7 +984,7 @@ def test_a_blocked_release_that_closes_a_cycle_is_refused_with_the_cycle(tmp_pat
     add(claims, "D", depends=("T1",))
     claims.start("T1", "agent-1", "s1")
     with pytest.raises(OperationError, match="←") as refused:
-        claims.release("T1", Blocker(depends=["D"]))
+        claims.release("T1", Blocker(depends=["D"]), token=tok(claims, "T1"))
     assert refused.value.status_code == 409
     assert "D" not in claims.nodes.get_dependencies("T1")
     assert claims.runtime.get_lease("T1") is not None
@@ -1196,7 +1274,15 @@ def test_a_container_lands_locks_and_verifies_only_the_descendants_it_still_coun
         outcome=Outcome.REJECT,
         review_cycles=1,
     )
-    add(claims, "T1", parent="P", merge=Merge.PARENT, status=Status.COMPLETED, files=["api/a.py"])
+    add(
+        claims,
+        "T1",
+        parent="P",
+        merge=Merge.PARENT,
+        status=Status.COMPLETED,
+        files=["api/a.py"],
+        checks=False,
+    )
     add(
         claims,
         "T2",
@@ -1205,9 +1291,10 @@ def test_a_container_lands_locks_and_verifies_only_the_descendants_it_still_coun
         status=Status.ABANDONED,
         repo="web",
         files=["web/b.py"],
+        checks=False,
     )
     add(claims, "Q", NodeKind.PLAN, parent="P", merge=Merge.PARENT, status=Status.DEFERRED)
-    add(claims, "T3", parent="Q", merge=Merge.PARENT, repo="web", files=["web/c.py"])
+    add(claims, "T3", parent="Q", merge=Merge.PARENT, repo="web", files=["web/c.py"], checks=False)
     for node_id, path in (("T1", "api/README.md"), ("T2", "web/missing.py"), ("T3", "web/x.py")):
         claims.nodes.add_verification(
             NodeVerification(
@@ -1245,6 +1332,8 @@ def test_a_step_closes_only_under_the_token_its_claim_returned(tmp_path: Path) -
             close()
         assert refused.value.status_code == 409
 
+    worked(claims, "T1")
+    proved(claims, "T1")
     assert claims.complete("T1", agent="worker", token=first.token) == Status.IMPLEMENTED
     assert claims.review("T2", approve=True, clean=True, token=review.token) == Status.REVIEWED
 
@@ -1285,7 +1374,7 @@ def test_a_node_reopened_on_a_new_branch_is_cut_a_fresh_worktree_beside_the_reti
     first = claims.start("T1", "agent", "s1")
     assert first.worktree is not None
     (Path(first.worktree) / "draft.py").write_text("unfinished\n")
-    claims.release("T1")
+    claims.release("T1", token=tok(claims, "T1"))
     claims.defer("T1", "later")
     claims.reopen("T1", "start clean", new_branch=True)
 
@@ -1315,7 +1404,7 @@ def test_a_worktree_path_taken_by_another_branch_undoes_the_claim(tmp_path: Path
     assert claims.runtime.get_lease("T1") is None
 
 
-def test_an_investigate_answer_cannot_reopen_a_child_under_a_set_aside_container(
+def test_a_reopen_answer_cannot_reopen_a_child_under_a_set_aside_container(
     tmp_path: Path,
 ) -> None:
     from taskmanager.engine.decisions import open_failed_decision
@@ -1328,13 +1417,13 @@ def test_an_investigate_answer_cannot_reopen_a_child_under_a_set_aside_container
     claims.defer("P", "later")
 
     with pytest.raises(OperationError, match="reopen P first"):
-        claims.ops.answer_decision(decision, option="investigate")
+        claims.ops.answer_decision(decision, option="reopen")
 
     assert stored(claims, "P-a").status == Status.FAILED
     assert stored(claims, decision).status == "OPEN"
 
 
-def test_an_investigate_answer_cannot_reopen_a_child_under_a_failed_or_stepping_container(
+def test_a_reopen_answer_cannot_reopen_a_child_under_a_failed_or_stepping_container(
     tmp_path: Path,
 ) -> None:
     from taskmanager.engine.decisions import open_failed_decision
@@ -1351,13 +1440,13 @@ def test_an_investigate_answer_cannot_reopen_a_child_under_a_failed_or_stepping_
         decision = open_failed_decision(claims.ops, f"{plan}-a", "its step failed", "")
 
         with pytest.raises(OperationError, match=refusal):
-            claims.ops.answer_decision(decision, option="investigate")
+            claims.ops.answer_decision(decision, option="reopen")
 
         assert stored(claims, f"{plan}-a").status == Status.FAILED
         assert stored(claims, decision).status == "OPEN"
 
 
-def test_an_investigate_answer_ends_a_parked_landing_s_red_target_wait(tmp_path: Path) -> None:
+def test_a_reopen_answer_ends_a_parked_landing_s_red_target_wait(tmp_path: Path) -> None:
     from taskmanager.engine.decisions import open_failed_decision
 
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
@@ -1373,7 +1462,7 @@ def test_an_investigate_answer_ends_a_parked_landing_s_red_target_wait(tmp_path:
     )
     decision = open_failed_decision(claims.ops, "T1", "its step failed", "")
 
-    claims.ops.answer_decision(decision, option="investigate")
+    claims.ops.answer_decision(decision, option="reopen")
 
     assert stored(claims, "T1").status == Status.READY
     assert claims.nodes.get_conditions("T1") == []
@@ -1521,6 +1610,34 @@ def test_an_open_red_target_decision_stored_with_its_repository_s_slash_is_reuse
     assert claims.nodes.get_dependencies("T1") == [legacy]
 
 
+def test_a_node_without_verifications_passes_and_says_the_set_is_empty(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
+    add(claims, "T1", checks=False)
+
+    passed, report, timed_out = claims.verify("T1", "tm/T1")
+
+    assert (passed, timed_out) == (True, False)
+    assert report == "no verifications to run at tm/T1: an empty set passes"
+
+
+def test_a_red_target_wait_whose_landing_job_holds_no_mark_opens_no_decision(
+    tmp_path: Path,
+) -> None:
+    claims = make_estate(tmp_path, repos=(), config=gated("api"))
+    add(claims, "T1")
+    claims.nodes.add_condition(
+        Condition(
+            node_id="T1",
+            idx=0,
+            needs="red-target: api main at abc fails the 1 test(s)",
+            command="true",
+            stage=ConditionStage.LANDING,
+        )
+    )
+
+    assert claims._escalate_red_targets() == []
+
+
 def test_escalating_red_targets_selects_every_node_only_once(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1")
@@ -1600,21 +1717,11 @@ def test_complete_closes_a_step_whose_diff_adds_guards_with_no_checks(tmp_path: 
     assert worktree is not None
     commit(Path(worktree), "src/a.py", "def f(x):\n    if x:\n        return 1\n", "f")
 
-    assert claims.complete("T1") == Status.IMPLEMENTED
-    assert claims.nodes.get_checks("T1") == []
+    proved(claims, "T1")
+    assert claims.complete("T1", token=tok(claims, "T1")) == Status.IMPLEMENTED
 
 
-def test_complete_closes_with_a_green_check_recorded(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1")
-    claims.start("T1", "implementer", "s1")
-    claims.add_check("T1", "a.py:guard", None)
-
-    assert claims.complete("T1") == Status.IMPLEMENTED
-    assert [c.result for c in claims.nodes.get_checks("T1")] == [CheckResult.GREEN]
-
-
-def test_a_check_and_a_note_are_recorded_only_under_the_implement_or_fix_lease(
+def test_a_note_is_recorded_only_under_the_implement_or_fix_lease(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -1624,25 +1731,10 @@ def test_a_check_and_a_note_are_recorded_only_under_the_implement_or_fix_lease(
     claims.start("T2", "reviewer", "s1")
 
     with pytest.raises(OperationError, match="IMPLEMENTING"):
-        claims.add_check("T2", "a.py:guard", "test_guard")
-    with pytest.raises(OperationError, match="IMPLEMENTING"):
-        claims.add_note("T2", "x")
+        claims.add_note("T2", "x", token=tok(claims, "T2"))
     with pytest.raises(OperationError, match="holds no live lease"):
-        claims.add_check("T1", "a.py:guard", "test_guard", agent="intruder")
-    with pytest.raises(OperationError, match="holds no live lease"):
-        claims.add_note("T1", "x", agent="intruder")
-    assert claims.nodes.get_checks("T1") == [] and claims.nodes.get_notes("T1") == []
-
-
-def test_a_check_names_its_deletion_and_a_red_one_its_test(tmp_path: Path) -> None:
-    claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "T1")
-    claims.start("T1", "implementer", "s1")
-
-    for deleted, test in [("", "t"), (" ", "t"), ("a.py:g", ""), ("a.py:g", " ")]:
-        with pytest.raises(OperationError, match="--deleted"):
-            claims.add_check("T1", deleted, test)
-        assert claims.nodes.get_checks("T1") == []
+        claims.add_note("T1", "x", agent="intruder", token=tok(claims, "T1"))
+    assert claims.nodes.get_notes("T1") == []
 
 
 def test_a_note_is_one_line(tmp_path: Path) -> None:
@@ -1652,14 +1744,14 @@ def test_a_note_is_one_line(tmp_path: Path) -> None:
 
     for text in ("", " ", "two\nlines"):
         with pytest.raises(OperationError, match="one line"):
-            claims.add_note("T1", text)
-    assert claims.add_note("T1", "  the brief names a.py; the tree has b.py ").text == (
-        "the brief names a.py; the tree has b.py"
-    )
-    assert claims.add_note("T1", "verify row 2 red").number == 2
+            claims.add_note("T1", text, token=tok(claims, "T1"))
+    assert claims.add_note(
+        "T1", "  the brief names a.py; the tree has b.py ", token=tok(claims, "T1")
+    ).text == ("the brief names a.py; the tree has b.py")
+    assert claims.add_note("T1", "verify row 2 red", token=tok(claims, "T1")).number == 2
 
 
-def test_a_check_or_note_is_refused_when_the_lease_lapses_before_the_write_lock(
+def test_a_note_is_refused_when_the_lease_lapses_before_the_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -1675,11 +1767,6 @@ def test_a_check_or_note_is_refused_when_the_lease_lapses_before_the_write_lock(
 
     monkeypatch.setattr(Claims, "live", staticmethod(lapses_after_the_first_check))
 
-    for write in ("check", "note"):
-        checks.clear()
-        with pytest.raises(OperationError, match="holds no live lease"):
-            if write == "check":
-                claims.add_check("T1", "a.py:g", "t", token=lease.token)
-            else:
-                claims.add_note("T1", "x", token=lease.token)
-        assert claims.nodes.get_checks("T1") == [] and claims.nodes.get_notes("T1") == []
+    with pytest.raises(OperationError, match="holds no live lease"):
+        claims.add_note("T1", "x", token=lease.token)
+    assert claims.nodes.get_notes("T1") == []

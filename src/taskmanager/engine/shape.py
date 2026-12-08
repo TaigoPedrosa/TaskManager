@@ -6,7 +6,8 @@ from functools import cache
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import SET_ASIDE, Status
-from taskmanager.engine.stepgraph import Snapshot
+from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.engine.stepgraph import Snapshot, start_waits
 
 
 @dataclass(frozen=True)
@@ -61,35 +62,48 @@ def _is_open_task(s: Snapshot, node_id: str) -> bool:
     )
 
 
-def _waits(s: Snapshot, task: str) -> set[str]:
-    """The open tasks `task` waits on. An edge to a task under another plan holds that whole
-    plan, which lands as one."""
-    plan = _plan_of(s, task)
-    waited: set[str] = set()
-    for dep in s.inherited_edges(task):
-        if dep not in s.nodes:
-            continue
-        if s.nodes[dep].kind == NodeKind.TASK:
-            dep_plan = _plan_of(s, dep)
-            if dep_plan is not None and dep_plan != plan:
-                waited.update(_open_tasks_under(s, dep_plan))
-            elif _is_open_task(s, dep):
-                waited.add(dep)
-        else:
-            waited.update(_open_tasks_under(s, dep))
-    waited.discard(task)
-    return {w for w in waited if _is_open_task(s, w)}
+def _tasks_of(s: Snapshot, vertex: str) -> set[str]:
+    """The open tasks a step vertex stands for: the task itself, or for a container's landing
+    every open task under it."""
+    node_id = vertex.removesuffix(".landed")
+    if s.nodes[node_id].kind == NodeKind.TASK:
+        return {node_id} if _is_open_task(s, node_id) else set()
+    return set(_open_tasks_under(s, node_id))
+
+
+def _levels(s: Snapshot) -> dict[str, int]:
+    """Each open task's depth: one past the deepest task it waits on. Two tasks locking one path
+    never run together, so the later of them in depth order (then id) waits on the earlier."""
+    open_tasks = sorted(t for t in s.nodes if _is_open_task(s, t))
+    steps = start_waits(s)
+    waits = {
+        t: {w for v in steps.get(t, ()) for w in _tasks_of(s, v) if w != t} for t in open_tasks
+    }
+
+    @cache
+    def base(task: str) -> int:
+        return 1 + max((base(w) for w in waits[task]), default=0)
+
+    holders: dict[str, str] = {}
+    for task in sorted(open_tasks, key=lambda t: (base(t), t)):
+        for key in SnapshotBuilder.lock_set(task, s):
+            if key in holders:
+                waits[task].add(holders[key])
+            holders[key] = task
+
+    @cache
+    def level(task: str) -> int:
+        return 1 + max((level(w) for w in waits[task]), default=0)
+
+    return {t: level(t) for t in open_tasks}
 
 
 def spec_shapes(s: Snapshot, touched: list[str]) -> list[SpecShape]:
-    @cache
-    def level(task: str) -> int:
-        return 1 + max((level(w) for w in _waits(s, task)), default=0)
-
+    depth = _levels(s)
     specs = sorted({sp for n in touched if n in s.nodes and (sp := _spec_of(s, n)) is not None})
     shapes: list[SpecShape] = []
     for spec in specs:
-        levels = [level(t) for t in _open_tasks_under(s, spec) if _is_open_task(s, t)]
+        levels = [depth[t] for t in _open_tasks_under(s, spec) if t in depth]
         if levels:
             shapes.append(
                 SpecShape(spec, tuple(levels.count(n) for n in range(1, max(levels) + 1)))

@@ -9,13 +9,13 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import EXPORT_FORMAT, _parse_import
+from taskmanager.cli.commands.import_ import _parse_import
+from taskmanager.cli.common import EXPORT_FORMAT
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import ImportFormat
 from taskmanager.core.lifecycle import next_action
 from taskmanager.core.status import (
     Action,
-    CheckResult,
     ConditionStage,
     DecisionStatus,
     FindingState,
@@ -44,8 +44,10 @@ CHECK = "curl -fsS https://staging.example/health"
 
 
 def test_import_stores_flags_merge_requires_land_order_and_conditions(
-    repo: NodeRepository,
+    repo: NodeRepository, estate: Path
 ) -> None:
+    for name in ("api", "web"):
+        (estate / name / ".git").mkdir(parents=True)
     BulkImporter(repo).import_dict(
         doc(
             {
@@ -175,27 +177,16 @@ REFUSED = [
             {
                 "id": "S-P-a",
                 "title": "a",
-                "checks": [{"number": 1, "deleted": "a.py:g", "result": "red"}],
+                "checks": [{"number": 1, "deleted": "a.py:g", "result": "green"}],
             }
         ),
-        "check on 'S-P-a'",
-        id="red-check-without-test",
+        "unknown keys (task S-P-a: checks)",
+        id="checks",
     ),
     pytest.param(
-        doc(
-            {
-                "id": "S-P-a",
-                "title": "a",
-                "checks": [{"number": 1, "deleted": " ", "result": "green"}],
-            }
-        ),
-        "check on 'S-P-a'",
-        id="check-empty-deleted",
-    ),
-    pytest.param(
-        doc({"id": "S-P-a", "title": "a", "checks": [{"deleted": "a.py:g", "result": "green"}]}),
-        "check on 'S-P-a' needs its number",
-        id="check-without-number",
+        doc({"id": "S-P-a", "title": "a", "findings": [{**FINDING, "rule": "r"}]}),
+        "finding on 'S-P-a'",
+        id="finding-rule",
     ),
     pytest.param(
         doc({"id": "S-P-a", "title": "a", "notes": [{"number": 0, "text": "x"}]}),
@@ -213,15 +204,13 @@ REFUSED = [
 def test_an_imported_node_keeps_each_finding_with_its_number_and_answer(
     repo: NodeRepository,
 ) -> None:
-    closed = {**FINDING, "number": 4, "state": "closed", "answer": "abc123", "rule": "r"}
+    closed = {**FINDING, "number": 4, "state": "closed", "answer": "abc123"}
     BulkImporter(repo).import_dict(
         doc({"id": "S-P-a", "title": "a", "findings": [FINDING, closed]})
     )
-    assert [
-        (f.number, f.severity, f.state, f.answer, f.rule) for f in repo.get_findings("S-P-a")
-    ] == [
-        (2, Severity.MINOR, FindingState.OPEN, None, None),
-        (4, Severity.MINOR, FindingState.CLOSED, "abc123", "r"),
+    assert [(f.number, f.severity, f.state, f.answer) for f in repo.get_findings("S-P-a")] == [
+        (2, Severity.MINOR, FindingState.OPEN, None),
+        (4, Severity.MINOR, FindingState.CLOSED, "abc123"),
     ]
 
 
@@ -596,38 +585,21 @@ def test_reimporting_a_node_in_a_step_at_a_stable_status_ends_the_step(
     assert node is not None and (node.status, node.claimed_from) == (Status.READY, None)
 
 
-def test_an_imported_node_keeps_each_check_and_note_with_its_number(
-    repo: NodeRepository,
-) -> None:
+def test_an_imported_node_keeps_each_note_with_its_number(repo: NodeRepository) -> None:
     BulkImporter(repo).import_dict(
-        doc(
-            {
-                "id": "S-P-a",
-                "title": "a",
-                "checks": [
-                    {"number": 2, "deleted": "a.py:g", "result": "green", "test": None},
-                    {"number": 5, "deleted": "a.py:g", "result": "red", "test": "test_g"},
-                ],
-                "notes": [{"number": 3, "text": "verify row 1 red"}],
-            }
-        )
+        doc({"id": "S-P-a", "title": "a", "notes": [{"number": 3, "text": "verify row 1 red"}]})
     )
-    assert [(c.number, c.result, c.test) for c in repo.get_checks("S-P-a")] == [
-        (2, CheckResult.GREEN, None),
-        (5, CheckResult.RED, "test_g"),
-    ]
     assert [(n.number, n.text) for n in repo.get_notes("S-P-a")] == [(3, "verify row 1 red")]
 
 
-@pytest.mark.parametrize("given", ["checks", "notes"])
-def test_a_reimport_naming_only_checks_or_notes_keeps_the_other(
-    repo: NodeRepository, given: str
-) -> None:
-    both = {
-        "checks": [{"number": 1, "deleted": "a.py:g", "result": "red", "test": "test_g"}],
-        "notes": [{"number": 1, "text": "kept"}],
-    }
-    BulkImporter(repo).import_dict(doc({"id": "S-P-a", "title": "a", **both}))
-    BulkImporter(repo).import_dict(doc({"id": "S-P-a", "title": "a", given: []}))
-    assert (repo.get_checks("S-P-a") == []) == (given == "checks")
-    assert (repo.get_notes("S-P-a") == []) == (given == "notes")
+def test_a_reimport_keeps_the_notes_unless_it_names_them(repo: NodeRepository) -> None:
+    def notes() -> list[tuple[int, str]]:
+        return [(n.number, n.text) for n in repo.get_notes("S-P-a")]
+
+    BulkImporter(repo).import_dict(
+        doc({"id": "S-P-a", "title": "a", "notes": [{"number": 1, "text": "kept"}]})
+    )
+    BulkImporter(repo).import_dict(doc({"id": "S-P-a", "title": "a"}))
+    assert notes() == [(1, "kept")]
+    BulkImporter(repo).import_dict(doc({"id": "S-P-a", "title": "a", "notes": []}))
+    assert notes() == []
