@@ -1,9 +1,11 @@
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import Node, NodeRelation, NodeSection, NodeVerification
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import DecisionStatus, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
@@ -364,3 +366,35 @@ def test_bulk_importer_refuses_a_new_node_without_a_title(estate: Path) -> None:
 
     with pytest.raises(ValueError, match="AUTH-P1.*no title"):
         importer.import_dict({"plans": [{"id": "AUTH-P1"}]})
+
+
+def test_the_brief_names_each_rows_last_result_and_a_row_never_run_says_so(estate: Path) -> None:
+    repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task"))
+    ran = NodeVerification(
+        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="a.py"
+    )
+    unrun = NodeVerification(
+        node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="b.py"
+    )
+    repo.add_verification(ran)
+    repo.add_verification(unrun)
+    repo.add_verification_results(
+        [
+            VerificationRecord(
+                node_id="T1",
+                row_key=ran.row_key,
+                commit_sha="a1b2c3d4e5f6",
+                on_own_branch=True,
+                passed=False,
+                timed_out=False,
+                ran_at=datetime(2026, 11, 28, 19, 25, tzinfo=UTC),
+                ran_by="cli",
+            )
+        ]
+    )
+
+    brief = MarkdownRenderer(repo).render("T1", view="subagent")
+
+    assert "file_exists: `a.py` (last: failed at a1b2c3d, own branch, by cli)" in brief
+    assert "file_exists: `b.py` (last: not run)" in brief

@@ -214,7 +214,7 @@ def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_an
 
     ok(estate, "db", "migrate")
 
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(22,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert stored(estate, REOPENED) == ("READY", 1, None)
     assert stored(estate, FAILED) == ("FAILED", 0, None)
     assert rows(state_db, query) == before

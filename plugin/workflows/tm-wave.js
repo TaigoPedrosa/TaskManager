@@ -438,7 +438,7 @@ const claimLines = (c, review, again) => {
 
 // A reviewer reads code only: it gets no brief line, no section rules and no notes, and `closes`
 // says whether it ends the step or leaves that to the seam reviewer.
-const head = (n, c, model, role, { closes = true, again = false } = {}) => {
+const head = (n, c, model, role, { closes = true, again = false, lists = false } = {}) => {
   const review = role === 'review'
   const landing = Boolean(c.job)
   const repo = (c.repos || n.repos || [])[0]
@@ -486,14 +486,14 @@ const head = (n, c, model, role, { closes = true, again = false } = {}) => {
       : `Close the step with ${close(n, c, again)}${blocked}.`
     : `You do not close the step: the seam reviewer does, after every repository's reviewer has recorded its findings.`
   const reads = review
-    ? `\nIsolation: judge the code as it stands. Read neither the node's brief, its notes, the spec, the design nor the plan; run no tm command but ${TM} guide review, ${TM} ${again ? '' : 'finding add, '}finding list, finding reopen, task get, decision get and task heartbeat${closes ? `, and the one that closes the step` : ''}.${codegraph}`
+    ? `\nIsolation: judge the code as it stands. Read neither the node's brief, its notes, the spec, the design nor the plan; run no tm command but ${TM} guide review, ${TM} ${again ? '' : 'finding add, '}finding list, finding reopen, task get, ${lists ? 'task list, plan list, ' : ''}decision get, job status and task heartbeat${closes ? `, and the one that closes the step` : ''}.${codegraph}`
     : c.action === 'sync'
       ? `\nBrief: tm render ${n.id} --view subagent, the node whose claim needed this sync; neither side of the merge is its work.${codegraph}`
       : `\nBrief: tm render ${n.id} --view subagent${codegraph}`
   const sections = review || c.action === 'fix'
     ? ''
     : landing
-      ? `\nSections: before any tm section set, tm section get the same key. Append an entry with ${TM} section append ${c.action === 'sync' ? '<container-id>' : n.id}:merge ${owner(n, c.token)} --file <path> before the resume or the release${c.action === 'sync' ? ', to the :merge of the container whose branch the job moves' : ''}.`
+      ? `\nSections: before any tm section set, tm section get the same key. Append an entry with ${TM} section append ${n.id}:merge ${owner(n, c.token)} --file <path> before the resume or the release.`
       : `\nSections: before any tm section set, tm section get the same key. Append an entry to :merge; rewrite any other section whole, in the present tense, with every sentence it overrides gone.`
   return `${preamble ? preamble + '\n' : ''}tm-task: ${n.id}
 Model: ${model}
@@ -586,7 +586,7 @@ async function workIn(n, c, s, trail, trees) {
       for (const r of repos) {
         parts.push({
           repo: r,
-          prompt: `${head(n, c, model, 'review', { closes: false })}\nRepository: ${r}\nScope: ${range([r])} This is a container review of one repository: read it as a whole, as it stands on its target.\n${cut([r])}\n${method}\n${record('with none, record nothing.')}\n${askOwner} Never release the step: the seam reviewer shares its lease and raises it.`,
+          prompt: `${head(n, c, model, 'review', { closes: false, lists: true })}\nRepository: ${r}\nScope: ${range([r])} This is a container review of one repository: read it as a whole, as it stands on its target.\n${cut([r])}\n${method}\n${record('with none, record nothing.')}\n${askOwner} Never release the step: the seam reviewer shares its lease and raises it.`,
         })
       }
       body = `Scope: ${range(repos, '-seam')} This is the seam review: the repository reviewers recorded their findings with ${TM} finding add, listed by ${TM} finding list ${n.id}. Read what is true only between repositories: a producer and its consumer that do not agree, a field written on one side and never read on the other.\n${cut(repos, '-seam')}\n${seamMethod}\n${record('with none, close with --clean once no reviewer recorded one either.')}`
@@ -618,7 +618,7 @@ async function workIn(n, c, s, trail, trees) {
     // A repository reviewer never releases, so a question it names reaches the owner only through the seam reviewer's prompt.
     body += `\nRepository reviewers' replies, which may name a question the code cannot answer; release the step with it as a decision, as tm guide review says:\n${reviewed.map((x, i) => `- ${parts[i].repo}: ${clip(x)}`).join('\n')}`
   }
-  const headOf = () => head(n, c, model, c.action, { again: c.action === 'review' && s.status === 'FIXED' })
+  const headOf = () => head(n, c, model, c.action, { again: c.action === 'review' && s.status === 'FIXED', lists: n.kind !== 'task' })
   const r = await agent(`${headOf()}\n${body}`, opts)
   trail.push(`${c.action} on ${model}: ${r === null ? 'the agent died' : clip(r)}`)
   let after = await read(n)

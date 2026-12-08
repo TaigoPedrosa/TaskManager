@@ -424,7 +424,7 @@ def test_tm_db_migrate_from_schema_19_keeps_a_live_lease_and_rules_no_finding(
             (*lease, lease[6]) for lease in leases
         ]
         assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (22,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (23,)
     assert [f["ruling"] for f in listed(root)] == [None, None]
     assert step["action"] == "fix"
     ok(root, "finding", "dispute", TASK, "1", "--evidence", "the row is never read")

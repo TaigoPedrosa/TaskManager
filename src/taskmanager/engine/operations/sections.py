@@ -6,6 +6,7 @@ from taskmanager.core.enums import (
 from taskmanager.core.models import (
     NodeSection,
 )
+from taskmanager.core.status import Action
 from taskmanager.engine.operations.core import (
     GUIDE_NODE,
     OperationError,
@@ -63,12 +64,22 @@ class SectionWrites(OperationsCore):
             self._ledger(LedgerCommand.SECTION_APPEND, target_id=f"{node_id}:{section_key}")
 
     def append_leased_entry(
-        self, node_id: str, section_key: str, text: str, token: str | None
+        self,
+        node_id: str,
+        section_key: str,
+        text: str,
+        token: str | None,
+        agent: str | None = None,
     ) -> None:
-        """`append_entry` for a caller outside the engine: a node whose implement or fix step is
-        live takes the entry only with that claim's token."""
+        """`append_entry` for a caller outside the engine: a node whose implement, fix, merge or
+        sync step is live takes the entry only with that claim's token, and its agent when given."""
         if self.node_repo.get_node(node_id) is not None:
-            self.refuse_leased_brief(node_id, token)
+            self.refuse_leased_brief(
+                node_id,
+                token,
+                agent,
+                (Action.IMPLEMENT, Action.FIX, Action.MERGE, Action.SYNC),
+            )
         self.append_entry(node_id, section_key, text)
 
     def set_section(

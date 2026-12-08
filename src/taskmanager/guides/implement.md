@@ -55,7 +55,7 @@ Every behaviour the task adds or changes, each acceptance line first, is held by
 tm verify run <task-id> --ref tm/<task-id>
 ```
 
-It runs the task's verifications at the branch's last commit and never reads your worktree, so commit first, and stores each result with the commit it read. Exit 1 names each failed row; exit 2 says the task has none, so nothing proves it, which earns a note. `tm task complete` runs no row: it refuses unless every row the landing runs has a passing stored result at the branch's last commit, so a result at an older commit counts for nothing and any commit after the run needs a new one. One you cannot turn green is a release (§7), on a decision when the row itself is wrong.
+It runs the task's verifications at the branch's last commit and never reads your worktree, so commit first, and stores each result with the commit it read. Exit 1 names each failed row; exit 2 says the task has none, which no claim of it starts with: a row was removed since, so the step is a release (§7). `tm task complete` runs no row: it refuses unless every row the landing runs has a passing stored result at the branch's last commit, so a result at an older commit counts for nothing and any commit after the run needs a new one. One you cannot turn green is a release (§7), on a decision when the row itself is wrong.
 
 Your branch is yours to prove: its verifications and the tests your change can break. The tree where work meets is tm's, which runs the gate and the verifications on the merged tip when it lands the task, so never run another node's verifications or the whole suite in its place.
 

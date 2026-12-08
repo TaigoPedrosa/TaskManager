@@ -324,7 +324,7 @@ def test_migrate_strips_rows_and_gate_commands_clamps_limits_and_sets_the_wrappe
     assert yaml.safe_load(config.read_text()) == MIGRATED_CONFIG
     assert ConfigStore(tmp_path).project().run_wrapper == WRAPPER
     assert rows(state_db, "SELECT * FROM leases") == [(*LEASE, None, LEASE[6])]
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(22,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     backup = DatabaseManager(tmp_path / ".taskmanager").state_backup(11)
     assert rows(backup, COMMANDS)[0] == ("T", "unit", WRAPPED)
     changed = [

@@ -662,7 +662,7 @@ def test_tm_db_migrate_from_schema_16_keeps_every_lease_and_job_and_takes_comman
 
     assert f"from schema 16 to {STATE_SCHEMA_VERSION}" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
-    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(22,)]
+    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert state(root, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == jobs
     schema = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'jobs' ORDER BY name"

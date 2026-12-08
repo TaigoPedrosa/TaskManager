@@ -1725,10 +1725,10 @@ for (const kind of ['land', 'sync']) {
     assert.ok(prompt.includes(`tm task release T1 --agent wf-s1-T1 --token ${token} --blocked naming the decision or condition its node waits on`), prompt)
     assert.ok(prompt.includes(`tm task heartbeat T1 --agent wf-s1-T1 --token ${token} -- <command>`), prompt)
     assert.ok(prompt.includes('keeps its lease itself'), prompt)
-    assert.ok(prompt.includes(`tm section append ${kind === 'sync' ? '<container-id>' : 'T1'}:merge --agent wf-s1-T1 --token ${token} --file <path> before the resume or the release`), prompt)
+    assert.ok(prompt.includes(`tm section append T1:merge --agent wf-s1-T1 --token ${token} --file <path> before the resume or the release`), prompt)
     assert.ok(prompt.includes(`--push --tip-failing <ids> --base-failing <ids>`), prompt)
     assert.equal(prompt.includes('--own-defect "<finding>"'), kind === 'land', prompt)
-    assert.equal(prompt.includes('the container whose branch the job moves'), kind === 'sync', prompt)
+    assert.ok(!prompt.includes('<container-id>'), prompt)
     assert.equal(prompt.includes('neither side of the merge is its work'), kind === 'sync', prompt)
     assert.ok(!prompt.includes('one line'), prompt)
   })
@@ -1765,7 +1765,6 @@ test('a split review: repository reviewers get an exit for a question the code c
   assert.ok(!a.includes('then close the step'), a)
   assert.ok(seam.includes('asked of what is true only between the repositories'), seam)
   assert.ok(!seam.includes('every question on every change'), seam)
-  assert.ok(!seam.includes('task list'), seam)
 })
 
 test('a one-repository container review reads every part whole as well as what lies between parts', async () => {
@@ -1875,4 +1874,13 @@ test('without rulesDir tm rules is never run and the prompt has no rules line', 
   const { ops, rules } = await rulesRun({}, ARGS)
   assert.deepEqual(rules, [])
   assert.ok(!ops.some(c => / rules /.test(c)))
+})
+
+test('a container reviewer and the seam reviewer may list the nodes under it, and each may read a job', async () => {
+  const tm = landedSpec(['a', 'b'])
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
+  const isolation = prompt => prompt.split('\n').find(l => l.startsWith('Isolation:'))
+  const [a, , seam] = work.map(w => isolation(w.prompt))
+  for (const verb of ['task list', 'plan list', 'job status']) assert.ok(a.includes(verb), `${verb}: ${a}`)
+  for (const verb of ['task list', 'plan list', 'job status']) assert.ok(seam.includes(verb), `${verb}: ${seam}`)
 })

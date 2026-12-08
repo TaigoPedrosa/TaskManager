@@ -373,17 +373,20 @@ class OperationsCore:
                 400,
             )
 
-    def refuse_leased_brief(self, node_id: str, token: str | None) -> None:
+    def refuse_leased_brief(
+        self,
+        node_id: str,
+        token: str | None,
+        agent: str | None = None,
+        actions: tuple[Action, ...] = (Action.IMPLEMENT, Action.FIX),
+    ) -> None:
         """The brief an implement or fix agent holds changes only through that claim: a write
-        to it without the claim's token is refused while the lease lives."""
+        to it without the claim's token, or under another agent's name, is refused while the
+        lease lives."""
         lease = self.runtime_repo.get_lease(node_id)
-        if (
-            lease is None
-            or lease.action not in (Action.IMPLEMENT, Action.FIX)
-            or not lease_live(lease)
-        ):
+        if lease is None or lease.action not in actions or not lease_live(lease):
             return
-        if token == lease.token:
+        if token == lease.token and agent in (None, lease.agent_id):
             self.runtime_repo.heartbeat(node_id)
             return
         raise OperationError(

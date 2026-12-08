@@ -231,13 +231,14 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 
 ## Upgrading to 0.3.30
 
-- `state.db` and `archive.db` move to schema 22. Run `tm db migrate` once in each existing
-  project; it keeps every lease. It records a proving result for every verification that exists, so
+- `state.db` and `archive.db` move to schema 23. Run `tm db migrate` once in each existing
+  project; it keeps every lease. It keys the `investigate` option of every stored failed decision
+  `reopen`, records a proving result for every verification that exists, so
   no existing task is held as unproved, folds each finding's `rule` into its text as a last line
   `rule: <text>`, and drops the checks table, which `tm check` and `tm finding add --rule` no longer
   write. An `attestation` section and the `gate_lane` and `soft_depends_on` keys are refused;
   `tm restore` of an older export skips them.
-- Every command run under a claim is refused without the claim's `--agent` and `--token`, and renews
+- Every command run under a claim is refused without the claim's `--token`, or with an `--agent` or `--token` other than the live lease's, and renews
   the lease: `tm task complete`, `release`, `heartbeat`, `review`, `declare`, `tm finding
   add|close|dispute`, `tm note add`, `tm section append`, `tm verify replace` and `tm job resume`.
 - A task is held until each verification has been seen red where its work is absent

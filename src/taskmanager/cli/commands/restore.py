@@ -28,7 +28,7 @@ from taskmanager.core.status import Merge, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import node_models_as_tiers
+from taskmanager.db.schema import node_models_as_tiers, rekey_failed_decision
 from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
 from taskmanager.db.utils import parse_db_datetime
 from taskmanager.engine.archive import (
@@ -77,6 +77,7 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
     text, as state migration 18 does."""
     skipped: dict[str, int] = {}
     folded = 0
+    rekeyed = 0
 
     def skip(kind: str) -> None:
         skipped[kind] = skipped.get(kind, 0) + 1
@@ -98,13 +99,19 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
                 skip(f"{key} key")
         for _ in node.pop("checks", None) or []:
             skip("check row")
+        if rekey_failed_decision(frontmatter):
+            rekeyed += 1
         for finding in node.get("findings") or []:
             rule = finding.pop("rule", None)
             if rule is not None and str(rule).strip():
                 finding["breaks"] = f"{finding.get('breaks', '')}\nrule: {rule}"
                 folded += 1
     lines = [f"skipped {n} {kind} tm no longer keeps" for kind, n in sorted(skipped.items())]
-    return [*lines, folded_rules_line(folded)] if folded else lines
+    if folded:
+        lines.append(folded_rules_line(folded))
+    if rekeyed:
+        lines.append(f"keyed the investigate option of {rekeyed} failed decision(s) reopen")
+    return lines
 
 
 @app.command("restore")

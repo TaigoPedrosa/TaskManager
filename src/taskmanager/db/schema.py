@@ -29,7 +29,7 @@ SCHEMA_VERSION = 1
 
 # state.db: bumped and migrated separately, since it changes far more often than the ledger
 # or the cache.
-STATE_SCHEMA_VERSION = 22
+STATE_SCHEMA_VERSION = 23
 
 
 def _values(enum: type[StrEnum]) -> str:
@@ -745,6 +745,40 @@ def _migration_22(conn: sqlite3.Connection) -> None:
         )
 
 
+def rekey_failed_decision(frontmatter: dict[str, Any]) -> bool:
+    """A failed decision's `investigate` option, and the answer that chose it, keyed `reopen`;
+    whether `frontmatter` was one."""
+    decision = frontmatter.get("decision") or {}
+    options = decision.get("options") or []
+    if {o.get("key") for o in options} != {"abandon", "investigate"}:
+        return False
+    if decision.get("raised_by") != decision.get("subject"):
+        return False
+    for option in options:
+        if option["key"] == "investigate":
+            option["key"] = "reopen"
+    answer = decision.get("answer")
+    if answer and answer.get("option") == "investigate":
+        answer["option"] = "reopen"
+    return True
+
+
+def _migration_23(conn: sqlite3.Connection) -> Rewrite:
+    """Every stored failed decision keys its `investigate` option `reopen`."""
+    lines = []
+    for node_id, stored in conn.execute(
+        "SELECT id, frontmatter_json FROM nodes WHERE kind = 'decision'"
+    ).fetchall():
+        frontmatter = json.loads(stored)
+        if not rekey_failed_decision(frontmatter):
+            continue
+        text = json.dumps(frontmatter)
+        conn.execute("UPDATE nodes SET frontmatter_json = ? WHERE id = ?", (text, node_id))
+        conn.execute("UPDATE nodes_fts SET frontmatter_text = ? WHERE node_id = ?", (text, node_id))
+        lines.append(f"{node_id}: the option keyed investigate is keyed reopen")
+    return Rewrite(rows=[], document=None, lines=lines, wrappers=[])
+
+
 # Every migration keeps each `leases` row whole, every column and `token` included, and leaves
 # `last_heartbeat` where it was: `tm db migrate` runs with steps in flight, and each closes after
 # it with the agent and token it claimed with. tests/integration/test_migrate_held_lease.py holds
@@ -792,6 +826,7 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]
         "UPDATE leases SET claim_ready_at = acquired_at;\n"
     ),
     22: _migration_22,
+    23: _migration_23,
 }
 
 

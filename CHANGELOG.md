@@ -120,13 +120,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
-- `state.db` and `archive.db` move to schema 22. `tm db migrate` keeps every lease. It folds each
+- `state.db` and `archive.db` move to schema 23. `tm db migrate` keeps every lease. It keys the `investigate` option of every
+  stored failed decision, and the answer that chose it, `reopen`. It folds each
   finding's `rule` into its text as a last line `rule: <text>` and drops the checks table, so no
   rule text is lost, and `tm restore` of an older export applies the same fold. Every guide,
   skill and prompt states what tm now does.
 - Every owned command (`tm task complete`, `release`, `heartbeat`, `review`, `declare`, `tm finding
   add|close|dispute`, `tm note add`, `tm section append` under a claim, `tm verify replace` and
-  `tm job resume`) renews the lease and is refused without the claim's `--agent` and `--token`.
+  `tm job resume`) renews the lease and is refused without the claim's `--token`, or with an `--agent` or `--token`
+  other than the live lease's.
 - A `tm task start` that is refused with an error counts a failed step, so a repeated refusal
   reaches `max_step_failures` and the investigation. A `FAILED` node left with no decision gets one
   again at the next sweep, and one whose decision the owner withdrew is listed as held.

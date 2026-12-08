@@ -3,6 +3,7 @@ from typing import Any
 
 from taskmanager.core.enums import NodeKind, RelationType, RenderView
 from taskmanager.core.models import Node
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import DecisionStatus, FindingState, Status
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.decisions import read_decision
@@ -12,6 +13,15 @@ from taskmanager.engine.snapshot import display_view, stored_status
 _SUBAGENT_LEAD = ("objective", "acceptance", "body", "context")
 # `merge` is the landing log: the brief omits it, a fixer reads a landing failure from `tm finding list --open --yaml`.
 _SUBAGENT_LOGS = ("reset", "reopen", "deferral", "merge")
+
+
+def _last_result(record: VerificationRecord | None) -> str:
+    if record is None:
+        return "not run"
+    outcome = "timed out" if record.timed_out else "passed" if record.passed else "failed"
+    sha = record.commit_sha[:7] if record.commit_sha else "no commit"
+    where = "own branch" if record.on_own_branch else "base"
+    return f"{outcome} at {sha}, {where}, by {record.ran_by}"
 
 
 class MarkdownRenderer:
@@ -99,6 +109,7 @@ class MarkdownRenderer:
             verifications = self.node_repo.get_verifications(node_id)
             if verifications:
                 v_lines = ["### Verifications"]
+                results = self.node_repo.last_verification_results([node_id])
                 for ver in verifications:
                     pat_str = f" (pattern: {ver.expected_pattern})" if ver.expected_pattern else ""
                     tree_str = " (tree)" if ver.tree else ""
@@ -109,7 +120,7 @@ class MarkdownRenderer:
                     )
                     v_lines.append(
                         f"- {ver.verification_type.value}: `{ver.target_path}`{pat_str}"
-                        f"{tree_str}{count_str}"
+                        f"{tree_str}{count_str} (last: {_last_result(results.get((node_id, ver.row_key)))})"
                     )
                 out.append("\n".join(v_lines))
 

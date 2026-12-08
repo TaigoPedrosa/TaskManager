@@ -594,7 +594,7 @@ def test_tm_db_migrate_from_schema_13_keeps_a_live_lease_and_every_edge_on_its_c
 
     assert f"from schema 13 to {STATE_SCHEMA_VERSION}" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(22,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(rows(state_db, "SELECT stage FROM node_relations")) == {("claim",)}
     assert rows(archive_path(root), "SELECT stage FROM external_relations") == [("claim",)]

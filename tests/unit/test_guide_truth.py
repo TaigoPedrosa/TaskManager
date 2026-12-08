@@ -322,3 +322,14 @@ def test_every_command_the_workflow_shows_exists() -> None:
 def test_a_command_the_workflow_misspells_is_found() -> None:
     assert "tm task strat" in workflow_commands("run tm task strat now")
     assert "tm task start" in workflow_commands("run tm task start now")
+
+
+@pytest.mark.parametrize("guide", GUIDE_FILES, ids=lambda p: p.name)
+def test_no_guide_has_a_comma_before_a_full_stop(guide: Path) -> None:
+    assert re.findall(r"[^\s.,`]+,\.(?!\.)", guide.read_text()) == []
+
+
+def test_the_implement_guide_does_not_advise_a_note_for_a_task_that_holds_no_row() -> None:
+    text = (REPO / "src/taskmanager/guides/implement.md").read_text()
+
+    assert "which earns a note" not in text

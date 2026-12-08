@@ -1,6 +1,8 @@
 """`tm section append` adds one entry without racing tm's own entries in the section, and a
 landing or sync agent leaves a note under its lease."""
 
+import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -158,3 +160,46 @@ def test_a_note_under_a_merge_or_sync_lease_names_the_holder(
     with pytest.raises(OperationError, match="holds no live lease"):
         claims.add_note("T1", "x", agent="intruder", token=tok(claims, "T1"))
     assert claims.nodes.get_notes("T1") == []
+
+
+@pytest.mark.parametrize("action", [Action.MERGE, Action.SYNC])
+def test_an_append_under_a_merge_or_sync_lease_takes_the_agent_and_token(
+    tmp_path: Path, action: Action
+) -> None:
+    claims = landing(tmp_path, action)
+    holder = "merger" if action == Action.MERGE else "tm"
+    token = tok(claims, "T1")
+
+    refused = tm(
+        claims, "section", "append", "T1:merge", "x", "--agent", "intruder", "--token", token
+    )
+    assert refused.exit_code == 1 and "that claim's --token" in refused.output
+    unnamed = tm(claims, "section", "append", "T1:merge", "x")
+    assert unnamed.exit_code == 1
+    assert claims.nodes.get_section("T1", "merge") is None
+
+    ok = tm(
+        claims, "section", "append", "T1:merge", "kept theirs", "--agent", holder, "--token", token
+    )
+    assert ok.exit_code == 0, ok.output
+    assert section(claims, "T1", "merge").endswith(" kept theirs")
+
+
+def test_a_sync_agents_append_to_the_claimed_nodes_merge_renews_the_sync_lease(
+    tmp_path: Path,
+) -> None:
+    claims = landing(tmp_path, Action.SYNC)
+    stale = datetime.now(tz=UTC) - timedelta(seconds=600)
+    with sqlite3.connect(claims.root / ".taskmanager" / "state.db") as db:
+        db.execute(
+            "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'T1'", (stale.isoformat(),)
+        )
+    token = tok(claims, "T1")
+
+    ok = tm(
+        claims, "section", "append", "T1:merge", "kept theirs", "--agent", "tm", "--token", token
+    )
+
+    assert ok.exit_code == 0, ok.output
+    lease = claims.runtime.get_lease("T1")
+    assert lease is not None and lease.last_heartbeat > stale

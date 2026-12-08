@@ -7,7 +7,14 @@ from rich import print
 from rich.markup import escape
 
 from taskmanager.cli.app import section_app
-from taskmanager.cli.common import _get_container, _get_root, _refusing, _stderr, _TokenOption
+from taskmanager.cli.common import (
+    _AgentOption,
+    _get_container,
+    _get_root,
+    _refusing,
+    _stderr,
+    _TokenOption,
+)
 from taskmanager.core.naming import QualifiedPath
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.operations import Operations
@@ -113,6 +120,7 @@ def section_append(
             "--file", "-f", encoding="utf-8", help="Read the entry from file, - for stdin"
         ),
     ] = None,
+    agent: _AgentOption = None,
     token: _TokenOption = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
@@ -132,7 +140,7 @@ def section_append(
         _stderr.print("[red]Give the entry as an argument, --content or --file[/red]")
         raise typer.Exit(code=1)
     with _refusing():
-        ops.append_leased_entry(qp.node_id, qp.section_key, text.strip(), token)
+        ops.append_leased_entry(qp.node_id, qp.section_key, text.strip(), token, agent)
     print(f"[green]Appended to section {qualified_path}[/green]")
 
 

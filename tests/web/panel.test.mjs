@@ -47,6 +47,8 @@ function filled() {
   for (const c of ['S1', 'S1-P1']) {
     d.bodies[c].sections = [{ key: 'objective', header: '## Objective', content: `${c} objective.`, ordinal: 1 }, { key: 'extra', header: '## Extra', content: `${c} extra.`, ordinal: 2 }];
     d.bodies[c].conditions = [{ idx: 1, needs: `${c} waits`, command: 'false', stage: 'claim', last_result: null }];
+    d.bodies[c].verifications = [{ id: 1, verification_type: 'test_command', target_path: `${c} gate`, expected_pattern: null, last: { passed: true, timed_out: false, commit_sha: 'a1b2c3d4e5f6', on_own_branch: true, ran_at: '2026-11-28T19:25:01+00:00', ran_by: 'cli' } }];
+    d.bodies[c].decisions = [{ id: `decision-${c}`, question: `${c} ready?`, option: 'go', label: 'Go now', note: `${c} owner note`, stage: 'claim' }];
     d.bodies[c].notes = [`${c} note`];
     d.bodies[c].node.frontmatter = { attachments: [{ asset: 'b.txt', name: `${c}.txt`, caption: '', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
   }
@@ -310,16 +312,19 @@ test('empty tabs draw a dash and no rows', async () => {
   }
 });
 
-test('a spec and a plan show every section, conditions, notes and attachments in Overview', async () => {
+test('a spec and a plan show every section, decisions, notes and attachments in Overview and their verifications and conditions in Checks', async () => {
   const page = await openData(filled(), 'S1');
   try {
     assert.deepEqual((await texts(page, '.tabs button')).slice(0, 3), ['Plans3', 'Overview', 'Decisions2']);
     await page.click('[data-k="overview"]');
-    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Conditions1', 'Notes1', 'Attachments1']);
+    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Decisions1', 'Notes1', 'Attachments1']);
+    await page.click('[data-k="checks"]');
+    assert.deepEqual((await texts(page, '#pbody .sect h3')).map((t) => t.replace(/ [A-Z][a-z]{2} \d+ \d\d:\d\d$/, '')), ['Verifications', 'Conditions1']);
+    assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['S1 gate', 'a1b2c3d', 'false']);
     await page.click('[data-k="events"]');
     assert.equal(await page.eval(`document.querySelectorAll('#pbody .erow:not(.noid) .id').length > 0`), true, 'a container lists its subtree with node ids');
     await page.eval(`go({ item: 'S1-P1', tab: 'overview' })`);
-    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Conditions1', 'Notes1', 'Attachments1']);
+    assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Extra', 'Decisions1', 'Notes1', 'Attachments1']);
     assert.deepEqual(await texts(page, '.facts .k'), ['Progress', 'Waves']);
   } finally {
     await page.close();

@@ -23,8 +23,7 @@ def stranded_dependents(ops: Operations, node_id: str) -> list[str]:
     return stranded
 
 
-# A failed decision raised before its reopen option was keyed `reopen` keys it `investigate`.
-_FAILED_OPTION_KEYS = ({"abandon", "reopen"}, {"abandon", "investigate"})
+_FAILED_OPTION_KEYS = {"abandon", "reopen"}
 
 
 def last_failed_decision(ops: Operations, node_id: str) -> Node | None:
@@ -34,7 +33,7 @@ def last_failed_decision(ops: Operations, node_id: str) -> Node | None:
         for d in ops.node_repo.list_nodes(NodeKind.DECISION)
         if (data := read_decision(d)).raised_by == node_id
         and data.subject == node_id
-        and {o.key for o in data.options} in _FAILED_OPTION_KEYS
+        and {o.key for o in data.options} == _FAILED_OPTION_KEYS
     ]
     return max(raised, key=lambda d: (d.created_at, d.id), default=None)
 

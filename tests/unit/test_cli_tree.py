@@ -682,6 +682,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":"Entry text","hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"content","nargs":1,"opts":["content"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Entry text","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"content_opt","nargs":1,"opts":["--content"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Read the entry from file, - for stdin","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"file","nargs":1,"opts":["--file","-f"],"required":false,"secondary":[],"type":"filename"}',
+            '{"default":"None","help":"Refused unless the node\'s live lease is this agent\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"agent","nargs":1,"opts":["--agent"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this claim\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"token","nargs":1,"opts":["--token"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),

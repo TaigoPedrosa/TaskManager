@@ -305,7 +305,7 @@ def test_tm_db_migrate_proves_every_existing_row_and_keeps_a_live_lease(tmp_path
     assert "Kept the lease of T1 (agent-a)" in migrated
     with closing(sqlite3.connect(state_db)) as conn:
         assert conn.execute("SELECT * FROM leases").fetchall() == leases
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (22,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (23,)
         stored = conn.execute(
             "SELECT node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_by "
             "FROM verification_results ORDER BY id"

@@ -210,7 +210,7 @@ def test_the_owners_reopen_clears_the_counts_and_keeps_the_investigation(root: P
     assert (doc["status"], doc["step_failures"], doc["investigations"]) == ("READY", 0, 1)
 
 
-def test_an_investigate_answer_to_a_failed_decision_raised_before_reopen_still_reopens(
+def test_the_migration_rekeys_a_stored_investigate_option_and_the_reopen_works(
     root: Path,
 ) -> None:
     investigating(root)
@@ -233,10 +233,17 @@ def test_an_investigate_answer_to_a_failed_decision_raised_before_reopen_still_r
         subject=NODE,
         custom_effect=DecisionEffect.REOPEN,
     )
-    found = last_failed_decision(claims.ops, NODE)
-    assert found is not None and found.id == old
+    state_db = root / ".taskmanager" / "state.db"
+    with closing(sqlite3.connect(state_db)) as conn:
+        conn.execute("PRAGMA user_version = 22")
+        conn.commit()
 
-    ok(root, "decision", "answer", old, "--option", "investigate")
+    ok(root, "db", "migrate")
+
+    found = last_failed_decision(_claims(root).ops, NODE)
+    assert found is not None and found.id == old
+    assert [o["key"] for o in found.frontmatter["decision"]["options"]] == ["abandon", "reopen"]
+    ok(root, "decision", "answer", old, "--option", "reopen")
 
     doc = task(root)
     assert (doc["status"], doc["step_failures"], doc["investigations"]) == ("READY", 0, 1)

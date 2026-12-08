@@ -279,17 +279,20 @@ function pnContainerItem(n) {
   const evs = pnEventsOf(n.id);
   const kids = n.children.filter((c) => E.nodes[c]);
   const decs = E.decisions.filter((d) => d.spec === n.id);
+  const checks = (b.verifications || []).length + (b.conditions || []).length;
   const [cur, tabs] = pnTabs([
     ['children', kids.some((c) => E.nodes[c].kind === 'plan') ? 'Plans' : 'Tasks', kids.length],
     ['overview', 'Overview'],
     ...(decs.length ? [['decisions', 'Decisions', decs.length]] : []),
+    ...(checks ? [['checks', 'Checks', checks]] : []),
     ['events', 'Events', evs.length],
   ]);
   let c;
   if (cur === 'children') c = kids.map((x) => pnRow(x, n.id)).join('') || pnDash;
   else if (cur === 'overview') {
-    c = (pnSections(b.sections || []) + pnConditions(b.conditions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
-  } else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
+    c = (pnSections(b.sections || []) + pnDecisions(b.decisions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
+  } else if (cur === 'checks') c = pnChecks(b);
+  else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
   return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnBlockers(n)}${tabs}${c}`;
 }

@@ -245,7 +245,7 @@ def test_tm_db_migrate_from_schema_12_keeps_a_live_lease_and_stores_no_dispute(
 
     assert f"from schema 12 to {STATE_SCHEMA_VERSION}" in migrated
     assert f"Kept the lease of {TASK} (agent-a)" in migrated
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(22,)]
+    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
     assert _rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(_rows(state_db, "SELECT fix_disputed FROM nodes")) == {(0,)}
     fresh = sqlite3.connect(":memory:")

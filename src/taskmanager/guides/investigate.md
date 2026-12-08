@@ -22,7 +22,7 @@ tm render <node-id> --view subagent
 
 The node resumes where its cap stopped it, and this is its only investigation. A close that does not split the node is refused until its sections, verifications, models, edges, conditions or siblings changed since the claim. Weigh a change's cost (a stronger model, a split, a longer brief) against the failure it removes. Only these four changes are yours:
 
-- Correct the brief or the acceptance: `tm section set <node-id>:<key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes,.
+- Correct the brief or the acceptance: `tm section set <node-id>:<key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes.
 - Add a task under the node's parent, as `tm guide plan` §7 describes.
 - Widen the models: `tm task update <node-id> --models <tiers>`. The first tier implements and the last fixes a rejected review, so put the tier the resumed step needs in that place.
 - Split the node: `tm task complete <node-id> --agent <name> --token <token> --superseded-by <ids>` closes the step and supersedes the node in one write. The ids must exist before it, and every dependent moves to the first id only, so add an edge from each dependent to the others with `tm task depends`.
