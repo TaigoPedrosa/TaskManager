@@ -16764,7 +16764,7 @@
    }
   },
   "taskmanager.engine.claims.codegraph": {
-   "branches": 0.9464,
+   "branches": 1.0,
    "functions": {
     "_codegraph": [
      "tests/unit/test_claim_codegraph_optout.py",
