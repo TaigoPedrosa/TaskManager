@@ -2,9 +2,11 @@
 fixture, and of a shared build a test waits on, is subtracted from the setup of the test that
 first asked for it."""
 
+import resource
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import pytest
 
@@ -23,6 +25,35 @@ def shared() -> Generator[None]:
         _state["depth"] -= 1
         if outer:
             _state["seconds"] += time.perf_counter() - started
+
+
+@dataclass
+class Cpu:
+    seconds: float = 0.0
+
+
+def _cpu() -> float:
+    own, children = (
+        resource.getrusage(resource.RUSAGE_SELF),
+        resource.getrusage(resource.RUSAGE_CHILDREN),
+    )
+    return own.ru_utime + own.ru_stime + children.ru_utime + children.ru_stime
+
+
+@contextmanager
+def cpu_seconds() -> Generator[Cpu]:
+    """CPU seconds of this process and of the children it reaped inside the block: waiting and
+    a loaded machine are not charged, so a budget on it fails only when the work grows."""
+    spent = Cpu()
+    started = _cpu()
+    try:
+        yield spent
+    finally:
+        spent.seconds = _cpu() - started
+
+
+def check_budget(name: str, seconds: float, budget: float) -> None:
+    assert seconds <= budget, f"{name} took {seconds:.1f} CPU seconds, over its {budget}"
 
 
 def _take() -> float:

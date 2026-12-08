@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import sqlite3
@@ -45,6 +46,8 @@ class FakeCodegraph:
         if answers.get("blocks") == cmd:
             self.clock.advance(timeout or 0)
             raise subprocess.TimeoutExpired(argv, timeout or 0)
+        if answers.get("cannot_run") == cmd:
+            raise FileNotFoundError(argv[0])
         if answers.get("fails") == cmd:
             return self._done(argv, 1, stderr=f"{cmd} broke")
         out = ""
@@ -258,6 +261,40 @@ def test_an_impact_answer_that_names_no_affected_files_adds_one_unavailable_line
         f"ready {tree.worktree}",
         "unavailable (codegraph impact run printed no affected files)",
     ]
+
+
+def test_a_codegraph_that_cannot_be_started_stands_with_one_line_naming_the_error(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers["cannot_run"] = "sync"
+
+    assert lines_of(tree) == ["unavailable (sync could not run (FileNotFoundError))"]
+
+
+def test_an_init_lock_another_process_holds_past_the_budget_stands_with_one_unavailable_line(
+    codegraph: FakeCodegraph, tree: Tree, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_BUDGET", 0)
+    with tree.lock.open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+
+        assert lines_of(tree) == ["unavailable (init lock wait timed out)"]
+
+    assert codegraph.calls == []
+
+
+def test_a_symbol_codegraph_has_not_indexed_reaches_no_file(
+    codegraph: FakeCodegraph, tree: Tree
+) -> None:
+    indexed(tree.checkout)
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": ["src/b.py"]},
+    }
+
+    assert lines_of(tree, ("src/a.py",), {"src/b.py": "T2"}) == [f"ready {tree.worktree}"]
+    assert "impact run --depth 1 --json -p " + str(tree.worktree) in codegraph.calls
 
 
 def test_no_index_and_no_codegraph_cli_print_no_line_and_leave_the_worktree_bare(
