@@ -387,7 +387,7 @@ def _new_verifications(
         if v.verification_type == VerificationType.TEST_COMMAND and not restoring:
             refusal = row_refusal(
                 v.target_path,
-                v.expected_pattern or "",
+                v.expected_pattern or v.target_path,
                 declared_files_of(
                     after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
                 ),

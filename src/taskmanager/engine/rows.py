@@ -7,6 +7,12 @@ import shlex
 from collections.abc import Collection, Sequence
 from typing import Final, NamedTuple
 
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.shell import quoted_heredoc_bodies
+from taskmanager.core.status import EXITS, Status
+from taskmanager.db.graph_reader import GraphData
+from taskmanager.db.node_repo import declared_files_of
+
 _MKTEMP: Final = "$(mktemp -d)"
 _SUBSTITUTION: Final = re.compile(r"\$\([^)]*\)?")
 _DURATION: Final = re.compile(r"\d+(?:\.\d+)?[smhd]?")
@@ -27,7 +33,9 @@ class RowBreak(NamedTuple):
 
 
 def broken_rule(command: str, declared_files: Collection[str]) -> RowBreak | None:
-    """The first rule `command` breaks, with the token that breaks it; None when it keeps all."""
+    """The first rule `command` breaks, with the token that breaks it; None when it keeps all.
+    A quoted heredoc's body that no shell reads is text, so no rule reads it."""
+    command = _shell_text(command)
     for found in _SUBSTITUTION.finditer(command):
         if found.group() != _MKTEMP:
             return RowBreak("holds a command substitution other than $(mktemp -d)", found.group())
@@ -49,6 +57,36 @@ def row_refusal(label: str, command: str, declared_files: Collection[str]) -> st
     """The refusal text for a row named `label`, or None when it keeps the rule."""
     found = broken_rule(command, declared_files)
     return None if found is None else f"row rule: {label}: {found.rule}: {found.token}"
+
+
+def refused_rows(data: GraphData) -> list[str]:
+    """One line per refused `test_command` row of each node still open, ordered by node id and
+    then row id. The command is the one the runner runs: `expected_pattern or target_path`."""
+    lines: list[str] = []
+    for node_id in sorted(data.nodes):
+        node = data.nodes[node_id]
+        if node.status == Status.COMPLETED or node.status in EXITS:
+            continue
+        verifications = data.verifications.get(node_id, [])
+        declared = declared_files_of(node, verifications)
+        rows = sorted(
+            (v for v in verifications if v.verification_type == VerificationType.TEST_COMMAND),
+            key=lambda v: v.id or 0,
+        )
+        for v in rows:
+            refusal = row_refusal(v.target_path, v.expected_pattern or v.target_path, declared)
+            if refusal is not None:
+                lines.append(f"{node_id}: {refusal}")
+    return lines
+
+
+def _shell_text(command: str) -> str:
+    kept, at = [], 0
+    for start, end in quoted_heredoc_bodies(command):
+        kept.append(command[at:start])
+        at = end
+    kept.append(command[at:])
+    return "".join(kept)
 
 
 def _tokens(command: str) -> list[str]:

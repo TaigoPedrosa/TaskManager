@@ -224,6 +224,9 @@ class DatabaseManager:
         # Each `systemd-run` sequence the last `migrate_state` took out of a stored row, in
         # order. Recording the first as `run_wrapper` is its caller's, under the config's lock.
         self.wrappers: list[str] = []
+        # (row name, seconds) for each stored row the last `migrate_state` took a `timeout` out
+        # of; its caller raises `verify_timeout` with them, under the config's lock.
+        self.row_timeouts: list[tuple[str, int]] = []
         self._busy_timeout: int | None = None
 
     @property
@@ -301,7 +304,7 @@ class DatabaseManager:
         if not self.state_db.exists():
             # Before connecting: sqlite3.connect creates the file it is pointed at.
             raise StateNotInitialized(self.state_db)
-        self.migrated, self.wrappers = [], []
+        self.migrated, self.wrappers, self.row_timeouts = [], [], []
         conn = self._plain_connection()
         try:
             return self._migrate_state(
@@ -372,6 +375,7 @@ class DatabaseManager:
                 elif (done := step(conn)) is not None:
                     self.migrated.extend(done.lines)
                     self.wrappers.extend(done.wrappers)
+                    self.row_timeouts.extend(done.timeouts)
                 conn.execute(f"PRAGMA user_version = {target}")
             if before_commit is not None:
                 before_commit(version)

@@ -51,6 +51,18 @@ class VerificationWrites(OperationsCore):
         )
         with self._checked({task_id}):
             self.node_repo.add_verification(ver)
+            if ver.id is None:
+                stored = next(
+                    v
+                    for v in self.node_repo.get_verifications(task_id)
+                    if (v.verification_type, v.target_path, v.expected_pattern or "")
+                    == (verification_type, target, pattern or "")
+                )
+                raise OperationError(
+                    f"{task_id} already holds this {verification_type.value} verification "
+                    f"(id {stored.id}); nothing added",
+                    409,
+                )
             self._ledger(
                 LedgerCommand.VERIFICATION_ADD,
                 target_id=task_id,

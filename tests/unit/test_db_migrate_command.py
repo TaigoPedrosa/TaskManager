@@ -17,8 +17,10 @@ from test_state_migration import (
     _user_version,
 )
 from test_state_migration_10 import schema_9_estate
+from test_state_migration_12 import schema_11_estate
 
 from taskmanager.cli.main import main
+from taskmanager.core.status import IN_STEP
 from taskmanager.db import connection
 from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 from taskmanager.engine.config import ConfigStore
@@ -54,6 +56,11 @@ def _tm(
 
 def _v2_estate(root: Path) -> Path:
     _build_v2_seeded_estate(root / ".taskmanager")
+    # The seed fills every column, so a node outside a step holds a claimed_from that read_graph
+    # refuses.
+    steps = ", ".join(f"'{s.value}'" for s in IN_STEP)
+    with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
+        conn.execute(f"UPDATE nodes SET claimed_from = NULL WHERE status NOT IN ({steps})")
     return root
 
 
@@ -96,6 +103,63 @@ def test_migrate_a_current_estate_says_so_and_changes_nothing(
     assert _sha256(state_db.read_bytes()) == migrated
     assert _sha256(backup.read_bytes()) == backed_up
     assert sorted(p.name for p in state_db.parent.iterdir()) == ["state.db", backup.name]
+
+
+def test_migrate_lists_each_refused_row_of_an_open_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "estate"
+    root.mkdir()
+    for argv in (
+        ["init"],
+        ["spec", "add", "S", "--slug", "S1", "--no-review", "--no-fix"],
+        ["plan", "add", "P", "--spec", "S1", "--slug", "P1"],
+        ["task", "add", "T", "--plan", "S1-P1", "--slug", "t"],
+    ):
+        assert _tm([*argv, "-C", str(root)], monkeypatch, capsys)[0] == 0
+    with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
+        conn.execute(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path,"
+            " expected_pattern) VALUES ('S1-P1-t', 'test_command', 'lbl', 'echo $(pwd)')"
+        )
+
+    code, out = _tm(["db", "migrate", "-C", str(root)], monkeypatch, capsys)
+
+    assert code == 0
+    assert out == (
+        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate "
+        "S1-P1-t: row rule: lbl: holds a command substitution other than $(mktemp -d): $(pwd)"
+    )
+
+
+def test_migrate_across_schema_12_raises_verify_timeout_and_lists_refused_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_db = schema_11_estate(tmp_path)
+    (tmp_path / ".taskmanager" / "config.yaml").unlink()
+    with sqlite3.connect(state_db) as conn:
+        conn.executemany(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path,"
+            " expected_pattern) VALUES ('T', 'test_command', ?, ?)",
+            [("long", "timeout 500 make long"), ("lbl", "echo $(pwd)")],
+        )
+    conn.close()
+    refused = (
+        "T: row rule: unit: names a test path outside its task's declared_files: tests/a.py "
+        "T: row rule: plain: names a test path outside its task's declared_files: tests/b.py "
+        "T: row rule: lbl: holds a command substitution other than $(mktemp -d): $(pwd)"
+    )
+
+    code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
+    again = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
+
+    assert code == 0
+    assert "verify_timeout: set to 500, the largest timeout taken out of a row" in out
+    assert refused in out
+    assert again == (
+        0,
+        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate {refused}",
+    )
 
 
 def test_migrate_without_state_db_refuses_and_creates_nothing(

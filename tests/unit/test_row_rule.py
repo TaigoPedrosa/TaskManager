@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,9 @@ from support.repos import copy_repo
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.engine.rows import broken_rule, row_refusal
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.graph_reader import read_graph
+from taskmanager.engine.rows import broken_rule, refused_rows, row_refusal
 
 runner = CliRunner()
 DECLARED = ["tests/unit/test_a.py", "tests/web/b.test.mjs", "src/a.py"]
@@ -90,6 +93,130 @@ def test_a_row_that_keeps_the_rule_is_accepted(command: str) -> None:
     assert broken_rule(command, DECLARED) is None
 
 
+SUBSTITUTION = "holds a command substitution other than $(mktemp -d)"
+SENADO_BODY = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "saida, esperado = sys.argv[1:]\n"
+    "# a `crase` e $(date) ficam no texto\n"
+    "for caminho in Path(saida).read_text().split():\n"
+    "    if caminho not in esperado:\n"
+    '        sys.exit(f"tests/test_plugin.py sem linha para {caminho}: {esperado}")\n'
+)
+SENADO_TAIL = ") && uv run pytest -p no:xdist -q tests/unit/test_a.py"
+
+
+def senado(operator: str, body: str = SENADO_BODY, terminator: str = "PY") -> str:
+    return (
+        CHECKOUT
+        + 'w=$(mktemp -d) && s=x && (python3 -I - "$w/saida" "$s" '
+        + f"{operator}\n{body}{terminator}\n{SENADO_TAIL}"
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        senado("<<'PY'"),
+        senado(
+            "<<-'PY'",
+            "".join(f"\t{line}\n" for line in SENADO_BODY.splitlines()),
+            "\t\tPY",
+        ),
+        senado("<<'PY' 3<<\"DOIS\"", SENADO_BODY + "PY\n" + SENADO_BODY, "DOIS"),
+        CHECKOUT + "uv run pytest -q tests/unit/test_a.py && python3 - <<'PY'\n" + SENADO_BODY,
+    ],
+)
+def test_a_quoted_heredoc_body_is_read_as_text(command: str) -> None:
+    assert broken_rule(command, DECLARED) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        senado("<<PY"),
+        CHECKOUT + f"bash <<'EOF'\n{SENADO_BODY}EOF\n",
+        CHECKOUT + f"source /dev/stdin <<'EOF'\n{SENADO_BODY}EOF\n",
+        CHECKOUT + f"bash \\\n  <<'EOF'\n{SENADO_BODY}EOF\n",
+    ],
+)
+def test_a_heredoc_a_shell_reads_is_checked_as_shell(command: str) -> None:
+    assert broken_rule(command, DECLARED) == (SUBSTITUTION, "$(date)")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'X' |\ntimeout 60 true\nX\nbash\n",
+        "cat <<'X' | while read -r l; do eval \"$l\"; done\ntimeout 60 true\nX\n",
+        "cat <<'X' | \"$SHELL\"\ntimeout 60 true\nX\n",
+        "cat <<'X' | busybox ash\ntimeout 60 true\nX\n",
+        "command . /dev/stdin <<'X'\ntimeout 60 true\nX\n",
+        "A=1 source /dev/stdin <<'X'\ntimeout 60 true\nX\n",
+        "bash -s 'a\nb' <<'X'\ntimeout 60 true\nX\n",
+        "cat > s.sh <<'X'\ntimeout 60 uv run pytest -n 8 tests/\nX\nbash s.sh\n",
+        "exec > s.sh\ncat <<'X'\ntimeout 60 true\nX\n",
+        "exec 3>s.sh; cat <<'X' >&3\ntimeout 60 true\nX\n",
+        "cat <<'X' 1>&3\ntimeout 60 true\nX\n",
+        "cat <<'X' 2>&3\ntimeout 60 true\nX\n",
+        "cat <<'X' 1<&3\ntimeout 60 true\nX\n",
+        "exec > s.sh\npython3 - <<'X'\ntimeout 60 true\nX\n",
+    ],
+)
+def test_a_quoted_body_a_shell_may_read_is_checked_as_shell(command: str) -> None:
+    assert broken_rule(command, DECLARED) == ("sets its own timeout", "timeout 60")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<<'X'\ntimeout 60 true\nX",
+        "echo \"<<'X'\"\ntimeout 60 true\nX",
+        "true # <<'X'\ntimeout 60 true\nX",
+    ],
+)
+def test_text_that_only_looks_like_a_heredoc_is_checked_as_shell(command: str) -> None:
+    assert broken_rule(command, DECLARED) == ("sets its own timeout", "timeout 60")
+
+
+WRITES_A_SCRIPT = "python3 - <<'X'\nopen('s.sh', 'w').write('echo $(date)')\nX\n"
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        "bash s.sh",
+        "uv run bash s.sh",
+        "chmod +x s.sh && ./s.sh",
+        '"$SHELL" s.sh',
+        "source s.sh",
+        ". ./s.sh",
+        "eval x",
+        "command . s.sh",
+        "builtin source s.sh",
+        "env ./s.sh",
+        "trap 'sh s.sh' EXIT",
+        "trap '. s.sh' EXIT",
+        '! "$SHELL" s.sh',
+    ],
+)
+def test_a_row_that_may_run_a_file_it_wrote_reads_every_body_as_shell(runs: str) -> None:
+    assert broken_rule(WRITES_A_SCRIPT + runs, DECLARED) == (SUBSTITUTION, "$(date)")
+    assert broken_rule(runs + " && " + WRITES_A_SCRIPT, DECLARED) == (SUBSTITUTION, "$(date)")
+
+
+def test_the_plan_guide_states_which_quoted_heredoc_bodies_the_rule_skips() -> None:
+    guide = files("taskmanager").joinpath("guides/plan.md").read_text(encoding="utf-8")
+    rule = next(line for line in guide.splitlines() if "holds no command substitution" in line)
+    command = "python3 - <<'PY'\nimport os  # timeout 60\nPY\ncat <<'X'\n`x`\nX"
+
+    assert broken_rule(command, DECLARED) is None
+    assert "quoted heredoc's body only where `cat`, or `python3`" in rule
+    for condition in ("no descriptor but 1 and 2", "names a shell or starts with a path"):
+        assert condition in rule
+    assert "`source`, `.`, `eval`, `exec`, `command`, `builtin`, or holds a `/` or `$`" in rule
+
+
 def test_the_refusal_reads_label_rule_and_token() -> None:
     assert row_refusal("fast", "timeout 9 true", DECLARED) == (
         "row rule: fast: sets its own timeout: timeout 9"
@@ -117,7 +244,7 @@ def _root(tmp_path: Path) -> Path:
     return root
 
 
-def _document(command: str) -> dict[str, object]:
+def _document(command: str, *, in_target: bool = False) -> dict[str, object]:
     return {
         "spec": {"id": "S2", "title": "S2"},
         "plans": [
@@ -133,8 +260,8 @@ def _document(command: str) -> dict[str, object]:
                         "verifications": [
                             {
                                 "type": "test_command",
-                                "target_path": "the-row",
-                                "expected_pattern": command,
+                                "target_path": command if in_target else "the-row",
+                                **({} if in_target else {"expected_pattern": command}),
                             }
                         ],
                     }
@@ -144,9 +271,9 @@ def _document(command: str) -> dict[str, object]:
     }
 
 
-def _import(root: Path, command: str) -> Result:
+def _import(root: Path, command: str, *, in_target: bool = False) -> Result:
     path = root.parent / "doc.json"
-    path.write_text(json.dumps(_document(command)), encoding="utf-8")
+    path.write_text(json.dumps(_document(command, in_target=in_target)), encoding="utf-8")
     return runner.invoke(app, ["import", "-f", str(path), "-C", str(root)])
 
 
@@ -205,3 +332,57 @@ def test_a_stored_breaking_row_holds_discovery_and_refuses_the_claim(tmp_path: P
     assert first["chosen"] == []
     assert any(reason in held for held in first["held"])
     assert reason in start.output
+
+
+def _store_row(root: Path, node_id: str, label: str, pattern: str | None) -> None:
+    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+        db.execute(
+            "INSERT INTO node_verifications (node_id, verification_type, target_path,"
+            " expected_pattern) VALUES (?, 'test_command', ?, ?)",
+            (node_id, label, pattern),
+        )
+
+
+def test_a_command_in_target_path_is_checked_like_any_other(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+
+    imported = _import(root, "echo $(pwd)", in_target=True)
+    _store_row(root, "S1-P1-t", "echo $(pwd)", None)
+    found = runner.invoke(app, ["wave", "discover", "--session", "s", "-C", str(root)])
+
+    reason = "row rule: echo $(pwd): holds a command substitution other than $(mktemp -d): $(pwd)"
+    assert imported.exit_code != 0
+    assert reason in imported.output
+    assert any(reason in held for held in json.loads(found.stdout.split("\n")[0])["held"])
+
+
+def test_refused_rows_lists_each_refused_row_of_an_open_node(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    for slug in ("done", "gone"):
+        added = runner.invoke(
+            app,
+            [*("task", "add", slug, "--plan", "S1-P1", "--slug", slug, "--repo", "core")]
+            + ["-C", str(root)],
+        )
+        assert added.exit_code == 0, added.output
+    bad = "timeout 60 uv run pytest tests/unit/test_a.py"
+    _store_row(root, "S1-P1-t", "b-second", bad)
+    _store_row(root, "S1-P1-t", "a-first", "echo $(pwd)")
+    _store_row(root, "S1-P1-t", "kept", "uv run pytest tests/unit/test_a.py")
+    _store_row(root, "S1-P1-t", "echo $(date)", None)
+    _store_row(root, "S1-P1-done", "x", bad)
+    _store_row(root, "S1-P1-gone", "y", bad)
+    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+        db.execute("UPDATE nodes SET status = 'COMPLETED' WHERE id = 'S1-P1-done'")
+        db.execute("UPDATE nodes SET status = 'ABANDONED' WHERE id = 'S1-P1-gone'")
+
+    lines = refused_rows(read_graph(DatabaseManager(root / ".taskmanager")))
+
+    assert lines == [
+        "S1-P1-t: row rule: b-second: sets its own timeout: timeout 60",
+        "S1-P1-t: row rule: a-first: holds a command substitution other than $(mktemp -d): $(pwd)",
+        (
+            "S1-P1-t: row rule: echo $(date): holds a command substitution other than "
+            "$(mktemp -d): $(date)"
+        ),
+    ]

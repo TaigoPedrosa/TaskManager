@@ -25,10 +25,12 @@ from taskmanager.cli.common import (
 )
 from taskmanager.core.enums import LedgerCommand
 from taskmanager.db.connection import DatabaseManager, JobsRunning, StateNotInitialized
+from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.engine import doctor, harnesses, setup
 from taskmanager.engine.archive import archive_path
 from taskmanager.engine.config import TIERS, ConfigStore
+from taskmanager.engine.rows import refused_rows
 
 
 @app.command("init")
@@ -251,8 +253,10 @@ def db_migrate(
     API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
     Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing
     schema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,
-    clamps the stored limits, and sets run_wrapper to the first wrapper taken out. Live leases are
-    kept; a land or sync job still running refuses it with nothing written."""
+    clamps the stored limits, raises verify_timeout to the largest timeout taken out of a
+    state.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken
+    out. Every run lists each test_command row of an open node that breaks the row rule. Live
+    leases are kept; a land or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     db = DatabaseManager(root / ".taskmanager")
@@ -268,7 +272,7 @@ def db_migrate(
         # was, and a write that fails leaves the rerun to do it. Schema 12's first: the
         # model's read below refuses a limit it has not clamped yet.
         if found < 12:
-            stripped.extend(config.migrate_stored(db.wrappers))
+            stripped.extend(config.migrate_stored(db.wrappers, db.row_timeouts))
         # Only across schema 10, when the nodes' ids turn into tiers: a Claude id set since is a
         # pin.
         if found < 10:
@@ -291,7 +295,10 @@ def db_migrate(
             f"[green]Migrated state.db from schema {found} to {STATE_SCHEMA_VERSION}[/green]; "
             f"the schema-{found} copy is {escape(str(db.state_backup(found)))}"
         )
-    for line in [*db.migrated, *stripped]:
+    refused = refused_rows(read_graph(db))
+    # The read leaves a WAL beside state.db until its connections close.
+    db.close()
+    for line in [*db.migrated, *stripped, *refused]:
         print(escape(line))
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
@@ -316,7 +323,8 @@ def db_migrate(
     archive_stripped: list[str] = []
 
     def keep_archive_wrapper(found: int) -> None:
-        # An archived row's wrapper lands in run_wrapper too while state.db's rows left it unset.
+        # An archived row's wrapper lands in run_wrapper too while state.db's rows left it unset;
+        # its timeout does not raise verify_timeout, since an archived row never runs.
         if found < 12:
             archive_stripped.extend(config.migrate_stored(archive.wrappers))
 

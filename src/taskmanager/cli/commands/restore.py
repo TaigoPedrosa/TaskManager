@@ -29,7 +29,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import node_models_as_tiers
-from taskmanager.db.strip import rewrite_stored, strip_rows
+from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
 from taskmanager.db.utils import parse_db_datetime
 from taskmanager.engine.archive import (
     ARCHIVE_FILE,
@@ -154,7 +154,7 @@ def restore_cmd(
     # command is the column the runner reads.
     commands = [
         (
-            f"{node['id']} test_command {row['target_path']}",
+            test_command_row(node["id"], row["target_path"], row.get("expected_pattern")),
             row,
             "expected_pattern" if row.get("expected_pattern") else "target_path",
         )
@@ -165,7 +165,7 @@ def restore_cmd(
     exported = (
         json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else None
     )
-    stripped = rewrite_stored([(name, row[column]) for name, row, column in commands], exported)
+    stripped = rewrite_stored([named for named, _, _ in commands], exported)
     for (_, row, column), command in zip(commands, stripped.rows, strict=True):
         if command is not None:
             row[column] = command
@@ -272,9 +272,12 @@ def restore_cmd(
             )
             if claude_ids:
                 store.claude_ids_as_tiers()
-    # The export may hold no config, or one whose run_wrapper its rows' wrapper did not reach.
+    # The export may hold no config, or one whose run_wrapper its rows' wrapper did not reach. One
+    # it held has had its limit raised from the export's rows already, with a line per row above
+    # it; an archived row never runs, so its timeout raises nothing.
+    timeouts = stripped.timeouts if exported is None else []
     with _user_errors():
-        stripped.lines += ConfigStore(root).migrate_stored(stripped.wrappers)
+        stripped.lines += ConfigStore(root).migrate_stored(stripped.wrappers, timeouts)
     for line in stripped.lines:
         print(escape(line))
     specs = sum(1 for d in spec_docs if d.get("spec"))

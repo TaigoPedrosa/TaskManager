@@ -23,9 +23,18 @@ from taskmanager.core.enums import EmbeddingProviderType
 from taskmanager.core.status import Action
 from taskmanager.db.connection import DB_BUSY_TIMEOUT
 from taskmanager.db.schema import claude_ids_as_tiers
-from taskmanager.db.strip import LIMIT_CAP, VERIFY_BUDGET, rewrite_stored, write_document
+from taskmanager.db.strip import (
+    LIMIT_CAP,
+    VERIFY_BUDGET,
+    VERIFY_TIMEOUT,
+    rewrite_stored,
+    write_document,
+)
 from taskmanager.engine.git import valid_branch
 from taskmanager.engine.sparse import check_directory
+
+# Defined beside the migration that reads it; re-exported so the engine reads one default.
+__all__ = ["VERIFY_TIMEOUT"]
 
 DEFAULT_KEY_ENV: Final = "TASKMANAGER_OPENAI_API_KEY"
 # Where a chain lands at the top when neither its spec's `land_on` nor its repository's
@@ -66,9 +75,6 @@ MIGRATIONS: Final = (
 # What a `sensitive:` key may name: a fix touching one of these gets one review scoped to its
 # findings before it lands.
 SENSITIVE_AREAS: Final = ("tenant", "rls", "crypto", "migration")
-# Seconds a test_command verification may run. The clock starts with the command, so a wait
-# for a shared runner's slot inside it counts too.
-VERIFY_TIMEOUT: Final = 60
 # Rows run at once, and the seconds one node's whole row set may take.
 VERIFY_JOBS: Final = 2
 GATE_BUDGET: Final = 180
@@ -764,13 +770,16 @@ class ConfigStore:
         }
         return _carry_wave_size_over(flat)
 
-    def migrate_stored(self, wrappers: Sequence[str]) -> list[str]:
+    def migrate_stored(
+        self, wrappers: Sequence[str], timeouts: Sequence[tuple[str, int]] = ()
+    ) -> list[str]:
         """Rewrites the stored file as state migration 12 does, `run_wrapper`, while unset, taking
-        the first of `wrappers`, and returns one line per key it changed; with none, the file is
-        not written. Read and written raw, under the lock: the file may not read through the
-        model until it is rewritten."""
+        the first of `wrappers` and `verify_timeout` raised to the largest of the row `timeouts`
+        taken out, and returns one line per key it changed and per row above the limit; with no
+        key changed, the file is not written. Read and written raw, under the lock: the file may
+        not read through the model until it is rewritten."""
         with self._locked():
-            done = rewrite_stored([], self._load(), wrappers)
+            done = rewrite_stored([], self._load(), wrappers, timeouts)
             if done.document is not None:
                 write_document(self.path, done.document)
             return done.lines

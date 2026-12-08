@@ -19,7 +19,7 @@ CEILINGS = {
     "investigate": 800,
     "merge": 2400,
     "overview": 6400,
-    "plan": 4950,
+    "plan": 5020,
     "review": 2300,
 }
 

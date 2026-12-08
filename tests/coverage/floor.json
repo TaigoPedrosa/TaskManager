@@ -5040,6 +5040,90 @@
     ]
    }
   },
+  "taskmanager.core.shell": {
+   "branches": 1.0,
+   "functions": {
+    "_body": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_closer": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_command_end": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_command_words": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_compound": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_enclosing": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_follows_heredoc_operator": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_heredoc": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_may_run_a_written_file": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_program_from_stdin": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_read": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_read_as_text": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_reads_text": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_unquoted": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_unquoted.part": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_words": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "_writes_file": [
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ],
+    "quoted_heredoc_bodies": [
+     "tests/unit/test_plan_rows.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_shell.py"
+    ]
+   }
+  },
   "taskmanager.core.status": {
    "branches": 1.0,
    "functions": {}

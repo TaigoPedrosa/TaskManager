@@ -412,7 +412,11 @@ class SnapshotBuilder:
             (
                 text
                 for v in rows
-                if (text := row_refusal(v.target_path, v.expected_pattern or "", declared))
+                if (
+                    text := row_refusal(
+                        v.target_path, v.expected_pattern or v.target_path, declared
+                    )
+                )
             ),
             None,
         )

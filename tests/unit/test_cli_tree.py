@@ -1176,7 +1176,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
     ),
     "db": ("The estate's state.db schema", False, ("migrate",), ()),
     "db migrate": (
-        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup\nAPI, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, and sets run_wrapper to the first wrapper taken out. Live leases are\nkept; a land or sync job still running refuses it with nothing written.",
+        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup\nAPI, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, raises verify_timeout to the largest timeout taken out of a\nstate.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken\nout. Every run lists each test_command row of an open node that breaks the row rule. Live\nleases are kept; a land or sync job still running refuses it with nothing written.",
         False,
         (),
         (
