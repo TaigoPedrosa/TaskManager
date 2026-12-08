@@ -3,6 +3,8 @@ fixture, and of a shared build a test waits on, is subtracted from the setup of 
 first asked for it."""
 
 import resource
+import subprocess
+import sys
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -52,8 +54,30 @@ def cpu_seconds() -> Generator[Cpu]:
         spent.seconds = _cpu() - started
 
 
+WORKLOAD = "t = 0\nfor i in range(6_000_000):\n    t += i * i % 7"
+_calibration: list[float] = []
+
+
+def calibration_seconds() -> float:
+    """CPU seconds a fixed pure-Python loop costs in a child here, measured once per session: a
+    budget that is a multiple of it follows the speed of the machine running the test."""
+    if not _calibration:
+        with cpu_seconds() as spent:
+            subprocess.run([sys.executable, "-c", WORKLOAD], check=True)
+        _calibration.append(spent.seconds)
+    return _calibration[0]
+
+
 def check_budget(name: str, seconds: float, budget: float) -> None:
     assert seconds <= budget, f"{name} took {seconds:.1f} CPU seconds, over its {budget}"
+
+
+def check_scaled_budget(name: str, seconds: float, multiple: float, calibration: float) -> None:
+    budget = multiple * calibration
+    assert seconds <= budget, (
+        f"{name} took {seconds:.1f} CPU seconds, over its {budget:.1f} "
+        f"({multiple:g} calibrations of {calibration:.2f} s)"
+    )
 
 
 def _take() -> float:

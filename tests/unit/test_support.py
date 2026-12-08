@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import multiprocessing
 import sqlite3
+import subprocess
 import sys
 import time
 import types
@@ -277,3 +278,28 @@ def test_a_test_marked_scale_is_deselected_unless_scale_is_given(
 
 def test_scale_runs_the_tests_marked_scale(pytester: pytest.Pytester) -> None:
     scale_run(pytester, "--scale").assert_outcomes(passed=2)
+
+
+def test_under_load_kills_the_busy_loops_already_started_when_a_later_one_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from support import under_load
+
+    started: list[subprocess.Popen[bytes]] = []
+    real_popen = subprocess.Popen
+
+    def popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        if started:
+            raise OSError("no more processes")
+        started.append(real_popen(*args, **kwargs))  # type: ignore[call-overload]
+        return started[0]
+
+    monkeypatch.setattr(under_load.subprocess, "Popen", popen)
+    try:
+        with pytest.raises(OSError, match="no more processes"):
+            under_load.main([sys.executable, "-c", "pass"])
+        assert started[0].poll() is not None
+    finally:
+        for process in started:
+            process.kill()
+            process.wait()
