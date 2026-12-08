@@ -7,12 +7,13 @@ import pytest
 from claims_estate import make_estate
 from typer.testing import CliRunner, Result
 
-from taskmanager.cli import main as cli_main
+from taskmanager.cli.app import app
+from taskmanager.cli.commands import monitor
 from taskmanager.core.models import LedgerEvent
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.monitor import Monitor
 
-REARM = f"{cli_main._REARM}\n"
+REARM = f"{monitor._REARM}\n"
 
 NOW = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
 runner = CliRunner()
@@ -55,7 +56,7 @@ class Estate:
         return event.id
 
     def run(self, *args: str) -> Result:
-        return runner.invoke(cli_main.app, ["monitor", *args, "-C", str(self.root)])
+        return runner.invoke(app, ["monitor", *args, "-C", str(self.root)])
 
     def cursor_file(self, session: str) -> Path:
         return self.root / ".taskmanager" / "monitor" / f"{session}.json"
@@ -68,8 +69,8 @@ class Estate:
 def world(estate: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
     clock = FakeClock()
     found = Estate(estate, make_estate(estate), clock)
-    monkeypatch.setattr(cli_main, "SystemClock", lambda: clock)
-    monkeypatch.setattr(cli_main, "ledger_changes", lambda _claims: lambda: found.version)
+    monkeypatch.setattr(monitor, "SystemClock", lambda: clock)
+    monkeypatch.setattr(monitor, "ledger_changes", lambda _claims: lambda: found.version)
     return found
 
 

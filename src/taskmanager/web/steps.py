@@ -16,7 +16,6 @@ ITEMS = {
     "finding open": "reopened",
     "finding closed": "closed",
     "finding disputed": "disputed",
-    "check add": "check",
     "note add": "note",
 }
 

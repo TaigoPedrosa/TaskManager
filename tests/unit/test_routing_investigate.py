@@ -3,6 +3,7 @@ from pathlib import Path
 
 from claims_estate import make_estate
 from lifecycle_estate import add, gated, stored
+from support.owned import tok
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Node
@@ -12,6 +13,7 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ModelsConfig
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.routing import model_for
+from taskmanager.engine.selection.candidates import _STAGE
 from taskmanager.engine.simulate import _ACTION_OF_STATUS, _EVENT_OF, simulate
 
 
@@ -21,7 +23,7 @@ def failed_estate(estate: Path, models: ModelsConfig, acceptable: list[str]) -> 
     add(claims, "T1", models=acceptable)
     for _ in range(3):
         claims.start("T1", "agent-1", "s1")
-        claims.release("T1")
+        claims.release("T1", token=tok(claims, "T1"))
     for dep in claims.nodes.get_dependencies("T1"):
         claims.nodes.remove_relation("T1", dep, RelationType.DEPENDS_ON)
     n = stored(claims, "T1")
@@ -54,7 +56,7 @@ def test_discovery_offers_a_failed_node_its_investigation_and_counts_it_as_stron
 
 
 def test_an_investigation_sorts_with_fix() -> None:
-    assert selection._STAGE[Action.INVESTIGATE] == selection._STAGE[Action.FIX]
+    assert _STAGE[Action.INVESTIGATE] == _STAGE[Action.FIX]
 
 
 def test_simulation_plays_an_investigation_to_its_resume_point(estate: Path) -> None:

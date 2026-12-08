@@ -4,27 +4,35 @@ For the agent that reads a node's work after `tm task start` claimed its `review
 
 ## 1. The claim
 
-A dispatcher's workflow usually claims the step for you and says so in the prompt: then skip to step 2. On your own:
+When the workflow's prompt says it claimed the step for you, skip to step 2. On your own:
 
 ```
 tm task start <node-id> --agent <name> --session <id> --yaml
 ```
 
-`action: review` sets the node to `REVIEWING`, names the `model` id, the `repos` it touched (several for a plan or spec), its `branch` and `base`, and locks nothing: a review writes no code, so it never holds a sibling out. It cuts no worktree. The lease is held under `<name>` and the claim prints its `token`; the verbs closing the step pass both back with `--agent <name> --token <token>`, and a workflow's prompt carries them. `action: blocked` (exit 3) claimed nothing; report its `reason`.
+`action: review` sets the node to `REVIEWING` and names the `model` id, the `repos` it touched (several for a plan or spec), its `branch`, `base`, `bases`, `remotes` and `squashes`. It locks nothing and cuts no worktree. Every verb that holds or closes the step passes `--agent <name> --token <token>` back. `action: blocked` (exit 3) claimed nothing.
 
-What this review covers follows from the status it was claimed from, which `tm task get <node-id> --yaml` prints as `claimed_from`:
+```
+tm task get <node-id> --yaml --fields claimed_from,depends_on
+```
+
+`claimed_from` says what this review covers:
 
 - `IMPLEMENTED`: a task's review, of its own branch before it lands.
-- `LANDED`: a plan's or spec's one review. Its branch has already landed, so the claim's `branch` names the target it landed on, not its own.
-- `FIXED`: the re-review of a sensitive node's fix (`tm guide plan`, §2).
+- `LANDED`: a plan's or spec's one review, of the code it already landed on its target.
+- `FIXED`: the re-review of a fix (`tm guide plan`, §3). The claim carries `answered_since_verdict: [<n>, …]`, the findings the fix closed or disputed since the last verdict, none of them one the owner ruled since.
+
+The claim carries `decisions:`, each answered decision on this node or an ancestor with its question, the option chosen and the owner's note. Its answer rules what it asked, so a finding that contradicts it is not recorded. `tm decision get <decision-id>` prints one in full.
+
+A claim with `ruled: [{number, ruling, ruled_by}]` lists findings the owner ruled on, by `dismissed`, `minor` or `upheld`. They are not yours to judge again: `tm finding add` at a ruled finding's location and `tm finding reopen` of it are refused naming the decision.
 
 ## 2. Check out what you review
 
-You judge the code as it stands. You read neither the node's brief, the implementer's or fixer's notes, the spec, the design nor the plan, and you run no `tm` command but `tm guide review`, `tm finding add`, `tm finding list`, `tm finding reopen`, `tm task heartbeat`, `tm task list` and `tm plan list` (to name the nodes under a container landed without a squash), `tm db migrate` when a command refuses an older `state.db`, and the one that closes the step or raises a decision. Whether the change meets its acceptance is proven by the node's verifications, the landing gate and the spec's test plan, not by you.
+You judge the code as it stands. You read neither the node's brief, its notes, the spec, the design nor the plan, so the only `tm` commands you run are those this guide names, and `tm db migrate` when one refuses an older `state.db`. Whether the change meets its acceptance is proven by its verifications, the landing gate and the spec's test plan, not by you.
 
-In each repository the claim's `repos` names, `<base>` is that repository's entry in the claim's `bases`, since a container's repositories can land on different default branches (`base` is the first repository's): the branch the node's spec lands on, or the container branch the node lands on. `<base-ref>` is where it is read: `<remote>/<base>` for the spec's target in a repository whose entry in the claim's `remotes` names a remote (it pushes), the local `<base>` where that entry is null, and `<base>` itself for a container branch, which is local to the clone. A repository the claim does not name is not yours to check out: at its default branch it could lack, or contradict, work still in flight.
+In each repository the claim's `repos` names, `<base>` is its entry in `bases`, since a container's repositories can land on different branches. `<base-ref>` is where that branch is read: `<remote>/<base>` for the spec's target where the repository's entry in `remotes` names a remote, else the local `<base>`; a container branch is always local. A repository the claim does not name is not yours to check out.
 
-Cut a detached worktree of each repository at the state under review, where the workflow's prompt says (on your own, under your session's scratch directory), never inside the project, and remove it before you close the step:
+Cut a detached worktree of each repository where the workflow's prompt says (on your own, under your session's scratch directory, never inside the project), and remove it before you close the step:
 
 ```
 git -C <repo> worktree add --no-checkout --detach <scratch>/<repo>-<node-id>-review <state>
@@ -33,98 +41,76 @@ git -C <scratch>/<repo>-<node-id>-review reset --hard -q
 git -C <repo> worktree remove <scratch>/<repo>-<node-id>-review
 ```
 
-`<state>` is `<branch>` for a task and for a re-review. For a review claimed from `LANDED` it is `<base-ref>`, since the claim's `branch` already names the target the node landed on. Run the `sparse-checkout set` line only for a repository the claim's `sparse` names, with that repository's directories as `<dirs>`, and leave it out for every other repository. A path outside the cone is not on disk: read it with `git show <state>:<path>`. Read only: do not check anything out in the project's own checkout, do not edit a file, do not run a formatter. Say in the review that you executed code, and where.
+`<state>` is `<branch>` for a task's review and a re-review, and `<base-ref>` for a review claimed from `LANDED`, whose `branch` already names the target. Run the `sparse-checkout set` line only for a repository the claim's `sparse` names, with that repository's directories as `<dirs>`, and leave it out for every other repository. A path outside the cone is not on disk: read it with `git show <state>:<path>`. Read only: check nothing out in the project's own checkout, edit no file, run no formatter, merge and push nothing.
 
 The range you read, in each worktree:
 
-- **A task's review**: `git -C <worktree> diff <base-ref>...HEAD`, the whole diff.
-- **A review claimed from `LANDED`**: in each repository, `git -C <worktree> show <squash>`, where `<squash>` is that repository's entry in the claim's `squashes`: the commit the node's latest landing there squashed to, which holds everything it landed however far the target has moved since. A repository with no entry in `squashes` was landed as merges: list the nodes under the node (a plan's with `tm task list --plan <node-id> --json`, a spec's with `tm plan list --spec <node-id> --json` and `tm task list --spec <node-id> --json`), then read every landing merge of the node and of each node under it against its first parent, the target as it stood before it landed: `git -C <worktree> log -p --diff-merges=first-parent -E --grep '^merge[(](<node-id>|<id under it>|...)[)]: land [^ ]+ on <base>$' HEAD --`. A repository where that prints nothing had nothing land.
-- **A re-review** is scoped to the findings a sensitive fix answered: each one in `tm finding list <node-id>` with its answer, the commit that closed it or the evidence that disputes it, a landing failure's included. You read the branch's whole diff (`git -C <worktree> diff <base-ref>...HEAD`) and judge only those findings and their answers. Establish each closure by reading the fix; `tm finding reopen <node-id> <n> --agent <name> --token <token>` opens one that still holds. It never widens: no new finding outside those; anything else you notice goes in the report.
+- **A task's review**: `git -C <worktree> diff <base-ref>...HEAD`.
+- **A review claimed from `LANDED`**: `git -C <worktree> show <squash>`, where `<squash>` is the repository's entry in `squashes`: the commit its latest landing squashed to, whatever landed on the target since. A repository with no entry landed as merges: name the nodes under this one (`tm task list --plan <node-id> --json` for a plan; `tm plan list --spec <node-id> --json` and `tm task list --spec <node-id> --json` for a spec), then read each landing merge of the node and of every node under it against its first parent: `git -C <worktree> log -p --diff-merges=first-parent -E --grep '^merge[(](<node-id>|<id under it>|...)[)]: land [^ ]+ on <base>$' HEAD --`. Nothing printed means nothing landed there.
+- **A re-review**: the findings the claim's `answered_since_verdict` names, each in `tm finding list <node-id>` with the commit that closed it or the evidence that disputes it, and the fix's own commits within `git -C <worktree> diff <base-ref>...HEAD`. The rest of the range had its review.
 
-A spec review across several repositories is split under its one claim. One reviewer per repository reviews that repository's range in parallel, records its findings with `tm finding add` and does not close the step. Then a seam reviewer sees every reviewed repository at its target and the findings already recorded (`tm finding list <node-id>`), reads what is true only between repositories (a producer and its consumer that do not agree, a field written on one side and never read on the other), adds its own findings and closes the step. A spec with one repository gets one reviewer, which also closes. Your prompt says which of them you are; on your own with several repositories you are each in turn, the seam last.
+A spec review across several repositories is split under its one claim. One reviewer per repository reads that repository's range, records its findings and leaves the step open. Then a seam reviewer reads every repository at its target with the findings already recorded (`tm finding list <node-id>`), looks for what is true only between repositories (a producer and a consumer that disagree, a field written on one side and read on none), records its own and closes the step. Your prompt says which you are; on your own you are each in turn, the seam last.
 
 ## 3. Review the range
 
-Read every hunk line by line, then the function around it, and for every line ask what input, state, timing or ordering makes it wrong. Then for each change ask:
+Read every hunk line by line, a container's whole range included, then the function around it, and for every line ask what input, state, timing or ordering makes it wrong. Then for each change ask:
 
 - **Behaviour**: what does it do on an empty, null, repeated, out-of-order or boundary input, and on the failure of each call it makes?
-- **Trust**: does an id, key or text that arrives from outside get checked against the caller's tenant before it reads or writes? Can secrets or personal data reach a log or an error?
-- **Seams**: who calls each changed signature (grep them), what consumes each changed output, what else writes the same state? A producer nobody calls, a column only ever written as null and two halves that do not join are each a finding.
+- **Trust**: does an id, key or text from outside get checked against the caller's tenant before it reads or writes? Can secrets or personal data reach a log or an error?
+- **Seams**: who calls each changed signature, what consumes each changed output, what else writes the same state? A producer nobody calls, a column only ever written as null and two halves that do not join are each a defect.
 - **Limits**: does every call that waits have a timeout, every pool a bound and every shutdown a drain?
-- **Tests**: does each run the code it names, or only search its source text?
-- **Removed**: what did each deleted or replaced line enforce (a guard, an error path, a validation, a test case), and where does the new code enforce it?
+- **Tests**: a test follows one fact: it runs the code it names, with inputs that tell a right result from a wrong one, and is red while that fact is false and green wherever it is true, whatever the hour, the load or the run order.
+- **Removed**: what did each deleted or replaced line enforce, and where does the new code enforce it?
 - **Pitfalls**: the known traps of this language, framework and datastore: a paged query sorted on a non-unique key, falsy zero, a mutable default, timezone drift, float equality.
 
-Anything the diff left without a reader (a file, symbol, field, or a computation or load whose only consumer it removed) is a finding. So is a defect in code the diff leaves unchanged but makes reachable; mark it as reached through the diff. A UI test that reaches a control another file owns by its implementation rather than by what it shows the user is a finding.
+What the diff left without a reader (a file, symbol, field, or a computation whose only consumer it removed) is a defect. So is one in unchanged code the diff makes reachable, marked as reached through the diff, and a UI test that reaches a control another file owns by its implementation rather than by what it shows the user. With the list made, read the range once more for what is not on it.
 
-With the list made, read the range once more for what is not on it.
+A claim that something is absent (no caller, no other reader, no test) follows the search that would have found it. Run code only to settle what reading cannot, in your worktree. A test that fails on the range is this node's defect only when it passes at `<base-ref>`; one red there too is not the node's, and the landing gate does not charge it to the node.
 
-A claim that something is absent (no caller, no other reader, no test) is made only after the search that would have found it. Run the code only to establish a finding you cannot settle by reading, in your worktree. A test that fails on the range is a blocking finding, whichever task owned its file.
-
-A UI node's behaviour is checked by driving it in the running app: the write and its feedback, the focus after it, the keyboard route, a live update mid-edit, a reload. A screenshot beside the frame shows the look and proves none of them.
-
-## Waiting on something that takes time
-
-A gate, a build, an external state change — pick by duration, because duration is what you actually know:
-
-| The wait is | Do |
-|:--|:--|
-| under 10 minutes | a single foreground call to completion: the tool's own blocking `wait` where one exists, else `timeout 540 bash -c 'until <cond>; do sleep 15; done'; echo $?` |
-| 10–30 minutes | a Monitor with a filter matching every terminal state, not only success |
-| over 30 minutes | it is a condition, not a wait: `tm task release <node-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<a command that exits 0 once it holds>"` |
-
-Never end your turn to wait on a background run "until notified." A background command's completion notification reaches you only while you are still working — ending your turn is what loses it, and nothing resumes you afterward.
-
-A command that waits inside itself (a build queued on a slot, a long test run) runs as `tm task heartbeat <node-id> -- <command>`, so the lease outlives the wait.
+A UI node's behaviour is checked by driving it in the running app, reaching each state through the fixtures the code carries for it: the write and its feedback, the focus after it, the keyboard route, a live update mid-edit, a reload. A screenshot shows the look and proves none of them.
 
 ## 4. Record the findings
 
-Record each defect on the node, one per command, before you close the step:
-
 ```
 tm finding add <node-id> --agent <name> --token <token> --blocking --at "<file>:<symbol>" --breaks "<what breaks>"
-tm finding add <node-id> --agent <name> --token <token> --minor --at "<file>:<symbol>" --breaks "<what breaks>" --rule "<the rule that would have prevented it>"
+tm finding add <node-id> --agent <name> --token <token> --minor --at "<file>:<symbol>" --breaks "<what breaks>"
 ```
 
-Each prints the finding's number, which the fix answers it by. `--at` names where it is, a symbol rather than a line number wherever you can; `--breaks` says what breaks, in one line. A finding states what was read; a derived claim is not a finding until it is read. A claim that something is absent (no caller, no other reader, no test) names in `--breaks` the search that would have found it: the command, the path and pattern, and the range it covered. A finding a written rule would have prevented quotes that rule in `--rule`, or proposes the missing line and the guide it belongs in.
+Each prints the finding's number, which the fix answers it by. `--at` names a symbol rather than a line wherever it can; in a review of several repositories `<file>` starts with the repository's name, since the fixer holds one worktree per repository. `--breaks` says in one line what breaks, from what was read: a derived claim is no finding until it is read, and a claim of absence names the search, its path and pattern, and the range it covered.
 
-Every finding carries a severity, and every defect is recorded, however small: the severity decides only whether it holds the landing.
+With `fix` on, every recorded finding buys a fix and a landing, so record a defect only when leaving it costs more than that:
 
-- `--blocking`: the node must not land as it is. It is any of these: a behaviour defect; a tenant, security or data-loss risk; a seam that does not join; a break of the stack's skill or the profile `CLAUDE.md`, with the line cited in `--breaks`.
-- `--minor`: landing as it is breaks nothing. Dead code, naming, a comment, test tidiness. A minor finding never holds the landing, and it is still fixed: after the node lands, its fix answers every minor finding left open.
-- When in doubt whether a defect holds the landing, it is blocking.
+- `--blocking`: landing as it is breaks something: behaviour, a tenant, security or data-loss risk, a seam that does not join, a test this node turned red. A rule of the stack's skill or the profile `CLAUDE.md` is blocking when its break does one of these, with the line cited in `--breaks`.
+- `--minor`: landing as it is breaks nothing: dead code, naming, a comment, test tidiness, whatever rule names them. It never holds the landing; with `fix` on, the node lands and then takes one fix for the minor findings left open.
+- When in doubt whether landing breaks something, it is blocking.
 
-A question the code cannot answer is a decision, not a finding. A re-review files neither kind outside the findings it re-reads (§2).
+`tm finding list <node-id>` shows earlier rounds' findings and their answers. One closed whose fix does not hold is opened again with `tm finding reopen <node-id> <n> --agent <name> --token <token>`, never recorded twice. One disputed whose evidence you cannot accept is a disagreement another round will not settle: raise it as a decision (§5) with the finding, the evidence and your reading.
 
-`tm finding list <node-id>` shows earlier rounds' findings with their answers. A closed or disputed one that still holds is opened again with `tm finding reopen`, never recorded a second time.
+A child with `fix` off lands rejected with its findings open, and the fix of a container answers its own findings and those of its completed children: `tm finding list <child-id> --open` for each node under it, and a child's defect that still holds in your range is recorded here only when that list lacks it.
+
+A question the code cannot answer is a decision, not a finding.
 
 ## 5. Close the step
 
 ```
+tm task review <node-id> --agent <name> --token <token>
 tm task review <node-id> --agent <name> --token <token> --approve
 tm task review <node-id> --agent <name> --token <token> --reject
 tm task review <node-id> --agent <name> --token <token> --approve --clean
+tm task review <node-id> --agent <name> --token <token> --clean
 ```
 
-tm refuses a verdict when no finding was recorded or reopened since your claim, unless `--clean` says nothing was found; it refuses `--clean` when one was. It refuses `--approve` while a blocking finding is open, and `--reject` while none is: minor findings alone never reject. It refuses either one too when the live lease is not `<name>`'s or not `<token>`'s: the step is no longer yours, so stop and report. tm writes the verdict line shown beside the status from the findings left open.
+With no verdict flag the verdict is the one the open findings imply: rejected while a blocking finding is open, approved otherwise. `--reject` or `--approve` states it and is refused when the findings imply the other. `--clean` says you recorded and reopened nothing, as when a finding the owner upheld is the only one still open and the verdict is its rejection. A rejected re-review fails the node: tm investigates it once, the node takes one more fix and re-review, and a second rejection is the owner's. A verdict refused for `--agent` or `--token` means the step is no longer yours: stop and report.
 
-- **Approved**: a task, or a re-reviewed fix, goes on to its landing; a plan or spec reviewed at `LANDED` is `COMPLETED`. With minor findings open and fix on, the node lands first and then gets one fix for them, which is never re-reviewed.
-- **Rejected, and the node fixes its own rejections**: it gets one fix, which lands without another review unless the node is sensitive. A rejected re-review makes the node `FAILED`: tm investigates that first failure, and the failed decision after it is the owner's, never a second fix.
-- **Rejected, and the node does not fix** (`fix` off): a task lands its branch on its parent unfixed, and the parent's review is where the findings are fixed. A plan or spec at `LANDED` is already on its target, so a rejection it does not fix makes it `FAILED`, and the failed decision is the owner's.
+Your lease lasts {{lease_ttl.review}} seconds (`lease_ttl.review`), and recording a finding does not extend it: run `tm task heartbeat <node-id> --agent <name> --token <token>` between parts of the read, a long command you wait on as `tm task heartbeat <node-id> --agent <name> --token <token> -- <command>`, and one that outlasts your turn as the same with `--detach` before `--`, which prints a job id for `tm job status <job> --wait <seconds>` and `tm job log <job>`. What you wait on and do not run is a blocked release, which costs the node no failed step:
 
-A judgement call the code cannot settle — not a defect, a genuine open question — is raised rather than left in prose: `tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Do X|why" --recommend a`. A finding that turns on "the code doesn't say" or "which of these is correct" is that same call: a reviewer raises it instead of rejecting on it. Run `tm task heartbeat <node-id>` if the read runs long.
+- A question only the owner can answer: `tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Do X|why" --option "b|Do Y|why" --recommend a`. A finding that turns on "the code doesn't say" or "which of these is correct" is raised this way, never rejected on.
+- A question too long to quote safely goes in a file: `tm task release <node-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|Do X|why" --option "b|Do Y|why" --recommend a`, the question read from that file.
+- Another node's landing: `tm task release <node-id> --agent <name> --token <token> --blocked --depends <node-it-waits-on>`.
+- A state outside tm: `tm task release <node-id> --agent <name> --token <token> --blocked --needs "<condition>" --command "<check>"`.
+
+`tm task release <node-id> --agent <name> --token <token>` alone is a failed step: it is for a read you cannot finish and nothing names why.
 
 ## 6. Report
 
-The verdict, the findings' numbers and severities, what you executed and where, and what you did not cover.
-
-## Never
-
-- Never edit code, tests, fixtures or configuration — not even a one-line fix you can see.
-- Never approve with a blocking finding open, never mark a defect minor to approve over it, and never merge or push anything.
-- Never widen a re-review past the findings still open.
-- Never close the step without recording its findings first, or `--clean` when there are none. A repository reviewer in a split spec review never closes it.
-- Never read the brief, the notes, the spec, the design or the plan.
-- Never end your turn with the step open, or while a command you started in the background still runs: wait for it, read its result, then close.
-- Never leave a worktree you cut behind you.
-- Never file a finding you have not read in the range's own content.
+The findings are the fixer's record and the verdict is tm's; a part of the range you could not read is a decision, never a line in a message. End your turn only once the step is closed or released, every command you started has exited, and every worktree you cut is removed.

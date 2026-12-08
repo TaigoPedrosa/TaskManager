@@ -1,4 +1,5 @@
 import ast
+import collections
 import gc
 import json
 import shutil
@@ -71,12 +72,13 @@ def _resolve(expr: ast.expr, fn: str | None, where: str, unread: list[str]) -> s
         return {expr.value}
     if isinstance(expr, ast.IfExp):
         return _resolve(expr.body, fn, where, unread) | _resolve(expr.orelse, fn, where, unread)
+    member = expr.value if isinstance(expr, ast.Attribute) and expr.attr == "value" else expr
     if (
-        isinstance(expr, ast.Attribute)
-        and isinstance(expr.value, ast.Name)
-        and expr.value.id == "LedgerCommand"
+        isinstance(member, ast.Attribute)
+        and isinstance(member.value, ast.Name)
+        and member.value.id == "LedgerCommand"
     ):
-        return {LedgerCommand[expr.attr].value}
+        return {LedgerCommand[member.attr].value}
     # A writer handing on the command it was given: its own callers are collected.
     if isinstance(expr, ast.Name) and expr.id == "command" and fn in _WRITERS:
         return set()
@@ -88,7 +90,7 @@ def _resolve(expr: ast.expr, fn: str | None, where: str, unread: list[str]) -> s
 
 def _positions(tree: ast.Module) -> dict[str, int]:
     """Where each writer this file defines takes its command, counted from the first argument a
-    call passes."""
+    call passes; a writer is called from modules other than the one that defines it."""
     found = {}
     for fn in ast.walk(tree):
         if isinstance(fn, ast.FunctionDef) and fn.name in _WRITERS:
@@ -98,12 +100,31 @@ def _positions(tree: ast.Module) -> dict[str, int]:
     return found
 
 
+def _visible_positions(
+    path: Path, tree: ast.Module, defined: dict[Path, dict[str, int]]
+) -> dict[str, int]:
+    """The writers a file can call: its own (a function of the same name with no command parameter hides the others), else its package's, else a name only one module
+    defines; the same name in two modules takes a different signature in each."""
+    owners = collections.Counter(name for found in defined.values() for name in found)
+    visible = {
+        name: position
+        for found in defined.values()
+        for name, position in found.items()
+        if owners[name] == 1
+    }
+    for found in (d for p, d in defined.items() if p.parent == path.parent and p != path):
+        visible |= found
+    own = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in _WRITERS}
+    return {name: p for name, p in visible.items() if name not in own} | defined[path]
+
+
 def _written_commands() -> tuple[set[str], list[str]]:
     found = {c.value for c in LedgerCommand}
     unread: list[str] = []
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text())
-        positions = _positions(tree)
+    trees = {path: ast.parse(path.read_text()) for path in sorted(SRC.rglob("*.py"))}
+    defined = {path: _positions(tree) for path, tree in trees.items()}
+    for path, tree in trees.items():
+        positions = _visible_positions(path, tree, defined)
         for call, fn in _calls(tree, None):
             name = _name(call)
             if fn in _READERS or (name != "LedgerEvent" and name not in positions):
@@ -124,7 +145,6 @@ def test_the_wording_table_covers_every_command_a_ledger_write_records() -> None
     assert unread == []
     for command in (
         "task start undone",
-        "check add",
         "condition met",
         "job parked",
         "job stopped again",
@@ -342,6 +362,22 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Landing stopped again, released",
         [],
     ),
+    (
+        "push on red",
+        {"job": 3, "tip_failing": ["t::a"], "base_failing": ["t::a", "t::b"], "agent": "wf"},
+        EventType.LANDINGS,
+        IconState.MERGE,
+        "Pushed on red: 2 failures on the target",
+        ["`t::a`"],
+    ),
+    (
+        "claim refused",
+        {"error": "no lease", "from": "READY", "to": "READY", "step_failures": 1},
+        EventType.STEPS,
+        IconState.FAILED,
+        "Claim refused",
+        ["no lease"],
+    ),
     ("job sync", {"state": "succeeded"}, EventType.LANDINGS, IconState.DONE, "Branch synced", []),
     (
         "decision_add",
@@ -409,6 +445,30 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         ["not so"],
     ),
     (
+        "finding ruled",
+        {"number": 2, "ruling": "dismissed", "decision": "decision-D4"},
+        EventType.FINDINGS,
+        IconState.DONE,
+        "Finding 2 ruled dismissed",
+        ["decision-D4"],
+    ),
+    (
+        "finding ruled",
+        {"number": 2, "ruling": "upheld", "decision": "decision-D4"},
+        EventType.FINDINGS,
+        IconState.FINDINGS,
+        "Finding 2 ruled upheld",
+        ["decision-D4"],
+    ),
+    (
+        "finding ruled",
+        {"number": 2, "ruling": None, "decision": "decision-D4"},
+        EventType.FINDINGS,
+        IconState.WAITING,
+        "Finding 2 no longer ruled",
+        ["decision-D4 reopened"],
+    ),
+    (
         "verification_run",
         {"passed": True, "count": 3},
         EventType.CHECKS,
@@ -423,14 +483,6 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         IconState.FAILED,
         "Verification failed",
         ["3 checks."],
-    ),
-    (
-        "check add",
-        {"number": 1, "result": "red"},
-        EventType.CHECKS,
-        IconState.DONE,
-        "Check 1 recorded, red",
-        [],
     ),
     (
         "condition met",
@@ -512,6 +564,7 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         [],
     ),
     ("section_set", {}, EventType.EDITS, IconState.EDIT, "Section objective set", []),
+    ("section_append", {}, EventType.EDITS, IconState.EDIT, "Entry added to section objective", []),
     ("section_remove", {}, EventType.EDITS, IconState.EDIT, "Section objective removed", []),
     (
         "verification_add",
@@ -528,6 +581,14 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         IconState.EDIT,
         "Verification 4 removed",
         [],
+    ),
+    (
+        "verify replace",
+        {"verification_id": 4, "finding": 2, "type": "file_exists", "target": "a.py"},
+        EventType.EDITS,
+        IconState.EDIT,
+        "Verification 4 replaced for finding #2",
+        ["file_exists `a.py`"],
     ),
     (
         "condition_add",
@@ -625,7 +686,7 @@ def _stepped() -> tuple[list[Row], NodeRecords]:
         _row("task complete", payload={"event": "complete", "to": "IMPLEMENTED"}, id=4),
         _row("verification_run", payload={"passed": True, "count": 1}, id=5),
         _row("task start", payload={"action": "implement", "agent": "i2"}, id=6),
-        _row("check add", payload={"number": 1, "result": "red"}, id=7),
+        _row("note add", payload={"number": 2}, id=7),
     ]
     return rows, NodeRecords(steps=steps_of([r.event for r in rows if r.event.target_id == "T1"]))
 

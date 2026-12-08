@@ -1,96 +1,70 @@
 # Fixing a node
 
-For the agent that answers a node's open findings, a rejection's, a failed landing's or an approve's minor ones, on the node's own branch after `tm task start` claimed its `fix`.
+For the agent holding a node's `fix` step, which is done when every open finding on the node is closed by a commit on its branch or disputed with evidence, the verifications its landing runs pass on that branch, and `tm task complete` has moved the node to `FIXED`.
 
-## 1. The claim, and what it answers
+## 1. The claim
 
-A dispatcher's workflow usually claims the step for you and says so in the prompt: then skip to the next paragraph. On your own:
+Without a claim in your prompt, `tm task start <node-id> --agent <name> --session <id>` prints one: edit only in its worktree, and read a `base` outside `tm/` as `<remote>/<base>` where `remotes` names a remote. A plan or spec whose review ran on its landed target continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from; the minor findings of an approved node are fixed the same way.
 
-```
-tm task start <node-id> --agent <name> --session <id> --worktree-dir <dir> --yaml
-```
+The worktree may be sparse: `git sparse-checkout list` prints the cone `sparse` names. Before reading or writing outside it, run `git sparse-checkout add <dir>`; never `set` or `disable`.
 
-`action: fix` sets the node to `FIXING`, locks its declared files again, names the `model` id, and hands back a worktree of the node's existing branch with every earlier commit on it: `worktree` for a task, and `worktrees`, one per repository, for a plan or spec whose branch spans several. Nothing is cut a second time. A plan or spec whose review ran on its landed target has a branch carrying nothing that target lacks: its fix continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from. A worktree of that branch holding uncommitted changes is kept beside its path as `<path>@<n>`, and the claim hands back a fresh one. The lease is held under `<name>` and the claim prints its `token`; the verbs closing the step pass both back with `--agent <name> --token <token>`, and a workflow's prompt carries them.
-
-What you answer is every open finding on the node, from any round:
+## 2. Read the assignment
 
 ```
-tm finding list <node-id> --open
+tm render <node-id> --view subagent
+tm finding list <node-id> --open --yaml
 ```
 
-Each names its number, severity, where it is (`at`) and what breaks. A failed landing is one of them, recorded by tm with `at: landing`: a red on the node's own verifications, failures the merged tip added to the gate, a red verification after landing, or what an agent recorded; the latest entry of `tm section get <node-id>:merge` carries its full output. When the node's `outcome` (`tm task get <node-id> --yaml`) is `approve`, the node has landed and the open findings are the minor ones its review left: the fix continues its own branch with its target merged in, on top of what landed.
+The first prints the brief: what the node must do as it stands now, with earlier steps' notes; the second, the findings you answer.
 
-The worktree may be sparse: `sparse` in the claim names each repository's cone, and `git sparse-checkout list` run in the worktree prints it. A path outside the cone is not on disk, and `git add` of it exits 1. Before reading or writing there, widen the tree with `git sparse-checkout add <dir>`; never run `git sparse-checkout set` or `git sparse-checkout disable`, which narrow or drop what the claim cut.
+- The brief's `decisions:` lists each answered decision this node or an ancestor waited on; an answer rules as the brief does.
+- `at: landing` is a failed landing: the branch, merged into its base (`based on` in your prompt), failed a verification or the repository's gate (its configured test command) on this node's account, whichever file the failing test is in, or the agent resolving the merge blamed this node's change.
+- A finding a re-review reopened looks new here, with the fix that failed it still on the branch: before disputing any finding as no longer reproducing, read `git log <base>..HEAD` and the brief's `investigation:` notes for what was tried.
+- A plan or spec fixes, on its own branch, the children's open findings its brief lists and answers each with `tm finding close|dispute <child-id> <n>`.
 
-Read the brief again only where a finding disputes it: `tm render <node-id> --view subagent`.
+A task's claim brings its branch up to its base first. A container's fix, when a landing failed or it needs what the base gained, merges the base into the branch, then runs what a landing finding names as red, never the gate, before any change.
 
-A fix lands without a re-review unless the node is sensitive: its `sensitive:` frontmatter key names an area, or it writes a migration (`tm guide plan`, §2). A sensitive node's fix of blocking findings gets one re-review, scoped to the findings it answers, and a rejection there makes the node `FAILED`: tm investigates that first failure, and the failed decision after it is the owner's, never a second fix. A fix of minor findings is never re-reviewed. Either way this is the one pass: answer every open finding now, minor ones included.
+## 3. Answer every finding
 
-## 2. Fix exactly the findings
+A fix lands unread, except that a sensitive node's, and any node's that disputes a blocking finding, is re-reviewed on your answers alone: its rejection fails the node, its one investigation is followed by one more fix and re-review, and a second rejection is the owner's. So the branch gains only what the findings, the verifications its landing runs and a test the branch itself turned red need: another defect you see is a note (§5).
 
-One commit per finding, or one commit naming them all — either way on the node's branch, inside your worktree, with an explicit pathspec. Do not rewrite the branch's earlier commits: the review cites them.
+- **Close** what holds: fix it, commit, then `tm finding close <node-id> <n> --agent <name> --token <token> --commit <sha>`. tm refuses the tip the finding was filed against or an ancestor of it.
+- **Dispute** what the code or the brief refutes, or what no longer reproduces, and leave the code: `tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence "<what was read or run>"`. One `--evidence` holds it all, for a reviewer with no brief: the brief's line or the decision's answer quoted, and for something claimed absent the search and its range.
+- **Leave open** what neither the brief nor the code settles, and a break that is real although the code does what the brief orders: that is the owner's decision, unless the brief or a decision in its `decisions:` already rules on it, which you then follow. Answer the rest, then release on it (§6). A finding's `ruling` in `tm finding list` is the owner's: `upheld` stays open and blocking, so fix it; tm refuses to dispute a ruled one.
 
-- A finding you can close, close, then record it: `tm finding close <node-id> <n> --agent <name> --token <token> --commit <sha>`, naming the commit on the branch that fixed it.
-- A finding you judge wrong is answered with the evidence that refutes it, `tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence "<what was read>"`, and the code is left alone. It is never silently skipped. Evidence is what was read; a derived claim refutes nothing until it is read. A claim that something is absent (no caller, no other reader, not reachable) names the search that would have found it: the command, the path and pattern, and the range it covered.
-- A finding you close starts with its test: write it first, run it on the unfixed branch and watch it fail for the reason the finding names, then fix and watch it pass. A test first seen green proves nothing about the finding.
-- A finding you close lands with a test for each branch the fix adds (each stage a fold adds, each guard, each argument threaded through a call).
-- Anything else you notice goes in a note, not in the diff. Widening the scope is what spends the next round.
-- A landing failure whose red lies in files this node does not declare belongs to the node that caused it: find or file that node, then `tm task release <node-id> --agent <name> --token <token> --blocked --depends <that-node>`, and say so in a note.
-- A finding whose fix needs a call only the owner can make: `tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Do X|why" --recommend a`, and leave the finding open: the fix claimed after the owner answers closes it. A finding that turns on "which of these is correct", or on something the code cannot answer, is exactly that call, raised at once rather than guessed at.
-- A test of behaviour runs the code it tests: it calls the function, drives the page's scripts, or runs the command, and asserts what comes out. Searching the source for a call or a string is not a test of behaviour, even when it fails once the line is deleted.
-- A test that checks a generated artifact against its generator fails, never skips, when the generator is missing: a skipped check reads as a pass in every gate that runs it.
+Every behaviour a fix changes is held by a test that runs the code (reading source text is no test) and that you saw fail for the finding's reason without the fix and pass with it: what a failed landing left red, else one written first. A fix that changes no behaviour (a name, a comment, dead code) needs none. A test or a verification itself changes only when a finding is about it, or it asserts the old state of what the brief or a finding you close changes, and is proved likewise, seen red with its behaviour broken. Replace a verification with `tm verify replace <node-id> <id> --finding <n> --type <type> --target <target> --pattern <pattern> --agent <name> --token <token>` (the id `tm verify list <node-id>` prints).
 
-## 3. Verify and keep the lease alive
+A fix changes only paths in its node's `declared_files`: declare another before editing it with `tm task declare <node-id> --add <path> --agent <name> --token <token>`, refused naming a task that declares it (release on that node, §6).
+
+The claim's `uncommitted:` lists paths an earlier step left changed: commit one only when a finding needs it. Never rewrite or push the branch, or merge it into another: answers name its commits, and tm lands it.
+
+## 4. Prove it
 
 ```
-tm task heartbeat <node-id>
-tm task heartbeat <node-id> -- <command>
 tm verify run <node-id> --ref tm/<node-id>
+tm task heartbeat <node-id> --agent <name> --token <token> -- <command>
 ```
 
-A fix lease lasts `lease_ttl.fix` seconds (two hours by default), and only a heartbeat extends it. Run every build, gate or test that may run or queue for more than a few minutes as the command of the second form: it heartbeats every minute until the command exits, exits with its code, and stops the command when the lease is gone.
+The first runs the node's verifications on the branch's last commit and stores each result with it: `tm task complete` refuses unless every row its landing runs has a passing result at the branch's tip,. A `tree: true` row runs in a detached worktree of the ref; any other `test_command` runs from the tm root with the ref only in `TM_VERIFY_REF`. Exit 2 says the node has none. A container's rows are its own and every descendant task's, which its landing and this command both run. Beyond verifications, run the tests the fix can break, never the suite: tm runs the gate before the work leaves the `tm/` branches. A verification, or a test red on the branch and green on its base, that you cannot turn green is a release (§6), never a note.
 
-Exit 1 names the failing rows. `No verifications to run.` exits 2 and is no evidence at all.
+The claim is a lease that lasts {{lease_ttl.fix}} seconds (`lease_ttl.fix`). Every command here passes `--agent <name> --token <token>`, which tm requires and which renews the lease; the second form extends it while a wrapped build or test runs. With `--detach` a job does that and prints its id: `tm job status <job> --wait <seconds>` and `tm job log <job>` read it. Never end your turn while a command you started still runs: nothing resumes you.
 
-Before closing, read `tm verify list <node-id>` against the fix, and for a plan or spec the list of each task under it, since its landing runs them all. A row that checks what the fix replaced (an identifier, a file, a pattern) is updated in the same step, with `tm verify remove` and `tm verify add`, and named in a note.
+## 5. Record and close
 
-## Waiting on something that takes time
-
-A gate, a build, an external state change — pick by duration, because duration is what you actually know:
-
-| The wait is | Do |
-|:--|:--|
-| under 10 minutes | a single foreground call to completion: the tool's own blocking `wait` where one exists, else `timeout 540 bash -c 'until <cond>; do sleep 15; done'; echo $?` |
-| 10–30 minutes | a Monitor with a filter matching every terminal state, not only success |
-| over 30 minutes | it is a condition, not a wait: `tm task release <node-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<a command that exits 0 once it holds>"` |
-
-Never end your turn to wait on a background run "until notified." A background command's completion notification reaches you only while you are still working — ending your turn is what loses it, and nothing resumes you afterward.
-
-A command that waits inside itself (a build queued on a slot, a long test run) runs as `tm task heartbeat <node-id> -- <command>`, so the lease outlives the wait.
-
-## 4. Report
-
-Every finding is answered by `tm finding close` or `tm finding dispute`. What neither carries is one line each:
+No step reads your final message: a fact no answer, commit or verification carries is one line in a note, delivered only in this node's later briefs.
 
 ```
 tm note add <node-id> --agent <name> --token <token> "<one line>"
-```
-
-A note for each `tm verify run` row that failed, and for anything you found and did not touch.
-
-## 5. Close the step
-
-```
 tm task complete <node-id> --agent <name> --token <token>
 ```
 
-On every path that finished the round, including one where a finding was disputed rather than closed. tm refuses it while any finding on the node is still open. The node moves to `FIXED`. Leave the worktree in place.
+## 6. When the step cannot close
 
-## Never
+Commit what is finished, note what the next claim must know, then release the step, naming what it waits on:
 
-- Never approve, land or complete a node: the reviewer approves, and tm lands.
-- Never edit outside your worktree, and never merge or push anything.
-- Never force-push, rebase or squash the node's branch.
-- Never change a test so a finding stops firing; close the finding the test names.
-- Never close a finding with a branch that no test of yours covers.
-- Never end your turn with the step open: close it, or release it naming why. Never end it while a command you started in the background still runs: wait for it, read its result, then close.
+- Another node must land first, or holds a path you need: `tm task release <node-id> --agent <name> --token <token> --blocked --depends <other-id>`.
+- Only the owner can decide: `tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`.
+- A question with quotes or newlines goes in a file: `tm task release <node-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`, the question read from that file.
+- A state you do not control must hold: `tm task release <node-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<exits 0 once it holds>"`.
+
+With nothing to name, note why and run `tm task release <node-id> --agent <name> --token <token>` without `--blocked`: that is a failed step, as is a lapsed lease or a step left open, and `max_step_failures` ({{max_step_failures}}) in a row fail the node. Once tm refuses a command or stops a wrapped one because the node is not `FIXING` or holds no live lease of yours, the claim is gone: edit, commit and record nothing more.

@@ -30,11 +30,15 @@ def lease_alive(ttl: int | None, last_heartbeat: datetime, now: datetime) -> boo
 # it for longer than this.
 PS_TIMEOUT_SECONDS = 5
 
+# The modules whose `run <job>` is a detached job runner: a landing or sync, and a step's command.
+JOB_RUNNERS = ("taskmanager.engine.landing", "taskmanager.engine.command")
+
 
 def job_process_alive(job_id: str, pid: int) -> bool:
-    """Whether `pid` still runs job `job_id`'s detached runner. Matched on the command line, since
-    a pid recorded long ago may name an unrelated process by now. Raises `OSError` when `ps` cannot
-    run or does not answer within `PS_TIMEOUT_SECONDS`, `TimeoutError` for the latter."""
+    """Whether `pid` still runs job `job_id`'s detached runner, of any `JOB_RUNNERS`. Matched on
+    the command line, since a pid recorded long ago may name an unrelated process by now. Raises
+    `OSError` when `ps` cannot run or does not answer within `PS_TIMEOUT_SECONDS`, `TimeoutError`
+    for the latter."""
     try:
         command = subprocess.run(
             ["ps", "-ww", "-o", "command=", "-p", str(pid)],
@@ -45,4 +49,4 @@ def job_process_alive(job_id: str, pid: int) -> bool:
         ).stdout
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"ps -p {pid} did not answer within {PS_TIMEOUT_SECONDS} s") from exc
-    return f"taskmanager.engine.landing run {job_id}" in command
+    return any(f"{runner} run {job_id}" in command for runner in JOB_RUNNERS)

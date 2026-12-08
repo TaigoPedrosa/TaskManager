@@ -212,8 +212,9 @@ test('the count of a column is hiddenCount over the heights a test sets', () => 
 
 test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open item as selected', async () => {
   await withPage({ variant: 'full' }, async (page) => {
+    // The seeded steps ran one after another, so each ended step takes a wave of its own and the waiting tasks begin 15 waves later than parallel runs would place them.
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['5', ['S1-P1-ready']], ['7', ['S1-P1-blocked', 'S1-P1-overlap']], ['9', ['S1-P1-waiting', 'S1-P2-inherited']], ['11', ['S1-P1', 'S1-P2']], ['12', ['S1']]]);
+    assert.deepEqual(rows, [['20', ['S1-P1-ready']], ['22', ['S1-P1-blocked', 'S1-P1-overlap']], ['24', ['S1-P1-waiting', 'S1-P2-inherited']], ['26', ['S1-P1', 'S1-P2']], ['27', ['S1']]]);
     assert.equal(await text(page, '#ahead .hd .n'), '8');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);

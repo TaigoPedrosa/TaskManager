@@ -15,8 +15,8 @@ from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import SCHEMA_VERSION, STATE_SCHEMA_VERSION
 
 PRE_LIFECYCLE = (
-    "this directory holds a pre-lifecycle estate: run `tm init --archive` to move it to "
-    "`.taskmanager/archive-<timestamp>/` and start fresh, then re-import the ongoing work"
+    "this directory holds a pre-lifecycle estate: the owner moves it with `tm init --archive` to "
+    "`.taskmanager/archive-<timestamp>/` and re-imports the ongoing work; stop and report"
 )
 
 

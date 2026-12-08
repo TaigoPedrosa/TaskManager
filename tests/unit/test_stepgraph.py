@@ -208,6 +208,15 @@ def _random_snapshot(rng: random.Random) -> Snapshot:
     return Snapshot(nodes, edges)
 
 
+def _under(s: Snapshot, d: str, x: str) -> bool:
+    node: str | None = d
+    while node is not None:
+        if node == x:
+            return True
+        node = s.nodes[node].parent
+    return False
+
+
 def _oracle_edges(s: Snapshot) -> set[tuple[str, str]]:
     work = {i for i, n in s.nodes.items() if n.kind != DECISION}
     edges: set[tuple[str, str]] = set()
@@ -217,18 +226,10 @@ def _oracle_edges(s: Snapshot) -> set[tuple[str, str]]:
         if parent in work and s.nodes[i].status not in SET_ASIDE:
             edges.add((f"{i}.landed", f"{parent}.implemented"))
 
-    def under(d: str, x: str) -> bool:
-        node: str | None = d
-        while node is not None:
-            if node == x:
-                return True
-            node = s.nodes[node].parent
-        return False
-
     for x, y in s.edges:
         if x in work and y in work and s.nodes[y].status != Status.SUPERSEDED:
             for d in work:
-                if under(d, x):
+                if _under(s, d, x):
                     edges.add((f"{meeting(s, d, y)}.landed", f"{d}.start"))
     return edges
 
@@ -250,7 +251,49 @@ def _oracle_has_cycle(edges: set[tuple[str, str]]) -> bool:
     return False
 
 
-@pytest.mark.parametrize("seed", range(500))
+def _shape(s: Snapshot) -> tuple[object, ...]:
+    path = find_cycle(s)
+    if path is None:
+        work = {i for i, n in s.nodes.items() if n.kind != DECISION}
+        return (
+            False,
+            bool(s.edges),
+            any(s.nodes[y].status == Status.SUPERSEDED for _, y in s.edges),
+            any(
+                n.parent in work and n.status in SET_ASIDE and i in work for i, n in s.nodes.items()
+            ),
+            any(x not in work or y not in work for x, y in s.edges),
+        )
+    hops = [(path[i + 1], path[i]) for i in range(len(path) - 1)]
+    nodes = {step.split(".")[0] for step in path}
+    child_hop = any(a.endswith(".landed") and b.endswith(".implemented") for a, b in hops)
+    inherited = False
+    ancestor_landing = False
+    for a, b in hops:
+        if not (a.endswith(".landed") and b.endswith(".start")):
+            continue
+        d, meet_node = b.split(".")[0], a.split(".")[0]
+        for x, y in s.edges:
+            if x == d or x not in s.nodes or y not in s.nodes:
+                continue
+            if s.nodes[y].kind == DECISION or s.nodes[x].kind == DECISION:
+                continue
+            if s.nodes[y].status == Status.SUPERSEDED:
+                continue
+            if _under(s, d, x) and meeting(s, d, y) == meet_node:
+                inherited = True
+                ancestor_landing = ancestor_landing or meet_node != y
+    return (True, len(nodes) > 2, child_hop, inherited, ancestor_landing)
+
+
+def _shape_of_seed(seed: int) -> tuple[object, ...]:
+    return _shape(_random_snapshot(random.Random(seed)))
+
+
+SEEDS = [0, 1, 2, 3, 6, 7, 9, 11, 13, 18, 21, 47, 60, 73, 76, 79, 88]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
 def test_a_cycle_is_found_exactly_when_one_exists_and_the_path_is_real(seed: int) -> None:
     s = _random_snapshot(random.Random(seed))
     edges = _oracle_edges(s)
@@ -259,6 +302,12 @@ def test_a_cycle_is_found_exactly_when_one_exists_and_the_path_is_real(seed: int
     if path is not None:
         assert path[0] == path[-1] and len(path) > 2
         assert all((path[i + 1], path[i]) in edges for i in range(len(path) - 1))
+
+
+def test_the_seeds_cover_every_shape_the_generator_makes() -> None:
+    shapes = [_shape_of_seed(seed) for seed in SEEDS]
+    assert len(set(shapes)) == len(shapes)
+    assert set(shapes) == {_shape_of_seed(seed) for seed in range(500)}
 
 
 @pytest.mark.parametrize("exit_", [Status.ABANDONED, Status.DEFERRED, Status.SUPERSEDED])

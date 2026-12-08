@@ -8,7 +8,7 @@ import yaml
 from support.seeds import checkpoint
 from typer.testing import CliRunner, Result
 
-from taskmanager.cli import main
+from taskmanager.cli.commands import setup
 from taskmanager.cli.main import app
 
 runner = CliRunner()
@@ -102,12 +102,12 @@ def root(proj_template: Path, initialized_estate: Path, tmp_path: Path) -> Path:
 @pytest.fixture(autouse=True)
 def no_doctor_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     """The summary init ends with runs `claude` and the harness CLIs; test_cli_doctor.py owns it."""
-    monkeypatch.setattr(main, "_doctor_facts", lambda root: [])
+    monkeypatch.setattr(setup, "_doctor_facts", lambda root: [])
 
 
 @pytest.fixture
 def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(main, "_stdin_is_terminal", lambda: True)
+    monkeypatch.setattr(setup, "_stdin_is_terminal", lambda: True)
 
 
 def init(root: Path, *args: str, stdin: str | None = None) -> Result:

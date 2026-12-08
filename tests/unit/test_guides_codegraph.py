@@ -16,7 +16,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import app
+from taskmanager.cli.main import _render_guide, app
 
 ROLES = ["fix", "implement", "plan", "review"]
 NEEDED_COMMANDS = {
@@ -311,7 +311,8 @@ def _guide(project: Path, *args: str) -> str:
 
 
 def _builtin(topic: str) -> str:
-    return files("taskmanager").joinpath(f"guides/{topic}.md").read_text(encoding="utf-8").rstrip()
+    text = files("taskmanager").joinpath(f"guides/{topic}.md").read_text(encoding="utf-8")
+    return _render_guide(text, Path("/nonexistent-estate")).rstrip()
 
 
 def _section(name: str) -> str:
@@ -388,7 +389,6 @@ def test_implement_block_s_example_claim_shows_a_ready_and_an_advisory_codegraph
         "ready <dir>/backend-<task-id>",
         "<symbol> reaches <file> held by <other-id>",
     ]
-    assert "`<symbol> reaches <file> held by <other-id>` says" in block
 
 
 def test_guide_for_a_role_with_no_block_prints_the_builtin_guide_alone(ready: Path) -> None:
@@ -428,46 +428,6 @@ def test_guide_codegraph_prints_the_general_section_alone_with_or_without_the_cl
     assert without == _section("general") + "\n"
     assert _guide(project, "codegraph") == without
     assert re.search(r"^codegraph: How to ask the codegraph CLI", _guide(project), re.MULTILINE)
-
-
-def test_the_general_section_teaches_each_cli_rule_an_agent_needs(project: Path) -> None:
-    general = _section("general")
-
-    for rule in (
-        "codegraph status <path>",
-        "codegraph init -y <path>",
-        "wait for it to finish before the first query",
-        "codegraph explore -p <path>",
-        "codegraph query ",
-        "codegraph callers -p <path>",
-        "codegraph impact -p <path>",
-        "A method is `Class.method`",
-        "git -C <path> diff --name-only <base>...HEAD | codegraph affected --stdin --quiet",
-        "--filter '<test-glob>'",
-        "The whole test gate still runs",
-        "Nothing watches the files",
-        "codegraph sync --quiet <path>",
-        "Pending Changes: Modified: N files",
-        "a symbol you added reads `not found`",
-        "changed since last index sync",
-        "Never run `codegraph unlock`",
-        "another process is indexing; wait for it",
-    ):
-        assert rule in general, rule
-
-
-def test_the_review_section_names_the_commit_index_and_the_unchanged_dependent_finding() -> None:
-    review = _section("review")
-
-    assert "an index of the commit under review" in review
-    assert "that the branch neither changed nor covers with a test is a finding" in review
-
-
-def test_the_plan_section_authors_declared_files_from_impact() -> None:
-    plan = _section("plan")
-
-    assert "codegraph impact -p <repo> --depth 2 <symbol>" in plan
-    assert "`declared_files`" in plan
 
 
 @pytest.mark.parametrize("topic", ROLES)

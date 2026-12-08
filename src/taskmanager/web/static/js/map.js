@@ -10,8 +10,11 @@ const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running',
 const MAP = { depth: 'tasks', open: {}, f: {}, scroll: null };
 
 const mapBucket = (s) => (MDL_RUNNING.includes(s) || s.startsWith('queued') ? 'running' : s);
-// The outline class of a node that blocks the selected task, by the kind of block.
+// The outline class of a node that blocks the selected task, by the kind of block; with a
+// decision selected, of each node it holds, a landing it holds alone drawn as a landing edge.
 const mapBlk = (id, E) => {
+  const dec = E.decisions.find((d) => d.id === route.item);
+  if (dec) return dec.holds.includes(id) ? ` bk bk-${dec.landing.includes(id) ? 'landing' : 'edge'}` : '';
   const hit = (E.nodes[route.item]?.blocked_by || []).find(([b]) => b === id);
   return hit ? ` bk bk-${hit[1]}` : '';
 };
@@ -267,6 +270,7 @@ const MAP_CSS = `
 .bk-overlap{outline:2px dotted var(--needs)}
 .bk-children{outline:2px dashed var(--needs)}
 .bk-chain{outline:2px dashed var(--held)}
+.bk-landing{outline:3px double var(--needs)}
 .mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}

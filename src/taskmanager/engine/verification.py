@@ -1,5 +1,4 @@
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -24,6 +23,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import DEFAULT_BRANCH, VERIFY_TIMEOUT, ConfigStore
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL, codegraph_index
+from taskmanager.engine.row_venv import prepare, row_env
 
 
 @dataclass
@@ -38,6 +38,8 @@ class VerificationResult:
     seconds: float | None = None
     # The pass on this commit was recorded by an earlier run, which took `seconds`.
     cached: bool = False
+    # The commit the row read, None when its ref resolves to none.
+    commit_sha: str | None = None
 
 
 def result_line(r: VerificationResult) -> str:
@@ -49,15 +51,15 @@ def result_line(r: VerificationResult) -> str:
     return f"{status} {r.verification_type} {r.target_path}{timing}: {r.message}"
 
 
-def row_key(ver: NodeVerification) -> str:
-    """What makes two rows the same check: its type, target, pattern and every option."""
-    parts = [
-        ver.verification_type.value,
-        ver.target_path,
-        ver.expected_pattern,
-        ver.codegraph_query_json,
-    ]
-    return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
+_ROW_START = re.compile(r"^(?:PASS|FAIL) \S+ ", re.MULTILINE)
+
+
+def failed_rows(report: str) -> list[str]:
+    """The output of each failed row of a report of `result_line`s, from the first `: ` of its
+    line, which a row's label holds none of in practice."""
+    starts = [m.start() for m in _ROW_START.finditer(report)]
+    rows = [report[a:b] for a, b in zip(starts, [*starts[1:], len(report)], strict=True)]
+    return [row.partition(": ")[2] for row in rows if row.startswith("FAIL ")]
 
 
 class Clock(Protocol):
@@ -104,7 +106,67 @@ def retired_verification(verification_type: VerificationType) -> str:
     )
 
 
-_PATH_VERIFICATION_TYPES = frozenset({VerificationType.FILE_EXISTS, VerificationType.FILE_ABSENT})
+_PATH_VERIFICATION_TYPES = frozenset(
+    {VerificationType.FILE_EXISTS, VerificationType.FILE_ABSENT, VerificationType.FILE_CONTAINS}
+)
+
+
+def content_regex(pattern: str | None) -> re.Pattern[str]:
+    """A file_contains row's `expected_pattern`, compiled; a ValueError says why it cannot judge."""
+    if not pattern:
+        raise ValueError("has no expected_pattern, the regex the file must match")
+    try:
+        return re.compile(pattern, re.MULTILINE)
+    except re.error as e:
+        raise ValueError(f"has an expected_pattern that is not a regex: {e}") from None
+
+
+def row_option_error(ver: NodeVerification) -> str | None:
+    """Why a row's pattern or counting options cannot judge, or None."""
+    where = f"{ver.node_id}: {ver.verification_type} {ver.target_path!r}"
+    if ver.verification_type == VerificationType.FILE_CONTAINS:
+        try:
+            content_regex(ver.expected_pattern)
+        except ValueError as e:
+            return f"{where} {e}"
+    if ver.verification_type != VerificationType.TEST_COMMAND:
+        return None
+    try:
+        options = json.loads(ver.codegraph_query_json or "{}")
+    except ValueError:
+        return None
+    if not isinstance(options, dict) or not {"count_pattern", "min_tests"} & options.keys():
+        return None
+    if not {"count_pattern", "min_tests"} <= options.keys():
+        return f"{where} sets count_pattern and min_tests together, or neither"
+    try:
+        groups = re.compile(options["count_pattern"]).groups
+    except re.error, TypeError:
+        return f"{where} has a count_pattern that is not a regex"
+    if groups != 1:
+        return f"{where} has a count_pattern with {groups} groups, it needs exactly one"
+    floor = options["min_tests"]
+    if isinstance(floor, bool) or not isinstance(floor, int) or floor < 1:
+        return f"{where} has a min_tests that is not a whole number of at least 1"
+    return None
+
+
+def count_failure(ver: NodeVerification, output: str) -> str | None:
+    """Why the test count a passing command printed misses the row's floor, or None when the
+    row sets none or the count meets it. The last match is read: a runner prints its total
+    last."""
+    pattern, floor = ver.count_pattern, ver.min_tests
+    if pattern is None or floor is None:
+        return None
+    last = None
+    for last in re.finditer(pattern, output):
+        pass
+    digits = last.group(1) if last else None
+    if digits is None or not digits.isdigit():
+        return f"count_pattern /{pattern}/ read no test count from the output"
+    if int(digits) < floor:
+        return f"{digits} tests ran, fewer than min_tests {floor}"
+    return None
 
 
 def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -318,7 +380,7 @@ class VerificationEngine:
             return self._verify_at_ref(ver, target_repo, ref, branch or DEFAULT_BRANCH)
         if ref is None and branch is not None:
             ref = self.landing_ref(target_repo, branch)
-        return self._verify_in_tree(ver, ref, timeout)
+        return self._verify_in_tree(ver, ref, timeout, target_repo)
 
     def landing_ref(self, target_repo: str | None, branch: str) -> str:
         """`<remote>/<branch>`, or the default branch's while `branch` does not exist yet."""
@@ -379,6 +441,24 @@ class VerificationEngine:
                 f"File {ver.target_path} does not exist{mode_suffix}",
             )
 
+        if ver.verification_type == VerificationType.FILE_CONTAINS:
+            try:
+                regex = content_regex(ver.expected_pattern)
+            except ValueError as e:
+                return VerificationResult(
+                    ver.id, ver.target_path, ver.verification_type, False, str(e)
+                )
+            if not exists:
+                return VerificationResult(
+                    ver.id,
+                    ver.target_path,
+                    ver.verification_type,
+                    False,
+                    f"File {ver.target_path} does not exist{mode_suffix}",
+                )
+            shown = _git(repo_root, "show", f"{effective_ref}:{rel_path}")
+            return self._contains_result(ver, regex, shown.stdout, mode_suffix)
+
         ref_resolves = (
             _git(
                 repo_root, "rev-parse", "--verify", "--quiet", f"{effective_ref}^{{commit}}"
@@ -409,6 +489,18 @@ class VerificationEngine:
             False,
             f"File {ver.target_path} still exists{mode_suffix}",
         )
+
+    @staticmethod
+    def _contains_result(
+        ver: NodeVerification, regex: re.Pattern[str], text: str, mode_suffix: str
+    ) -> VerificationResult:
+        found = regex.search(text) is not None
+        message = (
+            f"File matches /{regex.pattern}/{mode_suffix}"
+            if found
+            else f"File {ver.target_path} does not match /{regex.pattern}/{mode_suffix}"
+        )
+        return VerificationResult(ver.id, ver.target_path, ver.verification_type, found, message)
 
     def _codegraph_at_ref(
         self, ver: NodeVerification, target_repo: str, ref: str | None, branch: str
@@ -471,7 +563,11 @@ class VerificationEngine:
         )
 
     def _verify_in_tree(
-        self, ver: NodeVerification, ref: str | None = None, timeout: int = VERIFY_TIMEOUT
+        self,
+        ver: NodeVerification,
+        ref: str | None = None,
+        timeout: int = VERIFY_TIMEOUT,
+        repo: str | None = None,
     ) -> VerificationResult:
         full_path = self.root / ver.target_path
 
@@ -492,6 +588,25 @@ class VerificationEngine:
                 message=f"File {ver.target_path} does not exist",
             )
 
+        if ver.verification_type == VerificationType.FILE_CONTAINS:
+            try:
+                regex = content_regex(ver.expected_pattern)
+            except ValueError as e:
+                return VerificationResult(
+                    ver.id, ver.target_path, ver.verification_type, False, str(e)
+                )
+            if not full_path.is_file():
+                return VerificationResult(
+                    ver.id,
+                    ver.target_path,
+                    ver.verification_type,
+                    False,
+                    f"File {ver.target_path} does not exist",
+                )
+            return self._contains_result(
+                ver, regex, full_path.read_text(encoding="utf-8", errors="replace"), ""
+            )
+
         if ver.verification_type == VerificationType.FILE_ABSENT:
             if not full_path.exists():
                 return VerificationResult(
@@ -509,7 +624,7 @@ class VerificationEngine:
                 message=f"File {ver.target_path} still exists",
             )
 
-        return self._run_test_command(ver, ref, timeout)
+        return self._run_test_command(ver, ref, timeout, repo=repo)
 
     def _run_test_command(
         self,
@@ -517,6 +632,45 @@ class VerificationEngine:
         ref: str | None,
         timeout: int,
         pool: _Pool | None = None,
+        repo: str | None = None,
+        extra_env: Mapping[str, str] | None = None,
+    ) -> VerificationResult:
+        if not ver.tree:
+            return self._spawn_test_command(ver, ref, timeout, pool, self.root, extra_env)
+        if ref is None:
+            return VerificationResult(
+                ver.id,
+                ver.target_path,
+                ver.verification_type,
+                False,
+                "A tree row needs a ref to check out",
+            )
+        repo_root = self.root / (repo or ".")
+        parent = Path(tempfile.mkdtemp(prefix="tm-verify-tree-"))
+        tree = parent / "tree"
+        try:
+            added = _git(repo_root, "worktree", "add", "--detach", str(tree), ref)
+            if added.returncode != 0:
+                return VerificationResult(
+                    ver.id,
+                    ver.target_path,
+                    ver.verification_type,
+                    False,
+                    f"Could not check out {ref} in {repo or '.'}: {added.stderr.strip()}",
+                )
+            return self._spawn_test_command(ver, ref, timeout, pool, tree, extra_env)
+        finally:
+            _git(repo_root, "worktree", "remove", "--force", str(tree))
+            shutil.rmtree(parent, ignore_errors=True)
+
+    def _spawn_test_command(
+        self,
+        ver: NodeVerification,
+        ref: str | None,
+        timeout: int,
+        pool: _Pool | None,
+        cwd: Path,
+        extra_env: Mapping[str, str] | None = None,
     ) -> VerificationResult:
         command = ver.expected_pattern or ver.target_path
 
@@ -534,12 +688,12 @@ class VerificationEngine:
             return result(False, "No test command specified")
         # A stored command string has no placeholder to rewrite, so the ref reaches it
         # through the environment; unset when there is none to hand it.
-        env = None if ref is None else {**os.environ, "TM_VERIFY_REF": ref}
+        env = None if ref is None else {**os.environ, "TM_VERIFY_REF": ref, **(extra_env or {})}
         # Its own process group, so a timeout kills what the shell started and not only the
         # shell, which would leave a child holding the pipes.
         proc = subprocess.Popen(
             [*ConfigStore(self.root).wrapper(), "sh", "-c", command],
-            cwd=self.root,
+            cwd=cwd,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -566,6 +720,8 @@ class VerificationEngine:
         if pool is not None and pool.spent and proc.returncode == -signal.SIGKILL:
             return result(False, pool.spent_message(started=True), timed_out=True)
         passed = proc.returncode == 0
+        if passed and (short := count_failure(ver, f"{stdout}\n{stderr}")):
+            return result(False, short)
         return result(
             passed,
             stdout.strip()
@@ -594,12 +750,18 @@ class VerificationEngine:
         rows then run `jobs` at a time. A row that passed on its commit is reported from the
         cache instead of run. With `budget`, the seconds the whole set may take, rows still
         running when they are spent are killed and rows not yet started do not run; both count
-        as timed out."""
+        as timed out. Each result names the commit its row read."""
         clock = clock or self.clock
         repos, branches, refs = repo_for_node or {}, branch_for_node or {}, ref_for_node or {}
         started = clock.monotonic()
         results: dict[int, VerificationResult] = {}
         landings: dict[tuple[str | None, str], str] = {}
+
+        def resolved(repo: str | None, branch: str | None, at: str | None) -> str | None:
+            if at is None and branch is not None:
+                return landings.setdefault((repo, branch), self.landing_ref(repo, branch))
+            return at
+
         pooled: list[tuple[int, NodeVerification, str | None, str | None]] = []
         for i, v in enumerate(verifications):
             repo, branch = repos.get(v.node_id), branches.get(v.node_id)
@@ -607,10 +769,10 @@ class VerificationEngine:
             if v.verification_type != VerificationType.TEST_COMMAND:
                 began = clock.monotonic()
                 done = self.verify_assertion(v, repo, at, branch, timeout)
-                results[i] = replace(done, seconds=clock.monotonic() - began)
+                sha = self._commit(repo, resolved(repo, branch, at))
+                results[i] = replace(done, seconds=clock.monotonic() - began, commit_sha=sha)
                 continue
-            if at is None and branch is not None:
-                at = landings.setdefault((repo, branch), self.landing_ref(repo, branch))
+            at = resolved(repo, branch, at)
             sha = self._commit(repo, at)
             seconds = self._passed_seconds(repo, sha, v)
             if seconds is not None:
@@ -622,13 +784,20 @@ class VerificationEngine:
                     "Test command passed",
                     seconds=seconds,
                     cached=True,
+                    commit_sha=sha,
                 )
                 continue
             pooled.append((i, v, at, sha))
         pool = _Pool(budget)
-        ran = self._run_pool(pooled, pool, jobs, timeout, clock, started)
+        scratch: list[Path] = []
+        try:
+            venvs = self._row_venvs(pooled, repos, scratch, timeout, budget, clock, started)
+            ran = self._run_pool(pooled, pool, jobs, timeout, clock, started, repos, venvs)
+        finally:
+            for directory in scratch:
+                shutil.rmtree(directory, ignore_errors=True)
         for (i, v, _, sha), done in zip(pooled, ran, strict=True):
-            results[i] = done
+            results[i] = replace(done, commit_sha=sha)
             if (
                 done.passed
                 and self.cache is not None
@@ -646,6 +815,8 @@ class VerificationEngine:
         timeout: int,
         clock: Clock,
         started: float,
+        repos: Mapping[str, str | None],
+        venvs: Mapping[tuple[str | None, str], Path] | None = None,
     ) -> list[VerificationResult]:
         """Runs `work`, at most `jobs` rows at once, each on its own thread; every thread is
         joined before this returns."""
@@ -655,10 +826,14 @@ class VerificationEngine:
         failures: list[BaseException] = []
 
         def run(n: int) -> None:
-            _, v, at, _ = work[n]
+            _, v, at, sha = work[n]
+            repo = repos.get(v.node_id)
+            venv = (venvs or {}).get((repo, sha)) if sha is not None else None
             began = clock.monotonic()
             try:
-                row = self._run_test_command(v, at, timeout, pool)
+                row = self._run_test_command(
+                    v, at, timeout, pool, repo, row_env(venv) if venv else None
+                )
                 seconds = clock.monotonic() - began
             except Exception as exc:  # noqa: BLE001 -- re-raised on the caller's thread
                 with pool.cond:
@@ -703,10 +878,41 @@ class VerificationEngine:
             raise failures[0]
         return [done[n] for n in range(len(work))]
 
+    def _row_venvs(
+        self,
+        work: list[tuple[int, NodeVerification, str | None, str | None]],
+        repos: Mapping[str, str | None],
+        scratch: list[Path],
+        timeout: int,
+        budget: int | None,
+        clock: Clock,
+        started: float,
+    ) -> dict[tuple[str | None, str], Path]:
+        """One venv per commit that two or more of `work` run at, prepared before any row starts;
+        each directory made is appended to `scratch` for the caller to remove."""
+        counts: dict[tuple[str | None, str], int] = {}
+        for _, v, _, sha in work:
+            if sha is not None:
+                key = (repos.get(v.node_id), sha)
+                counts[key] = counts.get(key, 0) + 1
+        venvs: dict[tuple[str | None, str], Path] = {}
+        for (repo, sha), count in counts.items():
+            if count < 2:
+                continue
+            into = Path(tempfile.mkdtemp(prefix="tm-row-venv-"))
+            scratch.append(into)
+            left = (
+                timeout if budget is None else max(1, int(budget - (clock.monotonic() - started)))
+            )
+            venv = prepare(self.root / (repo or "."), sha, into, min(timeout, left))
+            if venv is not None:
+                venvs[(repo, sha)] = venv
+        return venvs
+
     def _commit(self, repo: str | None, ref: str | None) -> str | None:
-        """The commit `ref` resolves to, the one a pass is recorded against; None when there is
-        no cache to record in, or no ref."""
-        if self.cache is None or ref is None:
+        """The commit `ref` resolves to, the one a result is recorded against; None with no ref,
+        or one that resolves to nothing."""
+        if ref is None:
             return None
         return gitops.rev_parse(self.root / (repo or "."), ref) or None
 
@@ -716,7 +922,7 @@ class VerificationEngine:
         if self.cache is None or sha is None:
             return None
         with contextlib.suppress(sqlite3.Error, OSError):
-            return self.cache.get_verify_run(repo or ".", sha, row_key(ver))
+            return self.cache.get_verify_run(repo or ".", sha, ver.row_key)
         return None
 
     def _record_pass(
@@ -728,4 +934,4 @@ class VerificationEngine:
         seconds: float,
     ) -> None:
         with contextlib.suppress(sqlite3.Error, OSError):
-            cache.put_verify_run(repo or ".", sha, row_key(ver), seconds)
+            cache.put_verify_run(repo or ".", sha, ver.row_key, seconds)

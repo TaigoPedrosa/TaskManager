@@ -5,6 +5,156 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- A verification run builds one venv for each commit of a uv project that two or more of its
+  `test_command` rows run at, and exports it to the rows as `UV_PROJECT_ENVIRONMENT` with
+  `UV_NO_SYNC=1`, so a row's `uv run` no longer builds and compiles a venv of its own.
+- Every verification run is stored, with the commit it ran at, in `verification_results`
+  (state schema 15). `tm verify list` has a `Last` column, and `tm task get --json`, the web panel,
+  export and restore carry each row's last result.
+- A task is held until each of its verification rows has been seen red where its work is absent
+  (`unproved: <row> never seen red (tm verify run <id>)`), and a task with no verification or no
+  `declared_files` is held `no verifications` or `no declared_files`. The migration to schema 22
+  records a proving result (`ran_by: migration`) for every verification that exists when it runs,
+  so no existing task is held on upgrade.
+- `tm task complete` of an implement or a fix refuses unless every verification its landing runs
+  passed at the branch tip, naming each row and `tm verify run <id> --ref tm/<id>`. An implement
+  that carries no commit of its own is refused too.
+- A row may carry `tree: true` (`tm verify add --tree`, the import key): its command runs with its
+  cwd at a detached worktree of the task's repository at the ref. `count_pattern` and `min_tests`
+  fail a row whose output counts fewer tests than required, and the type `file_contains` checks a
+  file's content at the ref.
+- A container's landing and `tm verify run <container>` run one row set: its own rows and every
+  descendant task's, labelled by node id.
+- `tm verify replace <id> <verification-id> --finding <n>` replaces one row under a fix lease.
+  `tm verify add`, `tm verify remove`, `tm section set` and `tm task update` of acceptance,
+  verifications or review flags on a node under a live implement or fix lease are refused without
+  that lease's token.
+- `tm gate run <repo> --spec <spec-id> [--ref <ref>]` runs a repository's gate on a spec's target
+  and stores the run as the baseline a landing compares against. A spec's first claim is held
+  `gate unproved on <repo> <target>` until a baseline that ran tests exists, and a landing that
+  moves a target stores its green run as the baseline of the commit it pushed.
+
+- A landing runs the node's verifications once, on the merge tree, before the target moves, on
+  every target. A landing that finds nothing of the branch to land still runs the rows no step of
+  the job ran, on the target, and a red row fails it as the node's own defect.
+- A task branch that carries no commit of its own is refused as the node's defect, never read as
+  already landed.
+- A gate run that times out is reason `gate timeout`, never an own defect. Every finished run's
+  test count is read: none on the target's run is reason `no tests`, none on the node's alone is
+  an own defect, and a junit report whose cases are all skipped counts as no test. The gate
+  baseline cache gains `tests_ran`, so a cached run with no count is run again.
+- `tm job resume <job> --push --tip-failing <ids|@file> --base-failing <ids|@file>` attributes the
+  failing tests of both runs and ledgers every push on a red gate (`push on red`); `--push` without
+  both sets is refused. `tm job resume` refuses a worktree with tracked changes, and a stop after
+  a resume counts a failed step only when its reason and base are the ones resumed from.
+- `tm job log <job> [--run tip|base]` prints a landing or sync job's log, or one gate run of it.
+- `no gate`, `no tests` and `no branch` stops open a decision that holds the node's landing and
+  count no failed step; answered `fixed`, the next merge claim resumes the job, and an abandon or
+  defer of the node expires a parked job first. `branch_locked` parks on a condition that tm's own
+  lock test clears, and `push_failed` retries once when every try lost to a moving branch.
+- A landing's own verification red only on tests the target also fails parks for the target's red,
+  and a sync's red parent gate is compared with both parents: a failure a parent already has is a
+  decision, not a job for an agent. A job stopped for `parent red` resumes at its gate.
+- `repos.<repo>.generated: {<glob>: <command>}` rebuilds the generated files of a conflict
+  (a lockfile, say) with the repository's own command, and a conflict made only of them never
+  reaches an agent.
+- A claim that reuses a task's branch first merges its base into it, moving a worktree with
+  uncommitted changes aside to `<path>@<n>` and naming its paths in `uncommitted:` and in `:merge`.
+  A claim that seeds `.codegraph/` excludes it from git.
+- A decision may hold a node's landing alone: `tm decision add --blocks-landing <ids>` and
+  `tm decision block <id> --landing --tasks <ids>`. A block on a node mid-step takes effect when the
+  step ends.
+- A fix that disputes a blocking finding sends any node to its re-review.
+
+- `tm decision add --findings <node>#<n>,…` with a ruling as an option's fifth field
+  (`key|Label|description|effect|dismissed`) rules on the named findings when answered: `dismissed`
+  closes, `minor` demotes, `upheld` keeps open and blocking. A re-review cannot reopen or refile a
+  ruled finding. `tm finding list` has a `Ruling` column (schema 20).
+- `tm finding close --commit` refuses a commit the finding's branch already held when it was filed
+  (schema 16). A container's fix may close or dispute the completed children's findings its brief
+  lists.
+- A brief and a claim carry every answered decision the node or an ancestor waited on, with its
+  note. `tm decision get` prints the note.
+- A re-review claim carries `answered_since_verdict`, and `tm task review` takes its verdict from
+  the open blocking findings when no verdict flag is given.
+- `tm decision add` prints on stderr the `tm monitor --session` command that waits for the answer,
+  the `tm decision answer` command and the board's URL; the raiser defaults to `TM_SESSION`. A
+  decision raised with `--raised-by` shows under the spec of the node it blocks.
+- `--question-file`, `--title-file` (on `tm spec add`, `tm plan add`, `tm task add`) and
+  `--decision-file` (on `tm task release --blocked`) read text from a file; `tm section get <id>
+  <key>` takes the key as its own argument; `tm section append <id>:<key> --file <path>` appends
+  one entry atomically, and `tm note add` is accepted under a merge or sync lease.
+
+- `dispatch.max_standard` and `dispatch.max_light` cap a wave's steps per tier beside
+  `dispatch.max_strong`. A candidate whose tier is full is held `no free <tier>-model slot`, and the
+  web's wave total is the schedule over every spec at that width.
+- `tm task declare <id> --add <path>…` declares and locks one more path under a claim, and refuses
+  one a started task holds.
+- `tm task heartbeat <id> --detach -- <command>` runs a command as a job that keeps the lease alive
+  and stops with it; `tm job status <job> --wait <s>` waits on it.
+- `tm task update --merge <value> --new-branch` and `--set land_on=<branch> --new-branch` re-cut a
+  node's branch onto its new landing in one write.
+- `tm import --dry-run` prints the shape, with the waits discovery imposes, and writes nothing.
+  The spec frontmatter key `design_gate` names the design's approval decision, and `tm import`
+  refuses a plan under it until that decision is answered `approve`.
+- `tm rules <node-id> --dir <rulesDir>` lists the rule files that match a node's declared files, and
+  tm-wave gives each agent only those.
+- `tm wave discover --reserve-limit <n>` reserves at most `n`; each tm-wave run passes its
+  `maxBatch`, refuses a `tm` of another version and frees what a failed discovery reserved.
+- The review of a sensitive node, a plan and a spec routes to `models.strong[0]`, and setting
+  `sensitive` turns review and fix on.
+- `tm monitor` prints each decision as it stands in its batch, the rows its own session's sweep
+  wrote, and a `start` line when re-armed. The web files a decision under the spec of the node it
+  blocks.
+- `db.busy_timeout` (seconds, default 60) is how long every `state.db` connection waits for the
+  write lock, where it was a fixed 5 s. A command that still cannot get the lock exits 75 with one
+  stderr line and writes nothing.
+- `tm task start --detach` runs a claim in a process of its own and prints the file its result
+  lands in; `tm task start-result <file> --wait <s>` prints that result and exits with the claim's
+  code, 4 while it runs and 5 when its process died. tm-wave claims this way, so a checkout past
+  the runner's 600 s is waited for, never killed or released.
+- A lease records `claim_ready_at`, the moment its claim finished, in `tm run list`, `tm task get
+  --json` and the web panel. Schema 21 stamps every lease that exists with its `acquired_at`.
+
+### Changed
+
+- `state.db` and `archive.db` move to schema 22. `tm db migrate` keeps every lease. It folds each
+  finding's `rule` into its text as a last line `rule: <text>` and drops the checks table, so no
+  rule text is lost, and `tm restore` of an older export applies the same fold. Every guide,
+  skill and prompt states what tm now does.
+- Every owned command (`tm task complete`, `release`, `heartbeat`, `review`, `declare`, `tm finding
+  add|close|dispute`, `tm note add`, `tm section append` under a claim, `tm verify replace` and
+  `tm job resume`) renews the lease and is refused without the claim's `--agent` and `--token`.
+- A `tm task start` that is refused with an error counts a failed step, so a repeated refusal
+  reaches `max_step_failures` and the investigation. A `FAILED` node left with no decision gets one
+  again at the next sweep, and one whose decision the owner withdrew is listed as held.
+- An investigation closes only after a change its step reads, or with `tm task complete --unchanged
+  "<cause>"`. The failed decision's options are `abandon` and `reopen`; an earlier `investigate`
+  answer still reopens.
+- `tm task reset` refuses to leave `FAILED` and to re-enter review once a node has been reviewed.
+- `tm import` refuses step-written keys (`kind`, `status`, `outcome`, `verdict`, `review_cycles`,
+  `merge_attempts`, `step_failures`, `investigations`, `resume_at`, `fix_for`, `claimed_from`) and
+  a document that would write over a node that is not `READY`; `tm restore` is exempt.
+- An excluded node holds the files it declares only when it could run this wave, and a hold for a
+  file overlap names the node. `--land-order` refuses a name that is no repository, and a `land_on`
+  with a character outside `[A-Za-z0-9._/-]` is refused.
+- A claim whose write fails after its lease is written is undone, and a cleanup write that fails
+  never hides the claim's or the landing's own outcome.
+- A refusal tm prints to an agent never names an owner-only command as its fix: it names one the
+  agent can run, or says the owner clears it.
+
+### Removed
+
+- The `tm check` group and `tm finding add --rule` are refused, naming what replaces them: a check
+  is a verification row, and a rule is part of the finding's text.
+- An `attestation` section and the `gate_lane` and `soft_depends_on` frontmatter keys are refused by
+  `tm import`, `tm section set` and `tm task update --set`, each naming what replaces it; `tm
+  restore` of an older export skips them and prints one line per kind.
+- The verification run after a target moves, and the `or attest the task` clause of `tm verify run`'s
+  exit-2 message.
+
 ## [0.3.29] - 2026-12-04
 
 ### Added

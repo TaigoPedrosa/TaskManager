@@ -36,6 +36,8 @@ class SnapNode:
     row_break: str | None = None
     # Its own `land_on:` frontmatter as written; validation refuses it anywhere but on a spec.
     land_on: str | None = None
+    # Its `land_order` as stored: the repositories a plan or a spec lands in, first to last.
+    land_order: tuple[str, ...] = ()
     # The branch its chain lands on at the top: its spec's `land_on`, else its repository's
     # `default_branch`.
     top: str = DEFAULT_BRANCH
@@ -114,16 +116,25 @@ class Snapshot:
                 found.extend(self.counted_descendants(child))
         return found
 
-    def inherited_edges(self, node_id: str) -> list[str]:
-        """Every dependency of `node_id` and of each of its ancestors, own first."""
-        return list(self.edge_owners(node_id))
+    def landing_edge(self, node_id: str, dep: str) -> bool:
+        """Whether `node_id`'s edge to `dep` holds only its own landing."""
+        return self.data is not None and (node_id, dep) in self.data.landing_edges
 
-    def edge_owners(self, node_id: str) -> dict[str, str]:
-        """`inherited_edges`, each mapped to the node (itself or an ancestor) that declares it."""
+    def inherited_edges(self, node_id: str, landing: bool = True) -> list[str]:
+        """Every dependency of `node_id` and of each of its ancestors, own first."""
+        return list(self.edge_owners(node_id, landing))
+
+    def edge_owners(self, node_id: str, landing: bool = True) -> dict[str, str]:
+        """`inherited_edges`, each mapped to the node (itself or an ancestor) that declares it.
+        An ancestor's landing edge holds that ancestor's landing alone, so it is never inherited;
+        `landing` keeps the node's own."""
         found: dict[str, str] = {}
         owner: str | None = node_id
         while owner is not None:
+            own = owner == node_id
             for dep in self._edges_by_source.get(owner, ()):
+                if self.landing_edge(owner, dep) and not (own and landing):
+                    continue
                 found.setdefault(dep, owner)
             owner = self.parent(owner)
         return found
@@ -252,6 +263,17 @@ def _with_migration_chain(s: Snapshot, graph: Graph) -> Graph:
             for later in order[i + 1 :]:
                 chained[f"{meeting(s, later, first)}.landed"].add(f"{later}.start")
     return chained
+
+
+def start_waits(s: Snapshot) -> dict[str, set[str]]:
+    """For each node, the steps (`<id>.landed`) its start waits on: every edge's landing and the
+    turn its repository's migration chain grants, as discovery imposes them."""
+    waits: dict[str, set[str]] = {}
+    for vertex, successors in _with_migration_chain(s, _base_graph(s)).items():
+        for successor in successors:
+            if successor.endswith(".start"):
+                waits.setdefault(successor.removesuffix(".start"), set()).add(vertex)
+    return waits
 
 
 def _readable(loop: list[str]) -> list[str]:

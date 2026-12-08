@@ -17,6 +17,7 @@ from lifecycle_estate import (
     unsynced,  # noqa: F401
 )
 from support.clock import FakeClock
+from support.owned import job_tok, proved, tok
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, FindingState, JobState, Merge, Outcome, Status
@@ -96,7 +97,7 @@ def test_a_sync_conflict_is_handed_to_an_agent_who_resolves_and_resumes(tmp_path
     (worktree / "app.py").write_text("both\n")
     git(worktree, "add", "app.py")
     git(worktree, "commit", "-q", "--no-edit")
-    assert landing.resume(first.job) == JobState.SUCCEEDED
+    assert landing.resume(first.job, token=job_tok(landing, first.job)) == JobState.SUCCEEDED
     git(api, "merge-base", "--is-ancestor", "origin/main", "tm/P")
     assert git(api, "show", "tm/P:app.py") == "both"
     assert claims.start("X", "implementer", "s1").action == Action.IMPLEMENT
@@ -206,8 +207,9 @@ def test_a_container_lands_each_repository_in_order_and_only_what_is_left_after_
         "web": str(Path(fix.worktree) / "web"),
     }
     green = commit(Path(fix.worktrees["web"]), "failing.txt", None, "web: gate green again")
-    claims.answer_finding("P", 1, FindingState.CLOSED, green)
-    assert claims.complete("P") == Status.FIXED
+    claims.answer_finding("P", 1, FindingState.CLOSED, green, token=tok(claims, "P"))
+    proved(claims, "P")
+    assert claims.complete("P", token=tok(claims, "P")) == Status.FIXED
 
     again = claims.start("P", "merger", "s1")
     assert again.job is not None
@@ -294,6 +296,33 @@ def test_a_dependency_landed_in_one_repository_syncs_no_other(tmp_path: Path) ->
     units = claims.sync_units(claims._sync_pairs("X", claims.snapshots.build()))
 
     assert units == [("origin/main", "tm/P", "api")]
+
+
+def test_two_dependencies_landed_on_main_ask_for_one_sync_of_the_parent_branch(
+    tmp_path: Path,
+) -> None:
+    claims, _ = lagging_parent(tmp_path)
+    add(claims, "Y2", status=Status.COMPLETED)
+    add(claims, "X3", parent="P", merge=Merge.PARENT, depends=("Y", "Y2"))
+    landed(claims.root / "api", "Y2", "y2.py")
+
+    pairs = claims._sync_pairs("X3", claims.snapshots.build())
+    units = claims.sync_units(pairs)
+
+    assert units == [("origin/main", "tm/P", "api")]
+
+
+def test_two_dependencies_with_different_carriers_fetch_main_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, _ = lagging_parent(tmp_path)
+    add(claims, "Y2", status=Status.COMPLETED)
+    fetched: list[object] = []
+    monkeypatch.setattr(gitops, "fetch", lambda *args: fetched.append(args))
+
+    claims.sync_units([("TOP:main", "P", "Y"), ("TOP:main", "P", "Y2")])
+
+    assert len(fetched) == 1
 
 
 def test_a_sync_that_cannot_be_launched_stops_for_an_agent_instead_of_running_nowhere(

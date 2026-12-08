@@ -28,6 +28,7 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import proved, tok
 
 TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60)
 SPEC_FILE = "f.py"
@@ -82,8 +83,11 @@ def landed_spec(
 
 def reject(claims: Claims, node_id: str) -> None:
     assert claims.start(node_id, "reviewer", "s1").action == Action.REVIEW
-    claims.add_finding(node_id, Severity.BLOCKING, SPEC_FILE, "breaks")
-    assert claims.review(node_id, approve=False, clean=False) == Status.REVIEWED
+    claims.add_finding(node_id, Severity.BLOCKING, SPEC_FILE, "breaks", token=tok(claims, node_id))
+    assert (
+        claims.review(node_id, approve=False, clean=False, token=tok(claims, node_id))
+        == Status.REVIEWED
+    )
 
 
 def claim_fix(claims: Claims, node_id: str) -> Path:
@@ -93,8 +97,9 @@ def claim_fix(claims: Claims, node_id: str) -> Path:
 
 
 def finish_fix(claims: Claims, node_id: str, sha: str) -> None:
-    claims.answer_finding(node_id, 1, FindingState.CLOSED, sha)
-    assert claims.complete(node_id) == Status.FIXED
+    claims.answer_finding(node_id, 1, FindingState.CLOSED, sha, token=tok(claims, node_id))
+    proved(claims, node_id)
+    assert claims.complete(node_id, token=tok(claims, node_id)) == Status.FIXED
 
 
 def remote_holding(tmp_path: Path, api: Path, branch: str) -> Path:

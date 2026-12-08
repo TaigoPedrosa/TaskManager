@@ -371,10 +371,9 @@ _RESUMABLE_FAILURE = Cycle(
     [
         lifecycle.defer,
         lifecycle.abandon,
-        lambda c: lifecycle.reset(c, Status.READY, None),
         lambda c: lifecycle.reopen(c, False),
     ],
-    ids=["defer", "abandon", "reset", "reopen"],
+    ids=["defer", "abandon", "reopen"],
 )
 def test_a_move_out_of_failed_stores_a_node_with_no_resume_at(
     leave: Callable[[Cycle], Cycle],

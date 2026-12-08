@@ -1,13 +1,13 @@
 from pathlib import Path
 
-from test_gate_attribution import PATTERN, claimed, configured, open_estate
+import pytest
+from support.owned import job_tok
+from test_gate_attribution import PATTERN, claimed, open_estate
 
 from taskmanager.core.models import LedgerEvent
 from taskmanager.core.status import JobState
-from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
-from taskmanager.engine.landing import Landing
 
 
 def events(claims: Claims, command: str) -> list[LedgerEvent]:
@@ -15,19 +15,21 @@ def events(claims: Claims, command: str) -> list[LedgerEvent]:
 
 
 def test_a_landing_parks_once_and_each_resume_that_stops_again_records_it_stopped_again(
-    estate: Path,
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims = open_estate(estate, Gate(command="true", failing_pattern=PATTERN))
-    _, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
-    ungated = Landing(
-        estate, configured(None), claims, CacheRepository(claims.nodes.db), claims.jobs, False
-    )
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
 
-    assert ungated.run(job_id) == JobState.NEEDS_AGENT
+    def broken(_job: object) -> str:
+        raise RuntimeError("the merge step broke")
+
+    monkeypatch.setattr(landing, "_build", broken)
+
+    assert landing.run(job_id) == JobState.NEEDS_AGENT
     assert [(e.target_id, e.payload) for e in events(claims, "job parked")] == [
-        ("T1", {"job": job_id, "reason": "no gate"})
+        ("T1", {"job": job_id, "reason": "error"})
     ]
     claims.start("T1", "agent", "s1")
-    assert ungated.resume(job_id) == JobState.NEEDS_AGENT
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
     assert len(events(claims, "job parked")) == 1
     assert len(events(claims, "job stopped again")) == 1

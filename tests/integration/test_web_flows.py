@@ -10,6 +10,8 @@ import pytest
 from click.testing import Result
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketTestSession
+from support.owned import owned_args
+from support.proofs import prove_estate
 from support.repos import copy_repo
 from support.seeds import checkpoint, relocate
 from typer.testing import CliRunner
@@ -22,7 +24,7 @@ runner = CliRunner()
 
 
 def tm(root: Path, *args: str) -> Result:
-    res = runner.invoke(app, [*args, "-C", str(root)])
+    res = runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
     assert res.exit_code == 0, res.output
     return res
 
@@ -37,6 +39,7 @@ def seeded(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> P
     tm(root, "plan", "add", "P", "--spec", "S1", "--slug", "P1")
     tm(root, "task", "add", "t", "--plan", "S1-P1", "--slug", "t")
     tm(root, "task", "update", "S1-P1-t", "--repo", "core")
+    prove_estate(root)
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):

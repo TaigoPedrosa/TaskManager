@@ -21,12 +21,13 @@ import yaml
 from fastapi.testclient import TestClient
 from lifecycle_estate import commit, gated, git, make_repo, push_main
 from support.durations import shared
+from support.proofs import checked
 from support.repos import template
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
     Condition,
     Finding,
@@ -36,7 +37,9 @@ from taskmanager.core.models import (
     Node,
     NodeRelation,
     NodeSection,
+    NodeVerification,
 )
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import (
     IN_STEP,
     Action,
@@ -153,7 +156,7 @@ NOW = T0 + timedelta(days=30)
 NODE_FIELDS = {
     "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "archived", "parent", "children", "deps",
     "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "land", "sched", "files",
-    "findings_open", "verify",
+    "findings_open", "verify_failing",
 }  # fmt: skip
 RUN_FIELDS = {
     "id", "node", "step", "round", "start", "end", "outcome", "agent", "model", "route", "tier",
@@ -209,6 +212,8 @@ class Estate:
             self.relate(parent, node_id, RelationType.CONTAINS)
         for dep in deps:
             self.relate(node_id, dep, RelationType.DEPENDS_ON)
+        if kind == NodeKind.TASK:
+            checked(self.claims.nodes, node_id)
 
     def relate(self, source: str, target: str, kind: RelationType) -> None:
         self.claims.nodes.add_relation(
@@ -343,7 +348,7 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
     assert t["target"] == "release/9"
     assert nodes["OLD-T"]["target"] == "main"
     assert t["rev"] > 0
-    assert t["verify"] is None
+    assert t["verify_failing"] == 0
     assert t["created"] == (T0 + timedelta(minutes=6)).isoformat()
     assert doc["meta"]["estate"] == project_name(e.root) == "Estate Seven"
     assert doc["meta"]["now"] == NOW.isoformat()
@@ -398,24 +403,49 @@ def test_a_spec_whose_archive_stopped_half_way_reads_from_the_hot_store(
     assert [r["id"] for r in doc["runs"]] == [started]
 
 
-def test_open_findings_and_the_last_verification_are_counted(make: Callable[..., Estate]) -> None:
+def test_open_findings_and_the_rows_whose_last_run_failed_are_counted(
+    make: Callable[..., Estate],
+) -> None:
     e = make()
     e.node("T")
     for state in (FindingState.OPEN, FindingState.OPEN, FindingState.CLOSED):
         e.claims.nodes.add_finding(
             Finding(node_id="T", severity=Severity.MINOR, at="a.py:1", breaks="x", state=state)
         )
-    e.log("T", "verification_run", {"passed": False, "count": 2})
-    e.log("T", "verification_run", {"passed": True, "count": 3})
+    rows = []
+    for target in ("a.py", "b.py", "c.py", "d.py"):
+        row = NodeVerification(
+            node_id="T", verification_type=VerificationType.FILE_EXISTS, target_path=target
+        )
+        e.claims.nodes.add_verification(row)
+        rows.append(row)
+
+    def result(row: NodeVerification, passed: bool) -> VerificationRecord:
+        return VerificationRecord(
+            node_id="T",
+            row_key=row.row_key,
+            commit_sha="c0ffee",
+            on_own_branch=True,
+            passed=passed,
+            timed_out=False,
+            ran_at=e.at(),
+            ran_by="t",
+        )
+
+    a, b, c, _ = rows
+    gone = NodeVerification(
+        node_id="T", verification_type=VerificationType.FILE_EXISTS, target_path="gone.py"
+    )
+    e.claims.nodes.add_verification_results(
+        [result(a, True), result(a, False), result(b, False), result(b, True), result(c, False)]
+        + [result(gone, False)]
+    )
 
     node = e.build()["nodes"]["T"]
 
     assert node["findings_open"] == 2
-    assert node["verify"] == {
-        "passed": True,
-        "count": 3,
-        "at": (T0 + timedelta(minutes=3)).isoformat(),
-    }
+    assert node["verify_failing"] == 2
+    assert "verify" not in node
 
 
 # -- runs -------------------------------------------------------------------------------------
@@ -682,12 +712,13 @@ def test_a_containers_own_steps_follow_its_childrens_merges_and_land_after_them(
     doc = e.build()
 
     assert sched(doc, "P") == [[5, "merge", "done"], [6, "review", "done"]]
-    # Its child's merge, not the review after it, is what it lands after.
-    assert sched(doc, "S") == [[6, "merge", "done"], [7, "review", "done"]]
+    # P's review ended before S's merge began, so S's merge runs past it; S still lands after
+    # its child's merge, not the review after it.
+    assert sched(doc, "S") == [[7, "merge", "done"], [8, "review", "done"]]
     assert doc["nodes"]["P"]["land"] == 5
     assert doc["nodes"]["S"]["land"] == 6
     assert doc["nodes"]["C1"]["land"] is None
-    assert doc["meta"]["total"] == 8
+    assert doc["meta"]["total"] == 9
 
 
 # -- waves: now and ahead ---------------------------------------------------------------------
@@ -710,6 +741,60 @@ def test_a_running_step_is_now_one_past_the_last_finished_wave(
     assert doc["meta"]["wave"] == 3
     assert sched(doc, "T") == [[3, "implement", "running"], [4, "merge", "planned"]]
     assert runs_of(doc, "T")[0]["wave"] == 3
+
+
+def test_a_step_that_starts_after_another_ends_is_placed_past_its_wave(
+    make: Callable[..., Estate],
+) -> None:
+    e = make()
+    e.node("S", NodeKind.SPEC)
+    e.node("P", NodeKind.PLAN, parent="S")
+    e.node("D1", parent="P")
+    e.node("D2", parent="P", deps=("D1",))
+    e.node("T", parent="P")
+    e.done("D1", "implement", "merge")
+    e.done("D2", "implement", "merge")
+    e.done("T", "implement", "merge")
+
+    doc = e.build()
+
+    assert sched(doc, "D2") == [[3, "implement", "done"], [4, "merge", "done"]]
+    assert sched(doc, "T") == [[5, "implement", "done"], [6, "merge", "done"]]
+    assert doc["meta"]["wave"] == 7
+
+
+def test_steps_whose_runs_overlap_share_a_wave(make: Callable[..., Estate]) -> None:
+    e = make()
+    e.node("S", NodeKind.SPEC)
+    e.node("A", parent="S")
+    e.node("B", parent="S")
+    e.start("A", "implement")
+    e.start("B", "implement")
+    e.end("A", *END_OF["implement"])
+    e.end("B", *END_OF["implement"])
+
+    doc = e.build()
+
+    assert sched(doc, "A") == [[1, "implement", "done"]]
+    assert sched(doc, "B") == [[1, "implement", "done"]]
+
+
+def test_a_released_attempt_does_not_start_the_step_that_finished_later(
+    make: Callable[..., Estate],
+) -> None:
+    e = make()
+    e.node("S", NodeKind.SPEC)
+    e.node("A", parent="S")
+    e.node("B", parent="S")
+    e.start("A", "implement")
+    e.end("A", "task release", "release", "READY")
+    e.done("B", "implement")
+    e.done("A", "implement")
+
+    doc = e.build()
+
+    assert sched(doc, "B") == [[1, "implement", "done"]]
+    assert sched(doc, "A") == [[2, "implement", "done"]]
 
 
 def test_a_running_steps_later_steps_held_by_a_decision_follow_it(
@@ -807,6 +892,28 @@ def _ready_tasks(e: Estate, count: int, **fields: Any) -> list[str]:
     for task in ids:
         e.node(task, parent="P", status=Status.READY, **fields)
     return ids
+
+
+def test_the_total_is_the_optimistic_schedule_at_the_estate_width(
+    make: Callable[..., Estate],
+) -> None:
+    e = make(config(dispatch=DispatchConfig(slots=30)))
+    tasks: list[str] = []
+    for spec in ("S1", "S2"):
+        e.node(spec, NodeKind.SPEC, status=Status.READY)
+        for i in range(25):
+            e.node(f"{spec}-T{i}", parent=spec, status=Status.READY)
+            tasks.append(f"{spec}-T{i}")
+
+    doc = e.build()
+
+    waves = [w for t in tasks for w, _, _ in sched(doc, t)]
+    assert len(waves) == 100
+    assert max(waves) == 4
+    assert max(Counter(waves).values()) == 30
+    # The last spec's own merge waits for the last task merge, which is wave 4.
+    assert doc["meta"]["total"] == 5
+    assert max(sched(doc, spec)[-1][0] for spec in ("S1", "S2")) == 5
 
 
 def test_simulated_wave_k_is_one_past_the_last_finished_wave_plus_k_minus_one(
@@ -1296,6 +1403,7 @@ def test_decisions_come_from_both_stores_with_their_holds_and_spec(
         "withdrawn_reason": "",
         "attachments": [{"asset": "a.png", "caption": "shot"}],
         "holds": ["TX", "TX2"],
+        "landing": [],
         "subject": "TY",
         "spec": "SY",
         "previous": None,

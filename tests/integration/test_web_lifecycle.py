@@ -146,6 +146,8 @@ def test_a_verb_needs_a_note_and_reset_refuses_a_step_status(web: Web) -> None:
 
 def test_patch_sets_flags_merge_requires_and_land_order_through_validation(web: Web) -> None:
     client, root = web
+    for name in ("api", "web"):
+        (root / name / ".git").mkdir(parents=True)
     # b depends on a; landing a on the parent plan while b still lands on its target would make b's
     # start wait on the plan's landing while the plan's landing waits on b -- a real deadlock
     # the step-graph check refuses (spec S4.4). Moving b onto the same parent target first keeps

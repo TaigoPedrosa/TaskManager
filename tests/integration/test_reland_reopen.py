@@ -30,6 +30,8 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import proved, tok
+from support.proofs import prove_tasks
 
 CONFIG = ProjectConfig(
     repos={
@@ -43,6 +45,7 @@ CONFIG = ProjectConfig(
         )
     }
 )
+
 UNREVIEWED: dict[str, Any] = {"review": False, "fix": False}
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -53,9 +56,9 @@ def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
     return result.exit_code, " ".join(result.output.split())
 
 
-def document(plan: str, task: str) -> dict[str, Any]:
+def document(plan: str, task: str, *, under_stored_spec: bool = False) -> dict[str, Any]:
     return {
-        "spec": {"id": "S", "title": "Spec", **UNREVIEWED},
+        "spec": {"id": "S"} if under_stored_spec else {"id": "S", "title": "Spec", **UNREVIEWED},
         "plans": [
             {
                 "id": plan,
@@ -91,7 +94,8 @@ def build(claims: Claims, landing: Landing, plan: str, task: str, path: str) -> 
     worktree = Path(built.worktree)
     commit(worktree, path, f"{path}\n", f"{task}: {path}")
     declare(claims, task, path)
-    assert claims.complete(task) == Status.IMPLEMENTED
+    proved(claims, task)
+    assert claims.complete(task, token=tok(claims, task)) == Status.IMPLEMENTED
     land(claims, landing, task)
     land(claims, landing, plan)
     return worktree
@@ -101,6 +105,7 @@ def build_landed_spec(root: Path) -> Claims:
     claims = make_estate(root, config=CONFIG)
     code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P1", "S-P1-T")))
     assert code == 0, output
+    prove_tasks(claims.nodes)
     landing = attach_landing(claims)
     build(claims, landing, "S-P1", "S-P1-T", "one.py")
     land(claims, landing, "S")
@@ -128,8 +133,11 @@ def reopen_and_reland(claims: Claims, landing: Landing, *flags: str) -> Path:
     code, output = tm(claims.root, "task", "reopen", "S", "--note", "more", *flags)
     assert code == 0, output
     assert stored(claims, "S").status == Status.READY
-    code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T")))
+    code, output = tm(
+        claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T", under_stored_spec=True))
+    )
     assert code == 0, output
+    prove_tasks(claims.nodes)
     worktree = build(claims, landing, "S-P2", "S-P2-T", "two.py")
     land(claims, landing, "S")
     return worktree
@@ -147,14 +155,18 @@ def test_a_reopened_spec_lands_its_new_child_as_one_more_commit_and_the_branch_p
     assert code == 0, output
     assert stored(claims, "S").status == Status.READY
     assert not git(api, "branch", "--list", "tm/S@*")
-    code, output = tm(claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T")))
+    code, output = tm(
+        claims.root, "import", stdin=json.dumps(document("S-P2", "S-P2-T", under_stored_spec=True))
+    )
     assert code == 0, output
+    prove_tasks(claims.nodes)
     built = claims.start("S-P2-T", "agent", "s1")
     assert built.action == Action.IMPLEMENT and built.worktree is not None
     assert git(Path(built.worktree), "merge-base", "--is-ancestor", moved, "HEAD") == ""
     commit(Path(built.worktree), "two.py", "two\n", "S-P2-T: two.py")
     declare(claims, "S-P2-T", "two.py")
-    assert claims.complete("S-P2-T") == Status.IMPLEMENTED
+    proved(claims, "S-P2-T")
+    assert claims.complete("S-P2-T", token=tok(claims, "S-P2-T")) == Status.IMPLEMENTED
     land(claims, landing, "S-P2-T")
     land(claims, landing, "S-P2")
 

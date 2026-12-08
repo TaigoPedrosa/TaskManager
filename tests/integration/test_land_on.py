@@ -31,6 +31,8 @@ from lifecycle_estate import (
     stored,
     unsynced,  # noqa: F401
 )
+from support.owned import proved, tok
+from support.proofs import prove_tasks
 
 RELEASE = "release/x"
 # Run from the tm root, it records each ref a run hands it.
@@ -103,6 +105,7 @@ def estate(tmp_path: Path) -> Estate:
     for document in (RELEASED, DEFAULTED):
         code, out = tm(claims.root, "import", stdin=json.dumps(document))
         assert code == 0, out
+    prove_tasks(claims.nodes)
     return claims, attach_landing(claims)
 
 
@@ -112,13 +115,14 @@ def implement(claims: Claims, node_id: str, path: str) -> None:
     assert result.worktree is not None
     commit(Path(result.worktree), path, f"{node_id}\n", f"{node_id}: {path}")
     declare(claims, node_id, path)
-    assert claims.complete(node_id) == Status.IMPLEMENTED
+    proved(claims, node_id)
+    assert claims.complete(node_id, token=tok(claims, node_id)) == Status.IMPLEMENTED
 
 
 def review(claims: Claims, node_id: str) -> tuple[str | None, str | None]:
     result = claims.start(node_id, "reviewer", "s1")
     assert result.action == Action.REVIEW, result
-    claims.review(node_id, approve=True, clean=True)
+    claims.review(node_id, approve=True, clean=True, token=tok(claims, node_id))
     return result.branch, result.base
 
 

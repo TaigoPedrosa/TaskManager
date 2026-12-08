@@ -17,8 +17,8 @@ _RUNS = {
     "board": "tm web",
     "design": "tm decision list",
     "init": "tm doctor",
-    "plan": "tm decision list",
-    "task": "tm task start",
+    "plan": "tm decision add",
+    "task": "tm run list",
     "tm": "tm $ARGUMENTS",
 }
 

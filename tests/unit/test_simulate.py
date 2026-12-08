@@ -1,12 +1,14 @@
 """Unit tests for `engine.simulate`: `depth` waves out from a live snapshot, each node's step
 assumed to succeed."""
 
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import LifecycleError
@@ -58,6 +60,8 @@ class Estate:
                     source_id=node_id, target_id=dep, relation_type=RelationType.DEPENDS_ON
                 )
             )
+        if kind == NodeKind.TASK:
+            checked(self.nodes, node_id)
         return node
 
     def lease(
@@ -100,7 +104,7 @@ def test_wave_one_matches_candidates_and_select_on_the_live_snapshot(world: Esta
     world.add("T2", priority=10)
     snap = world.snap()
     found, held = selection.candidates(snap, None)
-    expected = selection.select(found, snap, 10, 10, strong=["strong"])
+    expected = selection.select(found, snap, 10, {"strong": 10}, strong=["strong"])
 
     waves = simulate(snap, depth=1, size=10, max_strong=10, specs=None)
 
@@ -148,7 +152,7 @@ def test_a_reserved_id_is_not_chosen_and_takes_its_declared_files_from_wave_one(
     waves = simulate(world.snap(), depth=1, size=10, max_strong=10, specs=None, reserved=["T1"])
 
     assert [e.id for e in waves[0].entries] == ["T3"]
-    assert waves[0].held == ["T2: declared_files overlap a node chosen this wave"]
+    assert waves[0].held == ["T2: declared_files overlap T1"]
 
 
 def test_a_reserved_id_is_offered_from_wave_two(world: Estate) -> None:
@@ -237,6 +241,9 @@ def test_a_reserved_node_the_lifecycle_cannot_read_still_fills_a_slot_of_wave_on
         return real(node, snap, models)
 
     monkeypatch.setattr(selection, "next_step", unreadable)
+    monkeypatch.setattr(
+        sys.modules["taskmanager.engine.selection.candidates"], "next_step", unreadable
+    )
 
     waves = simulate(world.snap(), depth=1, size=2, max_strong=2, specs=None, reserved=["R"])
 

@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
@@ -87,7 +88,8 @@ def test_the_full_variant_holds_the_records_a_node_can_carry(full: dict[str, Any
     assert bodies["S1-P1-landed"]["notes"]
     assert bodies["S1-P1-blocked"]["conditions"]
     assert bodies["S1-P1-ready"]["node"]["frontmatter"]["attachments"]
-    assert nodes["S1-P1-ready"]["verify"]["passed"] is True
+    assert bodies["S1-P1-ready"]["verifications"][0]["last"]["passed"] is True
+    assert nodes["S1-P1-ready"]["verify_failing"] == 0
     assert nodes["OLD"]["archived"] is True
     assert runs(full, node="OLD-P-t")
     assert bodies["OLD"]["node"]["id"] == "OLD"
@@ -250,3 +252,42 @@ def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_th
         ), node_id
     assert nodes["S1-P2-inherited"]["blocked_by"] == [["S1-P1-implementing", "inherited"]]
     assert nodes["S1-P1-overlap"]["blocked_by"] == [["S1-P1-implementing", "overlap"]]
+
+
+def test_a_seed_whose_archive_of_old_fails_stops_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = load()
+    failures = [sqlite3.OperationalError("database is locked")]
+
+    def locked(root: Path, spec: str) -> None:
+        if failures:
+            raise failures.pop()
+
+    monkeypatch.setattr(module, "archive_spec", locked)
+
+    with pytest.raises(RuntimeError, match=r"archive OLD: .*database is locked"):
+        module.seed(tmp_path, "full")
+
+
+def test_the_seed_archives_old_while_no_landing_job_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = load()
+    archive = module.archive_spec
+    live: list[list[str]] = []
+
+    def watched(root: Path, spec: str) -> None:
+        db = module.DatabaseManager(root / ".taskmanager")
+        with db.get_state_connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE state = ?", (module.JobState.RUNNING.value,)
+            ).fetchall()
+        live.append([r[0] for r in rows])
+        archive(root, spec)
+
+    monkeypatch.setattr(module, "archive_spec", watched)
+
+    module.seed(tmp_path, "full")
+
+    assert live == [[]]

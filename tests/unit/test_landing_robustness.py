@@ -1,12 +1,15 @@
+import runpy
 import shutil
 import signal
 import sqlite3
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 from lifecycle_estate import add
 from support.clock import FakeClock
+from support.owned import job_tok
 from support.repos import git
 from test_gate_attribution import PATTERN, claimed, open_estate
 
@@ -20,6 +23,7 @@ from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import worktree_entries
 from taskmanager.engine.landing import Landing
+from taskmanager.engine.landing import jobs as jobs_module
 from taskmanager.engine.operations import OperationError
 
 GATE = Gate(command="true", failing_pattern=PATTERN, timeout=60)
@@ -71,7 +75,7 @@ def test_a_resume_that_loses_the_swap_leaves_the_winners_worktree_in_place(
     monkeypatch.setattr(claims, "own", own_then_lose)
 
     with pytest.raises(OperationError, match="moved while it was being resumed"):
-        landing.resume(job_id)
+        landing.resume(job_id, token=job_tok(landing, job_id))
 
     assert worktree.exists()
 
@@ -83,7 +87,7 @@ def test_a_resume_from_error_restarts_when_the_worktree_was_replaced_by_hand(
     shutil.rmtree(worktree)
     worktree.mkdir()
 
-    assert landing.resume(job_id) == JobState.SUCCEEDED
+    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
 
 
 def test_a_landing_stopped_from_outside_removes_its_worktree(
@@ -129,6 +133,26 @@ def test_the_landing_process_turns_sigterm_into_an_exit(
     assert stopped.value.code == 128 + signal.SIGTERM
 
 
+def test_the_landing_module_run_as_a_script_exits_with_the_status_of_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Stub:
+        def run(self, _job_id: str) -> JobState:
+            return JobState.SUCCEEDED
+
+    previous = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(Landing, "open", lambda _root, actor=None: Stub())
+    monkeypatch.setattr(sys, "argv", ["landing", "run", "job-1", "--root", str(tmp_path)])
+    try:
+        with pytest.raises(SystemExit) as exit_:
+            runpy.run_module("taskmanager.engine.landing", run_name="__main__")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    assert exit_.value.code == 0
+    assert capsys.readouterr().out.strip() == str(JobState.SUCCEEDED)
+
+
 def test_a_failed_heartbeat_does_not_end_the_ones_after_it(
     estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,7 +167,7 @@ def test_a_failed_heartbeat_does_not_end_the_ones_after_it(
             raise sqlite3.OperationalError("database is locked")
         second.set()
 
-    monkeypatch.setattr(landing_module, "HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(jobs_module, "HEARTBEAT_SECONDS", 0.01)
     monkeypatch.setattr(claims, "heartbeat", heartbeat)
 
     with landing._beating("T1"):
@@ -195,7 +219,7 @@ def test_a_baseline_is_cached_only_when_it_says_what_the_target_does(
 def test_a_baseline_another_landing_runs_is_waited_for_on_the_landing_s_clock(
     estate: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock, served: bool
 ) -> None:
-    clock.into("taskmanager.engine.landing")
+    clock.into("taskmanager.engine.landing.jobs", "taskmanager.engine.landing.gate")
     claims = open_estate(estate, GATE)
     cache = cache_of(claims)
     job = baseline_job(claims)
@@ -217,7 +241,7 @@ def test_a_baseline_another_landing_runs_is_waited_for_on_the_landing_s_clock(
     found = landing._baseline(job, GATE)
 
     assert found == (theirs if served else ours)
-    assert len(waits) == (1 if served else GATE.timeout + landing_module.LOCK_WAIT_SECONDS + 1)
+    assert len(waits) == (1 if served else GATE.timeout + jobs_module.LOCK_WAIT_SECONDS + 1)
 
 
 def test_a_resumed_landing_drops_its_own_locked_cut(

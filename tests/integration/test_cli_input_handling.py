@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import _parse_import, app
+from taskmanager.cli.commands.import_ import _parse_import
+from taskmanager.cli.main import app
 from taskmanager.core.enums import ImportFormat
 
 pytest_plugins = ["integration.cli_graph"]
@@ -37,10 +38,10 @@ def test_section_set_with_an_explicit_empty_content_still_clears_it(graph: Path)
     )
 
 
-def test_section_get_without_a_key_prints_a_markup_looking_id_verbatim(graph: Path) -> None:
+def test_section_get_of_an_unknown_node_prints_a_markup_looking_id_verbatim(graph: Path) -> None:
     res = runner.invoke(app, ["section", "get", "[x]", "-C", str(graph)])
 
-    assert res.exit_code == 0, res.output
+    assert res.exit_code == 1, res.output
     assert "'[x]'" in res.output
 
 

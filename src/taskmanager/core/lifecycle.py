@@ -21,6 +21,8 @@ class Cycle:
     on_target: bool = False
     investigations: int = 0
     resume_at: Status | None = None
+    # A fix closed with a blocking finding disputed; only a verdict reads the dispute.
+    fix_disputed: bool = False
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,10 @@ def next_action(c: Cycle) -> Action | None:
         case Status.REVIEWED:
             return _after_review(c)
         case Status.FIXED:
-            # Only a sensitive fix is re-reviewed; every other fix, and any fix of minor
-            # findings, lands as it is.
+            # A disputed blocking finding is re-reviewed on any node; otherwise only a sensitive
+            # fix is, and every other fix, and any fix of minor findings, lands as it is.
+            if c.fix_disputed:
+                return Action.REVIEW
             return Action.REVIEW if c.sensitive and c.fix_for != Outcome.APPROVE else Action.MERGE
         case Status.LANDED:
             # A landing completes a node with review off; nothing reviews one stored at LANDED.
@@ -210,9 +214,10 @@ def advance(c: Cycle, event: Event, caps: Caps) -> Cycle:
             return _progress(c, Status.FIXED)
         case (Status.REVIEWING, Event.APPROVE):
             done = c.claimed_from == Status.LANDED and not _minor_fix_owed(c)
-            return _progress(c, Status.COMPLETED if done else Status.REVIEWED, Outcome.APPROVE)
+            read = replace(c, fix_disputed=False)
+            return _progress(read, Status.COMPLETED if done else Status.REVIEWED, Outcome.APPROVE)
         case (Status.REVIEWING, Event.REJECT):
-            return _rejected(c, caps)
+            return _rejected(replace(c, fix_disputed=False), caps)
         case (Status.MERGING, Event.LANDED):
             landed = replace(c, on_target=True)
             if _review_owed(c):
@@ -305,9 +310,20 @@ def reset(c: Cycle, to: Status, outcome: Outcome | None) -> Cycle:
         raise LifecycleError(
             f"a node at {c.status} is in a step: wait for it to end, or stop it, then reset"
         )
+    if c.status == Status.FAILED:
+        raise LifecycleError(
+            "a FAILED node leaves it through `tm task reopen`, which is the owner's: reset "
+            "does not retry it"
+        )
     if to not in _RESET_TARGETS:
         raise LifecycleError(
             f"reset goes to READY, IMPLEMENTED, REVIEWED, FIXED, LANDED or COMPLETED, not {to}"
+        )
+    if to in (Status.IMPLEMENTED, Status.REVIEWED) and c.review_cycles > 0:
+        raise LifecycleError(
+            f"this node has been reviewed {c.review_cycles} time(s): a reset to {to} would buy "
+            "another review without a count; reset it to READY, FIXED, LANDED or COMPLETED, or "
+            "reopen it"
         )
     if to in (Status.REVIEWED, Status.FIXED) and outcome is None:
         raise LifecycleError(f"a reset to {to} needs --outcome")

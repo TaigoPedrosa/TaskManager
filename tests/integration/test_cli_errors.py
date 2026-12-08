@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import typer.main
 from click.testing import Result
+from support.proofs import prove_estate
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -224,16 +225,6 @@ def test_a_config_naming_another_secret_refuses_index_in_one_line_and_leaves_fts
     assert status.exit_code == 0, status.output
 
 
-def test_the_overview_says_how_to_turn_on_search_by_meaning(root: Path) -> None:
-    res = tm(root, "guide", "overview")
-
-    assert res.exit_code == 0, res.output
-    search = res.stdout.split("\n## Search\n", 1)[1].split("\n## ", 1)[0]
-    assert "`tm config set embeddings.provider local`" in search
-    assert "`openai`" in search
-    assert "`tm index`" in search
-
-
 def test_audit_names_the_agent_that_closed_a_step_as_its_actor(tmp_path: Path) -> None:
     origin = tmp_path / "core.git"
     git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
@@ -270,11 +261,16 @@ def test_audit_names_the_agent_that_closed_a_step_as_its_actor(tmp_path: Path) -
         encoding="utf-8",
     )
     assert tm(tmp_path, "import", "-f", str(plan)).exit_code == 0
+    prove_estate(tmp_path)
+
+    worktrees: dict[str, str] = {}
 
     def claim(node: str, agent: str) -> str:
         res = tm(tmp_path, "task", "start", node, "--agent", agent, "--session", "s", "--json")
         assert res.exit_code == 0, res.output
-        token: str = json.loads(res.stdout)["token"]
+        started = json.loads(res.stdout)
+        worktrees[node] = started["worktree"]
+        token: str = started["token"]
         return token
 
     def run(*argv: str) -> None:
@@ -282,6 +278,12 @@ def test_audit_names_the_agent_that_closed_a_step_as_its_actor(tmp_path: Path) -
         assert res.exit_code == 0, res.output
 
     token = claim("S1-P1-a", "builder")
+    git(
+        Path(worktrees["S1-P1-a"]),
+        *("-c", "user.email=ci@example.com", "-c", "user.name=CI"),
+        *("commit", "-q", "--allow-empty", "-m", "work"),
+    )
+    run("verify", "run", "S1-P1-a", "--ref", "tm/S1-P1-a")
     run("task", "complete", "S1-P1-a", "--agent", "builder", "--token", token)
     token = claim("S1-P1-a", "reviewer")
     run(

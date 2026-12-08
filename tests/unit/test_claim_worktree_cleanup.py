@@ -18,10 +18,11 @@ from lifecycle_estate import (  # noqa: F401
     stored,
     unsynced,
 )
+from support.owned import tok
 
 from taskmanager.core.status import Action, Status
-from taskmanager.engine import claims as claims_module
-from taskmanager.engine.claims import ClaimResult, Claims
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.git import GitManager, worktree_entries
 from taskmanager.engine.operations import OperationError
@@ -128,16 +129,16 @@ def test_a_start_that_finishes_after_its_claim_was_released_leaves_no_lease_of_i
         assert proceed.wait(10), "the test never let the checkout finish"
         return made
 
-    monkeypatch.setattr(claims_module.GitManager, "create_worktree", slow)
+    monkeypatch.setattr(GitManager, "create_worktree", slow)
     result: list[object] = []
     late = threading.Thread(
         target=lambda: result.append(claims.start("T1", "a1", "s1", worktree_dir=wt))
     )
     late.start()
     assert checked_out.wait(10), "the start never reached its checkout"
-    claims.release("T1")
+    claims.release("T1", token=tok(claims, "T1"))
     if successor:
-        monkeypatch.setattr(claims_module.GitManager, "create_worktree", real)
+        monkeypatch.setattr(GitManager, "create_worktree", real)
         assert claims.start("T1", "a2", "s2", worktree_dir=wt).action == Action.IMPLEMENT
     proceed.set()
     late.join(10)
@@ -166,14 +167,14 @@ def test_a_late_implement_start_leaves_a_branch_that_already_holds_a_commit(
         assert proceed.wait(10), "the test never let the checkout finish"
         return made
 
-    monkeypatch.setattr(claims_module.GitManager, "create_worktree", slow)
+    monkeypatch.setattr(GitManager, "create_worktree", slow)
     result: list[object] = []
     late = threading.Thread(
         target=lambda: result.append(claims.start("T1", "a1", "s1", worktree_dir=wt))
     )
     late.start()
     assert checked_out.wait(10), "the start never reached its checkout"
-    claims.release("T1")
+    claims.release("T1", token=tok(claims, "T1"))
     proceed.set()
     late.join(10)
     assert not late.is_alive()
@@ -326,12 +327,12 @@ def test_an_undo_after_the_lease_moved_leaves_the_new_claim_as_it_is(
     real = GitManager.create_worktree
 
     def replace_then_raise(self: GitManager, *args: object, **kwargs: object) -> Path:
-        monkeypatch.setattr(claims_module.GitManager, "create_worktree", real)
-        claims.release("T1")
+        monkeypatch.setattr(GitManager, "create_worktree", real)
+        claims.release("T1", token=tok(claims, "T1"))
         assert claims.start("T1", "a2", "s2", worktree_dir=wt).action == Action.IMPLEMENT
         raise OperationError("cut failed", 409)
 
-    monkeypatch.setattr(claims_module.GitManager, "create_worktree", replace_then_raise)
+    monkeypatch.setattr(GitManager, "create_worktree", replace_then_raise)
 
     with pytest.raises(OperationError, match="claim of T1 undone"):
         start(claims, wt)

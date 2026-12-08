@@ -11,6 +11,7 @@ from support.seeds import checkpoint
 from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.archive import _ensure_archive
+from taskmanager.engine.claims.start import ClaimsStart
 
 FAILING_PATTERN = r"^(FAIL \S+)$"
 
@@ -53,3 +54,10 @@ def memory_estate(estate: Path) -> DatabaseManager:
     """The code opens each database by file path, so no `:memory:` connection reaches it: the
     manager runs over the copy."""
     return DatabaseManager(estate / ".taskmanager")
+
+
+@pytest.fixture(autouse=True)
+def _gates_proved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spec's first claim waits for a baseline of its gate at the target, which a test of any
+    other behaviour would have to run first; a test of that wait defines this fixture itself."""
+    monkeypatch.setattr(ClaimsStart, "gate_unproved", lambda self, node, snap: None)

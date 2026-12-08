@@ -1,5 +1,4 @@
 import gc
-import json
 import shutil
 import sqlite3
 from contextlib import contextmanager
@@ -8,13 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from import_seed import seed_import
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
-    Check,
     Condition,
     Finding,
     Job,
@@ -23,10 +22,11 @@ from taskmanager.core.models import (
     Node,
     NodeRelation,
     NodeSection,
+    NodeVerification,
     Note,
 )
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import (
-    CheckResult,
     FindingState,
     JobKind,
     JobState,
@@ -234,9 +234,11 @@ def test_build_bodies_carries_each_finding_with_its_answer(estate: Estate) -> No
             "severity": "blocking",
             "at": "a.py:f",
             "breaks": "blocking",
-            "rule": None,
             "state": "open",
             "answer": None,
+            "tip": None,
+            "ruling": None,
+            "ruled_by": None,
         },
         {
             "number": 2,
@@ -244,32 +246,27 @@ def test_build_bodies_carries_each_finding_with_its_answer(estate: Estate) -> No
             "severity": "minor",
             "at": "a.py:f",
             "breaks": "minor",
-            "rule": None,
             "state": "disputed",
             "answer": "why",
+            "tip": None,
+            "ruling": None,
+            "ruled_by": None,
         },
     ]
     assert bodies["T2"]["findings"] == []
 
 
-def test_build_bodies_carries_each_check_and_note_in_order(estate: Estate) -> None:
+def test_build_bodies_carries_each_note_in_order(estate: Estate) -> None:
     estate.add("T1")
     estate.add("T2")
-    estate.node_repo.add_check(Check(node_id="T1", deleted="a.py:g", result=CheckResult.GREEN))
-    estate.node_repo.add_check(
-        Check(node_id="T1", deleted="a.py:g", result=CheckResult.RED, test="test_g")
-    )
     for text in ("first", "second"):
         estate.node_repo.add_note(Note(node_id="T1", text=text))
 
     bodies = build_bodies(estate.view(), ["T1", "T2"], repos=estate.repos())
 
-    assert bodies["T1"]["checks"] == [
-        {"number": 1, "deleted": "a.py:g", "result": "green", "test": None},
-        {"number": 2, "deleted": "a.py:g", "result": "red", "test": "test_g"},
-    ]
     assert bodies["T1"]["notes"] == ["first", "second"]
-    assert (bodies["T2"]["checks"], bodies["T2"]["notes"]) == ([], [])
+    assert bodies["T2"]["notes"] == []
+    assert "checks" not in bodies["T1"]
 
 
 def test_build_bodies_reads_a_conditions_cached_result(estate: Estate) -> None:
@@ -409,8 +406,8 @@ def test_body_items_with_no_prior_body_reports_every_section_and_part() -> None:
         "verifications",
         "conditions",
         "findings",
-        "checks",
         "notes",
+        "decisions",
         "steps",
         "jobs",
         "lease",
@@ -499,6 +496,43 @@ def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
     assert cold["end_id"].startswith("a")
 
 
+def test_each_verification_carries_its_rows_latest_result_or_none(estate: Estate) -> None:
+    estate.add("T1")
+    rows = []
+    for target in ("a.py", "b.py"):
+        row = NodeVerification(
+            node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path=target
+        )
+        estate.node_repo.add_verification(row)
+        rows.append(row)
+
+    def result(passed: bool, hour: int) -> VerificationRecord:
+        return VerificationRecord(
+            node_id="T1",
+            row_key=rows[0].row_key,
+            commit_sha=f"{hour:040x}",
+            on_own_branch=passed,
+            passed=passed,
+            timed_out=False,
+            ran_at=datetime(2026, 12, 1, hour, tzinfo=UTC),
+            ran_by="cli",
+        )
+
+    estate.node_repo.add_verification_results([result(False, 9), result(True, 10)])
+
+    ran, never = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]["verifications"]
+
+    assert ran["last"] == {
+        "commit_sha": f"{10:040x}",
+        "on_own_branch": True,
+        "passed": True,
+        "timed_out": False,
+        "ran_at": "2026-12-01T10:00:00Z",
+        "ran_by": "cli",
+    }
+    assert never["last"] is None
+
+
 # Every table that holds a node's records, and the body part the web draws them from. A table
 # added without a part here fails, so a record a step newly writes cannot go unseen.
 _PART_OF_TABLE = {
@@ -506,10 +540,10 @@ _PART_OF_TABLE = {
     "node_sections": "sections",
     "node_relations": "dependency_details",
     "node_verifications": "verifications",
+    "verification_results": "verifications",
     "node_conditions": "conditions",
     "condition_results": "conditions",
     "node_findings": "findings",
-    "node_checks": "checks",
     "node_notes": "notes",
     "ledger_events": "steps",
     "jobs": "jobs",
@@ -550,12 +584,75 @@ def test_build_bodies_carries_a_nodes_investigation_count_and_where_it_resumes(
     ):
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
     task = {"id": "S1-P1-T1", "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
-    document = tmp_path / "doc.json"
-    document.write_text(json.dumps({"plans": [{"id": "S1-P1", "tasks": [task]}]}))
-    res = runner.invoke(app, ["import", "-f", str(document), "-C", str(tmp_path)])
-    assert res.exit_code == 0, res.output
+    seed_import(tmp_path, {"plans": [{"id": "S1-P1", "tasks": [task]}]})
     estate = Estate(tmp_path)
 
     body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
 
     assert (body["node"]["investigations"], body["node"]["resume_at"]) == (2, "REVIEWED")
+
+
+def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_waited_on(
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+    for args in (
+        ["init"],
+        ["spec", "add", "Spec", "--slug", "S1"],
+        ["plan", "add", "Plan", "--spec", "S1", "--slug", "P1"],
+        ["task", "add", "Task", "--plan", "S1-P1", "--slug", "T1"],
+        ["decision", "add", "Which plan?", "--option", "go|Go now|", "--blocks", "S1-P1"],
+        ["decision", "add", "Land now?", "--option", "go|Go now|", "--blocks-landing", "S1-P1-T1"],
+        ["decision", "add", "Still open?", "--blocks", "S1-P1-T1"],
+    ):
+        assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
+    estate = Estate(tmp_path)
+    by_title = {n.title: n.id for n in estate.node_repo.list_nodes(kind=NodeKind.DECISION)}
+    first, second = by_title["Which plan?"], by_title["Land now?"]
+    for decision, note in ((first, "Cheaper."), (second, "Friday.")):
+        args = ["decision", "answer", decision, "--option", "go", "--note", note]
+        assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
+
+    body = build_bodies(estate.view(), ["S1-P1-T1", "S1"], repos=estate.repos())
+
+    assert {d["id"]: (d["note"], d["stage"]) for d in body["S1-P1-T1"]["decisions"]} == {
+        first: ("Cheaper.", "claim"),
+        second: ("Friday.", "landing"),
+    }
+    assert body["S1"]["decisions"] == []
+
+
+def test_build_bodies_carries_the_ruling_a_decision_answered_through_the_cli_gave_a_finding(
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+
+    def tm(*args: str) -> str:
+        done = runner.invoke(app, [*args, "-C", str(tmp_path)])
+        assert done.exit_code == 0, done.output
+        return done.stdout
+
+    for args in (
+        ["init"],
+        ["spec", "add", "Spec", "--slug", "S1"],
+        ["plan", "add", "Plan", "--spec", "S1", "--slug", "P1"],
+        ["task", "add", "Task", "--plan", "S1-P1", "--slug", "T1"],
+    ):
+        tm(*args)
+    finding = {"number": 1, "severity": "blocking", "at": "a.py:f", "breaks": "drops a row"}
+    seed_import(
+        tmp_path, {"plans": [{"id": "S1-P1", "tasks": [{"id": "S1-P1-T1", "findings": [finding]}]}]}
+    )
+    raised = tm(
+        "decision", "add", "Does it stand?", "--findings", "S1-P1-T1#1",
+        "--option", "drop|It does not|||dismissed",
+    )  # fmt: skip
+    decision = raised.split("Raised decision ")[1].split()[0]
+    tm("decision", "answer", decision, "--option", "drop")
+    estate = Estate(tmp_path)
+
+    body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
+
+    assert [(f["state"], f["ruling"], f["ruled_by"]) for f in body["findings"]] == [
+        ("closed", "dismissed", decision)
+    ]

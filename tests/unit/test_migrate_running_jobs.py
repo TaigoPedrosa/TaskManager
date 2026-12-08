@@ -23,7 +23,7 @@ from taskmanager.db import utils as db_utils
 from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 from taskmanager.db.utils import PS_TIMEOUT_SECONDS, job_process_alive
 from taskmanager.engine.archive import archive_path
-from taskmanager.engine.claims import _stop_process
+from taskmanager.engine.claims.core import _stop_process
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 NODES = ("N1", "N2")

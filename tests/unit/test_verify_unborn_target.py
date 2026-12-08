@@ -29,7 +29,7 @@ def build(root: Path, remote: str | None = "origin") -> Claims:
         root, config=ProjectConfig(repos={"api": RepoConfig(push=True, remote=remote)})
     )
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "T1", parent="S")
+    add(claims, "T1", parent="S", checks=False)
     claims.ops.update_node("S", frontmatter_set={"land_on": TARGET})
     claims.nodes.add_verification(
         NodeVerification(
@@ -130,7 +130,7 @@ def test_a_landing_ref_that_does_not_resolve_is_named_with_the_own_branch_tried(
     claims = claims_on(
         estate, config=ProjectConfig(repos={"api": RepoConfig(push=True, default_branch="trunk")})
     )
-    add(claims, "T1")
+    add(claims, "T1", checks=False)
     claims.nodes.add_verification(
         command("T1", 'git -C api rev-parse --verify --quiet "$TM_VERIFY_REF"')
     )
@@ -160,7 +160,7 @@ def test_with_no_remote_a_plan_s_command_reads_the_plan_s_own_branch(estate: Pat
     add(claims, "T2", parent="P")
     on_branch(api, "tm/P", "g.py", "x\n", base="main")
 
-    assert messages(claims, "P") == (True, ["tm/P"])
+    assert messages(claims, "P") == (True, ["tm/P", "File absent (git ref main in api)"])
 
 
 def test_a_plan_with_no_repository_yet_still_runs_its_commands(estate: Path) -> None:
@@ -179,3 +179,18 @@ def test_a_plan_with_no_repository_yet_still_runs_its_commands(estate: Path) -> 
             ),
         ],
     )
+
+
+def test_a_plan_with_no_task_yet_reads_the_repository_it_names(estate: Path) -> None:
+    claims = build(estate, remote=None)
+    api = lose_remote(claims)
+    add(claims, "P", NodeKind.PLAN, parent="S")
+    claims.ops.update_node("P", repo="api")
+    claims.nodes.add_verification(
+        NodeVerification(
+            node_id="P", verification_type=VerificationType.FILE_EXISTS, target_path="api/g.py"
+        )
+    )
+    on_branch(api, "tm/P", "g.py", "x\n", base="main")
+
+    assert messages(claims, "P") == (True, ["File exists (git ref tm/P in api)"])

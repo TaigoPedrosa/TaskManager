@@ -98,12 +98,12 @@ def test_every_kind_of_node_is_offered_with_its_next_step_model_and_requirements
     assert chosen(data) == [("T2", "merge"), ("P1", "review"), ("T1", "implement")]
     by_id = {entry["id"]: entry for entry in data["chosen"]}
     assert (by_id["P1"]["route"], by_id["T1"]["route"], by_id["T2"]["route"]) == (
-        "standard",
+        "strong",
         "claude-haiku-4",
         "standard",
     )
     assert (by_id["P1"]["model"], by_id["T1"]["model"], by_id["T2"]["model"]) == (
-        "sonnet",
+        "opus",
         "claude-haiku-4",
         "sonnet",
     )
@@ -190,7 +190,7 @@ def test_slots_strong_slots_exclusions_and_file_overlap_shape_the_batch(estate: 
     data = batch(claims, slots=2, max_strong=0, exclude=["T4"])
 
     assert chosen(data) == [("T1", "implement"), ("T5", "implement")]
-    assert "T2: declared_files overlap a node chosen this wave" in data["held"]
+    assert "T2: declared_files overlap T1" in data["held"]
     assert "T3: no free strong-model slot" in data["held"]
     assert "T4: excluded by args" in data["held"]
     assert data["waiting_for_slot"] == 1

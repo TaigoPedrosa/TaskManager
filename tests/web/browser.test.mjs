@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -307,3 +307,27 @@ test('a page shares the process Chrome, and close ends its page and its server b
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`));
   } finally { await second.close(); }
 });
+
+for (const signal of ['SIGKILL', 'SIGTERM']) {
+  for (const own of [false, true]) {
+    test(`a test process ended by ${signal} takes its ${own ? 'own' : 'shared'} Chrome with it`, async () => {
+      const script = `import { openPage } from ${JSON.stringify(new URL('./browser.mjs', import.meta.url).href)};
+        const page = await openPage({ html: '<p>x</p>', own: ${own} });
+        console.log(page.pid + ' ' + page.userDataDir);
+        setInterval(() => {}, 1000);`;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+      try {
+        const line = await new Promise((resolve, reject) => {
+          let out = '';
+          child.stdout.on('data', (d) => { out += d; if (out.includes('\n')) resolve(out.trim()); });
+          child.once('exit', () => reject(new Error('child exited before opening a page')));
+        });
+        const [pid, dir] = [Number(line.split(' ')[0]), line.slice(line.indexOf(' ') + 1)];
+        assert.ok(alive(pid));
+        child.kill(signal);
+        await gone(pid);
+        await waitFor(() => !existsSync(dir), 'the profile directory to be removed', 5000);
+      } finally { child.kill('SIGKILL'); }
+    });
+  }
+}

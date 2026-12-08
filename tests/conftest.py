@@ -6,11 +6,15 @@ the `GITHUB_ACTIONS` every CI run sets, would otherwise split `Imported Plan 1` 
 line with escape codes and turn every plain-text assertion on rich output red.
 """
 
+import gc
 import os
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from support.ramdisk import point_tempdir_at, ram_tempdir
+from typer.testing import CliRunner
 
 pytest_plugins = [
     "support.clock",
@@ -31,6 +35,7 @@ os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
 os.environ["GIT_CONFIG_COUNT"] = "1"
 os.environ["GIT_CONFIG_KEY_0"] = "user.useConfigOnly"
 os.environ["GIT_CONFIG_VALUE_0"] = "true"
+point_tempdir_at(ram_tempdir())
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -86,3 +91,50 @@ def _no_codegraph_but_the_tests_own(
         return found if Path(found).resolve().is_relative_to(own) else None
 
     monkeypatch.setattr(shutil, "which", tests_own_codegraph)
+
+
+@pytest.fixture(scope="session")
+def fresh_estate_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An estate exactly as `tm init` leaves it, made once per session."""
+    from support.seeds import checkpoint
+
+    from taskmanager.cli.main import app
+
+    root = tmp_path_factory.mktemp("fresh-estate-template") / "estate"
+    root.mkdir()
+    done = CliRunner().invoke(app, ["init", "-C", str(root)])
+    assert done.exit_code == 0, done.output
+    gc.collect()
+    checkpoint(root)
+    for log in root.rglob("*.db-*"):
+        log.unlink()
+    return root
+
+
+@pytest.fixture
+def fresh_estate(fresh_estate_template: Path, tmp_path: Path) -> Path:
+    """A private copy of the `tm init` estate under the test's `tmp_path`."""
+    copy = tmp_path / "estate"
+    shutil.copytree(fresh_estate_template, copy, symlinks=True)
+    return copy
+
+
+@pytest.fixture(scope="session")
+def built_variant(seed_cache: Path) -> Callable[[str], Path]:
+    """The shared build of a seeded variant, built by whichever worker asks first and read-only
+    for everyone: a test that writes takes `seeded_copies`."""
+    from support.seeds import variant_dir
+
+    return lambda variant: variant_dir(variant, seed_cache)
+
+
+@pytest.fixture(scope="module")
+def seeded_copies(
+    seed_cache: Path, tmp_path_factory: pytest.TempPathFactory
+) -> Callable[[str], Path]:
+    """A private copy of a built variant for the module, made when the module asks for it."""
+    from support.seeds import relocated_copy
+
+    return lambda variant: relocated_copy(
+        variant, tmp_path_factory.mktemp(variant) / "estate", seed_cache
+    )

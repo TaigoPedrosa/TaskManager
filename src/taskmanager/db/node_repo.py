@@ -10,7 +10,6 @@ from taskmanager.core.enums import (
     VerificationType,
 )
 from taskmanager.core.models import (
-    Check,
     Condition,
     Finding,
     Node,
@@ -19,23 +18,25 @@ from taskmanager.core.models import (
     NodeVerification,
     Note,
 )
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import (
-    CheckResult,
     ConditionStage,
     DecisionStatus,
     FindingSource,
     FindingState,
+    Ruling,
     Severity,
     Status,
 )
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.schema import MIGRATED_PROOF
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 
 _NODE_COLUMNS = (
     "id, kind, title, status, priority, ordinal, target_repo, acceptable_models, "
     "frontmatter_json, claimed_from, review, fix, merge, outcome, verdict, fix_for, "
     "review_cycles, merge_attempts, step_failures, branch, requires, land_order, "
-    "created_at, updated_at, on_target, investigations, resume_at"
+    "created_at, updated_at, on_target, investigations, resume_at, fix_disputed"
 )
 
 
@@ -66,6 +67,7 @@ _UPDATED_COLUMNS = (
     "on_target",
     "investigations",
     "resume_at",
+    "fix_disputed",
 )
 # The node's position in the dispatch cycle, which only the lifecycle's writers move.
 _CYCLE_COLUMNS = frozenset(
@@ -81,6 +83,7 @@ _CYCLE_COLUMNS = frozenset(
         "on_target",
         "investigations",
         "resume_at",
+        "fix_disputed",
     }
 )
 # A `test_command` or `codegraph_query` puts a label or a query in `target_path`, not a path, so
@@ -89,6 +92,7 @@ _PATHY_VERIFICATIONS = frozenset(
     {
         VerificationType.FILE_EXISTS,
         VerificationType.FILE_ABSENT,
+        VerificationType.FILE_CONTAINS,
         VerificationType.SYMBOL_SIGNATURE,
         VerificationType.AST_EXPORT,
     }
@@ -153,7 +157,7 @@ class NodeRepository:
             conn.execute(
                 f"""
                 INSERT INTO nodes ({_NODE_COLUMNS})
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET {assignments};
                 """,
                 (
@@ -184,6 +188,7 @@ class NodeRepository:
                     int(node.on_target),
                     node.investigations,
                     node.resume_at.value if node.resume_at else None,
+                    int(node.fix_disputed),
                 ),
             )
             cursor = conn.execute(
@@ -371,16 +376,19 @@ class NodeRepository:
         with self.db.get_state_connection() as conn:
             conn.execute(
                 """
-                INSERT INTO node_relations (source_id, target_id, relation_type, metadata_json)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO node_relations (
+                    source_id, target_id, relation_type, metadata_json, stage
+                )
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(source_id, target_id, relation_type) DO UPDATE SET
-                    metadata_json=excluded.metadata_json;
+                    metadata_json=excluded.metadata_json, stage=excluded.stage;
                 """,
                 (
                     relation.source_id,
                     relation.target_id,
                     rel_type,
                     json.dumps(relation.metadata),
+                    relation.stage.value,
                 ),
             )
             self.db.spec_commit(conn)
@@ -456,6 +464,26 @@ class NodeRepository:
             rows = conn.execute(
                 "SELECT target_id FROM node_relations WHERE source_id = ? AND relation_type = ? ORDER BY rowid ASC",
                 (node_id, RelationType.DEPENDS_ON.value),
+            ).fetchall()
+            return [r[0] for r in rows]
+
+    def landing_dependencies(self, node_id: str) -> list[str]:
+        """The dependencies of `node_id` that hold only its landing."""
+        with self.db.get_state_connection() as conn:
+            rows = conn.execute(
+                "SELECT target_id FROM node_relations WHERE source_id = ? AND relation_type = ? "
+                "AND stage = ? ORDER BY rowid ASC",
+                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
+            ).fetchall()
+            return [r[0] for r in rows]
+
+    def landing_blocked(self, node_id: str) -> list[str]:
+        """The nodes whose landing alone waits on `node_id`."""
+        with self.db.get_state_connection() as conn:
+            rows = conn.execute(
+                "SELECT source_id FROM node_relations WHERE target_id = ? AND relation_type = ? "
+                "AND stage = ? ORDER BY rowid ASC",
+                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
             ).fetchall()
             return [r[0] for r in rows]
 
@@ -627,6 +655,7 @@ class NodeRepository:
                 "on_target": bool(row[24]),
                 "investigations": row[25],
                 "resume_at": row[26],
+                "fix_disputed": bool(row[27]),
             }
         )
 
@@ -700,13 +729,23 @@ class NodeRepository:
             self.db.spec_commit(conn)
             return cursor.rowcount > 0
 
-    def get_checks(self, node_id: str) -> list[Check]:
+    def rule_finding(self, finding: Finding) -> bool:
+        """Stores the ruling `finding` carries, with the state and severity it leaves."""
         with self.db.get_state_connection() as conn:
-            rows = conn.execute(
-                f"SELECT {CHECK_COLUMNS} FROM node_checks WHERE node_id = ? ORDER BY number",
-                (node_id,),
-            ).fetchall()
-        return [row_to_check(r) for r in rows]
+            cursor = conn.execute(
+                "UPDATE node_findings SET state = ?, severity = ?, ruling = ?, ruled_by = ? "
+                "WHERE node_id = ? AND number = ?",
+                (
+                    finding.state.value,
+                    finding.severity.value,
+                    None if finding.ruling is None else finding.ruling.value,
+                    finding.ruled_by,
+                    finding.node_id,
+                    finding.number,
+                ),
+            )
+            self.db.spec_commit(conn)
+            return cursor.rowcount > 0
 
     def get_notes(self, node_id: str) -> list[Note]:
         with self.db.get_state_connection() as conn:
@@ -716,14 +755,6 @@ class NodeRepository:
             ).fetchall()
         return [row_to_note(r) for r in rows]
 
-    def add_check(self, check: Check) -> Check:
-        with self.db.spec_transaction() as conn:
-            numbered = check.model_copy(
-                update={"number": _next_number(conn, "node_checks", check.node_id)}
-            )
-            _insert_check(conn, numbered)
-        return numbered
-
     def add_note(self, note: Note) -> Note:
         with self.db.spec_transaction() as conn:
             numbered = note.model_copy(
@@ -732,20 +763,53 @@ class NodeRepository:
             _insert_note(conn, numbered)
         return numbered
 
-    def replace_report(
-        self, node_id: str, checks: list[Check] | None, notes: list[Note] | None
-    ) -> None:
-        """`node_id`'s checks and notes become these, each keeping its number; None keeps what
-        is stored."""
+    def replace_notes(self, node_id: str, notes: list[Note]) -> None:
+        """`node_id`'s notes become these, each keeping its number."""
         with self.db.spec_transaction() as conn:
-            if checks is not None:
-                conn.execute("DELETE FROM node_checks WHERE node_id = ?", (node_id,))
-                for check in checks:
-                    _insert_check(conn, check)
-            if notes is not None:
-                conn.execute("DELETE FROM node_notes WHERE node_id = ?", (node_id,))
-                for note in notes:
-                    _insert_note(conn, note)
+            conn.execute("DELETE FROM node_notes WHERE node_id = ?", (node_id,))
+            for note in notes:
+                _insert_note(conn, note)
+
+    def add_verification_results(self, records: Collection[VerificationRecord]) -> None:
+        with self.db.spec_transaction() as conn:
+            for record in records:
+                _insert_result(conn, record)
+
+    def get_verification_results(self, node_id: str) -> list[VerificationRecord]:
+        """Every result of `node_id`, oldest first."""
+        with self.db.get_state_connection() as conn:
+            rows = conn.execute(
+                f"SELECT {RESULT_COLUMNS} FROM verification_results WHERE node_id = ? ORDER BY id",
+                (node_id,),
+            ).fetchall()
+        return [_row_to_result(r) for r in rows]
+
+    def replace_verification_results(
+        self, node_id: str, records: Collection[VerificationRecord]
+    ) -> None:
+        """`node_id`'s results become `records`, in their order."""
+        with self.db.spec_transaction() as conn:
+            conn.execute("DELETE FROM verification_results WHERE node_id = ?", (node_id,))
+            for record in records:
+                _insert_result(conn, record)
+
+    def last_verification_results(
+        self, node_ids: Collection[str] | None = None
+    ) -> dict[tuple[str, str], VerificationRecord]:
+        """Each row's latest run by `(node_id, row_key)`, for `node_ids` or every node, in one
+        statement. The red a migration records proves a row without running it, so it is none."""
+        where, args = "WHERE ran_by != ?", (MIGRATED_PROOF, *(node_ids or ()))
+        if node_ids is not None:
+            if not node_ids:
+                return {}
+            where += f" AND node_id IN ({','.join('?' for _ in node_ids)})"
+        with self.db.get_state_connection() as conn:
+            rows = conn.execute(
+                f"SELECT {RESULT_COLUMNS} FROM verification_results WHERE id IN ("
+                f"SELECT MAX(id) FROM verification_results {where} GROUP BY node_id, row_key)",
+                args,
+            ).fetchall()
+        return {(r[0], r[1]): _row_to_result(r) for r in rows}
 
     def update_ordinal(self, node_id: str, ordinal: int) -> None:
         with self.db.get_state_connection() as conn:
@@ -756,12 +820,46 @@ class NodeRepository:
             self.db.spec_commit(conn)
 
 
-FINDING_COLUMNS = "node_id, number, source, severity, at, breaks, rule, state, answer"
+RESULT_COLUMNS = "node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_at, ran_by"
+
+
+def _insert_result(conn: Any, r: VerificationRecord) -> None:
+    conn.execute(
+        f"INSERT INTO verification_results ({RESULT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            r.node_id,
+            r.row_key,
+            r.commit_sha,
+            int(r.on_own_branch),
+            int(r.passed),
+            int(r.timed_out),
+            to_db_timestamp(r.ran_at),
+            r.ran_by,
+        ),
+    )
+
+
+def _row_to_result(row: tuple[Any, ...]) -> VerificationRecord:
+    return VerificationRecord(
+        node_id=row[0],
+        row_key=row[1],
+        commit_sha=row[2],
+        on_own_branch=bool(row[3]),
+        passed=bool(row[4]),
+        timed_out=bool(row[5]),
+        ran_at=parse_db_datetime(row[6]),
+        ran_by=row[7],
+    )
+
+
+FINDING_COLUMNS = (
+    "node_id, number, source, severity, at, breaks, state, answer, tip, ruling, ruled_by"
+)
 
 
 def _insert_finding(conn: Any, f: Finding) -> None:
     conn.execute(
-        f"INSERT INTO node_findings ({FINDING_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        f"INSERT INTO node_findings ({FINDING_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             f.node_id,
             f.number,
@@ -769,9 +867,11 @@ def _insert_finding(conn: Any, f: Finding) -> None:
             f.severity.value,
             f.at,
             f.breaks,
-            f.rule,
             f.state.value,
             f.answer,
+            None if f.tip is None else json.dumps(f.tip, sort_keys=True),
+            None if f.ruling is None else f.ruling.value,
+            f.ruled_by,
         ),
     )
 
@@ -784,13 +884,14 @@ def row_to_finding(row: Any) -> Finding:
         severity=Severity(row[3]),
         at=row[4],
         breaks=row[5],
-        rule=row[6],
-        state=FindingState(row[7]),
-        answer=row[8],
+        state=FindingState(row[6]),
+        answer=row[7],
+        tip=None if row[8] is None else json.loads(row[8]),
+        ruling=None if row[9] is None else Ruling(row[9]),
+        ruled_by=row[10],
     )
 
 
-CHECK_COLUMNS = "node_id, number, deleted, result, test"
 NOTE_COLUMNS = "node_id, number, text"
 
 
@@ -801,22 +902,9 @@ def _next_number(conn: Any, table: str, node_id: str) -> int:
     return int(number)
 
 
-def _insert_check(conn: Any, c: Check) -> None:
-    conn.execute(
-        f"INSERT INTO node_checks ({CHECK_COLUMNS}) VALUES (?, ?, ?, ?, ?)",
-        (c.node_id, c.number, c.deleted, c.result.value, c.test),
-    )
-
-
 def _insert_note(conn: Any, n: Note) -> None:
     conn.execute(
         f"INSERT INTO node_notes ({NOTE_COLUMNS}) VALUES (?, ?, ?)", (n.node_id, n.number, n.text)
-    )
-
-
-def row_to_check(row: Any) -> Check:
-    return Check(
-        node_id=row[0], number=row[1], deleted=row[2], result=CheckResult(row[3]), test=row[4]
     )
 
 

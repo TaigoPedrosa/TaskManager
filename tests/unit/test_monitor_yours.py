@@ -3,7 +3,7 @@ from pathlib import Path
 
 from claims_estate import make_estate
 
-from taskmanager.cli.main import _REARM
+from taskmanager.cli.commands.monitor import _REARM
 from taskmanager.core.models import LedgerEvent
 from taskmanager.engine.monitor import Monitor
 

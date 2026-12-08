@@ -24,7 +24,8 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import PUSH_ERROR_LINES, PUSH_PAUSE_SECONDS, Landing
+from taskmanager.engine.landing import Landing
+from taskmanager.engine.landing.push import PUSH_ERROR_LINES, PUSH_PAUSE_SECONDS
 
 UNREACHABLE = "fatal: unable to access 'origin': Could not resolve host: example.test"
 REFUSED = (

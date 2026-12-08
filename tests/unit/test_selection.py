@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import LifecycleError
@@ -25,7 +26,8 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine import selection
-from taskmanager.engine.selection import Candidate, Selection
+from taskmanager.engine.selection.candidates import Candidate
+from taskmanager.engine.selection.select import Selection
 from taskmanager.engine.snapshot import SnapshotBuilder, waits_on
 from taskmanager.engine.stepgraph import Snapshot
 
@@ -66,6 +68,8 @@ class Estate:
                     source_id=node_id, target_id=dep, relation_type=RelationType.DEPENDS_ON
                 )
             )
+        if kind == NodeKind.TASK:
+            checked(self.nodes, node_id)
         return node
 
     def lease(
@@ -119,7 +123,9 @@ def wave(
 ) -> Wave:
     snap = world.snap()
     found, held = selection.candidates(snap, specs)
-    result = selection.select(found, snap, size, max_strong, exclude, hold_merge, strong=["strong"])
+    result = selection.select(
+        found, snap, size, {"strong": max_strong}, exclude, hold_merge, strong=["strong"]
+    )
     return Wave([*result.chosen], [*held, *result.held], result.waiting_for_slot)
 
 
@@ -155,7 +161,7 @@ def test_a_node_the_lifecycle_cannot_read_is_held_and_its_siblings_are_still_cho
         return selection.next_step(node, snap)
 
     found, held = selection.candidates(world.snap(), None, next_step=unreadable)
-    result = selection.select(found, world.snap(), 10, 10, strong=["strong"])
+    result = selection.select(found, world.snap(), 10, {"strong": 10}, strong=["strong"])
     assert [(e["id"], e["action"]) for e in result.chosen] == [("OK", "implement")]
     assert held == ["BAD: REVIEWED with no outcome"]
 
@@ -342,7 +348,7 @@ def test_slots_strong_slots_exclusions_and_file_overlap_shape_the_wave(world: Es
     w = wave(world, size=2, max_strong=0, exclude=("T4",))
 
     assert chosen(w) == [("T1", "implement"), ("T5", "implement")]
-    assert "T2: declared_files overlap a node chosen this wave" in w.held
+    assert "T2: declared_files overlap T1" in w.held
     assert "T3: no free strong-model slot" in w.held
     assert "T4: excluded by args" in w.held
     assert w.waiting_for_slot == 1
@@ -375,7 +381,7 @@ def test_candidates_and_select_issue_no_sql_statement(world: Estate) -> None:
     conn.set_trace_callback(calls.append)
     try:
         found, held = selection.candidates(snap, None)
-        selection.select(found, snap, 10, 10, strong=["strong"])
+        selection.select(found, snap, 10, {"strong": 10}, strong=["strong"])
     finally:
         conn.set_trace_callback(None)
 
@@ -384,7 +390,7 @@ def test_candidates_and_select_issue_no_sql_statement(world: Estate) -> None:
 
 
 def test_select_type_is_the_advertised_one(world: Estate) -> None:
-    result = selection.select([], world.snap(), 1, 1, strong=["strong"])
+    result = selection.select([], world.snap(), 1, {"strong": 1}, strong=["strong"])
     assert isinstance(result, Selection)
     assert result == Selection(chosen=[], held=[], waiting_for_slot=0)
 
@@ -406,7 +412,7 @@ def test_select_counts_only_the_refs_its_caller_names_as_strong(world: Estate) -
     world.add("T2", acceptable_models=["strong"], priority=80)
     snap = world.snap()
     found, _ = selection.candidates(snap, None)
-    result = selection.select(found, snap, 10, 0, strong=["big"])
+    result = selection.select(found, snap, 10, {"strong": 0}, strong=["big"])
     assert [e["id"] for e in result.chosen] == ["T2"]
     assert result.held == ["T1: no free strong-model slot"]
 
@@ -432,4 +438,5 @@ def test_select_takes_strong_from_its_caller_by_keyword_with_no_default() -> Non
 def test_free_width_counts_held_and_pending_against_both_caps_unfloored(
     held: list[str | None], pending: list[str | None], expected: tuple[int, int]
 ) -> None:
-    assert selection.free_width(4, 2, held, pending, {"opus"}) == expected
+    free, tier_free = selection.free_width(4, {"strong": 2}, held, pending, {"opus"})
+    assert (free, tier_free["strong"]) == expected

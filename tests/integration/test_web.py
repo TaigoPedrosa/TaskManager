@@ -13,7 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import _find_available_port, app
+from taskmanager.cli.commands.web import _find_available_port
+from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import (
     FileLock,
@@ -383,6 +384,7 @@ def test_a_task_lists_its_dependencies_with_their_own_status(client: TestClient)
             "kind": "task",
             "status": "IMPLEMENTING",
             "finished": False,
+            "stage": "claim",
         },
         {
             "id": "T-SUPERSEDED",
@@ -390,6 +392,7 @@ def test_a_task_lists_its_dependencies_with_their_own_status(client: TestClient)
             "kind": "task",
             "status": "SUPERSEDED",
             "finished": True,
+            "stage": "claim",
         },
     ]
     assert [d["id"] for d in blocked["dependency_details"] if not d["finished"]] == [
@@ -407,6 +410,7 @@ def test_dependency_details_carry_kind_so_the_page_can_tell_a_decision_apart(
             "kind": "decision",
             "status": "OPEN",
             "finished": False,
+            "stage": "claim",
         }
     ]
 

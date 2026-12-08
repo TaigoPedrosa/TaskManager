@@ -35,6 +35,12 @@ test('at tasks depth each task is a block with one step icon per scheduled wave'
     const tops = blk.querySelectorAll('.mapcell').map((c) => px(c, 'top'));
     assert.deepEqual(tops, t.sched.map(([w]) => (w - t.sched[0][0]) * 24), t.id);
   }
+  // The seeded steps ran one after another, so the current wave is past what the map's layout-free
+  // DOM can scroll to until the canvas has a height.
+  const map = page.$('#map');
+  map.scrollHeight = 5000;
+  map.clientHeight = 500;
+  page.run("MAP.scroll = null; mapPaint(document.getElementById('main'))");
   assert.equal(page.$('#map').scrollTop, (seeded('full').estate.meta.wave - 5) * 24);
 });
 

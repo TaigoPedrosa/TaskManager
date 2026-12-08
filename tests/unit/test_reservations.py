@@ -31,6 +31,8 @@ from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.operations import OperationError
+from taskmanager.engine.selection.candidates import Candidate
+from taskmanager.engine.selection.select import Selection
 
 STRONG = "strong"
 _LONG_AGO = datetime(2000, 1, 1, tzinfo=UTC)
@@ -131,7 +133,7 @@ def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserv
     real_select = selection.select
     selects = 0
 
-    def select_then_race(*args: Any, **kwargs: Any) -> selection.Selection:
+    def select_then_race(*args: Any, **kwargs: Any) -> Selection:
         nonlocal selects
         selects += 1
         result = real_select(*args, **kwargs)
@@ -191,7 +193,7 @@ def test_a_reserved_id_takes_its_declared_files_from_the_batch_and_is_not_held_a
     data = batch(claims)
 
     assert chosen(data) == ["T3"]
-    assert data["held"] == ["T2: declared_files overlap a node chosen this wave"]
+    assert data["held"] == ["T2: declared_files overlap T1"]
 
 
 @pytest.fixture(scope="module")
@@ -439,7 +441,7 @@ def _after_candidates(monkeypatch: pytest.MonkeyPatch, between: Callable[[], Non
     """Runs `between` once discover has its candidates and before its transaction opens."""
     real = selection.candidates
 
-    def then(*args: Any, **kwargs: Any) -> tuple[list[selection.Candidate], list[str]]:
+    def then(*args: Any, **kwargs: Any) -> tuple[list[Candidate], list[str]]:
         found = real(*args, **kwargs)
         between()
         return found

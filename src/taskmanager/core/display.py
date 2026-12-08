@@ -39,6 +39,9 @@ def display_status(c: Cycle, f: Facts) -> DisplayStatus:
     if c.status in EXITS or c.status in (Status.COMPLETED, Status.FAILED):
         return DisplayStatus(c.status.value)
     if c.status == Status.MERGING and f.job_needs_agent:
+        # An open decision on the landing holds the job's hand-over.
+        if f.open_decision:
+            return DisplayStatus.AWAITING_DECISION
         return DisplayStatus.WAITING_MERGE_AGENT
     if c.status in IN_STEP:
         return DisplayStatus(c.status.value) if f.lease == "live" else DisplayStatus.STALE

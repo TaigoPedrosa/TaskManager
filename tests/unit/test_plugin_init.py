@@ -98,29 +98,10 @@ def test_init_text_names_no_tracker_language_test_runner_or_editor(path: Path) -
     assert named == []
 
 
-def test_init_skill_keeps_the_source_verbatim_and_marks_its_silences() -> None:
-    text = SKILL.read_text(encoding="utf-8")
-    assert "tm section set <spec-id>:source" in text
-    assert "tm section set <spec-id>:context" in text
-    assert "verbatim" in text
-    assert "not stated in the source" in text
-
-
-def test_init_skill_reruns_without_clobbering() -> None:
-    text = SKILL.read_text(encoding="utf-8")
-    assert "## Re-running" in text
-    assert "Never move or delete an existing branch" in text
-
-
-def test_init_skill_never_scrapes_an_auth_walled_source() -> None:
-    assert "never scrape" in SKILL.read_text(encoding="utf-8").lower()
-
-
 def test_spec_template_holds_the_context_skeleton() -> None:
     text = TEMPLATE.read_text(encoding="utf-8")
     for heading in ("What", "Why", "Scope", "Contracts", "Constraints", "Repos"):
         assert re.search(rf"^### {heading}\b", text, re.MULTILINE), heading
-    assert "not stated in the source" in text
     assert "references/spec-template.md" in SKILL.read_text(encoding="utf-8")
 
 
@@ -133,22 +114,3 @@ def test_taskmanager_skill_points_to_init_for_starting_work() -> None:
         if "/taskmanager:init" in line
     )
     assert "start" in row.lower()
-
-
-def test_init_skill_reads_each_repos_remote_from_config_and_treats_null_as_none() -> None:
-    text = SKILL.read_text(encoding="utf-8")
-    assert "tm config get repos.<repo>.remote" in text
-    assert "fetch <remote> <default-branch>" in text
-    assert "ls-remote --heads <remote> <branch>" in text
-    assert "A repo with no remote (`null`) is valid" in text
-    assert "origin <" not in text
-    assert "get-url origin" not in text
-
-
-def test_init_skill_single_quotes_source_text_and_restricts_the_branch_alphabet() -> None:
-    text = SKILL.read_text(encoding="utf-8")
-    assert "tm spec add '<title>'" in text
-    assert "tm decision add '<question>'" in text
-    assert 'add "' not in text
-    assert "written `'\\''`" in text
-    assert "only letters, digits, `.`, `_`, `/` and `-`" in text

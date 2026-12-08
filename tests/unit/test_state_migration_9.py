@@ -7,25 +7,19 @@ from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import RelationType, VerificationType
+from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import (
-    Check,
     Condition,
-    FileLock,
-    Finding,
     Job,
-    Lease,
-    NodeRelation,
     NodeSection,
     NodeVerification,
     Note,
 )
-from taskmanager.core.status import CheckResult, JobKind, JobState, Severity
+from taskmanager.core.status import JobKind, JobState
 from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import ARCHIVE_FILE, archived_repo
 
@@ -63,36 +57,45 @@ def _seed(db: DatabaseManager) -> None:
     nodes.save_section(
         NodeSection(node_id="T1", section_key="body", ordinal=1, header="## B", content="x")
     )
-    nodes.add_relation(
-        NodeRelation(source_id="T1", target_id="T2", relation_type=RelationType.DEPENDS_ON)
-    )
+    with db.get_state_connection() as conn:
+        # Schema 8's node_relations has no stage column, which the repository's insert names.
+        conn.execute(
+            "INSERT INTO node_relations (source_id, target_id, relation_type)"
+            " VALUES ('T1', 'T2', 'depends_on')"
+        )
+        conn.commit()
     nodes.add_verification(
         NodeVerification(
             node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="a.py"
         )
     )
     nodes.add_condition(Condition(node_id="T1", needs="ready", command="true"))
-    nodes.add_finding(Finding(node_id="T1", severity=Severity.MINOR, at="a.py:1", breaks="b"))
-    nodes.add_check(Check(node_id="T1", deleted="a.py:2", result=CheckResult.RED, test="t"))
+    # Schema 8's node_findings has none of the columns the repository's insert names since.
+    # Schema 8 still keeps the checks table, which no repository writes any more.
+    with db.get_state_connection() as conn:
+        conn.execute(
+            "INSERT INTO node_findings (node_id, number, source, severity, at, breaks)"
+            " VALUES ('T1', 1, 'review', 'minor', 'a.py:1', 'b')"
+        )
+        conn.execute("INSERT INTO node_checks VALUES ('T1', 1, 'a.py:2', 'red', 't')")
+        conn.commit()
     nodes.add_note(Note(node_id="T1", text="n"))
     jobs = JobRepository(db)
     jobs.create(
         Job(kind=JobKind.LAND, node_id="T2", repo="api", target="main", state=JobState.SUCCEEDED)
     )
     assert jobs.acquire_branch("api", "main", "J")
-    # Lapsed, since a live lease refuses the migration.
-    RuntimeRepository(db).acquire_lease(
-        Lease(
-            task_id="T1",
-            agent_id="a",
-            session_id="s",
-            branch_name="tm/T1",
-            ttl_seconds=1,
-            acquired_at=_LONG_AGO,
-            last_heartbeat=_LONG_AGO,
-        ),
-        [FileLock(file_path="api:a.py", task_id="T1")],
-    )
+    # Lapsed, since a live lease refuses the migration. Written as schema 8 stores it: the
+    # repository's insert names the columns later schemas added.
+    ago = _LONG_AGO.isoformat()
+    with db.get_state_connection() as conn:
+        conn.execute(
+            "INSERT INTO leases (task_id, agent_id, session_id, branch_name, acquired_at,"
+            " last_heartbeat, ttl_seconds, token) VALUES ('T1', 'a', 's', 'tm/T1', ?, ?, 1, 'tok')",
+            (ago, ago),
+        )
+        conn.execute("INSERT INTO file_locks (file_path, task_id) VALUES ('api:a.py', 'T1')")
+        conn.commit()
 
 
 def _dump(db_file: Path) -> list[str]:

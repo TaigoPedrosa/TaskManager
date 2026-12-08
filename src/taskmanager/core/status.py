@@ -122,6 +122,8 @@ class Event(StrEnum):
 class JobKind(StrEnum):
     LAND = "land"
     SYNC = "sync"
+    # A command a step runs detached under its own lease: tm's process, never a step of its own.
+    COMMAND = "command"
 
 
 class JobState(StrEnum):
@@ -133,6 +135,8 @@ class JobState(StrEnum):
     # The job's lease was swept or released before the job finished: a killed job must not
     # read as running forever and hold its node.
     EXPIRED = "expired"
+    # A command job whose command exited non-zero, or whose runner stopped before it did.
+    FAILED = "failed"
 
 
 class ConditionStage(StrEnum):
@@ -159,16 +163,14 @@ class FindingSource(StrEnum):
     LANDING = "landing"
 
 
-class CheckResult(StrEnum):
-    """What the suite did with one deletion in place: `red` names the test that failed;
-    `waived` is a diff line read as a guard that is none, and names why no test can fail."""
-
-    RED = "red"
-    GREEN = "green"
-    WAIVED = "waived"
-
-
 class FindingState(StrEnum):
     OPEN = "open"
     CLOSED = "closed"
     DISPUTED = "disputed"
+
+
+class Ruling(StrEnum):
+    # The owner's answer to a disagreement over a finding, which binds every later review.
+    UPHELD = "upheld"
+    DISMISSED = "dismissed"
+    MINOR = "minor"

@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, commit, on_branch, stored
+from support.owned import proved, tok
 from template_claims import claims_on
 
 from taskmanager.core.enums import NodeKind
@@ -49,14 +50,14 @@ def locks(claims: Claims, node_id: str) -> list[str]:
 
 def test_lock_set_of_a_package_json_task_leaves_package_json_unlocked(estate: Path) -> None:
     claims = build(estate)
-    add(claims, "T1", files=["package.json", "src/app.ts"])
+    add(claims, "T1", files=["package.json", "src/app.ts"], checks=False)
 
     assert locks(claims, "T1") == ["api:src/app.ts"]
 
 
 def test_lock_set_with_configured_unlocked_files_locks_package_json(estate: Path) -> None:
     claims = build(estate, RepoConfig(unlocked_files=["deps.lock"]))
-    add(claims, "T1", files=["package.json", "deps.lock"])
+    add(claims, "T1", files=["package.json", "deps.lock"], checks=False)
 
     assert locks(claims, "T1") == ["api:package.json"]
 
@@ -207,7 +208,8 @@ def test_complete_of_a_fix_that_adds_a_migration_owes_a_re_review(
     assert worktree is not None
     commit(Path(worktree), path, "x = 1\n", "add a file")
 
-    assert claims.complete("T1", agent="fixer") == Status.FIXED
+    proved(claims, "T1")
+    assert claims.complete("T1", agent="fixer", token=tok(claims, "T1")) == Status.FIXED
     assert path in stored(claims, "T1").frontmatter["declared_files"]
     assert claims.start("T1", "next", "s2").action == action
 
@@ -227,13 +229,15 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
         outcome=Outcome.REJECT,
         review_cycles=1,
         files=["a.rb"],
+        checks=False,
     )
     on_branch(claims.root / "api", "tm/T1", "a.rb", "a = 1\n")
     worktree = claims.start("T1", "fixer", "s1").worktree
     assert worktree is not None
     commit(Path(worktree), RAILS, "x = 1\n", "add a migration")
 
-    claims.complete("T1", agent="fixer")
+    proved(claims, "T1")
+    claims.complete("T1", agent="fixer", token=tok(claims, "T1"))
 
     assert stored(claims, "T1").frontmatter["declared_files"] == ["a.rb", RAILS]
 
@@ -253,7 +257,7 @@ def test_select_wave_shares_an_unlocked_package_json(
     found, _ = selection.candidates(snap, None)
 
     assert [
-        e["id"] for e in selection.select(found, snap, 10, 10, strong=["strong"]).chosen
+        e["id"] for e in selection.select(found, snap, 10, {"strong": 10}, strong=["strong"]).chosen
     ] == chosen
 
 

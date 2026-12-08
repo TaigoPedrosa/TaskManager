@@ -15,6 +15,7 @@ import typer.testing as typer_testing
 import yaml
 from support.durations import shared
 from support.estates import init_estate
+from support.proofs import prove_estate
 from support.repos import copy_repo
 from support.seeds import checkpoint
 from typer import Typer
@@ -66,10 +67,19 @@ def based(dest: Path) -> Path:
     return dest
 
 
-def copied(name: str, build: Callable[[Path], None], dest: Path, *, base: bool = True) -> Path:
+def copied(
+    name: str,
+    build: Callable[[Path], None],
+    dest: Path,
+    *,
+    base: bool = True,
+    prove: bool = True,
+) -> Path:
     """`build(root)` runs once per process on a scratch root under `name`, which `base` starts
     as `based` makes it; `dest` is a copy of the result, each clone beside a `<clone>.git`
-    origin pointing at the copied origin."""
+    origin pointing at the copied origin. Each task the build seeded in the root's own estate is
+    proved as a planner leaves it, unless `prove` is off for a build whose estate tm must not
+    open yet."""
     with shared():
         if name not in _BUILT:
             root = _scratch(name) / "estate"
@@ -78,6 +88,8 @@ def copied(name: str, build: Callable[[Path], None], dest: Path, *, base: bool =
             else:
                 root.mkdir()
             build(root)
+            if prove and (root / ".taskmanager" / "state.db").exists():
+                prove_estate(root)
             _settle(root)
             _BUILT[name] = root
         shutil.copytree(_BUILT[name], dest, symlinks=True, dirs_exist_ok=True)

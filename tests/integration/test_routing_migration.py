@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 import yaml
+from support.proofs import prove_estate
 from typer.testing import CliRunner, Result
 
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
+from integration.test_investigate_upgrade import downgrade_to_schema_10
 from taskmanager.cli.main import app
 
 runner = CliRunner()
@@ -82,13 +84,26 @@ def estate_0_3_23(root: Path) -> None:
     import_spec(root, "OLD", [{"id": "OLD-P-a", "title": "a", "acceptable_models": [SONNET]}])
     ok(root, "task", "abandon", "OLD-P-a", "--note", "finished")
     ok(root, "spec", "archive", "OLD")
-    for db_file in (root / ".taskmanager" / "state.db", root / ".taskmanager" / "archive.db"):
+    prove_estate(root)
+    # Schema 9 and 10 share their tables: the rewrite migration 10 runs is the one this test reads.
+    state_db = root / ".taskmanager" / "state.db"
+    archive_db = root / ".taskmanager" / "archive.db"
+    downgrade_to_schema_10(state_db)
+    # The helper rebuilds a file named state.db, so the archive takes that name in a folder of its
+    # own.
+    stand_in = archive_db.parent / "stand-in" / "state.db"
+    stand_in.parent.mkdir()
+    archive_db.rename(stand_in)
+    downgrade_to_schema_10(stand_in)
+    stand_in.rename(archive_db)
+    stand_in.parent.rmdir()
+    for db_file in (state_db, archive_db):
         set_user_version(db_file, 9)
 
 
 @pytest.fixture
 def old_estate(tmp_path: Path) -> Path:
-    return copied("routing-0-3-23", estate_0_3_23, tmp_path / "estate")
+    return copied("routing-0-3-23", estate_0_3_23, tmp_path / "estate", prove=False)
 
 
 @pytest.fixture
@@ -179,6 +194,7 @@ def build_export(root: Path) -> None:
     import_spec(source, "OLD", [{"id": "OLD-P-a", "title": "a", "acceptable_models": [OPUS]}])
     ok(source, "task", "abandon", "OLD-P-a", "--note", "finished")
     ok(source, "spec", "archive", "OLD")
+    prove_estate(source)
     ok(source, "export", str(root / "out"))
 
 

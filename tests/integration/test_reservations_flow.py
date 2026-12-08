@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from support.clock import FakeClock
+from support.owned import owned_args
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
@@ -15,7 +16,7 @@ TASKS = ["S1-P1-a", "S1-P1-b", "S1-P1-c"]
 
 
 def tm(root: Path, *args: str) -> Any:
-    res = runner.invoke(app, [*args, "-C", str(root)])
+    res = runner.invoke(app, [*owned_args(root, args), "-C", str(root)])
     assert res.exit_code == 0, res.output
     return res
 

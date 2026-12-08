@@ -21,6 +21,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import (
     LEDGER_SCHEMA_SQL,
     NODE_REV_TRIGGERS_SQL,
+    RELATION_STAGE_COLUMN,
     STATE_SCHEMA_SQL,
     STATE_SCHEMA_VERSION,
     claude_ids_as_tiers_in_nodes,
@@ -41,11 +42,11 @@ _SUBTREE_TABLES: Final = (
     ("node_verifications", "node_id"),
     ("node_conditions", "node_id"),
     ("node_findings", "node_id"),
-    ("node_checks", "node_id"),
     ("node_notes", "node_id"),
+    ("verification_results", "node_id"),
     ("jobs", "node_id"),
 )
-_AUTO_ID_TABLES: Final = frozenset({"node_verifications"})
+_AUTO_ID_TABLES: Final = frozenset({"node_verifications", "verification_results"})
 _IN_SUBTREE: Final = "(SELECT id FROM temp.subtree)"
 _CROSSING: Final = f"(source_id IN {_IN_SUBTREE}) <> (target_id IN {_IN_SUBTREE})"
 _BOTH_HOT: Final = (
@@ -99,15 +100,16 @@ def archive_schedule(
     return ArchiveSchedule(due, min(boundaries, default=None))
 
 
-_EXTERNAL_RELATIONS_SQL: Final = """
+_EXTERNAL_RELATIONS_SQL: Final = f"""
 CREATE TABLE IF NOT EXISTS external_relations (
     source_id TEXT NOT NULL,
     target_id TEXT NOT NULL,
     relation_type TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    metadata_json TEXT NOT NULL DEFAULT '{{}}', {RELATION_STAGE_COLUMN},
     PRIMARY KEY (source_id, target_id, relation_type)
 );
 """
+_RELATION_COLUMNS: Final = "source_id, target_id, relation_type, metadata_json, stage"
 
 
 ARCHIVE_FILE: Final = "archive.db"
@@ -305,8 +307,24 @@ def archive_blockers(root: Path, spec_id: str) -> list[str]:
         return _blockers(conn)
 
 
+def _shared_columns(conn: sqlite3.Connection, src: str, dst: str, table: str) -> str:
+    """`table`'s columns both stores hold: an archive written at an older schema lacks the ones
+    added since, which take their defaults."""
+    held = {row[1] for row in conn.execute(f"PRAGMA {src}.table_info({table})")}
+    return ", ".join(
+        row[1] for row in conn.execute(f"PRAGMA {dst}.table_info({table})") if row[1] in held
+    )
+
+
+def _holds_table(conn: sqlite3.Connection, schema: str, table: str) -> bool:
+    found = conn.execute(
+        f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    )
+    return found.fetchone() is not None
+
+
 def _replace_into(conn: sqlite3.Connection, src: str, dst: str, table: str, where: str) -> None:
-    columns = ", ".join(row[1] for row in conn.execute(f"PRAGMA {dst}.table_info({table})"))
+    columns = _shared_columns(conn, src, dst, table)
     conn.execute(
         f"INSERT OR REPLACE INTO {dst}.{table} ({columns}) "
         f"SELECT {columns} FROM {src}.{table} WHERE {where}"
@@ -337,16 +355,15 @@ def _copy(conn: sqlite3.Connection, src: tuple[str, str], dst: tuple[str, str]) 
     _replace_into(conn, src[0], dst[0], "node_relations", ends)
     if dst[0] == "archive":
         conn.execute(
-            f"INSERT OR REPLACE INTO archive.external_relations "
-            f"SELECT source_id, target_id, relation_type, metadata_json "
-            f"FROM main.node_relations WHERE {_CROSSING}"
+            f"INSERT OR REPLACE INTO archive.external_relations ({_RELATION_COLUMNS}) "
+            f"SELECT {_RELATION_COLUMNS} FROM main.node_relations WHERE {_CROSSING}"
         )
     else:
         # Only an edge whose other end is hot again; the rest wait for that end to come back.
-        columns = "source_id, target_id, relation_type, metadata_json"
         conn.execute(
-            f"INSERT OR REPLACE INTO main.node_relations ({columns}) "
-            f"SELECT {columns} FROM archive.external_relations WHERE {_CROSSING} AND {_BOTH_HOT}"
+            f"INSERT OR REPLACE INTO main.node_relations ({_RELATION_COLUMNS}) "
+            f"SELECT {_RELATION_COLUMNS} FROM archive.external_relations "
+            f"WHERE {_CROSSING} AND {_BOTH_HOT}"
         )
     _append_into(conn, src[1], dst[1], "ledger_events", f"target_id IN {_IN_SUBTREE}")
 
@@ -478,9 +495,42 @@ def refuse_clashing_archive(root: Path, incoming: Path) -> None:
                 )
 
 
-def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> None:
+def folded_rules_line(count: int) -> str:
+    """What a restore says of the findings whose rule it made the last line of their text."""
+    return (
+        "folded the rule of 1 finding into its text"
+        if count == 1
+        else f"folded the rule of {count} findings into their text"
+    )
+
+
+def _retired_in(conn: sqlite3.Connection) -> list[str]:
+    """An archive written before schema 18 keeps a finding's rule in its own column and the
+    checks table: each rule becomes its finding's last line, as the migration folds it, and the
+    check rows stay behind. One line for each kind."""
+    lines = []
+    held = {row[1] for row in conn.execute("PRAGMA incoming.table_info(node_findings)")}
+    if "rule" in held:
+        ruled = "trim(COALESCE(i.rule, '')) <> ''"
+        folded = conn.execute(
+            "UPDATE main.node_findings "
+            "SET breaks = main.node_findings.breaks || char(10) || 'rule: ' || i.rule "
+            "FROM incoming.node_findings i WHERE i.node_id = main.node_findings.node_id "
+            f"AND i.number = main.node_findings.number AND {ruled}"
+        ).rowcount
+        if folded:
+            lines.append(folded_rules_line(folded))
+    if _holds_table(conn, "incoming", "node_checks"):
+        (checks,) = conn.execute("SELECT COUNT(*) FROM incoming.node_checks").fetchone()
+        if checks:
+            lines.append(f"skipped {checks} check row tm no longer keeps")
+    return lines
+
+
+def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> list[str]:
     """Adds every spec of the archive at `incoming` to this one; what it holds already stays.
-    `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold are tiers."""
+    `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold are tiers.
+    Returns one line for each kind of record it changed or left behind."""
     _ensure_archive(root)
     with closing(sqlite3.connect(archive_path(root), factory=StateConnection)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
@@ -488,17 +538,22 @@ def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> No
         conn.execute("CREATE TEMP TABLE subtree AS SELECT id FROM incoming.nodes")
         with conn:
             for table, key in _SUBTREE_TABLES:
+                # An archive exported before a table existed holds none of its rows.
+                if not _holds_table(conn, "incoming", table):
+                    continue
                 copy = _append_into if table in _AUTO_ID_TABLES else _replace_into
                 copy(conn, "incoming", "main", table, f"{key} IN {_IN_SUBTREE}")
             ends = f"source_id IN {_IN_SUBTREE} AND target_id IN {_IN_SUBTREE}"
             _replace_into(conn, "incoming", "main", "node_relations", ends)
+            columns = _shared_columns(conn, "incoming", "main", "external_relations")
             conn.execute(
-                "INSERT OR REPLACE INTO main.external_relations "
-                "SELECT * FROM incoming.external_relations"
+                f"INSERT OR REPLACE INTO main.external_relations ({columns}) "
+                f"SELECT {columns} FROM incoming.external_relations"
             )
             _append_into(conn, "incoming", "main", "ledger_events", f"target_id IN {_IN_SUBTREE}")
             if claude_ids:
                 claude_ids_as_tiers_in_nodes(conn, f"main.nodes WHERE id IN {_IN_SUBTREE}")
+            return _retired_in(conn)
 
 
 def archive_due(

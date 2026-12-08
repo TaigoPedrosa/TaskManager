@@ -1,0 +1,334 @@
+import dataclasses
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+
+import typer
+from rich import print
+from rich.markup import escape
+
+from taskmanager.cli.app import app, db_app, harness_app
+from taskmanager.cli.common import (
+    _config_store,
+    _emit,
+    _get_container,
+    _get_root,
+    _is_loopback,
+    _live_web_record,
+    _record_ledger,
+    _refuse_pre_lifecycle,
+    _refusing,
+    _stderr,
+    _user_errors,
+)
+from taskmanager.core.enums import LedgerCommand
+from taskmanager.db.connection import DatabaseManager, JobsRunning, StateNotInitialized
+from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.engine import doctor, harnesses, setup
+from taskmanager.engine.archive import archive_path
+from taskmanager.engine.config import TIERS, ConfigStore
+
+
+@app.command("init")
+def init(
+    archive: Annotated[
+        bool,
+        typer.Option(
+            "--archive",
+            help="Move a pre-lifecycle estate to .taskmanager/archive-<timestamp>/ first",
+        ),
+    ] = False,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Take every found value and ask nothing")
+    ] = False,
+    repos: Annotated[
+        list[str] | None,
+        typer.Option("--repo", metavar="<repo>", help="A repository in repo_order, repeatable"),
+    ] = None,
+    gates: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--gate", metavar="<repo>=<command>", help="A repository's main gate, repeatable"
+        ),
+    ] = None,
+    worktree_dir: Annotated[
+        str | None, typer.Option("--worktree-dir", metavar="<dir>", help="Set worktree_dir")
+    ] = None,
+    name: Annotated[
+        str | None,
+        typer.Option(
+            "--name", metavar="<name>", help="The name tm web shows; the folder's unless set"
+        ),
+    ] = None,
+    track_estate: Annotated[
+        bool | None,
+        typer.Option(
+            "--track-estate/--ignore-estate",
+            help="Keep .taskmanager/ tracked for sharing, or ignore it in .gitignore",
+        ),
+    ] = None,
+    path: Annotated[
+        Path | None, typer.Option("--path", "-C", help="Target project root directory")
+    ] = None,
+) -> None:
+    """Create the estate under .taskmanager, walk the project's configuration at a terminal (each
+    step not already set), and print what tm needs, with the command that fixes each missing piece."""
+    root = _get_root(path, must_exist=False)
+    flags = setup.Flags(
+        repos=repos or [],
+        gates=dict(_gate_flag(g) for g in gates or []),
+        worktree_dir=worktree_dir,
+        name=name,
+        track_estate=track_estate,
+    )
+    if archive:
+        try:
+            moved = DatabaseManager.archive_pre_lifecycle(root)
+        except ValueError as exc:
+            _stderr.print(f"[red]{escape(str(exc))}[/red]")
+            raise typer.Exit(code=1) from exc
+        print(f"[yellow]Moved the pre-lifecycle estate to {moved}[/yellow]")
+    container = _get_container(root)
+    db = container.get(DatabaseManager)
+    db.init_all()
+    _record_ledger(container, command=LedgerCommand.INIT, target_id=str(root))
+    print(f"[green]Initialized .taskmanager in {root}[/green]")
+    try:
+        with _user_errors(), _refusing():
+            setup.configure(root, _config_store(root), flags, _init_ask(yes))
+    finally:
+        _exclude_local_state(root)
+    sys.stdout.writelines(f"{fact.line()}\n" for fact in _doctor_facts(root))
+    sys.stdout.write(
+        "next: read `tm guide overview`, then give every repository a task lands in a main gate: "
+        'tm config set repos.<repo>.gates.main.command "<command>"\n'
+    )
+
+
+def _gate_flag(raw: str) -> tuple[str, str]:
+    repo, sep, command = raw.partition("=")
+    if not sep or not repo or not command.strip():
+        raise typer.BadParameter(f"'{raw}' is not <repo>=<command>", param_hint="--gate")
+    return repo, command
+
+
+def _stdin_is_terminal() -> bool:
+    return sys.stdin.isatty()
+
+
+def _init_ask(yes: bool) -> setup.Ask | None:
+    if yes:
+        return lambda _question, found: found
+    if not _stdin_is_terminal():
+        return None
+    return lambda question, found: str(
+        typer.prompt(question, default=found, show_default=bool(found))
+    )
+
+
+def _exclude_local_state(root: Path) -> None:
+    """When the root sits in a git repository, its estate and worktrees go in .git/info/exclude:
+    they are this machine's state, and `git status` would otherwise list them as untracked."""
+    try:
+        res = subprocess.run(
+            [
+                "git",
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-path",
+                "info/exclude",
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return
+    lines = res.stdout.splitlines()
+    if res.returncode != 0 or len(lines) != 2:
+        return
+    toplevel, exclude = Path(lines[0]), Path(lines[1])
+    with _user_errors():
+        worktrees = ConfigStore(root).resolve("worktree_dir").value
+    patterns = []
+    for local in (root / ".taskmanager", (root / worktrees).resolve()):
+        if local.is_relative_to(toplevel):
+            patterns.append(f"/{local.relative_to(toplevel).as_posix()}/")
+    text = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    missing = [p for p in patterns if p not in text.splitlines()]
+    if missing:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        lead = "\n" if text and not text.endswith("\n") else ""
+        exclude.write_text(text + lead + "".join(f"{p}\n" for p in missing), encoding="utf-8")
+
+
+def _doctor_facts(root: Path) -> list[doctor.Fact]:
+    with _user_errors():
+        return doctor.facts(root)
+
+
+@app.command("doctor")
+def doctor_cmd(
+    yaml_output: Annotated[bool, typer.Option("--yaml", help="Output as YAML")] = False,
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """What tm needs and what helps it, each missing piece with the command that fixes it, then
+    the worktree leftovers with their sizes, none deleted; exit 1 only when a required piece is
+    missing."""
+    root = _get_root(path, must_exist=False)
+    found = _doctor_facts(root)
+    with _user_errors():
+        report = doctor.worktree_report(root)
+    if yaml_output:
+        _emit(
+            {
+                "facts": [dataclasses.asdict(f) for f in found],
+                "worktrees": None if report is None else report.as_dict(),
+            },
+            as_yaml=True,
+        )
+    else:
+        sys.stdout.writelines(f"{fact.line()}\n" for fact in found)
+        if report is not None:
+            sys.stdout.writelines(f"{line}\n" for line in report.lines())
+    raise typer.Exit(code=doctor.exit_code(found))
+
+
+@harness_app.command("list")
+def harness_list(
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """Each harness, whether its CLI is on PATH, and the model each tier runs on."""
+    with _user_errors():
+        config = ConfigStore(_get_root(path, must_exist=False)).project()
+    for name, cli, *tiers in harnesses.rows(config):
+        mapped = "; ".join(f"{tier}={model}" for tier, model in zip(TIERS, tiers, strict=True))
+        sys.stdout.write(f"{name}: cli {cli}; {mapped}\n")
+
+
+@harness_app.command("models")
+def harness_models(name: str) -> None:
+    """The models a harness's own CLI offers, with the config line that maps a tier."""
+    try:
+        harness = harnesses.known(name)
+        if harness.no_listing:
+            sys.stdout.write(f"{harness.no_listing}\n")
+            return
+        listed = harnesses.models(harness)
+    except harnesses.HarnessError as exc:
+        _stderr.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+    sys.stdout.writelines(f"{model}\n" for model in listed)
+    sys.stdout.write(f"next: tm config set harnesses.{name}.models.<tier> <model>\n")
+
+
+@app.command("root")
+def root_cmd(path: Annotated[Path | None, typer.Option("--path", "-C")] = None) -> None:
+    """Print the project root `tm` resolved (a `target_repo` is `<root>/<target_repo>`)."""
+    sys.stdout.write(f"{_get_root(path)}\n")
+
+
+def _web_restart_command(url: str, root: Path) -> str:
+    # `tm web`'s defaults serve loopback and open a browser; a restart serves where this one did,
+    # and the panel already open reconnects by itself.
+    served = urlsplit(url)
+    host = str(served.hostname)
+    expose = "" if _is_loopback(host) else " --expose"
+    return f"tm web --bg --host {host} --port {served.port}{expose} --no-open -C {root}"
+
+
+@db_app.command("migrate")
+def db_migrate(
+    path: Annotated[
+        Path | None, typer.Option("--path", "-C", help="Project root directory")
+    ] = None,
+) -> None:
+    """Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup
+    API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
+    Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing
+    schema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,
+    clamps the stored limits, and sets run_wrapper to the first wrapper taken out. Live leases are
+    kept; a land or sync job still running refuses it with nothing written."""
+    root = _get_root(path)
+    _refuse_pre_lifecycle(root)
+    db = DatabaseManager(root / ".taskmanager")
+    config = ConfigStore(root)
+    with _user_errors():
+        # Before the migration: a config.yaml it cannot rewrite refuses it with nothing changed.
+        config.check_migrated()
+    rewritten: list[str] = []
+    stripped: list[str] = []
+
+    def rewrite_config(found: int) -> None:
+        # After every step and before they commit, so a step that fails leaves the file as it
+        # was, and a write that fails leaves the rerun to do it. Schema 12's first: the
+        # model's read below refuses a limit it has not clamped yet.
+        if found < 12:
+            stripped.extend(config.migrate_stored(db.wrappers))
+        # Only across schema 10, when the nodes' ids turn into tiers: a Claude id set since is a
+        # pin.
+        if found < 10:
+            rewritten.extend(config.claude_ids_as_tiers())
+
+    try:
+        found = db.migrate_state(before_commit=rewrite_config)
+    except StateNotInitialized:
+        _stderr.print(
+            f"[red]Error:[/red] TaskManager is not initialized in {root}. Run 'tm init' first."
+        )
+        raise typer.Exit(code=1) from None
+    except JobsRunning as exc:
+        _stderr.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from None
+    if found is None:
+        print(f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate")
+    else:
+        print(
+            f"[green]Migrated state.db from schema {found} to {STATE_SCHEMA_VERSION}[/green]; "
+            f"the schema-{found} copy is {escape(str(db.state_backup(found)))}"
+        )
+    for line in [*db.migrated, *stripped]:
+        print(escape(line))
+    if rewritten:
+        print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
+    if found is not None:
+        kept = db.live_leases()
+        if len(kept) == 1:
+            print(f"Kept the lease of {escape(kept[0])}: its step closes with this tm")
+        elif kept:
+            print(f"Kept the leases of {escape(', '.join(kept))}: their steps close with this tm")
+        # A server older than this release cannot stop itself on a schema it does not read.
+        web = _live_web_record(root)
+        if web is not None:
+            print(
+                f"tm web (pid {web['pid']}) may still run the code it started with: "
+                f"`tm web stop -C {root}`, then `{_web_restart_command(web['url'], root)}`"
+            )
+    if not archive_path(root).exists():
+        return
+    # archive.db holds the state schema too, and reading it refuses any other version.
+    archive = DatabaseManager(root / ".taskmanager")
+    archive.state_db = archive_path(root)
+    archive_stripped: list[str] = []
+
+    def keep_archive_wrapper(found: int) -> None:
+        # An archived row's wrapper lands in run_wrapper too while state.db's rows left it unset.
+        if found < 12:
+            archive_stripped.extend(config.migrate_stored(archive.wrappers))
+
+    # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
+    archived = archive.migrate_state(keep_archive_wrapper, jobs_hold=False)
+    if archived is not None:
+        print(
+            f"[green]Migrated archive.db from schema {archived} to {STATE_SCHEMA_VERSION}"
+            f"[/green]; the schema-{archived} copy is "
+            f"{escape(str(archive.state_backup(archived)))}"
+        )
+    for line in archive.migrated:
+        print(f"archive.db {escape(line)}")
+    for line in archive_stripped:
+        print(escape(line))

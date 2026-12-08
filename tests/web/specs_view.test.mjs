@@ -56,7 +56,7 @@ test('attention counts follow the model and a verification that failed before an
     assert.equal(count(page, id).length, Object.values(a).filter(Boolean).length, id);
   }
   const before = count(page, 'S1-P1');
-  const bumped = await specsPage('full', (e) => { e.nodes['S1-P1-ready'].verify = { passed: false }; });
+  const bumped = await specsPage('full', (e) => { e.nodes['S1-P1-ready'].verify_failing = 1; });
   assert.deepEqual(count(bumped, 'S1-P1'), before);
   assert.equal(bumped.run("runsOf('S1-P1-ready').length"), 0);
 });

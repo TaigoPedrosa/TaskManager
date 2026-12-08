@@ -153,9 +153,14 @@ def attach(worktree: Path, branch: str) -> None:
     _run(worktree, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
 
 
+def tracked_changes(worktree: Path) -> list[str]:
+    """The tracked paths in `worktree` that differ from its HEAD; untracked files do not count."""
+    out = _git(worktree, "status", "--porcelain", "--untracked-files=no").stdout
+    return [line[3:] for line in out.splitlines()]
+
+
 def tracked_clean(worktree: Path) -> bool:
-    """No tracked file in `worktree` differs from its HEAD; untracked files do not count."""
-    return not _git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+    return not tracked_changes(worktree)
 
 
 def reset_soft(worktree: Path, sha: str) -> None:
@@ -164,6 +169,13 @@ def reset_soft(worktree: Path, sha: str) -> None:
 
 def is_ancestor(repo: Path, a: str, b: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def has_commit_titled(repo: Path, ref: str, prefix: str) -> bool:
+    """True when a commit reachable from `ref` has a subject starting with `prefix`; a git error
+    reads as none."""
+    res = _git(repo, "log", "-1", "--format=%H", "--fixed-strings", f"--grep={prefix}", ref)
+    return res.returncode == 0 and bool(res.stdout.strip())
 
 
 def diff_quiet(repo: Path, base: str, branch: str) -> bool:
@@ -378,6 +390,39 @@ def holds_only_its_index(worktree: Path) -> bool:
     res = _git(worktree, "status", "--porcelain", "--untracked-files=all")
     lines = res.stdout.splitlines()
     return res.returncode == 0 and all(line.startswith("?? .codegraph/") for line in lines)
+
+
+def ignore_locally(worktree: Path, pattern: str) -> None:
+    """Adds `pattern` to the repository's `info/exclude`, which every worktree of it reads, unless
+    a line of it already is `pattern`. A directory git does not manage is left alone."""
+    res = _git(worktree, "rev-parse", "--git-path", "info/exclude")
+    if res.returncode != 0:
+        return
+    exclude = worktree / res.stdout.strip()
+    held = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
+    if pattern in held.splitlines():
+        return
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    gap = "" if not held or held.endswith("\n") else "\n"
+    exclude.write_text(f"{held}{gap}{pattern}\n", encoding="utf-8")
+
+
+def uncommitted_paths(worktree: Path) -> list[str]:
+    """Every path in `worktree` that differs from its HEAD or is untracked and not ignored, each
+    untracked file named on its own; empty when `worktree` is no git tree."""
+    res = _git(worktree, "status", "--porcelain", "-z", "--untracked-files=all")
+    if res.returncode != 0:
+        return []
+    entries = iter(res.stdout.split("\0"))
+    paths: list[str] = []
+    for entry in entries:
+        if not entry:
+            continue
+        paths.append(entry[3:])
+        if entry[0] in "RC":
+            # A rename or a copy is followed by the path it came from.
+            next(entries, None)
+    return paths
 
 
 def prune_worktrees(repo: Path) -> None:

@@ -31,10 +31,6 @@ Out:
 
 - <question>: <answer> (`<file>:<line>`)
 
-### Open questions
-
-- <question, verbatim> — <decision id>
-
 ### Repos
 
 - `<repo>`: <why it is involved>; validated: work tree at `<root>/<repo>`, origin `<url>`

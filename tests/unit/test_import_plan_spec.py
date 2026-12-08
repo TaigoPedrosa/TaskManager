@@ -3,7 +3,8 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import EXPORT_FORMAT, app
+from taskmanager.cli.common import EXPORT_FORMAT
+from taskmanager.cli.main import app
 from taskmanager.core.status import Merge
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository

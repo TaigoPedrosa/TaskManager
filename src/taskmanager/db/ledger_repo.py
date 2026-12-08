@@ -113,6 +113,25 @@ class LedgerRepository:
             events.setdefault(r[4], []).append(_row_to_event(r))
         return events
 
+    def events_about(self, node_ids: Iterable[str]) -> dict[str, list[LedgerEvent]]:
+        """Each node's events, oldest first, those aimed at one of its sections (`<node>:<key>`)
+        included."""
+        about: dict[str, list[LedgerEvent]] = {}
+        with self.db.get_ledger_connection() as conn:
+            for node_id in node_ids:
+                prefix = f"{node_id}:"
+                rows = conn.execute(
+                    """
+                    SELECT id, timestamp, actor_id, command, target_id, payload_json, diff_json
+                    FROM ledger_events
+                    WHERE target_id = ? OR substr(target_id, 1, ?) = ?
+                    ORDER BY id
+                    """,
+                    (node_id, len(prefix), prefix),
+                ).fetchall()
+                about[node_id] = [_row_to_event(r) for r in rows]
+        return about
+
     def last_command_at(self, command: str) -> dict[str, datetime]:
         """When the ledger last recorded `command` against each target that has one."""
         with self.db.get_ledger_connection() as conn:

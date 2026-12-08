@@ -13,7 +13,7 @@ Record, do not design. Nothing in this skill picks an approach, a shape or a fil
 
 ## 1. Ready check
 
-Run `tm root` and `tm doctor`. When `tm root` finds no estate, or `tm doctor` exits non-zero, run `tm init` with the user and fix each missing piece it names before going on. `tm root` prints the project root every repo below is relative to.
+Run `tm root` and `tm doctor`. When `tm root` finds no estate, run `tm init` with the user; from an agent shell it asks nothing and writes defaults, with no landing gate. When `tm doctor` exits non-zero, fix each piece it names, by hand where `tm init` cannot, before going on. `tm root` prints the project root every repo below is relative to.
 
 ## 2. Source
 
@@ -21,19 +21,19 @@ Read `tm guide intake` first: it says how to read a source and how to split its 
 
 - **A reference to an item in a tracker.** Read it through a connector the session has for that tracker: the body, every comment, every resolved thread, and every item and page it links, followed. On a defect, the rule being broken usually lives in a linked page. Count what you read against what the item says it holds. With no connector, raise a `tm decision add` asking for the item and what it links pasted, and stop. Never scrape a page behind a login, and never guess at what you could not read.
 - **A file or document.** Read the whole of it, and every document it links that governs the work.
-- **The user's own description, given with the call.** Take it as written. Ask only what `tm guide intake` says must be known before design, all in one message, and record the answers as part of the source.
+- **The user's own description, given with the call.** Take it as written. Raise each question it leaves open as a decision, as step 3 describes, and record the owner's answers as part of the source once they arrive.
 
 ## 3. Record
 
-Create the spec, then write its sections from files:
+Create the spec, then write its sections from files. The spec id is permanent: it prefixes every child node and the default commit subject, so take it from the source's own id or a short form of its title, in capitals, digits and `-`.
 
 ```
-tm spec add '<title>' --slug <SPEC-ID>
+tm spec add --title-file <title-file> --slug <SPEC-ID>
 tm section set <spec-id>:source --file <source-file> --header "## Source"
 tm section set <spec-id>:context --file <context-file> --header "## Context"
 ```
 
-- A title, a question or any other text from the source goes into a command in single quotes, with each `'` in it written `'\''`. Double quotes let the shell run a `$(...)` or a backtick the source carries.
+- A title, a question or any other text from the source goes into a file and is passed with the command's file option (`--title-file`, `--question-file`, `--context-file`), never typed into the command line, where the shell would run a `$(...)` or a backtick the source carries.
 - `source` holds the source verbatim: every word as read, never translated, tidied or summarised, with where it came from on the first line. When the source is a file, also keep the file itself with `tm attach <spec-id> <file> --source <uri> --caption "<what it is>"`.
 - `context` follows `references/spec-template.md`: what, why, scope in and out with the source line each comes from, contracts and constraints only as the source states them, and the repos. Where the source is silent, write "not stated in the source". Never fill a gap with a guess.
 
@@ -41,9 +41,9 @@ Then split the open questions:
 
 - **The code answers it.** Read the code, answer it in `context` under its question, and cite `file:line`.
 - **Only a person can answer it.** Raise each one, all at once, one question per decision, holding the spec:
-  `tm decision add '<question>' --context-file <path> --option "a|Do X|why" --option "b|Do Y|why" --recommend a --blocks <spec-id>`
+  `tm decision add --question-file <path> --context-file <path> --option "a|Do X|why" --option "b|Do Y|why" --recommend a --blocks <spec-id>`
 
-  Then write each question and the decision id tm printed into `context` under Open questions, and set the section again.
+  The decisions hold the questions and their state; `context` does not copy them.
 
 ## 4. Repos
 
@@ -57,7 +57,7 @@ tm config get repos.<repo>.remote                # the remote's name, `origin` u
 git -C <root>/<repo> remote get-url <remote>     # skipped when the remote is null
 ```
 
-`.` names the root itself when it is the repository. A repo with no remote (`null`) is valid: tm lands in its local branch. A repo with a remote still lands locally unless `repos.<repo>.push` is on; tm never pushes otherwise. A repo that fails a check it owes is reported to the user and left out: a repo missing from the list is never reviewed or landed. A repo with no `repos.<repo>.gates.main` (`tm config get repos.<repo>.gates.main`) stops every landing: set it with the user as `tm guide overview` describes. Record the validated list as the spec's landing order and in `context`:
+`.` names the root itself when it is the repository. A repo with no remote (`null`) is valid: tm lands in its local branch. A repo with a remote still lands locally unless `repos.<repo>.push` is on; tm never pushes otherwise. A repo that fails a check it owes is reported to the user and left out. `land_order` lists the repos landed first, in that order; a repo a task names that it omits still lands, after the listed ones, so list every repo the work touches. tm refuses a `land_order` that names a directory that is not a git working tree. A repo with no `repos.<repo>.gates.main` (`tm config get repos.<repo>.gates.main`) stops every landing: set it with the user as `tm guide overview` describes. tm accepts a gate as set without running it. For a gate that names failures, tm claims nothing under the spec until `tm gate run <repo> --spec <spec-id>` has run it on the branch the spec lands on, so a gate that cannot pass there shows before any task is built: tell the user which command the gate runs and on which branch. Record the validated list as the spec's landing order and in `context`:
 
 ```
 tm task update <spec-id> --land-order <repo>,<repo>
@@ -65,7 +65,7 @@ tm task update <spec-id> --land-order <repo>,<repo>
 
 ## 5. Landing branch
 
-Propose the spec's `land_on`: a work branch named from the source's id or title, such as `feature/<id>-<short-title>` or `fix/<id>-<short-title>`, written with only letters, digits, `.`, `_`, `/` and `-`: any other character in the id or title becomes `-`, so the name is safe in a shell command. Its base is each repo's default branch, freshly fetched:
+The branch is costly to change once tasks are claimed on it. Before proposing it, record the routes open (a new work branch, an existing branch, the default branch), what each commits and forecloses, which other work lands there, and the evidence for the one you recommend. Propose the spec's `land_on`: a work branch named from the source's id or title, such as `feature/<id>-<short-title>` or `fix/<id>-<short-title>` from letters, digits, `.`, `_`, `/` and `-`; tm refuses any other character. Its base is each repo's default branch, freshly fetched:
 
 ```
 tm config get repos.<repo>.default_branch
@@ -82,7 +82,7 @@ When the branch exists already, locally or on its remote, in any repo, it holds 
 tm task update <spec-id> --set land_on=<branch>
 ```
 
-tm cuts that branch from the default branch on the first landing; nothing here creates it.
+tm cuts a branch that does not exist yet at the spec's first claim, from the remote's copy of the target when it has one, else from the default branch; nothing here creates it.
 
 ## 6. Hand off
 
@@ -91,13 +91,13 @@ Report, in this order:
 - the spec id;
 - the validated repos;
 - the landing branch, and whether it exists already;
-- every open question verbatim, with its decision id, and the ones the code answered with their `file:line`;
-- the next stage: `/taskmanager:design <spec-id>`, which settles the open questions and writes the design into the spec.
+- every open question verbatim with its decision id, from `tm decision list --status open`, and the ones the code answered with their `file:line`;
+- the next stage: `/taskmanager:design <spec-id>`, which stops while any of those decisions is open and resumes once the owner has answered them, then writes the design into the spec.
 
 ## Re-running
 
 Re-running on an existing spec adds and never clobbers. Read what is there first with `tm section get <spec-id>`.
 
 - **A missed repo.** Validate it as in step 4, then write the whole list back with `tm task update <spec-id> --land-order <old>,<new>` and add it to `context`.
-- **A changed source.** Re-read it as in step 2. Keep the earlier `source` and add the new reading below it, dated, saying which one governs; re-capture an attached file with `tm attach <spec-id> <file> --source <uri> --replace <asset>`. Update only the `context` lines the change touches, and raise a decision for each new open question.
+- **A changed source.** Re-read it as in step 2. Keep the earlier `source` and add the new reading below it, dated, saying which one governs; re-capture an attached file with `tm attach <spec-id> <file> --source <uri> --replace <asset>`. Update only the `context` lines the change touches, and raise a decision for each new open question. When a design is already approved, the approval was given against the earlier source: raise a decision blocking the spec that asks whether the design stands under the new reading or is revised, naming each `context` line that changed, and report it.
 - **The landing branch.** Change `land_on` only when the user asks. Never move or delete an existing branch.

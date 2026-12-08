@@ -8,9 +8,10 @@ from click.testing import Result
 from support.clock import FakeClock
 from typer.testing import CliRunner
 
-import taskmanager.cli.main as cli_main
 from integration.flow_estate import quick_tm  # noqa: F401
-from taskmanager.cli.main import _claims, app
+from taskmanager.cli.commands import monitor
+from taskmanager.cli.common import _claims
+from taskmanager.cli.main import app
 from taskmanager.core.models import LedgerEvent
 
 REARM = "re-arm: act on every line above, then run next: in the background\n"
@@ -19,7 +20,7 @@ REARM = "re-arm: act on every line above, then run next: in the background\n"
 TM = [
     sys.executable,
     "-c",
-    "import taskmanager.cli.main as cli; cli._ONCE_SETTLE_SECONDS = 0; cli.main()",
+    "import taskmanager.cli.commands.monitor as monitor; from taskmanager.cli.main import main; monitor._ONCE_SETTLE_SECONDS = 0; main()",
 ]
 runner = CliRunner()
 
@@ -52,7 +53,7 @@ class _MonitorClock(FakeClock):
 
 @pytest.fixture(name="root")
 def root_fixture(estate: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(cli_main, "SystemClock", _MonitorClock)
+    monkeypatch.setattr(monitor, "SystemClock", _MonitorClock)
     started = tm(estate, "monitor", "--session", "S")
     assert started.exit_code == 0, started.output
     assert started.stdout.startswith("start\ncursor ")
@@ -73,7 +74,7 @@ def test_a_subprocess_prints_the_row_the_cursor_and_the_next_command_and_stores_
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout == (
-        f"task complete S1-P1-a\ncursor {row}\n{REARM}next: tm monitor --session S --after {row}\n"
+        f"start\ntask complete S1-P1-a\ncursor {row}\n{REARM}next: tm monitor --session S --after {row}\n"
     )
     assert json.loads(cursor_file(root, "S").read_text())["after"] == row
 
@@ -88,7 +89,7 @@ def test_a_session_resumes_the_batch_a_dying_process_printed_and_next_reads_only
     blocker.mkdir()
     died = tm(root, "monitor", "--session", "S")
     assert died.exit_code == 1
-    assert f"task complete S1-P1-a\ncursor {first}\n" in died.stdout
+    assert f"start\ntask complete S1-P1-a\ncursor {first}\n" in died.stdout
     blocker.rmdir()
 
     again = tm(root, "monitor", "--session", "S")
@@ -100,5 +101,5 @@ def test_a_session_resumes_the_batch_a_dying_process_printed_and_next_reads_only
     resumed = tm(root, *next_line.split())
     assert resumed.exit_code == 0, resumed.output
     assert resumed.stdout == (
-        f"task complete S1-P1-b\ncursor {second}\n{REARM}next: tm monitor --session S --after {second}\n"
+        f"start\ntask complete S1-P1-b\ncursor {second}\n{REARM}next: tm monitor --session S --after {second}\n"
     )

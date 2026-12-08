@@ -4,7 +4,16 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, git, make_estate, on_branch, stored, unsynced  # noqa: F401
+from lifecycle_estate import (  # noqa: F401
+    add,
+    git,
+    make_estate,
+    on_branch,
+    stored,
+    unsynced,
+    worked,
+)
+from support.owned import proved, tok
 from support.repos import Repo
 
 from taskmanager.core.enums import NodeKind
@@ -155,10 +164,11 @@ def test_a_fix_round_keeps_the_cone_its_worktree_has(tmp_path: Path) -> None:
     git(tree, "sparse-checkout", "add", "relacoes")
     (tree / "cobertura/A/a.yaml").write_text("changed\n")
     git(tree, "commit", "-q", "-a", "-m", "work")
-    claims.complete("T1")
+    proved(claims, "T1")
+    claims.complete("T1", token=tok(claims, "T1"))
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "top", "top is wrong")
-    claims.review("T1", approve=False)
+    claims.add_finding("T1", Severity.BLOCKING, "top", "top is wrong", token=tok(claims, "T1"))
+    claims.review("T1", approve=False, token=tok(claims, "T1"))
 
     fix = claims.start("T1", "fixer", "s1", worktree_dir=tmp_path / "wt")
 
@@ -177,10 +187,12 @@ def test_an_invalid_value_undoes_the_claim_before_any_branch_moves_or_tree_is_cu
     claims = sparse_estate(tmp_path, KEY)
     api, wt = claims.root / "api", tmp_path / "wt"
     claims.start("T1", "implementer", "s1", worktree_dir=wt)
-    claims.complete("T1")
+    worked(claims, "T1")
+    proved(claims, "T1")
+    claims.complete("T1", token=tok(claims, "T1"))
     claims.start("T1", "reviewer", "s1")
-    claims.add_finding("T1", Severity.BLOCKING, "top", "top is wrong")
-    claims.review("T1", approve=False)
+    claims.add_finding("T1", Severity.BLOCKING, "top", "top is wrong", token=tok(claims, "T1"))
+    claims.review("T1", approve=False, token=tok(claims, "T1"))
     with_frontmatter(claims, "T1", alvo="a/b")
     heads, trees = refs(api), worktree_entries(api)
 

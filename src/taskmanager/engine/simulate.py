@@ -25,6 +25,7 @@ from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.config import ModelsConfig
 from taskmanager.engine.routing import model_for
+from taskmanager.engine.selection.select import tier_caps
 from taskmanager.engine.snapshot import apply_cycle, cycle_in
 from taskmanager.engine.stepgraph import SnapNode, Snapshot
 
@@ -76,22 +77,25 @@ def simulate(
     models: ModelsConfig | None = None,
     reserved: Collection[str] = (),
     held: Sequence[str | None] = (),
+    max_standard: int | None = None,
+    max_light: int | None = None,
 ) -> list[Wave]:
     """`depth` waves out from `snapshot`, each a `select` over the snapshot the wave before it
     left: `snapshot` itself is read only, never written, and this issues no SQL -- every wave
     after the first reads a snapshot this function built in memory, not the database.
 
-    `size` and `max_strong` are the estate's width; `held` is the route of each live lease with a
+    `size` and the tier caps `max_strong`, `max_standard` and `max_light` are the estate's width; `held` is the route of each live lease with a
     TTL, which fills a slot of wave 1 only."""
     caps = Caps()
     models = models or ModelsConfig()
+    width = tier_caps(size, max_strong, max_standard, max_light)
     snap = snapshot
     waves: list[Wave] = []
     for _ in range(depth):
         snap, wave = _advance(
             snap,
             size,
-            max_strong,
+            width,
             specs,
             caps,
             repo_order,
@@ -112,7 +116,7 @@ def simulate(
 def _advance(
     snap: Snapshot,
     size: int,
-    max_strong: int,
+    tier_caps: Mapping[str, int],
     specs: list[str] | None,
     caps: Caps,
     repo_order: Sequence[str],
@@ -143,14 +147,14 @@ def _advance(
         and lease_alive(lease.ttl_seconds, lease.last_heartbeat, data.built_at)
     }
     pending = [_model(snap, node_id, models) for node_id in reserved if node_id not in leased]
-    free, strong_free = selection.free_width(size, max_strong, held, pending, models.strong)
+    free, tier_free = selection.free_width(size, tier_caps, held, pending, models.strong)
     # As in `tm wave discover`: a reserved id takes its files but is never chosen.
     result = selection.select(
         [c for c in found if c.node.id not in reserved],
         snap,
         free,
-        strong_free,
-        list(reserved),
+        tier_free,
+        reserved=list(reserved),
         strong=models.strong,
     )
 
@@ -207,7 +211,8 @@ def _advance(
     for node_id in in_flight_ids:
         node = data.nodes[node_id]
         action = _ACTION_OF_STATUS[Status(node.status)]
-        model = model_for(action, node, fix_round(cycle_in(snap, node)), models)
+        cycle = cycle_in(snap, node)
+        model = model_for(action, node, fix_round(cycle), models, sensitive=cycle.sensitive)
         before, after = settle(node, action)
         entries.append(
             WaveEntry(

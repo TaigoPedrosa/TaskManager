@@ -24,11 +24,25 @@ the merge of each blocker, unless that wait would close a cycle.
 
 `GET /api/events` returns `{"events": [...], "total": n}`, newest first, at most 5000 events with
 `total` the count before the cap. It reads the audit and archive ledgers merged, and takes
-`from` and `to` (ISO 8601), `node` and `subtree`, `types` (comma-separated: `steps`, `landings`,
-`decisions`, `findings`, `checks`, `notes`, `edits`) and `specs` (comma-separated spec ids).
+`from` and `to` (ISO 8601), `node` and `subtree`, `types` (comma-separated event types, below) and
+`specs` (comma-separated spec ids).
 `GET /api/events?id=<event id>` returns one event view, or 404. Event ids are `h<n>` for the
 audit ledger and `a<n>` for the archive. The wording of an event comes from
 `src/taskmanager/web/events.py`.
+
+An event's `type` is one of:
+
+- `steps`: a step claimed, heartbeaten, closed, released, stopped or swept, and a node reopened,
+  reset, deferred, abandoned, rolled up or restored.
+- `landings`: a landing that landed, parked, was handed over, stopped again or held, a branch
+  synced, and a flaky gate.
+- `decisions`: a decision raised, answered, reopened, withdrawn or linked.
+- `findings`: a finding filed, closed, disputed, reopened or ruled.
+- `checks`: a verification run and a condition met or unmet.
+- `notes`: a note added.
+- `edits`: any other ledger command, worded as its raw name.
+
+A ledger command with no wording files under `edits`.
 
 ## The live socket
 
@@ -84,8 +98,38 @@ and the socket stays open.
 
 ## HTTP reads
 
-- `GET /api/nodes/{id}` returns one node's body: its sections, records and detail.
+- `GET /api/nodes/{id}` returns one node's body, the parts below.
 - `GET /api/decisions` (`status=open|answered|withdrawn`, cursor-paginated) pages decisions.
+
+## Bodies
+
+A body is the detail of one node, keyed by id in a snapshot's `bodies` and sent by the `body`
+and `section` ops of an update. Each part is replaced whole when it changes, except `sections`,
+which is sent one `section` op per key.
+
+- `node`: the node's fields: `id`, `kind`, `title`, `status`, `display`, the step fields (`phase`,
+  `review`, `fix`, `merge`, `outcome`, `verdict`, `branch`, `requires`, the landing and base
+  chains), `priority`, `ordinal`, `target_repo`, `acceptable_models` and `frontmatter`, whose
+  attachments carry `size_bytes`.
+- `display`: the node's displayed status, as the row of the estate document shows it.
+- `phase`: the step the node is in, or `null` for a decision.
+- `dependency_details`: each node this one depends on, with `id`, `title`, `kind`, `status`,
+  `finished` and `stage` (`claim` or `landing`), plus `inherited_from` for an edge of an ancestor
+  and `migration_chain` for the holder of its repository's chain.
+- `dependent_details`: each node that depends on this one, in the same fields.
+- `sections`: each section as `key`, `header`, `content` and `ordinal`.
+- `verifications`: each check with its type, target, expected pattern and `last` result.
+- `conditions`: each condition with `idx`, `needs`, `command`, `stage` and `last_result`.
+- `findings`: each finding with `number`, `source`, `severity`, `at`, `breaks`, `state` and
+  `answer`; `tip`, the commit each repository's branch stood at when it was filed, which only a
+  later commit closes it past; and `ruling` with `ruled_by`, the decision that ruled it.
+- `notes`: the note texts, in order.
+- `decisions`: each answered decision the node or an ancestor waited on, with `id`, `question`,
+  `option`, `label`, `note` and `stage`, once under the nearest owner that waited on it.
+- `steps`: each claimed step with `action`, `agent`, `route`, `model`, `harness`, `started`,
+  `ended`, `outcome`, `to`, `round` and `items`, one item per record the step wrote.
+- `jobs`: every job the node ever ran, a landing, a sync or a command a step detached.
+- `lease`: the holder's `agent_id` and `last_heartbeat`, or `null`.
 
 ## Writes
 

@@ -10,10 +10,10 @@ from taskmanager.db.utils import lease_alive, parse_db_datetime, to_db_timestamp
 
 _LEASE_COLUMNS = (
     "task_id, agent_id, session_id, account_id, worktree_path, branch_name, acquired_at, "
-    "last_heartbeat, ttl_seconds, action, review_hash, model, token"
+    "last_heartbeat, ttl_seconds, action, review_hash, model, token, investigate_hash, claim_ready_at"
 )
 _INSERT_LEASE = (
-    f"INSERT INTO leases ({_LEASE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    f"INSERT INTO leases ({_LEASE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 
@@ -32,6 +32,8 @@ def _lease_row(lease: Lease) -> tuple[object, ...]:
         lease.review_hash,
         lease.route,
         lease.token,
+        lease.investigate_hash,
+        to_db_timestamp(lease.claim_ready_at) if lease.claim_ready_at else None,
     )
 
 
@@ -51,6 +53,8 @@ def _row_to_lease(row: tuple[Any, ...]) -> Lease:
         review_hash=row[10],
         route=row[11],
         token=row[12],
+        investigate_hash=row[13],
+        claim_ready_at=parse_db_datetime(row[14]) if row[14] else None,
     )
 
 
@@ -74,7 +78,9 @@ class RuntimeRepository:
                     action=excluded.action,
                     review_hash=excluded.review_hash,
                     model=excluded.model,
-                    token=excluded.token;
+                    token=excluded.token,
+                    investigate_hash=excluded.investigate_hash,
+                    claim_ready_at=excluded.claim_ready_at;
                 """,
                 _lease_row(lease),
             )
@@ -178,6 +184,15 @@ class RuntimeRepository:
             conn.execute(
                 "UPDATE leases SET worktree_path = ? WHERE task_id = ? AND token = ?",
                 (path, task_id, token),
+            )
+            self.db.spec_commit(conn)
+
+    def set_claim_ready(self, task_id: str, token: str) -> None:
+        """Only the claim named by `token`, as `set_worktree` is."""
+        with self.db.get_state_connection() as conn:
+            conn.execute(
+                "UPDATE leases SET claim_ready_at = ? WHERE task_id = ? AND token = ?",
+                (to_db_timestamp(None), task_id, token),
             )
             self.db.spec_commit(conn)
 

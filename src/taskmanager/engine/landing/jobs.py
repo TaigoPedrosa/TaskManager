@@ -1,0 +1,370 @@
+"""Starting landing and sync jobs, the step table, launching a runner and the job record."""
+
+import logging
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Self
+
+from taskmanager.core.models import Job
+from taskmanager.core.status import Action, JobKind, JobState, Outcome, Status
+from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.job_repo import JobRepository
+from taskmanager.engine import gates
+from taskmanager.engine import git as gitops
+from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
+from taskmanager.engine.config import Gate, ProjectConfig
+from taskmanager.engine.cuts import CutOwner
+from taskmanager.engine.operations import OperationError
+
+HEARTBEAT_SECONDS = 30
+LOCK_WAIT_SECONDS = 120
+LIVE = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
+_logger = logging.getLogger(__name__)
+_RUN_HEADER = re.compile(r"^=== gate (tip|base|rerun) (\S+).* red ===$", re.MULTILINE)
+
+
+class Jobs:
+    if TYPE_CHECKING:
+
+        def _needs_agent(self, job: Job, reason: str, **detail: str) -> JobState: ...
+        def _build(self, job: Job) -> str | JobState: ...
+        def _gate(self, job: Job) -> str | JobState: ...
+        def _push(self, job: Job) -> str | JobState: ...
+        def _verify(self, job: Job) -> JobState: ...
+        def _sync(self, job: Job) -> JobState: ...
+
+    def _release_branch(self, repo: str, branch: str, holder: str) -> None:
+        """Runs in a `finally`, so a failed delete must not replace the landing's own outcome; a
+        branch lock left behind is reclaimed from its dead holder."""
+        try:
+            self.jobs.release_branch(repo, branch, holder)
+        except sqlite3.Error as exc:
+            print(
+                f"could not release the lock on {repo} {branch} held by {holder}: {exc}",
+                file=sys.stderr,
+            )
+
+    def __init__(
+        self,
+        root: Path,
+        config: ProjectConfig,
+        claims: Claims,
+        cache: CacheRepository,
+        jobs: JobRepository,
+        detach: bool = True,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.root = root
+        self.config = config
+        self.claims = claims
+        self.cache = cache
+        self.jobs = jobs
+        self.detach = detach
+        self.sleep = sleep
+        claims.landing = self
+
+    @classmethod
+    def open(cls, root: Path, actor: str | None = None) -> Self:
+        claims = Claims.open(root, actor=actor)
+        return cls(root, claims.config, claims, CacheRepository(claims.nodes.db), claims.jobs)
+
+    def start_land(self, node_id: str) -> str:
+        """Only a merge claim lands a node: anything else would push code no review passed, with
+        no lease holding the node while it lands."""
+        node = self.claims.node(node_id)
+        lease = self.claims.runtime.get_lease(node_id)
+        if (
+            node.status != Status.MERGING
+            or lease is None
+            or lease.action != Action.MERGE
+            or not self.claims.live(lease)
+        ):
+            raise OperationError(
+                f"{node_id} is {node.status} with no live merge lease: only a merge claim "
+                f"lands it, through `tm task start {node_id}`",
+                409,
+            )
+        if any(
+            j.kind == JobKind.LAND and j.state in LIVE_JOBS for j in self.jobs.for_node(node_id)
+        ):
+            raise OperationError(f"{node_id} is already landing", 409)
+        repos = self.claims.repos_of(node_id)
+        job = self._new_job(
+            JobKind.LAND, node_id, repos[0], self.claims.target_of(node_id, repos[0]), {}
+        )
+        self._launch(job)
+        return job.id
+
+    def start_sync(self, node_id: str, pairs: list[SyncPair]) -> str:
+        # The node's own branch goes last: it takes its base in after the bases above it caught up.
+        own = self.claims.own_sync_unit(node_id)
+        units = [*self.claims.sync_units(pairs), *([own] if own else [])]
+        if not units:
+            raise OperationError(f"{node_id} needs no sync", 409)
+        if not self.claims.hold_for_sync(node_id):
+            raise OperationError(f"{node_id} is held: its sync was not started", 409)
+        source, target, repo = units[0]
+        job = self._new_job(
+            JobKind.SYNC,
+            node_id,
+            repo,
+            target,
+            {"units": [list(unit) for unit in units], "done": 0, "source": source},
+        )
+        self._spawn(job)
+        return job.id
+
+    def run(self, job_id: str) -> JobState:
+        job = self._job(job_id)
+        if job.state != JobState.RUNNING:
+            return job.state
+        job.pid = os.getpid()
+        if not self.jobs.update(job):
+            return self._state(job)
+        with self._beating(job.node_id):
+            try:
+                return self._sync(job) if job.kind == JobKind.SYNC else self._land(job)
+            except SystemExit, KeyboardInterrupt:
+                # Stopped from outside (an expired or released lease): nothing else removes the
+                # worktree this job left, and no later job reuses its path.
+                self._discard(job, self._worktree_path(job))
+                raise
+            except Exception as exc:
+                # Whatever stops a step stops the job for an agent: an exception let through
+                # would leave it `running` with no process left to end it. The traceback goes to
+                # the job's log.
+                _logger.exception("job %s stopped on an error", job.id)
+                stored = self._state(job)
+                if stored != JobState.RUNNING:
+                    # A step that ended the job before a later write failed: parking it again
+                    # would write a second row and overwrite the reason it stopped for.
+                    if stored == JobState.NEEDS_AGENT:
+                        self._repark(job)
+                    return stored
+                detail = f"{type(exc).__name__}: {exc}\n{getattr(exc, 'stderr', '') or ''}"
+                return self._needs_agent(job, "error", error=detail.strip())
+
+    def _repark(self, job: Job) -> None:
+        # The step's own park may have failed before the lease lost its ttl, and a sweep would
+        # then expire a job that is waiting for an agent.
+        try:
+            self.claims.park(job.node_id)
+        except Exception:
+            _logger.exception("job %s: parking its lease failed again", job.id)
+
+    def _land(self, job: Job) -> JobState:
+        steps = {
+            "start": self._build,
+            "gate": self._gate,
+            "push": self._push,
+            "verify": self._verify,
+        }
+        while True:
+            assert job.step is not None, "a landing job always has a step"
+            nxt = steps[job.step](job)
+            if isinstance(nxt, JobState):
+                return nxt
+            job.step = nxt
+            job.heartbeat = datetime.now(tz=UTC)
+            if not self.jobs.update(job):
+                return self._state(job)
+
+    def _new_job(
+        self, kind: JobKind, node_id: str, repo: str, target: str, result: dict[str, Any]
+    ) -> Job:
+        return self.jobs.create(
+            Job(
+                kind=kind,
+                node_id=node_id,
+                repo=repo,
+                target=target,
+                state=JobState.RUNNING,
+                step="start",
+                result=result,
+            )
+        )
+
+    def _launch(self, job: Job) -> None:
+        if not self.detach:
+            return
+        log = self._log(job)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("ab") as out:
+            # The child records its own pid: a write from here could overwrite its first step.
+            subprocess.Popen(
+                [sys.executable, "-m", "taskmanager.engine.landing", "run", job.id]
+                + ["--root", str(self.root)],
+                cwd=self.root,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+
+    def _spawn(self, job: Job) -> JobState:
+        """Launches `job`'s process; a launch that fails stops the job for an agent, so no job
+        is left running with no process to end it."""
+        try:
+            self._launch(job)
+        except OSError as exc:
+            return self._needs_agent(job, "error", error=f"could not launch: {exc}")
+        return JobState.RUNNING
+
+    def _job(self, job_id: str) -> Job:
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise OperationError(f"job '{job_id}' not found", 404)
+        return job
+
+    @contextmanager
+    def _beating(self, node_id: str) -> Iterator[None]:
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.wait(HEARTBEAT_SECONDS):
+                try:
+                    self.claims.heartbeat(node_id)
+                except Exception:
+                    # One missed beat (a locked database) must not end them all: the lease would
+                    # lapse mid-gate.
+                    _logger.exception("heartbeat for %s failed", node_id)
+
+        thread = threading.Thread(target=beat, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
+
+    def _lock(self, job: Job) -> bool:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while not self.jobs.acquire_branch(job.repo, job.target, job.id):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(1)
+        return True
+
+    def _end(self, job: Job, state: JobState, **result: Any) -> bool:
+        """False when the job was expired under us (its lease swept or released): the node is no
+        longer this job's to move."""
+        job.state = state
+        job.result.update(result)
+        job.heartbeat = datetime.now(tz=UTC)
+        return self.jobs.set_state(job, LIVE)
+
+    def _state(self, job: Job) -> JobState:
+        current = self.jobs.get(job.id)
+        return current.state if current is not None else job.state
+
+    def _running(self, job: Job) -> bool:
+        """Read just before a write nothing rolls back (a push, a branch swap): a job released
+        or swept meanwhile must not land."""
+        return self._state(job) == JobState.RUNNING
+
+    def read_log(self, job_id: str, run: Literal["tip", "base"] | None = None) -> str:
+        """The job's whole log, or only the gate run named `run`, headed with its commit."""
+        log = self._log(self._job(job_id))
+        text = log.read_text(encoding="utf-8") if log.exists() else ""
+        if run is None:
+            return text
+        marks = list(_RUN_HEADER.finditer(text))
+        ends = [m.start() for m in marks[1:]] + [len(text)]
+        runs = [(m.group(1), text[m.start() : end].rstrip("\n")) for m, end in zip(marks, ends)]
+        found = [body for which, body in runs if which == run]
+        if not found:
+            have = ", ".join(sorted({which for which, _ in runs})) or "none"
+            raise OperationError(f"job '{job_id}' has no {run} run in its log; it has: {have}")
+        return "\n".join(found) + "\n"
+
+    def _log(self, job: Job) -> Path:
+        return self.root / ".taskmanager" / "jobs" / f"{job.id}.log"
+
+    def _dir(self, job: Job) -> Path:
+        return self.root / job.repo
+
+    def _subject(self, job: Job) -> str:
+        return f"merge({job.node_id}): land {self.claims.branch_of(job.node_id)} on {job.target}"
+
+    def _worktree_path(self, job: Job, suffix: str = "") -> Path:
+        name = f"{job.id}-{suffix}" if suffix else job.id
+        return self.root / self.config.worktree_dir / "land" / name
+
+    def _require_worktree(self, job: Job) -> str:
+        if not job.worktree:
+            raise OperationError(f"job {job.id} has no worktree at step {job.step}", 409)
+        return job.worktree
+
+    def _remove_worktree(self, job: Job) -> None:
+        if job.worktree:
+            self._discard(job, Path(job.worktree))
+        job.worktree = None
+
+    def _cut(
+        self, job: Job, repo_dir: Path, worktree: Path, ref: str, sparse: tuple[str, ...] | None
+    ) -> None:
+        """A detached tree at `ref` checking out `sparse`, in place of whatever an earlier run of
+        this job left there."""
+        self._discard(job, worktree)
+        gitops.cut_worktree(
+            repo_dir,
+            worktree,
+            owner=CutOwner("job", job.id),
+            branch=None,
+            base=ref,
+            new_branch=False,
+            detach=True,
+            sparse=sparse,
+        )
+
+    def _discard(self, job: Job, path: Path) -> None:
+        """Drops one of this job's worktrees whatever state a crash or a hand deletion left it
+        in. A folder git does not list at this path is the landing's own."""
+        gitops.drop_worktree(
+            self._dir(job),
+            path,
+            keep_work=False,
+            alive=self.claims.ops.cut_alive,
+            own=CutOwner("job", job.id),
+        )
+
+    def _render(self, gate: Gate, job: Job, worktree: Path) -> str:
+        return gates.render(
+            gate.command, worktree=str(worktree), node=job.node_id, repo=job.repo, target=job.target
+        )
+
+    def _merging(self, job: Job) -> str:
+        if job.kind == JobKind.SYNC:
+            return str(job.result["source"])
+        return self.claims.branch_of(job.node_id)
+
+    def _target_ref(self, job: Job) -> str:
+        if self._at_top(job):
+            gitops.fetch(self._dir(job), self.claims.ops.remote(job.repo), job.target)
+        return self.claims.target_ref(job.node_id, job.repo)
+
+    def _at_top(self, job: Job) -> bool:
+        """The landing's target is its chain's top branch, which is pushed to the repository's
+        remote, or to the repository itself when it has none; a container branch is local to the
+        shared clone and moved in place."""
+        return self.claims.ops.landing_parent(job.node_id) is None
+
+    def _gate_config(self, repo: str, which: Literal["main", "parent"]) -> Gate | None:
+        repo_config = self.config.repos.get(repo)
+        return repo_config.gates.get(which) if repo_config is not None else None
+
+    def _advisory(self, node_id: str) -> bool:
+        """A rejection nobody below fixes lands where the parent's review sees it, so its own
+        verifications are reported, not enforced."""
+        node = self.claims.node(node_id)
+        return node.review and not node.fix and node.outcome == Outcome.REJECT

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from import_seed import seed_import
 from lifecycle_estate import unsynced  # noqa: F401
 from typer.testing import CliRunner
 
@@ -45,8 +46,7 @@ def edge_estate(root: Path, waiter: str, dep: str) -> Path:
         spec("A", [task("A-P-a", dep)]),
         spec("W", [task("W-P-w", waiter, "A-P-a")]),
     ):
-        code, output = tm(root, "import", stdin=document)
-        assert code == 0, output
+        seed_import(root, json.loads(document))
     return root
 
 

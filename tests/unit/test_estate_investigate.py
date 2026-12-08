@@ -1,16 +1,16 @@
 """`build_estate` over the `full` seed: the investigations a failed node owes and runs."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from support.seeds import variant_dir
 
 
 @pytest.fixture(scope="module")
-def nodes(seed_cache: Path) -> dict[str, Any]:
-    document = json.loads((variant_dir("full", seed_cache) / "seed.json").read_text())
+def nodes(built_variant: Callable[[str], Path]) -> dict[str, Any]:
+    document = json.loads((built_variant("full") / "seed.json").read_text())
     nodes: dict[str, Any] = document["estate"]["nodes"]
     return nodes
 

@@ -4,6 +4,7 @@ after it, and the nodes it touched; a refusal names the node, the rule broken an
 A step's own close (complete, review, landing, release) is the lease holder's write, made
 through the lifecycle, and does not come here: rule 7 guards a busy node against everyone else."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Protocol
@@ -28,6 +29,7 @@ from taskmanager.engine.verification import (
     RETIRED_VERIFICATIONS,
     codegraph_regex,
     retired_verification,
+    row_option_error,
 )
 
 _SET_ASIDE_OR_FAILED = EXITS | {Status.FAILED}
@@ -42,9 +44,37 @@ class Refusal:
     message: str
 
 
+RETIRED_SECTIONS: Final = {
+    "attestation": "a check that runs proves a task; add one with `tm verify add`",
+}
+RETIRED_KEYS: Final = {
+    "gate_lane": "the dispatcher's tm-wave `gateLane` argument",
+    "soft_depends_on": "a `depends_on` edge, or a condition for a wait on a state outside tm",
+}
+
+
+def retired_section_refusal(section_key: str) -> str | None:
+    """Why a section key is no longer kept, or None when it is."""
+    key = section_key.strip().lower()
+    if key in RETIRED_SECTIONS:
+        return f"`{key}` is not a section tm keeps: {RETIRED_SECTIONS[key]}. Nothing was written."
+    return None
+
+
+def retired_key_refusal(key: str) -> str | None:
+    """Why a frontmatter key is no longer kept, or None when it is."""
+    if key in RETIRED_KEYS:
+        return f"`{key}` is not a key tm keeps: use {RETIRED_KEYS[key]}. Nothing was written."
+    return None
+
+
 class BranchFacts(Protocol):
     def branch_exists(self, node_id: str) -> bool: ...
     def base_matches(self, node_id: str, new_target: str, new_top: str) -> bool: ...
+
+
+# A land_on reaches shell commands and prompts unquoted.
+_LAND_ON_CHARACTERS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def _flags(after: Snapshot, n: SnapNode) -> list[Refusal]:
@@ -113,6 +143,15 @@ def _flags(after: Snapshot, n: SnapNode) -> list[Refusal]:
                 12,
                 f"{n.id}: land_on is set on a spec only, and {n.id} is a {n.kind}; unset it, "
                 "or set it on its spec",
+            )
+        )
+    elif n.land_on is not None and not _LAND_ON_CHARACTERS.fullmatch(n.land_on):
+        refusals.append(
+            Refusal(
+                n.id,
+                12,
+                f"{n.id}: land_on '{n.land_on}' holds a character tm-wave cannot quote; use "
+                "letters, digits, `.`, `_`, `/` and `-`",
             )
         )
     elif n.land_on is not None and not valid_branch(n.land_on):
@@ -307,15 +346,10 @@ def _busy(before: Snapshot, after: Snapshot, n: SnapNode) -> list[Refusal]:
     old = before.nodes.get(n.id)
     if old is None or not old.busy:
         return []
-    old_deps, new_deps = _deps(before, n.id), _deps(after, n.id)
-    linked_decision = any(
-        after.nodes[dep].kind == NodeKind.DECISION
-        for dep in new_deps - old_deps
-        if dep in after.nodes
-    )
-    dropped_edge = not old_deps <= new_deps
+    # A new edge to a decision is stored mid-step and holds the step after this one.
+    dropped_edge = not _deps(before, n.id) <= _deps(after, n.id)
     moved_or_set = old.parent != n.parent or old.status != n.status
-    if not (moved_or_set or linked_decision or dropped_edge):
+    if not (moved_or_set or dropped_edge):
         return []
     return [
         Refusal(
@@ -346,6 +380,9 @@ def _new_verifications(
                 refusals.append(
                     Refusal(node_id, 14, f"{node_id}: {retired_verification(v.verification_type)}")
                 )
+            continue
+        if (option_error := row_option_error(v)) is not None:
+            refusals.append(Refusal(node_id, 14, option_error))
             continue
         if v.verification_type == VerificationType.TEST_COMMAND and not restoring:
             refusal = row_refusal(
@@ -393,6 +430,25 @@ def _target_repo(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
             15,
             f"{n.id}: target_repo '{n.repo}' is not a git working tree under {root}; name one "
             f"relative to it, `.` for the root itself (repositories there: {found})",
+        )
+    ]
+
+
+def _land_order(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
+    old = before.nodes.get(n.id)
+    # Only a name this write adds is refused, as for a target_repo.
+    added = [r for r in n.land_order if old is None or r not in old.land_order]
+    missing = [r for r in added if not is_repository(root, r)]
+    if not missing:
+        return []
+    found = ", ".join(repositories(root)) or "none"
+    return [
+        Refusal(
+            n.id,
+            15,
+            f"{n.id}: land_order names {', '.join(map(repr, missing))}, not a git working tree "
+            f"under {root}; name ones relative to it, `.` for the root itself (repositories "
+            f"there: {found})",
         )
     ]
 
@@ -473,6 +529,8 @@ def validate(
         refusals += _new_verifications(before, after, node_id, restoring)
         if root is not None:
             refusals += _target_repo(before, n, root)
+            if not restoring:
+                refusals += _land_order(before, n, root)
     # Only the write that draws a wait across targets is refused, never one around it.
     crossed = _crossings(after)
     refusals += [crossed[k] for k in sorted(crossed.keys() - _crossings(before).keys())]

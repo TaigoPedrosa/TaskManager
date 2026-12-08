@@ -152,7 +152,7 @@ def test_task_update_refuses_land_on_anywhere_but_a_spec(tmp_path: Path, node: s
     assert "land_on" not in stored(claims, node).frontmatter
 
 
-@pytest.mark.parametrize("branch", ["bad name", "a..b", "HEAD", "-x"])
+@pytest.mark.parametrize("branch", ["a..b", "HEAD", "-x"])
 def test_task_update_refuses_a_land_on_git_rejects_as_a_branch_name(
     tmp_path: Path, branch: str
 ) -> None:
@@ -162,6 +162,16 @@ def test_task_update_refuses_a_land_on_git_rejects_as_a_branch_name(
 
     assert code == 1
     assert f"S: land_on '{branch}' is not a branch name git accepts" in output
+    assert "land_on" not in stored(claims, "S").frontmatter
+
+
+def test_task_update_refuses_a_land_on_tm_wave_cannot_quote(tmp_path: Path) -> None:
+    claims = estate(tmp_path)
+
+    code, output = tm(claims, "task", "update", "S", "--set", "land_on=bad name")
+
+    assert code == 1
+    assert "S: land_on 'bad name' holds a character tm-wave cannot quote" in output
     assert "land_on" not in stored(claims, "S").frontmatter
 
 

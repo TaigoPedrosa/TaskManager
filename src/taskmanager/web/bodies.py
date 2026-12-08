@@ -1,16 +1,17 @@
 """Bodies for many nodes built from one `DisplayView`, and the diff between two as protocol
-items. `build_bodies` reads sections and jobs in one bulk query each; every other part -- the
-node itself, its relations, its verifications, its conditions, its lease -- comes from the
-snapshot's own bulk read, so the statement count never grows with how many ids are asked for."""
+items. `build_bodies` reads sections, jobs and verification results in one bulk query each; every
+other part -- the node itself, its relations, its verifications, its conditions, its lease -- comes
+from the snapshot's own bulk read, so the statement count never grows with how many ids are asked
+for."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Condition, Job, Lease, Node, NodeSection
-from taskmanager.core.status import DecisionStatus
+from taskmanager.core.status import ConditionStage, DecisionStatus
 from taskmanager.db.cache_repo import CacheRepository, _command_hash
 from taskmanager.db.graph_reader import GraphData
 from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
@@ -19,6 +20,7 @@ from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.chains import base_chain, landing_chain, satisfied
+from taskmanager.engine.decisions.model import answered_decisions
 from taskmanager.engine.snapshot import (
     DisplayView,
     chain_holder,
@@ -39,8 +41,8 @@ _BODY_PARTS = (
     "verifications",
     "conditions",
     "findings",
-    "checks",
     "notes",
+    "decisions",
     "steps",
     "jobs",
     "lease",
@@ -82,6 +84,7 @@ def lifecycle_fields(n: Node, view: DisplayView) -> dict[str, Any]:
         "step_failures": n.step_failures,
         "investigations": n.investigations,
         "resume_at": n.resume_at.value if n.resume_at else None,
+        "fix_disputed": n.fix_disputed,
         "branch": n.branch or f"tm/{n.id}",
         "requires": n.requires,
         "land_order": n.land_order,
@@ -125,6 +128,7 @@ def dependency_details(
             _relation_row(
                 view, all_nodes, dep_id, dep is not None and _finished(view, node_id, dep)
             )
+            | {"stage": _stage(view, node_id, dep_id)}
         )
     # What a container waits on its children wait on too, and a migration writer waits
     # behind its chain's holder: both are named, marked as edges not its own.
@@ -139,7 +143,7 @@ def dependency_details(
             row = _relation_row(
                 view, all_nodes, dep_id, dep_id not in work and dep_id not in decisions
             )
-            rows.append(row | {"inherited_from": owner})
+            rows.append(row | {"stage": ConditionStage.CLAIM.value, "inherited_from": owner})
     holder = chain_holder(snap, node)
     if holder is not None and holder not in owners:
         rows.append(
@@ -154,8 +158,14 @@ def dependent_details(
     node = all_nodes.get(node_id)
     return [
         _relation_row(view, all_nodes, src_id, node is not None and _finished(view, src_id, node))
+        | {"stage": _stage(view, src_id, node_id)}
         for src_id in blocked_by
     ]
+
+
+def _stage(view: DisplayView, source_id: str, target_id: str) -> str:
+    landing = view.snapshot.landing_edge(source_id, target_id)
+    return (ConditionStage.LANDING if landing else ConditionStage.CLAIM).value
 
 
 def lease_dict(lease: Lease | None) -> dict[str, Any] | None:
@@ -164,6 +174,7 @@ def lease_dict(lease: Lease | None) -> dict[str, Any] | None:
     return {
         "agent_id": lease.agent_id,
         "last_heartbeat": lease.last_heartbeat.isoformat(),
+        "claim_ready_at": lease.claim_ready_at.isoformat() if lease.claim_ready_at else None,
     }
 
 
@@ -266,6 +277,21 @@ def dependency_maps(data: GraphData) -> tuple[dict[str, list[str]], dict[str, li
     return deps_by_source, blocked_by_target
 
 
+def decisions_reader(data: GraphData) -> Callable[[str], list[dict[str, Any]]]:
+    """A node's answered decisions (its own and its ancestors' waits), read from the graph in hand."""
+    parents = {child: parent for parent, child in data.relations[RelationType.CONTAINS]}
+    edges: dict[str, list[tuple[str, bool]]] = {}
+    for source, target in data.relations[RelationType.DEPENDS_ON]:
+        edges.setdefault(source, []).append((target, (source, target) in data.landing_edges))
+
+    def of(node_id: str) -> list[dict[str, Any]]:
+        return answered_decisions(
+            node_id, parents.get, lambda owner: edges.get(owner, []), data.nodes.get
+        )
+
+    return of
+
+
 def _row_status(node_part: dict[str, Any]) -> dict[str, Any]:
     # The row's own two fields at the body's top level, so a node opened without its row loaded
     # (a decision link's target) never falls back to its stored status.
@@ -275,7 +301,7 @@ def _row_status(node_part: dict[str, Any]) -> dict[str, Any]:
 def refresh_relations(
     view: DisplayView, data: GraphData, bodies: Mapping[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
-    """`dependency_details`, `dependent_details`, and `node` with every one of its own
+    """`dependency_details`, `dependent_details`, `decisions`, and `node` with every one of its own
     `lifecycle_fields` (display, phase, landing_chain, base_chain, ...) and the top-level display
     and phase, recomputed for a watched body whose `rev` did not move. All of it reads the view
     already built for this rebuild, at no query cost, and a neighbour landing or a chain's holder
@@ -283,6 +309,7 @@ def refresh_relations(
     `lifecycle_fields` is one function, so a field added there is refreshed here too, rather than
     named again by hand."""
     deps_by_source, blocked_by_target = dependency_maps(data)
+    decisions_of = decisions_reader(data)
     parts: dict[str, dict[str, Any]] = {}
     for node_id, body in bodies.items():
         node = data.nodes.get(node_id)
@@ -298,6 +325,7 @@ def refresh_relations(
             "dependent_details": dependent_details(
                 node_id, view, data.nodes, blocked_by_target.get(node_id, [])
             ),
+            "decisions": decisions_of(node_id),
         }
     return parts
 
@@ -312,8 +340,10 @@ def build_bodies(
     deps_by_source, blocked_by_target = dependency_maps(data)
     sections = _bulk_sections(repos.node_repo, wanted)
     jobs = bulk_jobs(repos.job_repo, wanted)
+    last = repos.node_repo.last_verification_results(wanted)
     steps = bulk_steps(repos.node_repo, wanted, repos.store)
     cached_conditions = repos.cache.all_conditions(repos.condition_ttl)
+    decisions_of = decisions_reader(data)
 
     bodies: dict[str, dict[str, Any]] = {}
     for node_id in wanted:
@@ -353,6 +383,7 @@ def build_bodies(
                     "verification_type": v.verification_type.value,
                     "target_path": v.target_path,
                     "expected_pattern": v.expected_pattern,
+                    "last": (r.last() if (r := last.get((node_id, v.row_key))) else None),
                 }
                 for v in data.verifications.get(node_id, [])
             ],
@@ -370,10 +401,8 @@ def build_bodies(
                 f.model_dump(mode="json", exclude={"node_id"})
                 for f in data.findings.get(node_id, [])
             ],
-            "checks": [
-                c.model_dump(mode="json", exclude={"node_id"}) for c in data.checks.get(node_id, [])
-            ],
             "notes": [n.text for n in data.notes.get(node_id, [])],
+            "decisions": decisions_of(node_id),
             "steps": steps.get(node_id, []),
             "jobs": [j.model_dump(mode="json") for j in jobs.get(node_id, [])],
             "lease": lease_dict(data.leases.get(node_id)),

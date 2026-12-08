@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import sqlite3
@@ -5,22 +6,30 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, Final
 
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models.verification import NodeVerification
 from taskmanager.core.status import (
-    CheckResult,
     DecisionStatus,
     FindingSource,
     FindingState,
+    JobKind,
+    JobState,
+    Ruling,
     Severity,
     Status,
 )
+from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_RUNS_SQL
 from taskmanager.db.strip import Rewrite, migration_12
+from taskmanager.db.utils import to_db_timestamp
+
+__all__ = ["CACHE_SCHEMA_SQL", "GATE_RUNS_SQL", "VERIFY_RUNS_SQL"]
 
 # audit.db and cache.db: neither has moved past its first shape yet.
 SCHEMA_VERSION = 1
 
 # state.db: bumped and migrated separately, since it changes far more often than the ledger
 # or the cache.
-STATE_SCHEMA_VERSION = 12
+STATE_SCHEMA_VERSION = 22
 
 
 def _values(enum: type[StrEnum]) -> str:
@@ -52,7 +61,7 @@ _INVESTIGATION_COLUMNS = """\
     CHECK ((status = 'INVESTIGATING') = (claimed_from IS 'FAILED')),"""
 _CLAIMED_FROM_CHECK = "claimed_from IN ('READY', 'IMPLEMENTED', 'REVIEWED', 'FIXED', 'LANDED'"
 
-_NODES_BODY_SQL = (
+_NODES_BODY_SQL_V12 = (
     """
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -92,8 +101,26 @@ _NODES_BODY_SQL = (
     + NODE_STATUS_CHECK
     + "\n)"
 )
+# A fix that closed with a blocking finding disputed, whose dispute only a verdict reads. Schema 13
+# adds it after `resume_at`, where `ALTER TABLE ... ADD COLUMN` writes it.
+_FIX_DISPUTED_COLUMN = "fix_disputed INTEGER NOT NULL DEFAULT 0 CHECK (fix_disputed IN (0, 1))"
+_NODES_BODY_SQL = _NODES_BODY_SQL_V12.replace(
+    "'LANDED')),\n    CHECK ((status",
+    f"'LANDED')), {_FIX_DISPUTED_COLUMN},\n    CHECK ((status",
+)
 
-_LEASES_BODY_SQL = """
+# Which of a node's steps an edge holds: `landing` holds only its merge step, and only on the node
+# that declares it. Schema 14 adds it after `metadata_json`, where `ALTER TABLE ... ADD COLUMN`
+# writes it; archive.db's `external_relations` takes the same column.
+RELATION_STAGE_COLUMN: Final = (
+    "stage TEXT NOT NULL DEFAULT 'claim' CHECK (stage IN ('claim', 'landing'))"
+)
+
+# Schema 19 adds `investigate_hash`, what an investigate claim read of its node, null on a lease
+# claimed before it, where `ALTER TABLE ... ADD COLUMN` writes it; schema 11 rebuilt the table in
+# the shape it had until then.
+_INVESTIGATE_HASH_COLUMN: Final = "investigate_hash TEXT"
+_LEASES_BODY_SQL_V18 = """
     task_id TEXT PRIMARY KEY,
     agent_id TEXT NOT NULL,
     session_id TEXT NOT NULL,
@@ -108,10 +135,17 @@ _LEASES_BODY_SQL = """
     model TEXT,
     token TEXT NOT NULL
 )"""
+# Schema 21 adds `claim_ready_at`, the moment a claim finished: every worktree it cuts is cut and
+# its result is computed. Null while the claim runs; schema 21 stamps a lease that already exists
+# with its `acquired_at`, since its claim ended before the column did.
+_CLAIM_READY_COLUMN: Final = "claim_ready_at TIMESTAMP"
+_LEASES_BODY_SQL = (
+    _LEASES_BODY_SQL_V18.removesuffix(")") + f", {_INVESTIGATE_HASH_COLUMN}, {_CLAIM_READY_COLUMN})"
+)
 
-# Shared by the fresh schema and the migration that adds it, so both store the same text. Its
-# `rev` triggers live here, not with the others: those are replayed by migrations older than it.
-_FINDINGS_SQL = f"""CREATE TABLE IF NOT EXISTS node_findings (
+# Schema 6's table, which the migration that adds it replays. Its `rev` triggers live here, not
+# with the others: those are replayed by migrations older than it.
+_FINDINGS_SQL_V6 = f"""CREATE TABLE IF NOT EXISTS node_findings (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number > 0),
     source TEXT NOT NULL CHECK (source IN ({_values(FindingSource)})),
@@ -143,8 +177,22 @@ BEGIN
 END;
 """
 
-# An implement or fix step's report as records: each deletion its red-check ran, and one-line
-# notes. Schema 7 wrote the checks table below; schema 8 rebuilds it to take `waived`.
+# The tip a finding was filed against, as JSON by repository. Schema 16 adds it after `answer`,
+# where `ALTER TABLE ... ADD COLUMN` writes it; schema 18 drops `rule`, whose line
+# `ALTER TABLE ... DROP COLUMN` takes out whole; schema 20 adds the owner's ruling and the
+# decision that carried it after `tip`.
+_FINDING_TIP_COLUMN = "tip TEXT"
+_FINDING_RULING_COLUMNS: Final = (
+    f"ruling TEXT CHECK (ruling IN ({_values(Ruling)}))",
+    "ruled_by TEXT",
+)
+_FINDINGS_SQL = _FINDINGS_SQL_V6.replace(
+    "    answer TEXT,\n",
+    f"    answer TEXT, {', '.join((_FINDING_TIP_COLUMN, *_FINDING_RULING_COLUMNS))},\n",
+).replace("    rule TEXT,\n", "")
+
+# The deletions an implement or fix step's red-check ran, which schema 7 wrote, schema 8 rebuilt
+# to take `waived` and schema 18 drops; spelled out, so the migrations replay what they meant.
 _CHECKS_TABLE_SQL_V7 = """CREATE TABLE IF NOT EXISTS node_checks (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number > 0),
@@ -156,11 +204,11 @@ _CHECKS_TABLE_SQL_V7 = """CREATE TABLE IF NOT EXISTS node_checks (
 """
 
 # A red check names the test that failed, a waived one why no test can; a green one names none.
-_CHECKS_BODY_SQL = f"""
+_CHECKS_BODY_SQL = """
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number > 0),
     deleted TEXT NOT NULL CHECK (trim(deleted) <> ''),
-    result TEXT NOT NULL CHECK (result IN ({_values(CheckResult)})),
+    result TEXT NOT NULL CHECK (result IN ('red', 'green', 'waived')),
     test TEXT CHECK ((result = 'green') = (test IS NULL OR trim(test) = '')),
     PRIMARY KEY (node_id, number)
 )"""
@@ -212,6 +260,37 @@ BEGIN
 END;
 """
 
+# Every run of a verification row, appended: the latest per row and commit wins. Keyed by the
+# row's `row_key`, never its id, so a re-import that renumbers the rows keeps their results.
+_RESULTS_SQL = """
+CREATE TABLE IF NOT EXISTS verification_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    row_key TEXT NOT NULL,
+    commit_sha TEXT,
+    on_own_branch INTEGER NOT NULL CHECK (on_own_branch IN (0, 1)),
+    passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    timed_out INTEGER NOT NULL CHECK (timed_out IN (0, 1)),
+    ran_at TIMESTAMP NOT NULL,
+    ran_by TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_verification_results_row
+ON verification_results (node_id, row_key);
+
+CREATE TRIGGER IF NOT EXISTS trg_verification_results_rev_ins
+AFTER INSERT ON verification_results
+BEGIN
+    UPDATE nodes SET rev = rev + 1 WHERE id = NEW.node_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_verification_results_rev_del
+AFTER DELETE ON verification_results
+BEGIN
+    UPDATE nodes SET rev = rev + 1 WHERE id = OLD.node_id;
+END;
+"""
+
 # A discovery's hold on a node it chose, until the claim or `expires_at`: beside the leases, so one
 # transaction reads both before choosing.
 _RESERVATIONS_SQL = """
@@ -223,9 +302,38 @@ CREATE TABLE IF NOT EXISTS reservations (
 );
 """
 
+# Built from the enums, as `nodes` is. Schema 17 rebuilds the table so its CHECKs take the
+# `command` kind and the `failed` state; `rowid` is copied because every reader orders by it.
+_JOBS_BODY_SQL = f"""
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ({_values(JobKind)})),
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    repo TEXT NOT NULL,
+    target TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ({_values(JobState)})),
+    step TEXT,
+    worktree TEXT,
+    pid INTEGER,
+    heartbeat TIMESTAMP NOT NULL,
+    result_json TEXT NOT NULL DEFAULT '{{}}'
+)"""
+_JOBS_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_jobs_node ON jobs(node_id);\n"
+_JOB_COLUMNS = (
+    "rowid, id, kind, node_id, repo, target, state, step, worktree, pid, heartbeat, result_json"
+)
+_MIGRATION_17 = (
+    "PRAGMA legacy_alter_table = ON;\n"
+    + f"CREATE TABLE jobs_new ({_JOBS_BODY_SQL};\n"
+    + f"INSERT INTO jobs_new ({_JOB_COLUMNS}) SELECT {_JOB_COLUMNS} FROM jobs;\n"
+    + "DROP TABLE jobs;\n"
+    + "ALTER TABLE jobs_new RENAME TO jobs;\n"
+    + "PRAGMA legacy_alter_table = OFF;\n"
+    + _JOBS_INDEX_SQL
+)
+
 # Quoted because `ALTER TABLE ... RENAME TO` writes the new name quoted, so a fresh estate and
 # one the migrations below rebuilt store byte-identical `sqlite_master.sql` for `nodes` and
-# `node_checks`.
+# `jobs`.
 STATE_SCHEMA_SQL = (
     '\nCREATE TABLE IF NOT EXISTS "nodes" ('
     + _NODES_BODY_SQL
@@ -244,7 +352,9 @@ CREATE TABLE IF NOT EXISTS node_relations (
     source_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     target_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     relation_type TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
+    metadata_json TEXT NOT NULL DEFAULT '{}', """
+    + RELATION_STAGE_COLUMN
+    + """,
     PRIMARY KEY (source_id, target_id, relation_type)
 );
 
@@ -306,26 +416,11 @@ CREATE TABLE IF NOT EXISTS file_locks (
     lock_type TEXT NOT NULL DEFAULT 'write'
 );
 
-CREATE TABLE IF NOT EXISTS jobs (
-    id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ('land', 'sync')),
-    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    repo TEXT NOT NULL,
-    target TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (
-        state IN (
-            'running', 'needs_agent', 'succeeded', 'own_defect', 'condition_unmet', 'expired'
-        )
-    ),
-    step TEXT,
-    worktree TEXT,
-    pid INTEGER,
-    heartbeat TIMESTAMP NOT NULL,
-    result_json TEXT NOT NULL DEFAULT '{}'
-);
-
-CREATE INDEX IF NOT EXISTS idx_jobs_node ON jobs(node_id);
-
+CREATE TABLE IF NOT EXISTS "jobs" ("""
+    + _JOBS_BODY_SQL
+    + ";\n\n"
+    + _JOBS_INDEX_SQL
+    + """
 CREATE TABLE IF NOT EXISTS branch_locks (
     repo TEXT NOT NULL,
     branch TEXT NOT NULL,
@@ -336,12 +431,9 @@ CREATE TABLE IF NOT EXISTS branch_locks (
 """
     + "\n"
     + _FINDINGS_SQL
-    + '\nCREATE TABLE IF NOT EXISTS "node_checks" ('
-    + _CHECKS_BODY_SQL
-    + ";\n"
-    + _CHECKS_TRIGGERS_SQL
     + _NOTES_SQL
     + _RESERVATIONS_SQL
+    + _RESULTS_SQL
 )
 
 # One node's `rev` moves on any change to the node itself or to a section, verification,
@@ -461,7 +553,7 @@ def _rebuild_nodes(body: str, select: str) -> str:
 # Schema 11 takes INVESTIGATING, a claim from FAILED and the investigation's two columns; schema
 # 10 stored none of them.
 _NODES_BODY_SQL_V10 = (
-    _NODES_BODY_SQL.replace(_INVESTIGATION_COLUMNS + "\n", "")
+    _NODES_BODY_SQL_V12.replace(_INVESTIGATION_COLUMNS + "\n", "")
     .replace(_CLAIMED_FROM_CHECK + ", 'FAILED')", _CLAIMED_FROM_CHECK + ")")
     .replace(NODE_STATUS_CHECK, _NODE_STATUS_CHECK_V10)
 )
@@ -480,12 +572,12 @@ _ANSWERED_FAILURES = (
 )
 _MIGRATION_11 = (
     "PRAGMA legacy_alter_table = ON;\n"
-    + f"CREATE TABLE nodes_new ({_NODES_BODY_SQL};\n"
+    + f"CREATE TABLE nodes_new ({_NODES_BODY_SQL_V12};\n"
     + f"INSERT INTO nodes_new ({_NODE_COLUMNS_V10}, investigations) "
     + f"SELECT {_NODE_COLUMNS_V10}, {_ANSWERED_FAILURES} FROM nodes;\n"
     + "DROP TABLE nodes;\n"
     + "ALTER TABLE nodes_new RENAME TO nodes;\n"
-    + f"CREATE TABLE leases_new ({_LEASES_BODY_SQL};\n"
+    + f"CREATE TABLE leases_new ({_LEASES_BODY_SQL_V18};\n"
     + f"INSERT INTO leases_new ({_LEASE_COLUMNS}) SELECT {_LEASE_COLUMNS} FROM leases;\n"
     + "DROP TABLE leases;\n"
     + "ALTER TABLE leases_new RENAME TO leases;\n"
@@ -563,10 +655,101 @@ def claude_ids_as_tiers_in_nodes(conn: sqlite3.Connection, among: str = "nodes")
         )
 
 
-# Every migration keeps each `leases` row whole, all thirteen columns and `token` included, and
-# leaves `last_heartbeat` where it was: `tm db migrate` runs with steps in flight, and each closes
-# after it with the agent and token it claimed with. tests/integration/test_migrate_held_lease.py
-# holds it.
+def _migration_14(conn: sqlite3.Connection) -> None:
+    conn.execute(f"ALTER TABLE node_relations ADD COLUMN {RELATION_STAGE_COLUMN}")
+    has_external = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'external_relations'"
+    ).fetchone()
+    if has_external:
+        conn.execute(f"ALTER TABLE external_relations ADD COLUMN {RELATION_STAGE_COLUMN}")
+
+
+_FINDING_FIELDS_V17: Final = (
+    "node_id", "number", "source", "severity", "at", "breaks", "rule", "state", "answer"
+)  # fmt: skip
+
+
+def _findings_hash(conn: sqlite3.Connection, node_id: str, fields: tuple[str, ...]) -> str:
+    """The hash a review claim stores of `node_id`'s findings, read as a `Finding` of `fields`
+    dumps them: `engine.claims.findings._hash_of`, below the engine layer."""
+    rows = conn.execute(
+        f"SELECT {', '.join(fields)} FROM node_findings WHERE node_id = ? ORDER BY number",
+        (node_id,),
+    ).fetchall()
+    dumped = [dict(zip(fields, row, strict=True)) for row in rows]
+    return hashlib.sha256(json.dumps(dumped, sort_keys=True).encode()).hexdigest()
+
+
+def _migration_18(conn: sqlite3.Connection) -> Rewrite:
+    """Each finding's rule becomes the last line of its text, `rule: <text>`, and the column and
+    the checks table go. A review claimed before it closes after it: its stored findings hash is
+    read again in the new shape when nothing was recorded since the claim, so the close still
+    reads its findings as unchanged."""
+    unchanged = [
+        node_id
+        for node_id, held in conn.execute(
+            "SELECT task_id, review_hash FROM leases "
+            "WHERE action = 'review' AND review_hash IS NOT NULL"
+        ).fetchall()
+        if _findings_hash(conn, node_id, _FINDING_FIELDS_V17) == held
+    ]
+    folded = conn.execute(
+        "SELECT node_id, number FROM node_findings WHERE trim(COALESCE(rule, '')) <> '' "
+        "ORDER BY node_id, number"
+    ).fetchall()
+    conn.execute(
+        "UPDATE node_findings SET breaks = breaks || char(10) || 'rule: ' || rule "
+        "WHERE trim(COALESCE(rule, '')) <> ''"
+    )
+    conn.execute("ALTER TABLE node_findings DROP COLUMN rule")
+    (checks,) = conn.execute("SELECT COUNT(*) FROM node_checks").fetchone()
+    conn.execute("DROP TABLE node_checks")
+    fields = tuple(f for f in _FINDING_FIELDS_V17 if f != "rule")
+    for node_id in unchanged:
+        conn.execute(
+            "UPDATE leases SET review_hash = ? WHERE task_id = ?",
+            (_findings_hash(conn, node_id, fields), node_id),
+        )
+    lines = [
+        f"{node_id} #{number}: the finding's rule is now its text's last line"
+        for node_id, number in folded
+    ]
+    if checks:
+        lines.append(f"dropped the checks table and the {checks} row(s) it held")
+    return Rewrite(rows=[], document=None, lines=lines, wrappers=[])
+
+
+# The `ran_by` of the red a migration records for a row: no run, so no reader shows it as one.
+MIGRATED_PROOF: Final = "migration"
+
+
+def _migration_22(conn: sqlite3.Connection) -> None:
+    """Every row stored before discovery held unproved tasks gets the red that proves it, so an
+    upgrade holds no task its planner already proved by hand."""
+    ran_at = to_db_timestamp()
+    for node_id, kind, target, pattern, query in conn.execute(
+        "SELECT node_id, verification_type, target_path, expected_pattern, codegraph_query_json "
+        "FROM node_verifications ORDER BY id"
+    ).fetchall():
+        row = NodeVerification(
+            node_id=node_id,
+            verification_type=VerificationType(kind),
+            target_path=target,
+            expected_pattern=pattern,
+            codegraph_query_json=query,
+        )
+        conn.execute(
+            "INSERT INTO verification_results (node_id, row_key, commit_sha, on_own_branch, "
+            "passed, timed_out, ran_at, ran_by) VALUES (?, ?, NULL, 0, 0, 0, ?, ?)",
+            (node_id, row.row_key, ran_at, MIGRATED_PROOF),
+        )
+
+
+# Every migration keeps each `leases` row whole, every column and `token` included, and leaves
+# `last_heartbeat` where it was: `tm db migrate` runs with steps in flight, and each closes after
+# it with the agent and token it claimed with. tests/integration/test_migrate_held_lease.py holds
+# it. Schema 18 alone writes a column, a review's `review_hash`, as the same findings hash read in
+# the shape it leaves them.
 STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]] = {
     2: "ALTER TABLE nodes ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;\n" + NODE_REV_TRIGGERS_SQL,
     3: _rebuild_nodes(_NODES_BODY_SQL_V3, _NODE_COLUMNS_V2),
@@ -583,7 +766,7 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]
     + "AND claimed_from IS NOT 'IMPLEMENTED' "
     + "AND EXISTS (SELECT 1 FROM jobs WHERE jobs.node_id = nodes.id "
     + "AND jobs.kind = 'land' AND jobs.state = 'succeeded'));\n",
-    6: _FINDINGS_SQL,
+    6: _FINDINGS_SQL_V6,
     7: _CHECKS_TABLE_SQL_V7 + _CHECKS_TRIGGERS_SQL + _NOTES_SQL,
     # Rebuilt the way `nodes` is, so its CHECK takes `waived`; dropping the table drops its
     # triggers, which the trigger script recreates.
@@ -596,63 +779,20 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]
     10: claude_ids_as_tiers_in_nodes,
     11: _MIGRATION_11,
     12: migration_12,
+    13: f"ALTER TABLE nodes ADD COLUMN {_FIX_DISPUTED_COLUMN};\n",
+    14: _migration_14,
+    15: _RESULTS_SQL,
+    16: f"ALTER TABLE node_findings ADD COLUMN {_FINDING_TIP_COLUMN};\n",
+    17: _MIGRATION_17,
+    18: _migration_18,
+    19: f"ALTER TABLE leases ADD COLUMN {_INVESTIGATE_HASH_COLUMN};\n",
+    20: "".join(f"ALTER TABLE node_findings ADD COLUMN {c};\n" for c in _FINDING_RULING_COLUMNS),
+    21: (
+        f"ALTER TABLE leases ADD COLUMN {_CLAIM_READY_COLUMN};\n"
+        "UPDATE leases SET claim_ready_at = acquired_at;\n"
+    ),
+    22: _migration_22,
 }
-
-# cache.db is never migrated, so a reader or writer runs this statement itself before it touches
-# the table.
-VERIFY_RUNS_SQL = """
-CREATE TABLE IF NOT EXISTS verify_runs (
-    repo TEXT NOT NULL,
-    commit_sha TEXT NOT NULL,
-    row_key TEXT NOT NULL,
-    seconds REAL NOT NULL,
-    PRIMARY KEY (repo, commit_sha, row_key)
-)
-"""
-
-# A record of each gate run's times: no landing reads it as a gate result. Created on use, as
-# verify_runs is.
-GATE_RUNS_SQL = """
-CREATE TABLE IF NOT EXISTS gate_runs (
-    repo TEXT NOT NULL,
-    tree_sha TEXT NOT NULL,
-    template_hash TEXT NOT NULL,
-    which TEXT NOT NULL,
-    exit_code INTEGER NOT NULL,
-    seconds REAL NOT NULL,
-    tests_ran INTEGER NOT NULL,
-    slowest_json TEXT NOT NULL,
-    ran_at TIMESTAMP NOT NULL,
-    PRIMARY KEY (repo, tree_sha, template_hash, which)
-)
-"""
-
-# Derived results only: dropping this database loses time, never state.
-CACHE_SCHEMA_SQL = f"""
-CREATE TABLE IF NOT EXISTS gate_baselines (
-    repo TEXT NOT NULL,
-    target_sha TEXT NOT NULL,
-    template_hash TEXT NOT NULL,
-    exit_code INTEGER NOT NULL,
-    failing_json TEXT,
-    tail TEXT NOT NULL,
-    created_at TIMESTAMP NOT NULL,
-    PRIMARY KEY (repo, target_sha, template_hash)
-);
-
-CREATE TABLE IF NOT EXISTS condition_results (
-    node_id TEXT NOT NULL,
-    idx INTEGER NOT NULL,
-    command_hash TEXT NOT NULL,
-    exit_code INTEGER NOT NULL,
-    checked_at TIMESTAMP NOT NULL,
-    PRIMARY KEY (node_id, idx)
-);
-
-{VERIFY_RUNS_SQL};
-
-{GATE_RUNS_SQL};
-"""
 
 
 def vec_nodes_sql(dimensions: int) -> str:

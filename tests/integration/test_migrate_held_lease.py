@@ -13,10 +13,12 @@ from typing import Any
 
 import pytest
 from click.testing import Result
+from support.owned import worked
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
-from taskmanager.cli.main import _live_web_record as live_web_record
-from taskmanager.cli.main import _web_restart_command as web_restart_command
+from taskmanager.cli.commands.setup import _web_restart_command as web_restart_command
+from taskmanager.cli.common import _claims
+from taskmanager.cli.common import _live_web_record as live_web_record
 from taskmanager.cli.main import main
 from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import archive_path
@@ -123,6 +125,8 @@ def test_a_step_refused_by_the_old_schema_closes_with_its_token_once_tm_db_migra
         f"{migrated_line(root)} Kept the lease of {TASK} (agent-a): its step closes with this tm"
     )
     ok(root, "task", "heartbeat", TASK, *owner)
+    worked(_claims(root), TASK)
+    ok(root, "verify", "run", TASK, "--ref", f"tm/{TASK}")
     ok(root, "task", "complete", TASK, *owner)
     assert json.loads(ok(root, "task", "get", TASK, "--json").stdout)["status"] == "IMPLEMENTED"
 
@@ -192,7 +196,9 @@ def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease_and_names
         f"Migrated archive.db from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is "
         f"{archive_backup}"
     )
-    assert leases(state_db) == (columns, before)
+    assert leases(state_db) == ([*columns, "investigate_hash", "claim_ready_at"], before)
+    assert rows(state_db, "SELECT investigate_hash FROM leases") == [(None,), (None,)]
+    assert rows(state_db, "SELECT claim_ready_at = acquired_at FROM leases") == [(1,), (1,)]
 
 
 @pytest.mark.parametrize(

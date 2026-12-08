@@ -14,14 +14,15 @@ from lifecycle_estate import add, gated, git, make_repo, on_branch, push_main
 from support.clock import FakeClock
 from typer.testing import CliRunner
 
-from taskmanager.cli.main import _lease_doc
+from taskmanager.cli.commands.task_read import _lease_doc
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Lease, NodeSection
 from taskmanager.core.status import Action, Outcome, Status
-from taskmanager.engine import claims as claims_module
 from taskmanager.engine import verification as verification_module
-from taskmanager.engine.claims import Claims, codegraph_lines
+from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims import codegraph as codegraph_helpers
+from taskmanager.engine.claims.codegraph import codegraph_lines
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL
 
@@ -101,7 +102,7 @@ def install_codegraph(
     (bin_dir / "codegraph").chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     fake = FakeCodegraph(clock)
-    monkeypatch.setattr(claims_module, "run_in_group", fake)
+    monkeypatch.setattr(codegraph_helpers, "run_in_group", fake)
     monkeypatch.setattr(verification_module, "run_in_group", fake)
     return fake
 
@@ -291,7 +292,7 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
 ) -> None:
     release, first_in_init, second_waiting = (threading.Event() for _ in range(3))
     codegraph.answers["init_gate"] = release
-    real_call, real_index = claims_module._codegraph, claims_module.codegraph_index
+    real_call, real_index = codegraph_helpers._codegraph, codegraph_helpers.codegraph_index
 
     def call(*args: str, **kwargs: Any) -> str:
         if args[0] == "init":
@@ -303,8 +304,8 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
             second_waiting.set()
         return real_index(repo)
 
-    monkeypatch.setattr(claims_module, "_codegraph", call)
-    monkeypatch.setattr(claims_module, "codegraph_index", index)
+    monkeypatch.setattr(codegraph_helpers, "_codegraph", call)
+    monkeypatch.setattr(codegraph_helpers, "codegraph_index", index)
     worktrees = {name: tmp_path / name for name in ("first", "second")}
     seen: dict[str, list[str]] = {}
 
@@ -339,10 +340,14 @@ def test_an_init_that_fails_stands_with_one_unavailable_line(
 def test_an_init_past_its_timeout_stands_with_one_line_that_quotes_no_command(
     clock: FakeClock, codegraph: FakeCodegraph, tree: Tree, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock.into("taskmanager.engine.claims")
+    clock.into(
+        "taskmanager.engine.claims.core",
+        "taskmanager.engine.claims.sweep",
+        "taskmanager.engine.claims.codegraph",
+    )
     codegraph.answers["blocks"] = "init"
-    monkeypatch.setattr(claims_module, "CODEGRAPH_INIT_TIMEOUT", 0.5)
-    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 600)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_INIT_TIMEOUT", 0.5)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_TIMEOUT", 600)
 
     (line,) = lines_of(tree)
 
@@ -352,7 +357,7 @@ def test_an_init_past_its_timeout_stands_with_one_line_that_quotes_no_command(
 
 
 def test_the_init_timeout_is_separate_from_and_longer_than_the_call_timeout() -> None:
-    assert claims_module.CODEGRAPH_INIT_TIMEOUT > claims_module.CODEGRAPH_TIMEOUT
+    assert codegraph_helpers.CODEGRAPH_INIT_TIMEOUT > codegraph_helpers.CODEGRAPH_TIMEOUT
 
 
 def test_an_init_that_leaves_no_index_stands_with_one_unavailable_line(
@@ -385,10 +390,14 @@ def test_a_sync_that_fails_stands_with_one_unavailable_line(
 def test_a_sync_past_the_call_timeout_stands_with_one_unavailable_line(
     clock: FakeClock, codegraph: FakeCodegraph, tree: Tree, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    clock.into("taskmanager.engine.claims")
+    clock.into(
+        "taskmanager.engine.claims.core",
+        "taskmanager.engine.claims.sweep",
+        "taskmanager.engine.claims.codegraph",
+    )
     indexed(tree.checkout)
     codegraph.answers["blocks"] = "sync"
-    monkeypatch.setattr(claims_module, "CODEGRAPH_TIMEOUT", 0.5)
+    monkeypatch.setattr(codegraph_helpers, "CODEGRAPH_TIMEOUT", 0.5)
 
     assert lines_of(tree) == ["unavailable (sync timed out after 0.5 s)"]
 
@@ -449,8 +458,24 @@ def test_a_container_claim_reads_each_repositorys_declared_files_in_that_reposit
         outcome=Outcome.REJECT,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", status=Status.COMPLETED, files=["src/a.py"])
-    add(claims, "W", parent="P", repo="web", status=Status.COMPLETED, files=["src/w.py"])
+    add(
+        claims,
+        "A",
+        parent="P",
+        repo="api",
+        status=Status.COMPLETED,
+        files=["src/a.py"],
+        checks=False,
+    )
+    add(
+        claims,
+        "W",
+        parent="P",
+        repo="web",
+        status=Status.COMPLETED,
+        files=["src/w.py"],
+        checks=False,
+    )
 
     result = claims.start("P", "fixer", "s1")
 

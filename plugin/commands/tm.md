@@ -5,7 +5,7 @@ argument-hint: "[command] [args...]"
 
 Run TaskManager (`tm`) operations. `tm` resolves the project from the working directory, from
 `TM_ROOT`, or from `-C <project root>`, so it works from any directory inside it, worktrees
-included; `--yaml` is the compact read on every list and get.
+included.
 
 - If `$ARGUMENTS` is provided:
   Run `tm $ARGUMENTS`
