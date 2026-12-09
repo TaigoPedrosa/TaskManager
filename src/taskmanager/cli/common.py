@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -453,7 +453,6 @@ class _RefusingImporter:
         self,
         data: Any,
         *,
-        restoring: bool = False,
         move: bool = False,
         dry_run: bool = False,
         strict: bool = False,
@@ -461,9 +460,17 @@ class _RefusingImporter:
         if not isinstance(data, dict):
             _refuse_import(self._source, "the document is not a mapping")
         try:
-            return self._importer.import_dict(
-                data, restoring=restoring, move=move, dry_run=dry_run, strict=strict
-            )
+            return self._importer.import_dict(data, move=move, dry_run=dry_run, strict=strict)
+        except ValueError as exc:
+            _refuse_import(self._source, str(exc))
+        except (KeyError, TypeError, AttributeError) as exc:
+            _refuse_import(self._source, f"malformed document ({type(exc).__name__}: {exc})")
+
+    def restore(self, documents: Sequence[Any]) -> None:
+        if not all(isinstance(data, dict) for data in documents):
+            _refuse_import(self._source, "the document is not a mapping")
+        try:
+            self._importer.restore(documents)
         except ValueError as exc:
             _refuse_import(self._source, str(exc))
         except (KeyError, TypeError, AttributeError) as exc:

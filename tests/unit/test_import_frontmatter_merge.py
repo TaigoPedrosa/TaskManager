@@ -61,8 +61,7 @@ def test_a_named_key_replaces_and_null_removes(estate: Path) -> None:
 def test_a_restore_stores_the_frontmatter_exactly(estate: Path) -> None:
     root = _specced(estate)
     repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
-    BulkImporter(repo).import_dict(
-        {"spec": {"id": "S", "title": "x", "frontmatter": {"commit": {".": "c"}}}},
-        restoring=True,
+    BulkImporter(repo).restore(
+        [{"spec": {"id": "S", "title": "x", "frontmatter": {"commit": {".": "c"}}}}]
     )
     assert _frontmatter(root) == {"commit": {".": "c"}}

@@ -1,13 +1,14 @@
 """Export writes the lifecycle format with its marker; restore reads only that format."""
 
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from integration.flow_estate import initialised, quick_tm  # noqa: F401
+from integration.flow_estate import copied, initialised, quick_tm  # noqa: F401
 from taskmanager.cli.commands.restore import EXPORT_FORMATS_MERGE_MAIN
 from taskmanager.cli.common import EXPORT_FORMAT
 from taskmanager.cli.main import app
@@ -243,3 +244,146 @@ def test_restore_of_an_export_without_completion_times_counts_from_the_restore(
     assert restored_at > datetime(2026, 1, 1, tzinfo=UTC)
     assert archived_in(fresh, restored_at + timedelta(hours=71)) == frozenset()
     assert archived_in(fresh, restored_at + timedelta(hours=73)) == {"OLD"}
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    return done.stdout
+
+
+def tm(root: Path, *args: str) -> tuple[int, str]:
+    done = runner.invoke(app, [*args, "-C", str(root)])
+    return done.exit_code, " ".join(done.output.split())
+
+
+def repository(root: Path, *branches: str) -> None:
+    root.mkdir(exist_ok=True)
+    git(root, "init", "-b", "main")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "root")
+    assert tm(root, "init")[0] == 0
+    for branch in branches:
+        git(root, "branch", branch)
+
+
+def planned(root: Path, *plans: str) -> None:
+    spec = {"id": "S", "title": "S", "target_repo": "."}
+    docs = [
+        {
+            "id": plan,
+            "title": plan,
+            "target_repo": ".",
+            "tasks": [{"id": f"{plan}-1", "title": "t", "target_repo": "."}],
+        }
+        for plan in plans
+    ]
+    source = root / "import.json"
+    source.write_text(json.dumps({"spec": spec, "plans": docs}))
+    assert tm(root, "import", "-f", str(source))[0] == 0
+    source.unlink()
+
+
+def reset(root: Path, node: str, status: str) -> None:
+    code, output = tm(root, "task", "reset", node, "--to", status, "--note", "seed")
+    assert code == 0, output
+
+
+def source_estate(root: Path) -> None:
+    repository(root, "tm/S", "tm/S-A", "tm/S-B", "tm/S-A-1", "tm/S-B-1")
+    planned(root, "S-A", "S-B", "S-C")
+    reset(root, "S-A-1", "COMPLETED")
+    reset(root, "S-B-1", "COMPLETED")
+    reset(root, "S-B", "IMPLEMENTED")
+
+
+def target_estate(root: Path) -> None:
+    repository(root, "tm/S-A-1")
+
+
+def completed_spec_estate(root: Path) -> None:
+    repository(root, "tm/S", "tm/S-A", "tm/S-A-1")
+    planned(root, "S-A")
+    reset(root, "S-A-1", "COMPLETED")
+    reset(root, "S", "COMPLETED")
+
+
+def exported_source(tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    copied("restore-order-source", source_estate, source, base=False, prove=False)
+    exported = tmp_path / "e1"
+    assert tm(source, "export", str(exported))[0] == 0
+    return exported
+
+
+def status_of(root: Path, node: str) -> str:
+    code, output = tm(root, "task", "get", node, "--json")
+    assert code == 0, output
+    return str(json.loads(output)["status"])
+
+
+def test_restore_rebuilds_a_spec_whose_completed_plan_precedes_its_other_plans(
+    tmp_path: Path,
+) -> None:
+    e1 = exported_source(tmp_path)
+    target = tmp_path / "target"
+    copied("restore-order-target", target_estate, target, base=False, prove=False)
+    worktree = tmp_path / "worktree"
+    git(target, "worktree", "add", str(worktree), "tm/S-A-1")
+
+    code, output = tm(target, "restore", str(e1))
+
+    assert code == 0, output
+    assert {n: status_of(target, n) for n in ("S", "S-A", "S-B", "S-C")} == {
+        "S": "READY",
+        "S-A": "COMPLETED",
+        "S-B": "IMPLEMENTED",
+        "S-C": "READY",
+    }
+    assert {n: status_of(target, n) for n in ("S-A-1", "S-B-1", "S-C-1")} == {
+        "S-A-1": "COMPLETED",
+        "S-B-1": "COMPLETED",
+        "S-C-1": "READY",
+    }
+    e2 = tmp_path / "e2"
+    assert tm(target, "export", str(e2))[0] == 0
+    assert sorted(f.name for f in e1.glob("*.json")) == sorted(f.name for f in e2.glob("*.json"))
+    for f in sorted(e1.glob("*.json")):
+        assert f.read_bytes() == (e2 / f.name).read_bytes(), f.name
+    code, output = tm(target, "audit", "list", "--json")
+    assert code == 0, output
+    assert "rollup" not in output
+    assert not worktree.exists()
+    assert "tm/S-A-1" in git(target, "branch", "--list", "tm/S-A-1")
+    code, output = tm(target, "task", "add", "late", "--plan", "S-A")
+    assert code == 1
+    assert "S-A is COMPLETED; reopen S-A first, or file a new plan instead" in output
+
+
+def test_restore_refuses_a_plan_under_a_spec_the_root_held_completed_before_it(
+    tmp_path: Path,
+) -> None:
+    e1 = exported_source(tmp_path)
+    target = tmp_path / "target"
+    copied("restore-order-completed", completed_spec_estate, target, base=False, prove=False)
+
+    code, output = tm(target, "restore", str(e1))
+
+    assert code == 1
+    assert "S-B: S is COMPLETED; reopen S first, or file a new plan instead" in output
+    assert tm(target, "task", "get", "S-B")[0] != 0
+
+
+def test_restore_refuses_an_export_file_that_is_not_a_mapping(tmp_path: Path) -> None:
+    export = tmp_path / "e"
+    export.mkdir()
+    (export / "_format.json").write_text(json.dumps(EXPORT_FORMAT))
+    (export / "X.json").write_text("[]")
+    fresh = initialised(tmp_path / "fresh")
+
+    code, output = tm(fresh, "restore", str(export))
+
+    assert code == 1
+    assert (
+        f"import refused, nothing written: {export / 'X.json'}: the document is not a mapping"
+        in output
+    )
+    assert NodeRepository(DatabaseManager(fresh / ".taskmanager")).list_nodes() == []

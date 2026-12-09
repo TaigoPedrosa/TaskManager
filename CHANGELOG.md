@@ -5,6 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- `tm restore` rebuilds an export in which a spec holds a COMPLETED plan before its other plans:
+  it stores every document as one write judged against the estate before the restore, and every
+  node keeps its exported status. An export file whose JSON is not a mapping is refused.
+
 ## [0.3.30] - 2026-12-08
 
 ### Added

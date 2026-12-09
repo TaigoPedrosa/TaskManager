@@ -46,7 +46,8 @@ def _scratch(name: str) -> Path:
 
 
 def _repoint(root: Path) -> None:
-    for origin in sorted(root.glob("*.git")):
+    # A root that is itself a repository holds `.git`, which is no origin of a clone beside it.
+    for origin in sorted(root.glob("?*.git")):
         clone = root / origin.name.removesuffix(".git")
         if (clone / ".git").exists():
             _git(clone, "remote", "set-url", "origin", str(origin))

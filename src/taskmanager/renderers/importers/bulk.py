@@ -1,4 +1,6 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType
@@ -25,7 +27,7 @@ from taskmanager.engine.operations import (
     owed_refusal,
     validated_write,
 )
-from taskmanager.engine.snapshot import roll_up_ancestors
+from taskmanager.engine.snapshot import roll_up_ancestors, stored_status
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.validation import (
     retired_key_refusal,
@@ -46,6 +48,22 @@ class Imported:
     updated: list[str] = field(default_factory=list)
     # The tree the document leaves, set only by a dry run, which commits nothing.
     tree: Snapshot | None = None
+
+
+@dataclass
+class _Staged:
+    """One document parsed into the rows it stores, with what the store needs to place them."""
+
+    nodes: list[Node]
+    sections: list[NodeSection]
+    relations: list[NodeRelation]
+    verifications: dict[str, list[NodeVerification]]
+    conditions: dict[str, list[Condition]]
+    findings: dict[str, list[Finding]]
+    notes: dict[str, list[Note]]
+    moves: list[tuple[Node, Node]]
+    imported: Imported
+    arrived: set[str]
 
 
 class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
@@ -287,15 +305,14 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 "change those nodes with their own commands"
             )
 
-    def import_dict(
+    def _stage(
         self,
         data: dict[str, Any],
         *,
-        restoring: bool = False,
+        restoring: bool,
         move: bool = False,
-        dry_run: bool = False,
         strict: bool = False,
-    ) -> Imported:
+    ) -> _Staged:
         self._refuse_unknown_keys(data)
         if not restoring:
             self._refuse_retired(data)
@@ -462,40 +479,80 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
             and r.source_id not in self.node_repo.get_parent_ids(r.target_id)
         }
 
+        return _Staged(
+            nodes=nodes,
+            sections=sections,
+            relations=relations,
+            verifications=verifications,
+            conditions=conditions,
+            findings=findings,
+            notes=notes,
+            moves=moves,
+            imported=imported,
+            arrived=arrived,
+        )
+
+    def _store(self, staged: _Staged) -> None:
+        for node in staged.nodes:
+            self.node_repo.save_node(node)
+        for section in staged.sections:
+            self.node_repo.save_section(section)
+        for rel in staged.relations:
+            self.node_repo.add_relation(rel)
+        # A document that states a node's verifications or conditions replaces the set it had.
+        for node_id, vers in staged.verifications.items():
+            self.node_repo.clear_verifications(node_id)
+            for ver in vers:
+                self.node_repo.add_verification(ver)
+        for node_id, conds in staged.conditions.items():
+            for old in self.node_repo.get_conditions(node_id):
+                self.node_repo.remove_condition(node_id, old.idx)
+            for cond in conds:
+                self.node_repo.add_condition(cond)
+        for node_id, found in staged.findings.items():
+            self.node_repo.replace_findings(node_id, found)
+        for node_id, stated in staged.notes.items():
+            self.node_repo.replace_notes(node_id, stated)
+        for node, parent in staged.moves:
+            if node.kind == NodeKind.PLAN:
+                self.ops.move_plan(node.id, parent.id)
+            else:
+                self.ops.move_task(node.id, parent.id)
+
+    def import_dict(
+        self,
+        data: dict[str, Any],
+        *,
+        move: bool = False,
+        dry_run: bool = False,
+        strict: bool = False,
+    ) -> Imported:
+        staged = self._stage(data, restoring=False, move=move, strict=strict)
         kept: list[Snapshot] = []
         with validated_write(
             self.node_repo,
             self.snapshots,
-            known,
+            {n.id for n in staged.nodes},
             prefix=REFUSED,
-            restoring=restoring,
             inspect=kept.append if dry_run else None,
         ):
-            for node in nodes:
-                self.node_repo.save_node(node)
-            for section in sections:
-                self.node_repo.save_section(section)
-            for rel in relations:
-                self.node_repo.add_relation(rel)
-            # A document that states a node's verifications or conditions replaces the set it had.
-            for node_id, vers in verifications.items():
-                self.node_repo.clear_verifications(node_id)
-                for ver in vers:
-                    self.node_repo.add_verification(ver)
-            for node_id, conds in conditions.items():
-                for old in self.node_repo.get_conditions(node_id):
-                    self.node_repo.remove_condition(node_id, old.idx)
-                for cond in conds:
-                    self.node_repo.add_condition(cond)
-            for node_id, found in findings.items():
-                self.node_repo.replace_findings(node_id, found)
-            for node_id, stated in notes.items():
-                self.node_repo.replace_notes(node_id, stated)
-            for node, parent in moves:
-                if node.kind == NodeKind.PLAN:
-                    self.ops.move_plan(node.id, parent.id)
-                else:
-                    self.ops.move_task(node.id, parent.id)
-            for node in nodes:
-                roll_up_ancestors(self.ops, node.id, arrived=node.id in arrived)
-        return replace(imported, tree=kept[0]) if kept else imported
+            self._store(staged)
+            for node in staged.nodes:
+                roll_up_ancestors(self.ops, node.id, arrived=node.id in staged.arrived)
+        return replace(staged.imported, tree=kept[0]) if kept else staged.imported
+
+    def restore(self, documents: Sequence[dict[str, Any]]) -> None:
+        """Store an export's documents in order as one write judged against the estate before
+        it. No container is re-derived: the export states every status."""
+        declared = {
+            str(node.get("id")) for data in documents for _, node in self._declared_nodes(data)
+        }
+        with validated_write(
+            self.node_repo, self.snapshots, declared, prefix=REFUSED, restoring=True
+        ):
+            for data in documents:
+                self._store(self._stage(data, restoring=True))
+            for node_id in sorted(declared):
+                node = self.node_repo.get_node(node_id)
+                if node is not None and stored_status(node) == Status.COMPLETED:
+                    self.node_repo.db.after_commit(partial(self.ops.drop_worktrees, node_id))

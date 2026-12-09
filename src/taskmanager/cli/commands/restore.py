@@ -16,6 +16,7 @@ from taskmanager.cli.common import (
     MACHINE_LOCAL_KEYS,
     _get_container,
     _get_root,
+    _refuse_import,
     _refusing,
     _RefusingImporter,
     _stderr,
@@ -149,11 +150,14 @@ def restore_cmd(
         for f in sorted(directory.glob("*.json"))
         if f.name not in ("_config.json", "_decisions.json", "_format.json")
     ]
-    docs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
     decisions_file = directory / "_decisions.json"
-    decisions_doc = (
-        json.loads(decisions_file.read_text(encoding="utf-8")) if decisions_file.exists() else None
-    )
+    docs = []
+    for f in [*files, *([decisions_file] if decisions_file.exists() else [])]:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            _refuse_import(str(f), "the document is not a mapping")
+        docs.append(doc)
+    decisions_doc = docs.pop() if decisions_file.exists() else None
 
     def nodes_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
         plans = doc.get("plans", [])
@@ -245,19 +249,24 @@ def restore_cmd(
 
     # One transaction across every document: a refusal partway leaves the estate as it was, so
     # the restore can be run again once the export is fixed.
+    firsts = []
+    for doc in [*plan_docs, *spec_docs]:
+        first = copy.deepcopy(doc)
+        own = {n["id"] for n in nodes_of(first)}
+        for n in nodes_of(first):
+            for edges in ("depends_on", "supersedes"):
+                # A landing dependency is `{id, stage}`, and waits on a decision.
+                n[edges] = [d for d in n.get(edges, []) if isinstance(d, str) and d in own]
+        firsts.append(first)
     with container.get(NodeRepository).transaction():
-        for doc in [*plan_docs, *spec_docs]:
-            first = copy.deepcopy(doc)
-            own = {n["id"] for n in nodes_of(first)}
-            for n in nodes_of(first):
-                for edges in ("depends_on", "supersedes"):
-                    # A landing dependency is `{id, stage}`, and waits on a decision.
-                    n[edges] = [d for d in n.get(edges, []) if isinstance(d, str) and d in own]
-            importer.import_dict(first, restoring=True)
-        if decisions_doc is not None:
-            importer.import_dict(decisions_doc, restoring=True)
-        for doc in [*plan_docs, *spec_docs]:
-            importer.import_dict(doc, restoring=True)
+        importer.restore(
+            [
+                *firsts,
+                *([decisions_doc] if decisions_doc is not None else []),
+                *plan_docs,
+                *spec_docs,
+            ]
+        )
         node_repo = container.get(NodeRepository)
         for node_id, records in results.items():
             node_repo.replace_verification_results(node_id, records)
