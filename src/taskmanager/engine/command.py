@@ -12,12 +12,15 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 from taskmanager.core.models import Job, Lease
 from taskmanager.core.status import JobKind, JobState
-from taskmanager.db.connection import StateSchemaTooNew
+from taskmanager.db.connection import PatienceEnded, StateSchemaTooNew, patient, stop_waiting
+from taskmanager.db.utils import lease_alive
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.operations import OperationError
 
@@ -30,8 +33,11 @@ _logger = logging.getLogger(__name__)
 
 
 class CommandJobs:
-    def __init__(self, root: Path, claims: Claims) -> None:
+    def __init__(
+        self, root: Path, claims: Claims, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
         self.root = root
+        self.sleep = sleep
         self.claims = claims
         self.jobs = claims.jobs
 
@@ -139,18 +145,37 @@ class CommandJobs:
 
     def _end(self, job: Job, state: JobState, **result: object) -> JobState:
         """Writes the job's end while it still runs; otherwise the state another writer ended it
-        in, such as the expiry its step's end wrote."""
+        in, such as the expiry its step's end wrote. A held write lock is waited out while the job
+        runs and its lease lives; once either ends, nothing is written."""
         job.state = state
         job.result.update(result)
         job.heartbeat = datetime.now(tz=UTC)
         try:
-            if self.jobs.set_state(job, {JobState.RUNNING}):
-                return state
-            current = self.jobs.get(job.id)
+            with patient(lambda: self._wanted(job), self.sleep):
+                if self.jobs.set_state(job, {JobState.RUNNING}):
+                    return state
+                current = self.jobs.get(job.id)
+        except PatienceEnded:
+            return state
         except StateSchemaTooNew:
             # A newer tm owns the estate now; its sweep ends the row once this runner is gone.
             return state
         return current.state if current is not None else state
+
+    def _wanted(self, job: Job) -> bool:
+        stored = self.jobs.get(job.id)
+        lease = self.claims.runtime.get_lease(job.node_id)
+        return (
+            stored is not None
+            and stored.state == JobState.RUNNING
+            and lease is not None
+            and lease_alive(lease.ttl_seconds, lease.last_heartbeat, datetime.now(tz=UTC))
+        )
+
+
+def _terminate(signum: int, _frame: object) -> None:
+    stop_waiting()
+    sys.exit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--root", type=Path, required=True)
     args = parser.parse_args(argv)
     # `finally` blocks run only if the SIGTERM of an ended step stops the process as an exit.
-    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+    signal.signal(signal.SIGTERM, _terminate)
     root = args.root.resolve()
     CommandJobs(root, Claims.open(root)).run(args.job_id, os.environ.get(TOKEN_ENV, ""))
     return 0

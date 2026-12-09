@@ -17,7 +17,9 @@ from typing import TYPE_CHECKING, Any, Literal, Self
 from taskmanager.core.models import Job, JobPhase, PhasePart
 from taskmanager.core.status import Action, JobKind, JobState, Outcome, Status
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.connection import PatienceEnded, patient
 from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.utils import lease_alive
 from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
@@ -135,31 +137,46 @@ class Jobs:
         job = self._job(job_id)
         if job.state != JobState.RUNNING:
             return job.state
-        job.pid = os.getpid()
-        if not self.jobs.update(job):
-            return self._state(job)
-        with self._beating(job):
-            try:
-                return self._sync(job) if job.kind == JobKind.SYNC else self._land(job)
-            except SystemExit, KeyboardInterrupt:
-                # Stopped from outside (an expired or released lease): nothing else removes the
-                # worktree this job left, and no later job reuses its path.
-                self._discard(job, self._worktree_path(job))
-                raise
-            except Exception as exc:
-                # Whatever stops a step stops the job for an agent: an exception let through
-                # would leave it `running` with no process left to end it. The traceback goes to
-                # the job's log.
-                _logger.exception("job %s stopped on an error", job.id)
-                stored = self._state(job)
-                if stored != JobState.RUNNING:
-                    # A step that ended the job before a later write failed: parking it again
-                    # would write a second row and overwrite the reason it stopped for.
-                    if stored == JobState.NEEDS_AGENT:
-                        self._repark(job)
-                    return stored
-                detail = f"{type(exc).__name__}: {exc}\n{getattr(exc, 'stderr', '') or ''}"
-                return self._needs_agent(job, "error", error=detail.strip())
+        with patient(lambda: self._waiting(job), self.sleep):
+            job.pid = os.getpid()
+            if not self.jobs.update(job):
+                return self._state(job)
+            with self._beating(job):
+                try:
+                    return self._sync(job) if job.kind == JobKind.SYNC else self._land(job)
+                except SystemExit, KeyboardInterrupt:
+                    # Stopped from outside (an expired or released lease): nothing else removes
+                    # the worktree this job left, and no later job reuses its path.
+                    self._discard(job, self._worktree_path(job))
+                    raise
+                except PatienceEnded:
+                    # The lease lapsed or the job left `running` while a write waited: whoever
+                    # ended it owns the job's record, and a park would overwrite it.
+                    self._discard(job, self._worktree_path(job))
+                    return self._state(job)
+                except Exception as exc:
+                    # Whatever stops a step stops the job for an agent: an exception let through
+                    # would leave it `running` with no process left to end it. The traceback goes
+                    # to the job's log.
+                    _logger.exception("job %s stopped on an error", job.id)
+                    stored = self._state(job)
+                    if stored != JobState.RUNNING:
+                        # A step that ended the job before a later write failed: parking it again
+                        # would write a second row and overwrite the reason it stopped for.
+                        if stored == JobState.NEEDS_AGENT:
+                            self._repark(job)
+                        return stored
+                    detail = f"{type(exc).__name__}: {exc}\n{getattr(exc, 'stderr', '') or ''}"
+                    return self._needs_agent(job, "error", error=detail.strip())
+
+    def _waiting(self, job: Job) -> bool:
+        """Reads only, so it never waits on the write lock it is asked about."""
+        if self._state(job) != JobState.RUNNING:
+            return False
+        lease = self.claims.runtime.get_lease(job.node_id)
+        return lease is not None and lease_alive(
+            lease.ttl_seconds, lease.last_heartbeat, datetime.now(tz=UTC)
+        )
 
     def _repark(self, job: Job) -> None:
         # The step's own park may have failed before the lease lost its ttl, and a sweep would

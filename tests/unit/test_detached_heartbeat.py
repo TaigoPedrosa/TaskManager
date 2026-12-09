@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import types
 import warnings
 from collections.abc import Callable, Iterator
@@ -37,6 +38,7 @@ from taskmanager.cli.common import _claims
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
 from taskmanager.core.status import Action, JobKind, JobState
+from taskmanager.db import connection
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
@@ -178,8 +180,44 @@ def running(monkeypatch: pytest.MonkeyPatch, *beats: Any) -> Command:
     return command
 
 
-def run(root: Path, job_id: str, token: str) -> JobState:
-    return CommandJobs(root, _claims(root)).run(job_id, token)
+def run(
+    root: Path, job_id: str, token: str, sleep: Callable[[float], None] = lambda _seconds: None
+) -> JobState:
+    return CommandJobs(root, _claims(root), sleep=sleep).run(job_id, token)
+
+
+class Holder:
+    """A second connection that holds the write lock of the estate's state database."""
+
+    def __init__(self, root: Path) -> None:
+        self.conn = sqlite3.connect(root / ".taskmanager" / "state.db", isolation_level=None)
+        self.held = False
+
+    def take(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.held = True
+
+    def release(self) -> None:
+        if self.held:
+            self.conn.execute("ROLLBACK")
+            self.held = False
+
+    def lapse_lease(self) -> None:
+        old = (datetime.now(tz=UTC) - timedelta(days=1)).isoformat()
+        self.conn.execute("UPDATE leases SET last_heartbeat = ?", (old,))
+        self.conn.execute("COMMIT")
+        self.conn.execute("BEGIN IMMEDIATE")
+
+
+@pytest.fixture
+def holder(root: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Holder]:
+    ConfigStore(root).set("db.busy_timeout", "0")
+    monkeypatch.setattr(connection, "PATIENT_TRY", 0)
+    monkeypatch.setattr(connection, "_STOP", threading.Event())
+    held = Holder(root)
+    yield held
+    held.release()
+    held.conn.close()
 
 
 def aged(root: Path) -> str:
@@ -337,12 +375,18 @@ def test_a_runner_whose_estate_moved_to_a_newer_schema_stops_the_command(
 
 
 @pytest.mark.usefixtures("unlaunched")
+@pytest.mark.parametrize("case", ["raised", "held"])
 def test_a_beat_that_meets_a_locked_database_is_missed_and_the_command_goes_on(
-    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    root: Path,
+    step: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    holder: Holder,
+    case: str,
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
     get_lease = RuntimeRepository.get_lease
     locked = [True]
+    slept: list[float] = []
 
     def get_lease_once_locked(self: RuntimeRepository, node_id: str) -> object:
         if locked:
@@ -351,12 +395,80 @@ def test_a_beat_that_meets_a_locked_database_is_missed_and_the_command_goes_on(
         return get_lease(self, node_id)
 
     def lock() -> None:
-        monkeypatch.setattr(RuntimeRepository, "get_lease", get_lease_once_locked)
+        if case == "raised":
+            monkeypatch.setattr(RuntimeRepository, "get_lease", get_lease_once_locked)
+        else:
+            holder.take()
 
-    command = running(monkeypatch, lock, 0)
+    beats = [lock, 0] if case == "raised" else [lock, holder.release, 0]
+    command = running(monkeypatch, *beats)
 
-    assert run(root, job_id, step["token"]) == JobState.SUCCEEDED
-    assert not command.terminated and not locked
+    assert run(root, job_id, step["token"], slept.append) == JobState.SUCCEEDED
+    assert not command.terminated
+    assert (not locked) if case == "raised" else (not slept)
+
+
+@pytest.mark.usefixtures("unlaunched")
+def test_a_command_end_that_finds_the_write_lock_held_is_recorded_once_it_frees(
+    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    job_id = detached(root, step["token"], "make", "test")
+    command = running(monkeypatch, holder.take, 0)
+
+    def free(_seconds: float) -> None:
+        holder.release()
+
+    assert run(root, job_id, step["token"], free) == JobState.SUCCEEDED
+
+    job = job_of(root, job_id)
+    assert (job.state, job.result["exit_code"]) == (JobState.SUCCEEDED, 0)
+    assert not command.terminated
+
+
+@pytest.mark.usefixtures("unlaunched")
+def test_a_command_end_whose_lease_lapses_while_it_waits_writes_nothing(
+    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    job_id = detached(root, step["token"], "make", "test")
+    running(monkeypatch, holder.take, 3)
+
+    assert run(root, job_id, step["token"], lambda _seconds: holder.lapse_lease()) == (
+        JobState.FAILED
+    )
+
+    holder.release()
+    job = job_of(root, job_id)
+    assert job.state == JobState.RUNNING
+    assert "exit_code" not in job.result
+
+
+def test_the_runner_module_turns_sigterm_into_an_exit_that_stops_every_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+
+    def stub(self: CommandJobs, _job_id: str, _token: str) -> JobState:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return JobState.SUCCEEDED
+
+    stopped = threading.Event()
+    monkeypatch.setattr(connection, "_STOP", stopped)
+    monkeypatch.setattr(CommandJobs, "run", stub)
+    monkeypatch.setattr(
+        command_module.Claims, "open", lambda _root: types.SimpleNamespace(jobs=None)
+    )
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        command_module.main(["run", "job-1", "--root", str(tmp_path)])
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    handler = seen[0]
+    assert callable(handler)
+    with pytest.raises(SystemExit) as exited:
+        handler(signal.SIGTERM, None)
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert stopped.is_set()
 
 
 @pytest.mark.usefixtures("unlaunched")

@@ -10,6 +10,7 @@ import signal
 import sys
 from pathlib import Path
 
+from taskmanager.db.connection import stop_waiting
 from taskmanager.engine.landing.build import BuildStep
 from taskmanager.engine.landing.gate import GateStep
 from taskmanager.engine.landing.resume import ResumeStep
@@ -31,6 +32,11 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--root", type=Path, required=True)
     args = parser.parse_args(argv)
     # `finally` blocks run only if the SIGTERM of an expired lease ends the process as an exit.
-    signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
+
+    def terminate(signum: int, _frame: object) -> None:
+        stop_waiting()
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
     print(Landing.open(args.root.resolve()).run(args.job_id))
     return 0

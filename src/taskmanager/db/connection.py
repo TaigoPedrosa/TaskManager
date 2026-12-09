@@ -1,6 +1,8 @@
+import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Generator
+import time
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +25,9 @@ from taskmanager.db.schema import (
 from taskmanager.db.utils import job_process_alive, lease_alive, parse_db_datetime
 
 DB_BUSY_TIMEOUT = 60
+PATIENT_TRY = 1
+PATIENT_PAUSE = 1.0
+_LOG = logging.getLogger(__name__)
 _SQLITE_HEADER = b"SQLite format 3\x00"
 # The database files a pre-lifecycle tm kept; an archive moves each with its WAL and shared memory.
 _LEGACY_FILES = ("spec.db", "runtime.db", "ledger.db")
@@ -62,7 +67,115 @@ class StateSchemaTooNew(Exception):
 _OPENED: set[Path] = set()
 
 
-class StateConnection(sqlite3.Connection):
+class PatienceEnded(Exception):
+    """A patient thread's caller no longer wanted the wait; raised from the busy error."""
+
+
+# Set by `stop_waiting()` and never cleared: a process whose runner was told to stop has no wait
+# left to honour.
+_STOP = threading.Event()
+_PATIENCE = threading.local()
+
+
+def stop_waiting() -> None:
+    _STOP.set()
+
+
+def _waits() -> list[tuple[Callable[[], bool], Callable[[float], None]]]:
+    waits: list[tuple[Callable[[], bool], Callable[[float], None]]] | None = getattr(
+        _PATIENCE, "waits", None
+    )
+    if waits is None:
+        waits = _PATIENCE.waits = []
+    return waits
+
+
+@contextmanager
+def patient(
+    keep_waiting: Callable[[], bool], pause: Callable[[float], None] = time.sleep
+) -> Generator[None]:
+    """Makes this thread's refused writes retry, one `PATIENT_TRY` at a time, while
+    `keep_waiting()` says the wait is still wanted."""
+    waits = _waits()
+    waits.append((keep_waiting, pause))
+    try:
+        yield
+    finally:
+        waits.pop()
+
+
+def _is_busy(error: sqlite3.OperationalError) -> bool:
+    code = getattr(error, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF == sqlite3.SQLITE_BUSY
+
+
+class PatientConnection(sqlite3.Connection):
+    """A connection whose writes a patient thread retries instead of failing busy."""
+
+    def __init__(self, database: str | Path, *args: Any, **kwargs: Any) -> None:
+        super().__init__(database, *args, **kwargs)
+        self.file_name = Path(database).name
+        self._base_ms = int(kwargs.get("timeout", 5.0) * 1000)
+        self._applied_ms = self._base_ms
+
+    def _apply_wait(self) -> None:
+        if not _waits():
+            wanted = self._base_ms
+        else:
+            wanted = 0 if _STOP.is_set() else int(PATIENT_TRY * 1000)
+        if wanted != self._applied_ms:
+            super().execute(f"PRAGMA busy_timeout = {wanted}")
+            self._applied_ms = wanted
+
+    def _attempt(self, call: Callable[[], sqlite3.Cursor]) -> sqlite3.Cursor:
+        logged = False
+        while True:
+            self._apply_wait()
+            was_in_transaction = self.in_transaction
+            try:
+                return call()
+            except sqlite3.OperationalError as error:
+                waits = _waits()
+                if (
+                    was_in_transaction
+                    or not _is_busy(error)
+                    or not waits
+                    or _STOP.is_set()
+                    or getattr(_PATIENCE, "suspended", False)
+                ):
+                    raise
+                keep_waiting, pause = waits[-1]
+                if self.in_transaction:
+                    self.rollback()
+                if not logged:
+                    _LOG.warning("waiting for the write lock on %s", self.file_name)
+                    logged = True
+                if not self._still_wanted(keep_waiting):
+                    stop_waiting()
+                    raise PatienceEnded from error
+                pause(PATIENT_PAUSE)
+
+    @staticmethod
+    def _still_wanted(keep_waiting: Callable[[], bool]) -> bool:
+        _PATIENCE.suspended = True
+        try:
+            return keep_waiting()
+        except sqlite3.OperationalError as error:
+            if _is_busy(error):
+                return True
+            raise
+        finally:
+            _PATIENCE.suspended = False
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        return self._attempt(lambda: super(PatientConnection, self).execute(sql, parameters))
+
+    def executemany(self, sql: str, parameters: Iterable[Any], /) -> sqlite3.Cursor:
+        rows = list(parameters)
+        return self._attempt(lambda: super(PatientConnection, self).executemany(sql, rows))
+
+
+class StateConnection(PatientConnection):
     """A connection to a database at the state schema that refuses to commit a transaction once
     the database has moved past this tm's schema. A write that began before the move is refused
     by SQLite itself (its WAL snapshot is stale); one that began after it lands here."""
@@ -265,9 +378,8 @@ class DatabaseManager:
             str(db_path),
             timeout=self.busy_timeout,
             check_same_thread=False,
-            factory=StateConnection if is_state else sqlite3.Connection,
+            factory=StateConnection if is_state else PatientConnection,
         )
-        conn.execute(f"PRAGMA busy_timeout = {self.busy_timeout * 1000};")
         if is_state:
             try:
                 self._migrate_state(conn)

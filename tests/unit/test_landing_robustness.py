@@ -4,6 +4,8 @@ import signal
 import sqlite3
 import sys
 import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,9 +15,12 @@ from support.owned import job_tok
 from support.repos import git
 from test_gate_attribution import PATTERN, claimed, open_estate
 
-from taskmanager.core.models import Job
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models import Job, NodeVerification
 from taskmanager.core.status import JobKind, JobState
+from taskmanager.db import connection
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine import gates
 from taskmanager.engine import landing as landing_module
 from taskmanager.engine.claims import Claims
@@ -113,6 +118,7 @@ def test_the_landing_process_turns_sigterm_into_an_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[object] = []
+    monkeypatch.setattr(connection, "_STOP", threading.Event())
 
     class Stub:
         def run(self, _job_id: str) -> JobState:
@@ -128,9 +134,11 @@ def test_the_landing_process_turns_sigterm_into_an_exit(
 
     handler = seen[0]
     assert callable(handler)
+    assert not connection._STOP.is_set()
     with pytest.raises(SystemExit) as stopped:
         handler(signal.SIGTERM, None)
     assert stopped.value.code == 128 + signal.SIGTERM
+    assert connection._STOP.is_set()
 
 
 def test_the_landing_module_run_as_a_script_exits_with_the_status_of_main(
@@ -277,3 +285,158 @@ def test_a_resumed_landing_drops_its_own_locked_cut(
 
     assert landing.run(job_id) == JobState.SUCCEEDED
     assert seen == [(None, False)]
+
+
+class Holder:
+    """A second connection that takes the write lock of `state.db` when `take` runs."""
+
+    def __init__(self, root: Path) -> None:
+        self.conn = sqlite3.connect(root / ".taskmanager" / "state.db", isolation_level=None)
+
+    def take(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+
+    def release(self) -> None:
+        if self.conn.in_transaction:
+            self.conn.execute("ROLLBACK")
+
+    def lapse_lease(self, node_id: str) -> None:
+        self.conn.execute("COMMIT")
+        old = datetime(2000, 1, 1, tzinfo=UTC)
+        self.conn.execute(
+            "UPDATE leases SET last_heartbeat = ? WHERE task_id = ?",
+            (to_db_timestamp(old), node_id),
+        )
+        self.conn.execute("BEGIN IMMEDIATE")
+
+
+@pytest.fixture
+def holder(estate: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Holder]:
+    monkeypatch.setattr(connection, "_STOP", threading.Event())
+    monkeypatch.setattr(connection, "PATIENT_TRY", 0)
+    held = Holder(estate)
+    yield held
+    held.release()
+    held.conn.close()
+
+
+def lock_after_gate(landing: Landing, holder: Holder, monkeypatch: pytest.MonkeyPatch) -> list[Job]:
+    """Takes the write lock as the gate step returns; the job as it was stored just before."""
+    real_gate = landing._gate
+    before: list[Job] = []
+
+    def gate(job: Job) -> str | JobState:
+        result = real_gate(job)
+        stored = landing.jobs.get(job.id)
+        assert stored is not None
+        before.append(stored)
+        holder.take()
+        return result
+
+    monkeypatch.setattr(landing, "_gate", gate)
+    return before
+
+
+def parked_entries(claims: Claims, node_id: str) -> list[object]:
+    return [
+        e
+        for e in claims.ops.ledger_repo.after(0)
+        if e.command == "job parked" and e.target_id == node_id
+    ]
+
+
+def test_a_landing_that_finds_the_write_lock_held_after_its_gate_waits_and_succeeds(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    lock_after_gate(landing, holder, monkeypatch)
+    pauses: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        if len(pauses) == 2:
+            holder.release()
+
+    landing.sleep = sleep
+
+    assert landing.run(job_id) == JobState.SUCCEEDED
+
+    job = claims.jobs.get(job_id)
+    assert job is not None and job.state == JobState.SUCCEEDED
+    assert "error" not in job.result
+    assert len(pauses) == 2
+    assert parked_entries(claims, "T1") == []
+
+
+def test_a_stop_written_while_the_write_lock_is_held_is_recorded_once_it_frees(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    claims.nodes.add_verification(
+        NodeVerification(
+            node_id="T1",
+            verification_type=VerificationType.FILE_EXISTS,
+            target_path="api/missing.py",
+        )
+    )
+    real_end = landing._end
+    taken: list[bool] = []
+
+    def end(job: Job, state: JobState, **result: str) -> bool:
+        if not taken:
+            taken.append(True)
+            holder.take()
+        return real_end(job, state, **result)
+
+    monkeypatch.setattr(landing, "_end", end)
+    landing.sleep = lambda _seconds: holder.release()
+
+    assert landing.run(job_id) == JobState.OWN_DEFECT
+
+    job = claims.jobs.get(job_id)
+    assert job is not None and job.state == JobState.OWN_DEFECT
+    assert "finding" in job.result and "error" not in job.result
+    assert parked_entries(claims, "T1") == []
+
+
+def test_a_landing_whose_lease_lapses_while_it_waits_ends_without_parking(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    before = lock_after_gate(landing, holder, monkeypatch)
+    landing.sleep = lambda _seconds: holder.lapse_lease("T1")
+    worktree = claims.root / claims.config.worktree_dir / "land" / job_id
+
+    assert landing.run(job_id) == JobState.RUNNING
+
+    assert claims.jobs.get(job_id) == before[0]
+    assert not worktree.exists()
+    assert str(worktree) not in git(claims.root / "api", "worktree", "list")
+    assert parked_entries(claims, "T1") == []
+
+
+def test_a_landing_stopped_while_it_waits_writes_nothing_more_and_drops_its_worktree(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    lock_after_gate(landing, holder, monkeypatch)
+    pauses: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        connection.stop_waiting()
+        raise SystemExit(143)
+
+    landing.sleep = sleep
+    worktree = claims.root / claims.config.worktree_dir / "land" / job_id
+
+    with pytest.raises(SystemExit):
+        landing.run(job_id)
+
+    assert len(pauses) == 1
+    assert holder.conn.in_transaction
+    assert not worktree.exists()
