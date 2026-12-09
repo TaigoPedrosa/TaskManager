@@ -382,6 +382,7 @@ function figures(win, filters = {}, E = store.estate) {
   const slowLand = [...landEnded, ...held.filter((l) => l.e === null && (l.state === 'running' || l.state === 'needs_agent'))].sort((p, q) => (q.active ?? -1) - (p.active ?? -1));
   const groups = {};
   held.forEach((l) => l.rows.forEach((w) => {
+    if (!w.started_at) return;
     const t = Date.parse(w.started_at);
     if (t < a || t > b) return;
     const g = (groups[`${w.node}\0${w.row_key}`] = groups[`${w.node}\0${w.row_key}`] || { node: w.node, label: w.label, n: 0, max: null, fails: 0 });

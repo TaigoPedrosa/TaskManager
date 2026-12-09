@@ -83,6 +83,17 @@ test('landEnded\'s denominator excludes a parked landing that landParked counts'
   parked.forEach((id) => assert.ok(out.slow.includes(id)));
 });
 
+test('slowRows leaves out a row that never started, whichever window is read', () => {
+  const data = landingEstate();
+  const landing = data.estate.landings.find((l) => l.rows.length > 0);
+  const unstarted = { ...landing.rows[0], row_key: 'cached-pass', label: 'cached pass', started_at: null };
+  landing.rows.push(unstarted);
+  const { page, now } = open(data);
+  const labels = JSON.parse(page.run(`JSON.stringify(figures({ from: ${now - 400 * H}, to: ${now} }).slowRows.map((g) => g.label))`));
+  assert.ok(labels.length > 0);
+  assert.ok(!labels.includes('cached pass'));
+});
+
 test('mdlLanding gives the fixture job\'s active, parked, gate and lock as Job\'s methods do', () => {
   const { page } = open(landingEstate());
   const now = Date.parse(fixture.now);
