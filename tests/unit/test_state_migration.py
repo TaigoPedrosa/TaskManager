@@ -121,7 +121,7 @@ def test_migrated_v1_estate_matches_a_fresh_init(
     migrated = DatabaseManager(old)
     assert migrated.migrate_state() == 1
     with migrated.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
         assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
 
     with memory_estate.get_state_connection() as conn:
@@ -261,6 +261,7 @@ def _as_migrated(
         **rows,
         "nodes": [schema_5(r) for r in rows["nodes"]],
         "node_relations": [(*r, "claim") for r in rows["node_relations"]],
+        "jobs": [(*r, None, None, "[]") for r in rows["jobs"]],
     }
 
 
@@ -391,7 +392,8 @@ def _dump_as_migrated(state_db: Path, scratch: Path) -> list[str]:
     schema 13's `fix_disputed`, schema 14's relation `stage`, schema 15's `verification_results`
     and schema 16's finding `tip` added, schema 17's `jobs` rebuilt, schema 18's finding `rule`
     and checks dropped, schema 19's lease `investigate_hash`, schema 20's finding ruling and
-    schema 21's lease `claim_ready_at` added, and schema 22's proof of each verification row; every
+    schema 21's lease `claim_ready_at` added, schema 22's proof of each verification row, and
+    schema 24's result `started_at` and `seconds`, and schema 25's job times and phases; every
     other line as it is, since schema 10 rewrites only Claude ids and schema 12 only wrapped
     commands, and these rows hold neither."""
     shutil.copyfile(state_db, scratch)
@@ -431,6 +433,8 @@ def _dump_as_migrated(state_db: Path, scratch: Path) -> list[str]:
         assert callable(proofs)
         proofs(conn)
         conn.commit()
+        conn.executescript(STATE_MIGRATIONS[24])
+        conn.executescript(STATE_MIGRATIONS[25])
     finally:
         conn.close()
     return sorted(line.replace(_MERGE_COLUMN_V3, _MERGE_COLUMN_V4) for line in _dump(scratch))
@@ -458,7 +462,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
 
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
         merges = dict(conn.execute("SELECT id, merge FROM nodes").fetchall())
     finally:
         conn.close()
@@ -603,7 +607,7 @@ def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path
 
     again = DatabaseManager(estate)
     with again.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 23
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
     again.close()
 
     assert (estate / "state.db").read_bytes() == before

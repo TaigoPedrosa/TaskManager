@@ -991,10 +991,13 @@ def create_app(
     # Registered last, so a view path never shadows /api, /assets, /vendor or /ws.
     @app.get("/", response_class=HTMLResponse)
     @app.get("/{view}", response_class=HTMLResponse)
-    async def page(view: str = "now") -> str:
+    async def page(view: str = "now") -> HTMLResponse:
         if view not in PAGE_VIEWS:
             raise HTTPException(404, "Not Found")
-        return get_web_html(project_name(project_root))
+        # A reload must fetch the build the server runs now, not a cached page.
+        return HTMLResponse(
+            get_web_html(project_name(project_root)), headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/{view}/{node_id:path}")
     async def item_page(view: str, node_id: str) -> RedirectResponse:

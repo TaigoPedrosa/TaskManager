@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from lifecycle_estate import add, gated, make_estate, on_branch, unsynced  # noqa: F401
+from support.schemas import before_schema_24, before_schema_25
 from typer.testing import CliRunner, Result
 
 from taskmanager.cli.main import app
@@ -295,6 +296,8 @@ def test_tm_db_migrate_proves_every_existing_row_and_keeps_a_live_lease(tmp_path
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
         conn.execute("DELETE FROM verification_results")
+        before_schema_25(conn)
+        before_schema_24(conn)
         conn.execute("PRAGMA user_version = 21")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
@@ -305,7 +308,7 @@ def test_tm_db_migrate_proves_every_existing_row_and_keeps_a_live_lease(tmp_path
     assert "Kept the lease of T1 (agent-a)" in migrated
     with closing(sqlite3.connect(state_db)) as conn:
         assert conn.execute("SELECT * FROM leases").fetchall() == leases
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (23,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (25,)
         stored = conn.execute(
             "SELECT node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_by "
             "FROM verification_results ORDER BY id"

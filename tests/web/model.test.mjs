@@ -35,6 +35,7 @@ function estate(nodes, runs, decisions, meta = {}) {
     nodes: Object.fromEntries(nodes.map((n) => [n.id, n])),
     runs,
     decisions,
+    landings: [],
   });
 }
 
@@ -347,8 +348,8 @@ test('figures sums, merges and splits the runs in the window', () => {
   });
   assert.deepEqual(j(F.fp), [1, 1]);
   assert.equal(F.lands.length, 1);
-  assert.deepEqual(j(F.lead), [{ id: 'a', v: 80 * MIN, segs: [['implement', 30 * MIN], ['wait', 10 * MIN], ['review', 20 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN]] }]);
-  assert.equal(F.med, 80 * MIN);
+  assert.deepEqual(j(F.lead), [{ id: 'a', kind: 'task', v: 80 * MIN, segs: [['implement', 30 * MIN], ['wait', 10 * MIN], ['review', 20 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN]] }]);
+  assert.equal(F.medOf('task'), 80 * MIN);
   assert.deepEqual(j(F.landDay), { [F.days[0]]: 1 });
   assert.equal(Object.values(j(F.landDay)).reduce((a, b) => a + b, 0), 1);
   assert.deepEqual(j(F.waits.map((w) => [w.d.id, w.v])), [['q1', 300 * MIN], ['q2', 60 * MIN]]);
@@ -371,7 +372,7 @@ test('figures clips each run to the window and ends at now', () => {
   assert.equal(late.agent, 20 * MIN);
   assert.equal(late.lands.length, 0);
   assert.deepEqual(j(late.fp), [0, 0]);
-  assert.equal(late.med, 0);
+  assert.equal(late.medOf('task'), null);
 });
 
 test('figures filters by spec, harness and step and never reads a zoom', () => {
@@ -492,7 +493,7 @@ test('figures merges nested and overlapping runs into busy time and drops a run 
   assert.deepEqual(j(F.byStep), { implement: [220 * MIN, 3], fix: [10 * MIN, 1] });
 });
 
-test('figures lands each task once at its last landing, in the window, with its lead time and first-pass reviews', () => {
+test('figures lands each node once at its last landing, in the window, with its lead time and first-pass reviews', () => {
   const E = estate(
     [
       container('S', 'spec', null, ['P']),
@@ -524,17 +525,20 @@ test('figures lands each task once at its last landing, in the window, with its 
   const w = (from, to, f = {}) => m('figures')({ from: T0 + from * MIN, to: T0 + to * MIN }, f, E);
   const ids = (F) => j(F.lands.map((r) => r.node));
   const full = w(0, 1000);
-  assert.deepEqual(ids(full), ['t2', 't1', 't3']);
-  assert.deepEqual(j(full.lead.map((x) => [x.id, x.v])), [['t3', 495 * MIN], ['t1', 80 * MIN], ['t2', 30 * MIN]]);
-  assert.deepEqual(j(full.lead[1].segs), [
+  assert.deepEqual(ids(full), ['t2', 't1', 'S', 't3']);
+  assert.deepEqual(j(full.lead.map((x) => [x.id, x.v])), [['t3', 495 * MIN], ['S', 305 * MIN], ['t1', 80 * MIN], ['t2', 30 * MIN]]);
+  assert.deepEqual(j(full.lead[2].segs), [
     ['implement', 20 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN], ['wait', 10 * MIN], ['implement', 10 * MIN], ['wait', 10 * MIN], ['merge', 10 * MIN],
   ]);
-  assert.equal(full.med, 80 * MIN);
+  assert.deepEqual(j(full.lead[1]), { id: 'S', kind: 'spec', v: 305 * MIN, segs: [['tasks', 295 * MIN], ['merge', 10 * MIN]] });
+  assert.equal(full.medOf('task'), 80 * MIN);
+  assert.equal(full.medOf('spec'), 305 * MIN);
+  assert.equal(full.medOf('plan'), null);
   assert.deepEqual(j(full.fp), [1, 3]);
   const head = w(0, 100);
   assert.deepEqual(ids(head), ['t2', 't1']);
   assert.deepEqual(j(head.lead.map((x) => x.id)), ['t1', 't2']);
-  assert.equal(head.med, 30 * MIN);
+  assert.equal(head.medOf('task'), 30 * MIN);
   assert.deepEqual(ids(w(45, 100)), ['t1']);
   assert.deepEqual(j(w(45, 100).fp), [0, 0]);
   assert.ok(w(0, 1000, { sp: ['S'] }).rs.some((x) => x.r.node === 'S'));
@@ -610,8 +614,14 @@ test('every function runs over the seeded full estate', () => {
   ]);
   const win = { from: Date.parse(E.meta.now) - 86400000, to: Date.parse(E.meta.now) };
   const F = m('figures')(win, {}, E);
-  assert.equal(F.rs.length, 35);
-  assert.equal(F.lands.length, 3);
+  assert.equal(F.rs.length, 41);
+  assert.equal(F.byStep.merge[1], 7);
+  assert.equal(F.lands.length, 5);
+  assert.deepEqual(j(F.lead.map((x) => x.kind).sort()), ['plan', 'spec', 'task', 'task', 'task']);
+  assert.equal(F.landEnded.length, 5);
+  assert.equal(F.landParked.length, 1);
+  assert.equal(F.slowLand.length, 7);
+  assert.equal(F.slowRows.length, 3);
   assert.equal(F.open, 2);
   assert.ok(F.agent > 0 && F.par >= 1);
   const L = m('lanes')(win, {}, E);
@@ -674,4 +684,139 @@ test('figures and lanes end an open run at the page clock, not at meta.now', () 
   } finally {
     skew = 0;
   }
+});
+
+const sec = (n) => new Date(T0 + n * 1000).toISOString();
+const landing = (state, phases, extra = {}) => ({ id: 'land-1', node: 'N', state, started_at: sec(0), ended_at: null, phases, ...extra });
+const phase = (step, s, e, outcome, parts = []) => ({ step, started_at: sec(s), ended_at: e === null ? null : sec(e), outcome, parts });
+const part = (name, seconds, extra = {}) => ({ name, started_at: sec(1), seconds, ok: true, timed_out: false, served: null, lock: null, ...extra });
+
+test('mdlLanding sums the phases, parks after a stop for an agent, and takes gate and lock from the parts', () => {
+  const job = landing('needs_agent', [
+    phase('start', 0, 10, 'gate'),
+    phase('gate', 10, 30, 'needs_agent', [part('gate_tip', 12), part('gate_base', 3, { served: 'ran' }), part('gate_rerun', 5), part('lock_wait', 2, { lock: 'branch' })]),
+  ]);
+  const l = m('mdlLanding')(job, T0 + 100 * 1000);
+  assert.deepEqual(j({ active: l.active, parked: l.parked, gate: l.gate, lock: l.lock }), { active: 30000, parked: 70000, gate: 20000, lock: 2000 });
+  assert.deepEqual(j({ id: l.id, node: l.node, state: l.state, s: l.s, e: l.e }), { id: 'land-1', node: 'N', state: 'needs_agent', s: T0, e: null });
+  assert.deepEqual(j(l.phases.map((p) => [p.k, p.outcome, p.parts.length])), [['start', 'gate', 0], ['gate', 'needs_agent', 4]]);
+  assert.deepEqual(j(l.phases[1].parts.map((p) => [p.name, p.ms, p.served, p.lock])), [['gate_tip', 12000, null, null], ['gate_base', 3000, 'ran', null], ['gate_rerun', 5000, null, null], ['lock_wait', 2000, null, 'branch']]);
+});
+
+test('mdlLanding parks a resumed job until its next phase and an ended one until its end, and counts a running open phase to now only', () => {
+  const resumed = landing('succeeded', [phase('gate', 0, 10, 'needs_agent'), phase('gate', 40, 50, 'succeeded')], { ended_at: sec(50) });
+  const expired = landing('expired', [phase('gate', 0, 10, 'needs_agent')], { ended_at: sec(25) });
+  const stopped = landing('failed', [phase('gate', 0, 10, 'needs_agent')]);
+  const running = landing('running', [phase('gate', 10, null, null)]);
+  const halted = landing('expired', [phase('gate', 10, null, null)]);
+  const now = T0 + 500 * 1000;
+  assert.equal(m('mdlLanding')(resumed, now).parked, 30000);
+  assert.equal(m('mdlLanding')(expired, now).parked, 15000);
+  assert.equal(m('mdlLanding')(stopped, now).parked, 0);
+  assert.equal(m('mdlLanding')(running, T0 + 40 * 1000).active, 30000);
+  assert.equal(m('mdlLanding')(halted, T0 + 40 * 1000).active, 0);
+});
+
+test('mdlLanding holds nothing for a job with no phases or no such part, never 0', () => {
+  const bare = m('mdlLanding')(landing('running', [], { started_at: null }), T0);
+  assert.deepEqual(j({ s: bare.s, active: bare.active, parked: bare.parked, gate: bare.gate, lock: bare.lock }), { s: null, active: null, parked: null, gate: null, lock: null });
+  const ungated = m('mdlLanding')(landing('succeeded', [phase('start', 0, 5, 'gate')], { ended_at: sec(5) }), T0);
+  assert.deepEqual(j({ active: ungated.active, gate: ungated.gate, lock: ungated.lock }), { active: 5000, gate: null, lock: null });
+  const open = m('mdlLanding')(landing('running', [phase('gate', 0, null, null, [part('gate_tip', null)])]), T0);
+  assert.equal(open.gate, 0);
+});
+
+const entry = (id, node, state, phases, extra = {}) => ({ id, node, repo: 'core', target: 'main', state, started_at: phases.length ? phases[0].started_at : null, ended_at: null, phases, rows: [], ...extra });
+const row = (node, key, s, seconds, passed = true) => ({ node, row_key: key, label: `test_command ${key}`, started_at: at(s), seconds, passed, timed_out: false });
+const mp = (step, s, e, outcome, parts = []) => ({ step, started_at: at(s), ended_at: e === null ? null : at(e), outcome, parts: parts.map(([name, secs]) => ({ name, started_at: at(s), seconds: secs, ok: true, timed_out: false, served: null, lock: null })) });
+
+// Two tasks and a plan. `a` lands 82 to 88 inside its merge run 80 to 90; `b` lands 100 to 110 and is
+// parked between its two phases; `p` has a parked landing now.
+function landed() {
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P']),
+      container('P', 'plan', 'S', ['a', 'b']),
+      task('a', 'P', 'COMPLETED', [[1, 'merge', 'done']]),
+      task('b', 'P', 'COMPLETED', [[1, 'merge', 'done']]),
+    ],
+    [
+      run('a', 'implement', 1, 10, 40, 'complete'),
+      run('a', 'merge', 1, 80, 90, 'landed'),
+      run('b', 'merge', 1, 100, 120, 'landed'),
+    ],
+    [],
+  );
+  E.landings = [
+    entry('l-a', 'a', 'succeeded', [mp('start', 82, 83, 'gate', [['lock_wait', 30]]), mp('gate', 83, 88, 'succeeded', [['gate_tip', 120], ['gate_base', 60]])], { ended_at: at(88), rows: [row('a', 'k1', 85, 12), row('a', 'k2', 86, 3, false)] }),
+    entry('l-b', 'b', 'own_defect', [mp('gate', 100, 102, 'needs_agent'), mp('gate', 110, 111, 'own_defect')], { ended_at: at(111), rows: [row('b', 'k1', 100, 40)] }),
+    entry('l-p', 'P', 'needs_agent', [mp('verify', 130, 131, 'needs_agent')]),
+  ];
+  return E;
+}
+
+test('agent time leaves out the landing phases and the merge lead splits into the agent and the landing', () => {
+  const E = landed();
+  const F = m('figures')({ from: T0, to: T0 + 600 * MIN }, {}, E);
+  assert.deepEqual(j(F.rs.filter((x) => x.r.node === 'a' && x.r.step === 'merge').map((x) => [x.s - T0, x.e - T0])), [[80 * MIN, 82 * MIN], [88 * MIN, 90 * MIN]]);
+  assert.deepEqual(j(F.rs.filter((x) => x.r.node === 'b').map((x) => [x.s - T0, x.e - T0])), [[102 * MIN, 110 * MIN], [111 * MIN, 120 * MIN]]);
+  assert.equal(F.byStep.merge[0], (4 + 17) * MIN);
+  assert.deepEqual(j(F.lead.find((x) => x.id === 'a').segs), [['implement', 30 * MIN], ['wait', 40 * MIN], ['merge', 4 * MIN], ['land', 6 * MIN]]);
+});
+
+test('a landing hands from phase to phase without a piece of agent time, and a run split by its landing counts once', () => {
+  const E = landed();
+  const phases = [mp('start', 82, 83, 'gate'), mp('gate', 83, 88, 'succeeded')];
+  phases[0].ended_at = new Date(T0 + 83 * MIN + 0.9).toISOString();
+  phases[1].started_at = new Date(T0 + 83 * MIN + 1.1).toISOString();
+  E.landings = [entry('l-h', 'a', 'succeeded', phases, { ended_at: at(88) })];
+  E.runs = E.runs.filter((r) => r.node === 'a' && r.step === 'merge');
+  const F = m('figures')({ from: T0, to: T0 + 600 * MIN }, {}, E);
+  assert.deepEqual(j(F.rs.map((x) => [x.s - T0, x.e - T0])), [[80 * MIN, 82 * MIN], [88 * MIN, 90 * MIN]]);
+  assert.equal(F.byStep.merge[1], 1);
+  assert.equal(F.byHarn.claude.n, 1);
+  assert.equal(F.byTier.standard[1], 1);
+});
+
+test('figures reads the landings: ended by end state, parked apart, the medians, the day bars and the slowest', () => {
+  const E = landed();
+  const F = m('figures')({ from: T0, to: T0 + 600 * MIN }, {}, E);
+  assert.deepEqual(j(F.landEnded.map((l) => [l.id, l.state])), [['l-a', 'succeeded'], ['l-b', 'own_defect']]);
+  assert.deepEqual(j(F.landParked.map((l) => l.id)), ['l-p']);
+  assert.equal(F.landMed, 6 * MIN);
+  assert.equal(F.gateMed, 180 * 1000);
+  assert.deepEqual(j(F.slowLand.map((l) => [l.id, l.active])), [['l-a', 6 * MIN], ['l-b', 3 * MIN], ['l-p', MIN]]);
+  assert.deepEqual(j(F.landingMsDay), { [F.days[0]]: 10 * MIN });
+  assert.deepEqual(j(F.slowRows.map((g) => [g.node, g.label, g.n, g.max, g.fails])), [['b', 'test_command k1', 1, 40, 0], ['a', 'test_command k1', 1, 12, 0], ['a', 'test_command k2', 1, 3, 1]]);
+  const none = m('figures')({ from: T0, to: T0 + 600 * MIN }, { h: ['claude'] }, E);
+  assert.deepEqual([none.landEnded.length, none.slowLand.length, none.slowRows.length, none.landMed, none.gateMed], [0, 0, 0, null, null]);
+  assert.equal(m('figures')({ from: T0, to: T0 + 600 * MIN }, { k: ['implement'] }, E).slowLand.length, 0);
+  assert.deepEqual(j(m('figures')({ from: T0, to: T0 + 600 * MIN }, { k: ['merge'], pl: ['P'] }, E).slowLand.map((l) => l.id)), ['l-a', 'l-b', 'l-p']);
+  assert.deepEqual(j(m('figures')({ from: T0, to: T0 + 600 * MIN }, { sp: ['Z'] }, E).slowLand), []);
+  const late = m('figures')({ from: T0 + 95 * MIN, to: T0 + 600 * MIN }, {}, E);
+  assert.deepEqual(j(late.landEnded.map((l) => l.id)), ['l-b']);
+  assert.deepEqual(j(late.slowRows.map((g) => g.node)), ['b']);
+  assert.deepEqual(j(late.landingMsDay), { [late.days[0]]: 4 * MIN });
+  assert.deepEqual(j(m('figures')({ from: T0, to: T0 + 101 * MIN }, {}, E).landingMsDay), { [late.days[0]]: 8 * MIN });
+  const resumed = landed();
+  resumed.landings.push(entry('l-r', 'a', 'needs_agent', [mp('gate', 140, 141, 'needs_agent')], { ended_at: at(150) }));
+  const R = m('figures')({ from: T0, to: T0 + 600 * MIN }, {}, resumed);
+  assert.deepEqual(j(R.landParked.map((l) => l.id)), ['l-p']);
+});
+
+test('a container lead entry starts at the first run in its subtree and each kind has its own median', () => {
+  const E = landed();
+  E.runs.push(run('P', 'merge', 1, 200, 210, 'landed'));
+  E.runs.sort((p, q) => Date.parse(p.start) - Date.parse(q.start));
+  const F = m('figures')({ from: T0, to: T0 + 600 * MIN }, {}, E);
+  assert.deepEqual(j(F.lead.find((x) => x.id === 'P')), { id: 'P', kind: 'plan', v: 200 * MIN, segs: [['tasks', 190 * MIN], ['merge', 10 * MIN]] });
+  assert.deepEqual(j(['task', 'plan', 'spec'].map((k) => F.medOf(k))), [20 * MIN, 200 * MIN, null]);
+});
+
+test('the landing keys read as themselves when the map lacks them', () => {
+  assert.deepEqual(j(m('lkStep')('rebase')), ['rebase', 'var(--grey)']);
+  assert.deepEqual(j(m('lkPart')('rebase')), ['rebase', null]);
+  assert.equal(m('lkState')('stuck')[2], 'stuck');
+  const l = m('mdlLanding')(entry('l', 'a', 'succeeded', [mp('rebase', 0, 1, 'succeeded', [['rebase_part', 5]])], { ended_at: at(1) }), T0);
+  assert.deepEqual(j([l.active, l.gate, l.lock]), [MIN, null, null]);
 });

@@ -40,6 +40,38 @@ class Lease(BaseModel):
     claim_ready_at: datetime | None = None
 
 
+class PhasePart(BaseModel):
+    """One timed piece of a phase: a verification run, a gate run or rerun, a lock wait, a push or the
+    after-land hook."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Literal[
+        "verify", "gate_tip", "gate_base", "gate_rerun", "lock_wait", "push", "after_land"
+    ]
+    started_at: datetime
+    # Wall seconds to 0.1, None while the part runs.
+    seconds: float | None = None
+    ok: bool | None = None
+    timed_out: bool = False
+    # How a base gate run was had: run by this job, read from the cache, or waited for.
+    served: Literal["ran", "cached", "waited"] | None = None
+    lock: Literal["branch", "push"] | None = None
+
+
+class JobPhase(BaseModel):
+    """One run of a step: `step` is the runner's step-table key. `outcome` is the next step's
+    key, the state the step ended the job in, or `expired`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step: str
+    started_at: datetime
+    ended_at: datetime | None = None
+    outcome: str | None = None
+    parts: list[PhasePart] = Field(default_factory=list)
+
+
 class Job(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -54,6 +86,49 @@ class Job(BaseModel):
     pid: int | None = None
     heartbeat: datetime = Field(default_factory=lambda: datetime.now(tz=UTC))
     result: dict[str, Any] = Field(default_factory=dict)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    phases: list[JobPhase] = Field(default_factory=list)
+
+    def active_seconds(self, now: datetime) -> float | None:
+        """Time spent inside a step. An open phase counts to `now` while the job runs."""
+        if not self.phases:
+            return None
+        total = 0.0
+        for phase in self.phases:
+            end = phase.ended_at
+            if end is None and self.state == JobState.RUNNING:
+                end = now
+            if end is not None:
+                total += (end - phase.started_at).total_seconds()
+        return total
+
+    def parked_seconds(self, now: datetime) -> float | None:
+        """Time between a phase that stopped for an agent and the next phase, the job's end, or
+        `now` while the job stays parked."""
+        if not self.phases:
+            return None
+        total = 0.0
+        for i, phase in enumerate(self.phases):
+            if phase.outcome != JobState.NEEDS_AGENT or phase.ended_at is None:
+                continue
+            if i + 1 < len(self.phases):
+                resumed: datetime | None = self.phases[i + 1].started_at
+            else:
+                resumed = self.ended_at or (now if self.state == JobState.NEEDS_AGENT else None)
+            if resumed is not None:
+                total += (resumed - phase.ended_at).total_seconds()
+        return total
+
+    def gate_seconds(self) -> float | None:
+        return self._part_seconds({"gate_tip", "gate_base", "gate_rerun"})
+
+    def lock_seconds(self) -> float | None:
+        return self._part_seconds({"lock_wait"})
+
+    def _part_seconds(self, names: set[str]) -> float | None:
+        parts = [p for phase in self.phases for p in phase.parts if p.name in names]
+        return sum(p.seconds or 0.0 for p in parts) if parts else None
 
 
 class BranchLock(BaseModel):

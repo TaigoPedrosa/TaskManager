@@ -19,16 +19,20 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import Any, Final, cast
 
+from pydantic import TypeAdapter
+
 from taskmanager.core.enums import CONTAINERS, LedgerCommand, NodeKind, RelationType
 from taskmanager.core.lifecycle import Caps, advance, claim, next_action
 from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import IN_STEP, Action, ConditionStage, Event, FindingState, Status
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
+from taskmanager.db.job_repo import _row_to_job
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.utils import lease_alive
+from taskmanager.db.utils import lease_alive, parse_db_datetime
 from taskmanager.engine.archive import FINISHED
 from taskmanager.engine.chains import landing_chain
 from taskmanager.engine.claims import squash_lines
@@ -192,6 +196,10 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             key=lambda r: (datetime.fromisoformat(r["start"]), r["id"][0], int(r["id"][1:])),
         ),
         "decisions": decisions,
+        "landings": sorted(
+            (e for st in stores for e in _landings(st)),
+            key=lambda e: (datetime.fromisoformat(e["started_at"]), e["id"]),
+        ),
     }
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     document["meta"]["hash"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -272,6 +280,66 @@ def _sections(store: _Store) -> dict[tuple[str, str], str]:
 
 def _events(store: _Store, home: Mapping[str, _Store]) -> dict[str, list[LedgerEvent]]:
     return LedgerRepository(store.db).events_of(i for i, s in home.items() if s is store)
+
+
+# The time spelling a Job's own dump uses, so a landing's rows and phases read alike.
+_JSON_TIME: Final = TypeAdapter(datetime)
+
+
+def _landings(store: _Store) -> list[dict[str, Any]]:
+    """One entry per `land` job that started, with the rows its landing ran: two queries, however
+    many jobs the store holds."""
+    with store.db.get_state_connection() as conn:
+        jobs = [
+            _row_to_job(r)
+            for r in conn.execute(
+                f"SELECT {_JOB_COLUMNS} FROM jobs WHERE kind = 'land' AND started_at IS NOT NULL "
+                "ORDER BY rowid"
+            ).fetchall()
+        ]
+        results = conn.execute(
+            "SELECT ran_by, node_id, row_key, started_at, seconds, passed, timed_out "
+            "FROM verification_results WHERE ran_by IN "
+            "(SELECT id FROM jobs WHERE kind = 'land' AND started_at IS NOT NULL) ORDER BY id"
+        ).fetchall()
+    verifications = store.snap.graph_data().verifications
+    labels = {
+        (node_id, v.row_key): f"{v.verification_type.value} {v.target_path}"
+        for node_id, rows in verifications.items()
+        for v in rows
+    }
+    rows_of: dict[str, list[dict[str, Any]]] = {}
+    for ran_by, node_id, row_key, started, seconds, passed, timed_out in results:
+        rows_of.setdefault(ran_by, []).append(
+            {
+                "node": node_id,
+                "row_key": row_key,
+                "label": labels.get((node_id, row_key), ""),
+                "started_at": None
+                if started is None
+                else _JSON_TIME.dump_python(parse_db_datetime(started), mode="json"),
+                "seconds": seconds,
+                "passed": bool(passed),
+                "timed_out": bool(timed_out),
+            }
+        )
+    entries = []
+    for job in jobs:
+        dumped = job.model_dump(mode="json")
+        entries.append(
+            {
+                "id": job.id,
+                "node": job.node_id,
+                "repo": job.repo,
+                "target": job.target,
+                "state": job.state.value,
+                "started_at": dumped["started_at"],
+                "ended_at": dumped["ended_at"],
+                "phases": dumped["phases"],
+                "rows": rows_of.get(job.id, []),
+            }
+        )
+    return entries
 
 
 def _last_results(store: _Store) -> dict[tuple[str, str], VerificationRecord]:

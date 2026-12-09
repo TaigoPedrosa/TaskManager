@@ -23,7 +23,14 @@ import yaml
 from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import _claims
@@ -587,6 +594,8 @@ def test_tm_db_migrate_waits_on_a_running_command_job(
         job = job_of(root, job_id)
         assert job.pid is not None
         with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as db:
+            before_schema_25(db)
+            before_schema_24(db)
             before_schema_21(db)
             before_schema_20(db)
             before_schema_19(db)
@@ -635,6 +644,8 @@ CREATE INDEX idx_jobs_node ON jobs(node_id);
 def at_schema_16(state_db: Path) -> None:
     """`state_db` as schema 16 wrote it, holding two landing jobs out of id order."""
     with closing(sqlite3.connect(state_db)) as conn:
+        before_schema_25(conn)
+        before_schema_24(conn)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -662,9 +673,11 @@ def test_tm_db_migrate_from_schema_16_keeps_every_lease_and_job_and_takes_comman
 
     assert f"from schema 16 to {STATE_SCHEMA_VERSION}" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
-    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
     assert state(root, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
-    assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == jobs
+    assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == [
+        (*job, None, None, "[]") for job in jobs
+    ]
     schema = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'jobs' ORDER BY name"
     with closing(sqlite3.connect(":memory:")) as fresh:
         fresh.executescript(STATE_SCHEMA_SQL)

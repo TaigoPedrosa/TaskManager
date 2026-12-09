@@ -5,8 +5,10 @@ order so the served page and the static export both stay a single self-contained
 """
 
 import base64
+import hashlib
 import html as html_lib
 import json
+from functools import cache
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from typing import Any
@@ -64,6 +66,27 @@ def _script_json(value: Any) -> str:
     return json.dumps(value).replace("<", "\\u003c")
 
 
+def _inlined() -> list[str]:
+    """Every file `get_web_html` inlines, in the order it inlines them."""
+    return [
+        _read_static("index.html"),
+        _read_static("tokens.css"),
+        _read_static("icons.json"),
+        _font_css(),
+        *(_read_static("js", name) for name in _JS_FILES),
+    ]
+
+
+@cache
+def bundle_hash() -> str:
+    """The build a page was served from, which a live frame names so a page of another build
+    reloads. Once per process: the files do not change under a running server."""
+    digest = hashlib.sha256()
+    for part in _inlined():
+        digest.update(part.encode("utf-8"))
+    return digest.hexdigest()
+
+
 def get_web_html(
     project_name: str = "TaskManager", initial_data: dict[str, Any] | None = None
 ) -> str:
@@ -81,6 +104,9 @@ def get_web_html(
     html = html.replace("<!--slot:font-css-->", _font_css())
     html = html.replace("<!--slot:icons-->", f"<script>window.ICONS = {icons};</script>")
     html = html.replace("<!--slot:static-data-->", static_data)
+    html = html.replace(
+        "<!--slot:bundle-->", f"<script>window.BUNDLE = {json.dumps(bundle_hash())};</script>"
+    )
     html = html.replace("<!--slot:project-name-->", html_lib.escape(project_name))
     for name in _JS_FILES:
         html = html.replace(f"<!--slot:js-{name.removesuffix('.js')}-->", _read_static("js", name))

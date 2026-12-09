@@ -10,12 +10,10 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import (
     Condition,
-    Job,
     NodeSection,
     NodeVerification,
     Note,
 )
-from taskmanager.core.status import JobKind, JobState
 from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.job_repo import JobRepository
@@ -81,9 +79,14 @@ def _seed(db: DatabaseManager) -> None:
         conn.commit()
     nodes.add_note(Note(node_id="T1", text="n"))
     jobs = JobRepository(db)
-    jobs.create(
-        Job(kind=JobKind.LAND, node_id="T2", repo="api", target="main", state=JobState.SUCCEEDED)
-    )
+    # Schema 8's jobs has none of the time and phase columns the repository's insert names.
+    with db.get_state_connection() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id, kind, node_id, repo, target, state, heartbeat, result_json)"
+            " VALUES ('land-1', 'land', 'T2', 'api', 'main', 'succeeded', ?, '{}')",
+            (_LONG_AGO.isoformat(),),
+        )
+        conn.commit()
     assert jobs.acquire_branch("api", "main", "J")
     # Lapsed, since a live lease refuses the migration. Written as schema 8 stores it: the
     # repository's insert names the columns later schemas added.

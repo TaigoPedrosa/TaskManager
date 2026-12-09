@@ -1,6 +1,5 @@
 """Sync jobs: gating and moving each pair of a sync."""
 
-from datetime import UTC, datetime
 from pathlib import Path
 
 from taskmanager.core.models import Job
@@ -80,7 +79,7 @@ class SyncStep(PushStep, GateStep):
                     self._remove_worktree(job)
                     return None
                 job.step = moved
-            job.heartbeat = datetime.now(tz=UTC)
+            job.heartbeat = self.clock()
             if not self.jobs.update(job):
                 return self._state(job)
 

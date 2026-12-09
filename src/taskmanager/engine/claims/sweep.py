@@ -68,7 +68,7 @@ def expire_jobs(ops: Operations, jobs: JobRepository, node_id: str) -> int:
     is stopped and a parked job's worktree dropped once the write commits."""
     live = [j for j in jobs.for_node(node_id) if j.state in LIVE_JOBS]
     for job in live:
-        if jobs.set_state(job.model_copy(update={"state": JobState.EXPIRED}), LIVE_JOBS):
+        if jobs.expire(job.id, datetime.now(tz=UTC)):
             # Inside a transaction the process and the worktree outlive a rollback of the row.
             if job.state == JobState.NEEDS_AGENT:
                 ops.node_repo.db.after_commit(partial(_drop_parked_worktree, ops, job))

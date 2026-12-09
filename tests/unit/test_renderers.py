@@ -8,6 +8,7 @@ from taskmanager.core.models import Node, NodeRelation, NodeSection, NodeVerific
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import DecisionStatus, Status
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.renderers.importers import BulkImporter
 from taskmanager.renderers.markdown import MarkdownRenderer
@@ -36,7 +37,7 @@ def test_markdown_renderer_projections(estate: Path) -> None:
         )
     )
 
-    renderer = MarkdownRenderer(repo)
+    renderer = MarkdownRenderer(repo, JobRepository(repo.db))
     summary = renderer.render("AUTH-T01", view="summary")
     assert "id: AUTH-T01" in summary
     assert "JWT Auth Task" in summary
@@ -75,7 +76,7 @@ def test_markdown_renderer_summary_with_overview(estate: Path) -> None:
         )
     )
 
-    renderer = MarkdownRenderer(repo)
+    renderer = MarkdownRenderer(repo, JobRepository(repo.db))
     summary = renderer.render("SPEC-01", view="summary")
     assert "id: SPEC-01" in summary
     assert "kind: spec" in summary
@@ -124,7 +125,7 @@ def test_markdown_renderer_subagent_with_parent_and_verifications(estate: Path) 
         )
     )
 
-    renderer = MarkdownRenderer(repo)
+    renderer = MarkdownRenderer(repo, JobRepository(repo.db))
     brief = renderer.render("AUTH-T1", view="subagent")
     assert "Parent Context (Token Architecture)" in brief
     assert "Must comply with RFC 7519 standards." in brief
@@ -137,7 +138,7 @@ def test_markdown_renderer_subagent_with_parent_and_verifications(estate: Path) 
 def test_markdown_renderer_errors(estate: Path) -> None:
     db = DatabaseManager(estate / ".taskmanager")
     repo = NodeRepository(db)
-    renderer = MarkdownRenderer(repo)
+    renderer = MarkdownRenderer(repo, JobRepository(repo.db))
 
     with pytest.raises(ValueError, match="not found"):
         renderer.render("NON-EXISTENT")
@@ -274,7 +275,7 @@ def test_markdown_renderer_renders_a_decision(estate: Path) -> None:
         )
     )
 
-    rendered = MarkdownRenderer(repo).render("decision-D1")
+    rendered = MarkdownRenderer(repo, JobRepository(repo.db)).render("decision-D1")
     assert "Which way?" in rendered
     assert "some context" in rendered
     assert "Option A" in rendered
@@ -305,7 +306,7 @@ def test_markdown_renderer_renders_a_withdrawn_decisions_who_and_when(estate: Pa
     )
     repo.save_node(node)
 
-    rendered = MarkdownRenderer(repo).render("decision-D2")
+    rendered = MarkdownRenderer(repo, JobRepository(repo.db)).render("decision-D2")
     assert "## Withdrawn" in rendered
     assert "no longer relevant" in rendered
     assert "Withdrawn by owner at 2026-01-02T00:00:00" in rendered
@@ -394,7 +395,7 @@ def test_the_brief_names_each_rows_last_result_and_a_row_never_run_says_so(estat
         ]
     )
 
-    brief = MarkdownRenderer(repo).render("T1", view="subagent")
+    brief = MarkdownRenderer(repo, JobRepository(repo.db)).render("T1", view="subagent")
 
     assert "file_exists: `a.py` (last: failed at a1b2c3d, own branch, by cli)" in brief
     assert "file_exists: `b.py` (last: not run)" in brief

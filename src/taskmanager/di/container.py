@@ -91,8 +91,8 @@ class TaskManagerProvider(Provider):
         return VerificationEngine(self.root, cache_repo)
 
     @provide(scope=Scope.APP)
-    def renderer(self, node_repo: NodeRepository) -> MarkdownRenderer:
-        return MarkdownRenderer(node_repo)
+    def renderer(self, node_repo: NodeRepository, job_repo: JobRepository) -> MarkdownRenderer:
+        return MarkdownRenderer(node_repo, job_repo)
 
     @provide(scope=Scope.APP)
     def importer(self, node_repo: NodeRepository, operations: Operations) -> BulkImporter:

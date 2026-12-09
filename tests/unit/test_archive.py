@@ -18,6 +18,7 @@ from taskmanager.core.models import (
     Condition,
     Finding,
     Job,
+    JobPhase,
     Lease,
     LedgerEvent,
     Node,
@@ -25,6 +26,7 @@ from taskmanager.core.models import (
     NodeSection,
     NodeVerification,
     Note,
+    PhasePart,
 )
 from taskmanager.core.status import DecisionStatus, JobKind, JobState, Severity, Status
 from taskmanager.db.connection import DatabaseManager
@@ -252,7 +254,31 @@ def rich_spec(estate: Estate, spec_id: str = "S") -> list[str]:
         NodeRelation(source_id=t2, target_id=f"{spec_id}-D", relation_type=RelationType.DEPENDS_ON)
     )
     estate.jobs.create(
-        Job(kind=JobKind.LAND, node_id=t1, repo="r", target="main", state=JobState.SUCCEEDED)
+        Job(
+            kind=JobKind.LAND,
+            node_id=t1,
+            repo="r",
+            target="main",
+            state=JobState.SUCCEEDED,
+            started_at=NOW - timedelta(hours=101),
+            ended_at=NOW - timedelta(hours=100),
+            phases=[
+                JobPhase(
+                    step="gate",
+                    started_at=NOW - timedelta(hours=101),
+                    ended_at=NOW - timedelta(hours=100),
+                    outcome="succeeded",
+                    parts=[
+                        PhasePart(
+                            name="gate_tip",
+                            started_at=NOW - timedelta(hours=101),
+                            seconds=12.5,
+                            ok=True,
+                        )
+                    ],
+                )
+            ],
+        )
     )
     ids = [spec_id, f"{spec_id}-P", t1, t2, f"{spec_id}-D"]
     for node_id in ids:
@@ -707,6 +733,29 @@ def test_restore_merges_the_exported_archive_into_the_destination_archive(
     here = [e for e in events(dest, "archive.db") if e[3] == "HERE"]
     assert len(here) == 2
     assert len([e for e in events(dest, "archive.db") if e[3] == "FROM"]) == 2
+
+
+def test_an_archive_from_before_the_job_times_restores_with_them_empty(
+    schema_template: Path, tmp_path: Path
+) -> None:
+    source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
+    for directory in (source, dest):
+        clone(schema_template, directory)
+    rich_spec(Estate(source))
+    assert tm(source, "spec", "archive", "S").exit_code == 0
+    assert tm(source, "export", str(export)).exit_code == 0
+    with closing(sqlite3.connect(export / "archive.db")) as conn:
+        for column in ("phases_json", "ended_at", "started_at"):
+            conn.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+        for column in ("seconds", "started_at"):
+            conn.execute(f"ALTER TABLE verification_results DROP COLUMN {column}")
+        conn.commit()
+
+    assert tm(dest, "restore", str(export)).exit_code == 0
+    assert tm(dest, "spec", "unarchive", "S").exit_code == 0
+
+    (job,) = JobRepository(DatabaseManager(dest / ".taskmanager")).for_node("S-T1")
+    assert (job.started_at, job.ended_at, job.phases) == (None, None, [])
 
 
 def test_restore_refuses_an_archived_node_that_names_a_different_node_of_another_spec(

@@ -32,9 +32,7 @@ class GateStep(Stops):
         gate: Gate | None
         # A test the node adds is red at its target by construction, so a row has no baseline of
         # its own: red on the merge tree is an own defect unless the target fails the same tests.
-        passed, report, timed_out = self.claims.verify(
-            job.node_id, gitops.rev_parse(worktree, "HEAD"), job.repo
-        )
+        passed, report, timed_out = self._verified(job, gitops.rev_parse(worktree, "HEAD"))
         job.result["own_verify"] = report
         if not passed and not self._advisory(job.node_id):
             if timed_out:
@@ -67,7 +65,9 @@ class GateStep(Stops):
                 f"resume {job.id}`)",
             )
         job.result.pop(GREEN_TIP, None)
-        tip = self._run_gate(gate, job, worktree, "tip")
+        with self._part(job, "gate_tip") as part:
+            tip = self._run_gate(gate, job, worktree, "tip")
+            part.ok, part.timed_out = tip.exit_code == 0, tip.timed_out
         if tip.timed_out:
             return self._gate_timeout(job, gate, "tip run", tip)
         if tip.no_tests:
@@ -276,7 +276,9 @@ class GateStep(Stops):
             target=job.target,
             failing=str(listed),
         )
-        run = self._run_gate(gate, job, worktree, "rerun", command)
+        with self._part(job, "gate_rerun") as part:
+            run = self._run_gate(gate, job, worktree, "rerun", command)
+            part.ok, part.timed_out = run.exit_code == 0, run.timed_out
         if run.timed_out:
             return self._gate_timeout(job, gate, f"{where} rerun", run)
         return None if gates.could_not_run(run) else run
@@ -317,22 +319,32 @@ class GateStep(Stops):
         """The gate at the untouched target sha (or at `at`, another commit of the repository),
         run once per (repo, sha, gate): a landing that finds another's run under way waits for
         its result instead of running its own."""
+        with self._part(job, "gate_base") as part:
+            run, part.served = self._base_run(job, gate, at)
+            part.ok, part.timed_out = run.exit_code == 0, run.timed_out
+        return run
+
+    def _base_run(
+        self, job: Job, gate: Gate, at: str | None
+    ) -> tuple[GateRun, Literal["ran", "cached", "waited"]]:
         sha = at or str(job.result["base_sha"])
         cone = gitops.cone_of(Path(self._require_worktree(job)))
         key = gates.baseline_key(gate, cone)
         lock = f"baseline/{sha}/{key}"
         deadline = time.monotonic() + gate.timeout + LOCK_WAIT_SECONDS
+        waited = False
         while not self.jobs.acquire_branch(job.repo, lock, job.id):
             cached = self._cached(job, gate, sha, key)
             if cached is not None:
-                return self._served(job, sha, cached)
+                return self._served(job, sha, cached), "waited" if waited else "cached"
             if time.monotonic() > deadline:
                 break
             self.sleep(1)
+            waited = True
         try:
             cached = self._cached(job, gate, sha, key)
             if cached is not None:
-                return self._served(job, sha, cached)
+                return self._served(job, sha, cached), "waited" if waited else "cached"
             worktree = self._worktree_path(job, "base")
             self._cut(job, self._dir(job), worktree, sha, cone)
             try:
@@ -343,7 +355,7 @@ class GateStep(Stops):
             # every later landing on this sha as unattributed until the target moves.
             if run.exit_code == 0 or run.failing is not None:
                 self.cache.put_baseline(job.repo, sha, key, run)
-            return run
+            return run, "ran"
         finally:
             self._release_branch(job.repo, lock, job.id)
 

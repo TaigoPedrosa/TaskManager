@@ -22,10 +22,11 @@ from taskmanager.cli.common import (
     _user_errors,
 )
 from taskmanager.core.enums import LedgerCommand, VerificationType
-from taskmanager.core.models import LedgerEvent
+from taskmanager.core.models import Job, LedgerEvent
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import Merge, Status
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import node_models_as_tiers, rekey_failed_decision
@@ -41,6 +42,7 @@ from taskmanager.engine.archive import (
 from taskmanager.engine.config import ConfigError, ConfigStore
 from taskmanager.engine.validation import RETIRED_KEYS, RETIRED_SECTIONS
 from taskmanager.renderers.importers import BulkImporter
+from taskmanager.renderers.importers.jobs import LANDINGS_KEY, parse_landings, write_landings
 
 EXPORT_FORMATS_MERGE_MAIN = (
     {"format": "tm-lifecycle", "version": 1},
@@ -59,6 +61,7 @@ EXPORT_FORMATS_CLAUDE_IDS = (
 READABLE_EXPORT_FORMATS = (
     *EXPORT_FORMATS_CLAUDE_IDS,
     {"format": "tm-lifecycle", "version": 6},
+    {"format": "tm-lifecycle", "version": 7},
     EXPORT_FORMAT,
 )
 
@@ -68,6 +71,14 @@ def _results_of(node_id: str, exported: list[dict[str, Any]]) -> list[Verificati
         return [VerificationRecord.model_validate({**r, "node_id": node_id}) for r in exported]
     except ValidationError as exc:
         _stderr.print(f"[red]{escape(node_id)}'s verification results: {escape(str(exc))}[/red]")
+        raise typer.Exit(code=1) from exc
+
+
+def _landings_of(node_id: str, exported: list[dict[str, Any]]) -> list[Job]:
+    try:
+        return parse_landings(node_id, exported)
+    except ValueError as exc:
+        _stderr.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
 
 
@@ -220,6 +231,11 @@ def restore_cmd(
         for n in exported_nodes
         if "verification_results" in n
     }
+    landings = {
+        n["id"]: _landings_of(n["id"], n.pop(LANDINGS_KEY))
+        for n in exported_nodes
+        if LANDINGS_KEY in n
+    }
     # Documents depend on each other, so the first pass keeps only the edges a document can
     # satisfy by itself and the second adds the rest; decisions go in between so a task's
     # depends_on edge onto one resolves in the second pass, then specs go last so their full
@@ -245,6 +261,7 @@ def restore_cmd(
         node_repo = container.get(NodeRepository)
         for node_id, records in results.items():
             node_repo.replace_verification_results(node_id, records)
+        write_landings(container.get(JobRepository), landings)
     assets_dir = directory / "assets"
     if assets_dir.is_dir():
         assets_dest = root / ".taskmanager" / "assets"

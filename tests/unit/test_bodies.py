@@ -516,6 +516,8 @@ def test_each_verification_carries_its_rows_latest_result_or_none(estate: Estate
             timed_out=False,
             ran_at=datetime(2026, 12, 1, hour, tzinfo=UTC),
             ran_by="cli",
+            started_at=datetime(2026, 12, 1, hour, 0, 5, tzinfo=UTC),
+            seconds=4.2,
         )
 
     estate.node_repo.add_verification_results([result(False, 9), result(True, 10)])
@@ -529,6 +531,8 @@ def test_each_verification_carries_its_rows_latest_result_or_none(estate: Estate
         "timed_out": False,
         "ran_at": "2026-12-01T10:00:00Z",
         "ran_by": "cli",
+        "started_at": "2026-12-01T10:00:05Z",
+        "seconds": 4.2,
     }
     assert never["last"] is None
 

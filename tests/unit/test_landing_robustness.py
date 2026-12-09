@@ -170,7 +170,7 @@ def test_a_failed_heartbeat_does_not_end_the_ones_after_it(
     monkeypatch.setattr(jobs_module, "HEARTBEAT_SECONDS", 0.01)
     monkeypatch.setattr(claims, "heartbeat", heartbeat)
 
-    with landing._beating("T1"):
+    with landing._beating(Job(kind=JobKind.SYNC, node_id="T1", repo="api", target="main")):
         assert second.wait(timeout=10)
 
 

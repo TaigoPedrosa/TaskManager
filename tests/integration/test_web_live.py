@@ -49,6 +49,7 @@ from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web import live
 from taskmanager.web.app import create_app
 from taskmanager.web.live import LiveHub, Session
+from taskmanager.web.ui import bundle_hash
 
 # tests/perf/estate.py has no __init__.py alongside it, so it is only importable once its own
 # directory is on sys.path -- true already when a full run collects it first, not when this
@@ -248,7 +249,7 @@ async def test_a_reset_subscribe_answers_the_document_its_windows_and_bodies(
     assert [e["cmd"] for e in message["windows"]["item"]["events"]] == ["task start"]
     assert message["windows"]["item"]["total"] == 1
     assert message["bodies"].keys() == {"T1"}
-    assert set(message) == {"type", "re", "hash", "estate", "windows", "bodies"}
+    assert set(message) == {"type", "re", "hash", "bundle", "estate", "windows", "bodies"}
 
 
 @run_async
@@ -294,6 +295,7 @@ async def test_a_changed_node_travels_as_its_own_node_op(estate: Estate) -> None
     assert message["items"] == [{"op": "node", "node": hub.document["nodes"]["T1"]}]
     assert message["items"][0]["node"]["title"] == "renamed"
     assert message["hash"] == hub.document["meta"]["hash"]
+    assert message["bundle"] == bundle_hash()
 
 
 @run_async

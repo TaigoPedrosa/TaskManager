@@ -40,6 +40,7 @@ from taskmanager.core.status import (
     Outcome,
     Status,
 )
+from taskmanager.db.schema import MIGRATED_PROOF
 from taskmanager.engine import git as landing_git
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.claims.verify import Verified
@@ -100,6 +101,24 @@ def land_ungated(claims: Claims, landing: Landing) -> tuple[str, JobState]:
 def merges_of(api: Path, node_id: str) -> int:
     subjects = git(api, "log", "--first-parent", "--format=%s", "origin/main").splitlines()
     return subjects.count(f"merge({node_id}): land tm/{node_id} on main")
+
+
+def test_a_landings_rows_are_stored_as_run_by_its_job_with_their_own_seconds(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    reviewed_task(claims)
+    verification(claims, "T1", "feature.py")
+
+    job_id, state = land(claims, landing)
+
+    assert state == JobState.SUCCEEDED
+    stored_rows = [
+        r for r in claims.nodes.get_verification_results("T1") if r.ran_by != MIGRATED_PROOF
+    ]
+    assert stored_rows
+    assert {r.ran_by for r in stored_rows} == {job_id}
+    assert all(r.started_at is not None and r.seconds is not None for r in stored_rows)
 
 
 def test_a_clean_landing_merges_gates_pushes_verifies_and_completes(tmp_path: Path) -> None:
@@ -669,10 +688,10 @@ def test_succeed_writes_nothing_when_the_job_moved_before_it_ends(
     reviewed_task(claims)
     verify = claims.verify
 
-    def expiring(node_id: str, ref: str, repo: str | None) -> Verified:
+    def expiring(node_id: str, ref: str, repo: str | None, ran_by: str | None) -> Verified:
         for job in claims.jobs.for_node(node_id):
             claims.jobs.set_state(job.model_copy(update={"state": JobState.EXPIRED}))
-        return verify(node_id, ref, repo)
+        return verify(node_id, ref, repo, ran_by)
 
     monkeypatch.setattr(claims, "verify", expiring)
     job_id, state = land(claims, landing)

@@ -423,7 +423,7 @@ def test_a_plans_brief_lists_the_completed_children_that_left_findings_open(env:
         node_repo.add_finding(Finding(node_id=node_id, severity=severity, at="a.py:1", breaks="x"))
     node_repo.answer_finding(rejected, 1, FindingState.CLOSED, "abc")
     node_repo.answer_finding(approved, 1, FindingState.DISPUTED, "why")
-    renderer = MarkdownRenderer(node_repo)
+    renderer = MarkdownRenderer(node_repo, JobRepository(node_repo.db))
 
     brief = renderer.render(plan, RenderView.SUBAGENT)
     assert "### Children with open findings" in brief

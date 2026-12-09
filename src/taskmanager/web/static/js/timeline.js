@@ -118,18 +118,34 @@ function tlTicks(T0, T1, px, X) {
   return out;
 }
 
-function tlBar(r, X, [T0, T1], NOW, selRun) {
+// A merge bar's inner band: one segment per phase of its node's landings that overlaps it, and one
+// for the stretch a phase left parked, in the map's colours. Each landing adds its times to the tip.
+function tlBand(r, e, l, X, [T0, T1], NOW, lands) {
+  const mine = lands.filter((x) => x.node === r.node && x.s !== null && x.s < e && (x.e ?? NOW) > r.s);
+  if (r.step !== 'merge' || !mine.length) return ['', ''];
+  const seg = (s, t, colour) => {
+    const a = Math.max(s, r.s, T0);
+    const b = Math.min(t, e, T1);
+    return b > a ? `<i class="band" style="left:${X(a) - l}px;width:${Math.max(1, X(b) - X(a))}px;background:${colour}"></i>` : '';
+  };
+  const html = mine.map((x) => x.phases.map((p, i) => seg(p.s, p.e ?? (x.state === 'running' ? NOW : p.s), lkStep(p.k)[1]) + (p.outcome === 'needs_agent' && p.e !== null ? seg(p.e, x.phases[i + 1]?.s ?? x.e ?? NOW, lkStep('parked')[1]) : '')).join('')).join('');
+  const tip = mine.map((x) => `\n${x.id}  ${lkState(x.state)[2]}\n${[['active', x.active], ['gate', x.gate], ['parked', x.parked]].filter(([, v]) => v !== null).map(([k, v]) => `${LANDK.lab[k]} ${stDurS(v)}`).join('  ')}`).join('');
+  return [html, tip];
+}
+
+function tlBar(r, X, [T0, T1], NOW, selRun, lands) {
   const e = r.e ?? NOW;
   const l = X(Math.max(r.s, T0));
   const w = Math.max(3, X(Math.min(e, T1)) - l);
   const open = r.end ? r.end_ev : r.start_ev;
-  const tip = `${r.node}\n${STEP_LABEL[r.step]}${r.round > 1 ? ` round ${r.round}` : ''}${r.wave ? `  wave ${r.wave}` : ''}\n${r.harness || ''}${r.model ? ` ${r.model}` : ''}\n${pnT(r.s)}–${r.e ? pnT(r.e) : 'now'}  ${pnDur(e - r.s)}`;
+  const [band, landTip] = tlBand(r, e, l, X, [T0, T1], NOW, lands);
+  const tip = `${r.node}\n${STEP_LABEL[r.step]}${r.round > 1 ? ` round ${r.round}` : ''}${r.wave ? `  wave ${r.wave}` : ''}\n${r.harness || ''}${r.model ? ` ${r.model}` : ''}\n${pnT(r.s)}–${r.e ? pnT(r.e) : 'now'}  ${pnDur(e - r.s)}${landTip}`;
   const colour = r.outcome === 'held' ? 'var(--held)' : `var(--s-${r.step})`;
-  return `<button class="sp${r.e ? '' : ' run'}${r === selRun ? ' sel' : ''}" style="left:${l}px;width:${w}px;background-color:${colour}" data-act="open" data-id="${esc(open)}" aria-label="${esc(`${r.node} ${STEP_LABEL[r.step]}`)}" data-tip="${esc(tip)}"></button>`;
+  return `<button class="sp${r.e ? '' : ' run'}${r === selRun ? ' sel' : ''}" style="left:${l}px;width:${w}px;background-color:${colour}" data-act="open" data-id="${esc(open)}" aria-label="${esc(`${r.node} ${STEP_LABEL[r.step]}`)}" data-tip="${esc(tip)}">${band}</button>`;
 }
 
 function tlLaneHtml(L, i, ctx) {
-  const { E, rs, X, range, NOW, sel, selRun, W } = ctx;
+  const { E, rs, X, range, NOW, sel, selRun, W, lands } = ctx;
   let agg = '';
   if (L.grp) {
     const ids = new Set(tasksOf(L.id, E).map((t) => t.id));
@@ -142,7 +158,7 @@ function tlLaneHtml(L, i, ctx) {
     agg = merged.map(([s, e]) => `<div class="sp agg" style="left:${X(Math.max(s, range[0]))}px;width:${Math.max(2, X(Math.min(e, range[1])) - X(Math.max(s, range[0])))}px"></div>`).join('');
   }
   const n = E.nodes[L.id];
-  return `<div class="lane${L.grp ? ' grp' : ''}${sel && sel.node === L.id ? ' sel' : ''}" style="top:${TL_HEAD + i * TL_ROW}px;width:${TL_LABW + W}px"><div class="ll" style="padding-left:${12 + L.depth * 14}px"><button class="trunc" data-act="open" data-id="${esc(L.id)}" data-tip="${esc(`${L.id}\n${n.title}`)}">${esc(rel(L.id, n.parent))}</button></div>${agg}${L.runs.map((r) => tlBar(r, X, range, NOW, selRun)).join('')}</div>`;
+  return `<div class="lane${L.grp ? ' grp' : ''}${sel && sel.node === L.id ? ' sel' : ''}" style="top:${TL_HEAD + i * TL_ROW}px;width:${TL_LABW + W}px"><div class="ll" style="padding-left:${12 + L.depth * 14}px"><button class="trunc" data-act="open" data-id="${esc(L.id)}" data-tip="${esc(`${L.id}\n${n.title}`)}">${esc(rel(L.id, n.parent))}</button></div>${agg}${L.runs.map((r) => tlBar(r, X, range, NOW, selRun, lands)).join('')}</div>`;
 }
 
 // Zoom only stretches the canvas, so the figures never read it.
@@ -178,7 +194,8 @@ function tlCanvas(root, keep) {
   const sel = tlSelected();
   const selT = sel ? Date.parse(sel.t) : null;
   const selRun = sel && sel.run ? rs.find((r) => r.id === sel.run) : null;
-  const ctx = { E, rs, X, range: [T0, T1], NOW, sel, selRun, W };
+  const lands = E.landings.map((l) => mdlLanding(l, NOW));
+  const ctx = { E, rs, X, range: [T0, T1], NOW, sel, selRun, W, lands };
   sc.innerHTML = `<div class="tlsheet" style="width:${TL_LABW + W}px;height:${TL_HEAD + ls.length * TL_ROW}px"><div class="taxis" style="width:${TL_LABW + W}px">${tlTicks(T0, T1, px, X)}${labels}</div>${marks}${NOW >= T0 && NOW <= T1 ? `<div class="nowline" style="left:${X(NOW)}px"></div>` : ''}${sel && selT >= T0 && selT <= T1 ? `<div class="selline" style="left:${X(selT)}px"></div>` : ''}${ls.map((L, i) => tlLaneHtml(L, i, ctx)).join('')}</div>`;
   if (keep && TL.left != null) sc.scrollLeft = TL.left;
   else if (TL.zoom > 1) sc.scrollLeft = sc.scrollWidth;
@@ -394,7 +411,8 @@ const TL_CSS = `
 .lane .ll{position:sticky;left:0;width:${TL_LABW}px;height:${TL_ROW - 1}px;display:flex;align-items:center;background:#fff;z-index:2;border-right:1px solid var(--rule);font:12px JBM,monospace;padding-right:8px}
 .lane.grp .ll{font-weight:500}
 .lane.sel .ll{background:var(--sel)}
-.sp{position:absolute;top:7px;height:14px;border-radius:3px;cursor:pointer;min-width:3px;padding:0}
+.sp{position:absolute;top:7px;height:14px;border-radius:3px;cursor:pointer;min-width:3px;padding:0;overflow:hidden}
+.sp .band{position:absolute;bottom:0;height:6px;box-shadow:0 -1px 0 #fff}
 .sp.run{background-image:repeating-linear-gradient(135deg,rgba(255,255,255,.25) 0 4px,transparent 4px 8px)}
 .sp.agg{top:12px;height:4px;background:#C9D6F2;cursor:default}
 .sp.sel{box-shadow:0 0 0 2px #fff,0 0 0 3.5px var(--text)}

@@ -543,7 +543,8 @@ export class FakeSocket {
 
   open() { this.readyState = 1; return this.onopen && this.onopen({}); }
 
-  message(obj) { return this.onmessage && this.onmessage({ data: JSON.stringify(obj) }); }
+  // A frame carries the build of the page it is sent to unless it names another.
+  message(obj) { return this.onmessage && this.onmessage({ data: JSON.stringify({ bundle: FakeSocket.bundle, ...obj }) }); }
 
   close() { this.readyState = 3; return this.onclose && this.onclose({}); }
 }
@@ -606,7 +607,7 @@ export function loadPage({ fetch, beforeScripts, onConsoleError, url = '/', html
   const rafQueue = [];
   const fetchCalls = [];
   const windowListeners = {};
-  const location = { protocol: 'http:', host: 'test', href: new URL(url, 'http://test/').href };
+  const location = { protocol: 'http:', host: 'test', href: new URL(url, 'http://test/').href, reloads: 0, reload() { this.reloads += 1; } };
   const sandbox = {
     console: onConsoleError ? { ...console, error: onConsoleError } : console,
     document: doc,
@@ -645,6 +646,7 @@ export function loadPage({ fetch, beforeScripts, onConsoleError, url = '/', html
   if (beforeScripts) beforeScripts(sandbox);
   headScripts.forEach((src, i) => vm.runInContext(src, context, { filename: `head-${i}.js` }));
   bodyScripts.forEach((src, i) => vm.runInContext(src, context, { filename: `body-${i}.js` }));
+  FakeSocket.bundle = sandbox.BUNDLE;
   return {
     window: sandbox,
     document: doc,

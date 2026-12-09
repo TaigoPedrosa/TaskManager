@@ -14,13 +14,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
-from taskmanager.core.models import Job
+from taskmanager.core.models import Job, JobPhase, PhasePart
 from taskmanager.core.status import Action, JobKind, JobState, Outcome, Status
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
+from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate, ProjectConfig
 from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.operations import OperationError
@@ -28,6 +29,8 @@ from taskmanager.engine.operations import OperationError
 HEARTBEAT_SECONDS = 30
 LOCK_WAIT_SECONDS = 120
 LIVE = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
+# The states a landing ends in for good; `needs_agent` is a stop, and a resume carries on from it.
+TERMINAL = frozenset({JobState.SUCCEEDED, JobState.OWN_DEFECT, JobState.CONDITION_UNMET})
 _logger = logging.getLogger(__name__)
 _RUN_HEADER = re.compile(r"^=== gate (tip|base|rerun) (\S+).* red ===$", re.MULTILINE)
 
@@ -63,6 +66,8 @@ class Jobs:
         detach: bool = True,
         *,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.root = root
         self.config = config
@@ -71,6 +76,8 @@ class Jobs:
         self.jobs = jobs
         self.detach = detach
         self.sleep = sleep
+        self.clock = clock
+        self.monotonic = monotonic
         claims.landing = self
 
     @classmethod
@@ -131,7 +138,7 @@ class Jobs:
         job.pid = os.getpid()
         if not self.jobs.update(job):
             return self._state(job)
-        with self._beating(job.node_id):
+        with self._beating(job):
             try:
                 return self._sync(job) if job.kind == JobKind.SYNC else self._land(job)
             except SystemExit, KeyboardInterrupt:
@@ -171,17 +178,24 @@ class Jobs:
         }
         while True:
             assert job.step is not None, "a landing job always has a step"
+            phase = JobPhase(step=job.step, started_at=self.clock())
+            job.phases.append(phase)
+            job.heartbeat = phase.started_at
+            if not self.jobs.update(job):
+                return self._state(job)
             nxt = steps[job.step](job)
             if isinstance(nxt, JobState):
                 return nxt
+            phase.ended_at = job.heartbeat = self.clock()
+            phase.outcome = nxt
             job.step = nxt
-            job.heartbeat = datetime.now(tz=UTC)
             if not self.jobs.update(job):
                 return self._state(job)
 
     def _new_job(
         self, kind: JobKind, node_id: str, repo: str, target: str, result: dict[str, Any]
     ) -> Job:
+        now = self.clock()
         return self.jobs.create(
             Job(
                 kind=kind,
@@ -191,6 +205,8 @@ class Jobs:
                 state=JobState.RUNNING,
                 step="start",
                 result=result,
+                heartbeat=now,
+                started_at=now if kind == JobKind.LAND else None,
             )
         )
 
@@ -227,17 +243,20 @@ class Jobs:
         return job
 
     @contextmanager
-    def _beating(self, node_id: str) -> Iterator[None]:
+    def _beating(self, job: Job) -> Iterator[None]:
         stop = threading.Event()
 
         def beat() -> None:
             while not stop.wait(HEARTBEAT_SECONDS):
                 try:
-                    self.claims.heartbeat(node_id)
+                    self.claims.heartbeat(job.node_id)
+                    if job.kind == JobKind.LAND:
+                        job.heartbeat = self.clock()
+                        self.jobs.beat(job.id, job.heartbeat)
                 except Exception:
                     # One missed beat (a locked database) must not end them all: the lease would
                     # lapse mid-gate.
-                    _logger.exception("heartbeat for %s failed", node_id)
+                    _logger.exception("heartbeat for %s failed", job.node_id)
 
         thread = threading.Thread(target=beat, daemon=True)
         thread.start()
@@ -246,6 +265,35 @@ class Jobs:
         finally:
             stop.set()
             thread.join()
+
+    @contextmanager
+    def _part(self, job: Job, name: str, **fields: Any) -> Iterator[PhasePart]:
+        """Times a piece of the phase the job is in, writing it when it opens and again when it
+        closes. The caller sets `ok` and `timed_out` before the block ends. Outside a phase it
+        yields a part nothing keeps."""
+        phase = job.phases[-1] if job.phases and job.phases[-1].ended_at is None else None
+        part = PhasePart.model_validate({"name": name, "started_at": self.clock(), **fields})
+        if phase is None:
+            yield part
+            return
+        phase.parts.append(part)
+        self.jobs.update(job)
+        began = self.monotonic()
+        try:
+            yield part
+        except BaseException:
+            part.ok = False
+            raise
+        finally:
+            part.seconds = round(self.monotonic() - began, 1)
+            self.jobs.update(job)
+
+    def _verified(self, job: Job, ref: str) -> Verified:
+        """The node's verification rows at `ref`, timed as the landing's `verify` part."""
+        with self._part(job, "verify") as part:
+            verified = self.claims.verify(job.node_id, ref, job.repo, ran_by=job.id)
+            part.ok, part.timed_out = verified.passed, verified.timed_out
+        return verified
 
     def _lock(self, job: Job) -> bool:
         deadline = time.monotonic() + LOCK_WAIT_SECONDS
@@ -257,10 +305,21 @@ class Jobs:
 
     def _end(self, job: Job, state: JobState, **result: Any) -> bool:
         """False when the job was expired under us (its lease swept or released): the node is no
-        longer this job's to move."""
+        longer this job's to move. Whatever phase and part are open close at the instant the job
+        ends, which is also a landing's `ended_at` once the state is terminal."""
+        now = self.clock()
+        for phase in job.phases:
+            if phase.ended_at is not None:
+                continue
+            for part in phase.parts:
+                if part.seconds is None:
+                    part.seconds = round((now - part.started_at).total_seconds(), 1)
+            phase.ended_at, phase.outcome = now, state.value
+        if job.kind == JobKind.LAND and state in TERMINAL:
+            job.ended_at = now
         job.state = state
         job.result.update(result)
-        job.heartbeat = datetime.now(tz=UTC)
+        job.heartbeat = now
         return self.jobs.set_state(job, LIVE)
 
     def _state(self, job: Job) -> JobState:

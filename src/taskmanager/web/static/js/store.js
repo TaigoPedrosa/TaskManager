@@ -26,6 +26,7 @@ const store = (() => {
   // The orders `build_estate` sorts runs and decisions in.
   const byStart = (a, b) =>
     Date.parse(a.start) - Date.parse(b.start) || cmp(a.id[0], b.id[0]) || a.id.slice(1) - b.id.slice(1);
+  const byStarted = (a, b) => Date.parse(a.started_at) - Date.parse(b.started_at) || cmp(a.id, b.id);
   const byRaised = (a, b) => Date.parse(b.raised) - Date.parse(a.raised) || cmp(b.id, a.id);
 
   function emit() {
@@ -68,6 +69,9 @@ const store = (() => {
       const prev = upsert('decisions', decision, byRaised);
       if (decision.state === 'open' && prev?.state !== 'open') raise(decision.question, decision.id);
     },
+    landing({ landing }) {
+      upsert('landings', landing, byStarted);
+    },
     meta({ meta }) {
       s.estate.meta = meta;
       anchor = Date.now();
@@ -98,6 +102,12 @@ const store = (() => {
   };
 
   function apply(frame) {
+    // A frame of another build may carry ops this page has no handler for.
+    if (frame.bundle !== window.BUNDLE) {
+      if (!reloading) location.reload();
+      reloading = true;
+      return;
+    }
     if (frame.type === 'snapshot') {
       s.estate = frame.estate;
       s.windows = frame.windows;
@@ -106,7 +116,10 @@ const store = (() => {
       refused = 0;
     } else if (frame.type === 'update') {
       try {
-        frame.items.forEach((item) => OPS[item.op](item));
+        frame.items.forEach((item) => {
+          if (!OPS[item.op]) throw new Error(`no handler for op ${item.op}`);
+          OPS[item.op](item);
+        });
         // A `meta` op comes only when a field other than `now` and `hash` moved.
         s.estate.meta.hash = frame.hash;
       } catch (err) {
@@ -124,6 +137,8 @@ const store = (() => {
     s.lastUpdate = Date.now();
     emit();
   }
+
+  let reloading = false;
 
   // Error answers since the last snapshot.
   let refused = 0;

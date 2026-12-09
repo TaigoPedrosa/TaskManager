@@ -35,6 +35,7 @@ from taskmanager.engine.validation import (
 from taskmanager.engine.verification import VerificationEngine
 from taskmanager.renderers.importers.edges import EdgeRules
 from taskmanager.renderers.importers.findings import FindingParsing
+from taskmanager.renderers.importers.jobs import LANDINGS_KEY
 from taskmanager.renderers.importers.nodes import REFUSED, NodeParsing
 from taskmanager.renderers.importers.verifications import VerificationParsing
 
@@ -165,6 +166,11 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
     def _refuse_unknown_keys(self, data: dict[str, Any]) -> None:
         """A key nothing reads would be dropped silently, and its content with it."""
         problems: list[str] = []
+        if landed := [where for where, node in self._declared_nodes(data) if LANDINGS_KEY in node]:
+            raise ValueError(
+                f"{REFUSED}{', '.join(landed)}: `{LANDINGS_KEY}` is written by `tm restore`, "
+                "which reads an export's landings; `tm import` does not take them"
+            )
 
         def check(where: str, doc: dict[str, Any], allowed: frozenset[str]) -> None:
             extra = sorted(set(doc) - allowed)

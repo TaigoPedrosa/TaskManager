@@ -26,3 +26,16 @@ def before_schema_20(conn: sqlite3.Connection) -> None:
 def before_schema_21(conn: sqlite3.Connection) -> None:
     """The lease `claim_ready_at` column, which schema 21 adds, taken out."""
     conn.execute("ALTER TABLE leases DROP COLUMN claim_ready_at")
+
+
+def before_schema_24(conn: sqlite3.Connection) -> None:
+    """The result `started_at` and `seconds` columns, which schema 24 adds, taken out."""
+    conn.execute("ALTER TABLE verification_results DROP COLUMN seconds")
+    conn.execute("ALTER TABLE verification_results DROP COLUMN started_at")
+
+
+def before_schema_25(conn: sqlite3.Connection) -> None:
+    """The job `started_at`, `ended_at` and `phases_json` columns, which schema 25 adds, taken out."""
+    conn.execute("ALTER TABLE jobs DROP COLUMN phases_json")
+    conn.execute("ALTER TABLE jobs DROP COLUMN ended_at")
+    conn.execute("ALTER TABLE jobs DROP COLUMN started_at")

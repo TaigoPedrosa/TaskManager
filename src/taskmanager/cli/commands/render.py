@@ -11,6 +11,7 @@ from taskmanager.cli.app import app
 from taskmanager.cli.common import _archive_due, _emit, _get_container, _get_root, _stderr
 from taskmanager.core.enums import RecommendationStrategy, RenderView
 from taskmanager.core.naming import QualifiedPath
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.heuristics import RecommendationEngine
 from taskmanager.renderers.markdown import MarkdownRenderer
@@ -105,9 +106,11 @@ def render(
     """Print nodes as markdown: full, summary, or the subagent brief."""
     root = _get_root(path)
     container = _get_container(root)
-    renderer = (
-        MarkdownRenderer(archived_repo(root)) if archived else container.get(MarkdownRenderer)
-    )
+    if archived:
+        stored = archived_repo(root)
+        renderer = MarkdownRenderer(stored, JobRepository(stored.db))
+    else:
+        renderer = container.get(MarkdownRenderer)
     outputs = []
     for qualified_id in qualified_ids:
         qp = QualifiedPath.parse(qualified_id)

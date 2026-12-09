@@ -46,7 +46,16 @@ from taskmanager.web.bodies import BodyRepos, build_bodies
 pytestmark = pytest.mark.usefixtures("unsynced")
 runner = CliRunner()
 
-RESULT_FIELDS = {"commit_sha", "on_own_branch", "passed", "timed_out", "ran_at", "ran_by"}
+RESULT_FIELDS = {
+    "commit_sha",
+    "on_own_branch",
+    "passed",
+    "timed_out",
+    "ran_at",
+    "ran_by",
+    "started_at",
+    "seconds",
+}
 
 
 def tm(root: Path, *args: str) -> Result:
@@ -142,7 +151,13 @@ def test_a_red_at_the_base_is_recorded_without_the_tasks_work(tmp_path: Path) ->
 
     [stored] = results(root, "T1")
     assert stored == record(
-        "T1", row.row_key, commit_sha=base, ran_at=stored.ran_at, on_own_branch=False
+        "T1",
+        row.row_key,
+        commit_sha=base,
+        ran_at=stored.ran_at,
+        on_own_branch=False,
+        started_at=stored.started_at,
+        seconds=stored.seconds,
     )
 
 
@@ -218,6 +233,27 @@ def test_the_landings_run_records_its_results_at_the_ref_it_read(tmp_path: Path)
     assert (stored.passed, stored.commit_sha, stored.on_own_branch) == (True, sha, True)
 
 
+def test_a_landings_rows_are_stored_as_run_by_its_job_and_hold_their_own_start_and_seconds(
+    tmp_path: Path,
+) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    check(claims, "T1", "README.md")
+
+    assert claims.verify("T1", "origin/main", ran_by="land-0123456789ab").passed
+    assert claims.verify("T1", "origin/main").passed
+
+    landed, direct = results(root, "T1")
+    assert (landed.ran_by, direct.ran_by) == ("land-0123456789ab", "cli")
+    for stored in (landed, direct):
+        assert stored.started_at is not None
+        assert stored.seconds is not None
+        assert stored.seconds >= 0
+    [last] = listed(root, "T1")
+    assert last["last"]["seconds"] == direct.seconds
+    assert last["last"]["started_at"] == direct.started_at.isoformat().replace("+00:00", "Z")
+
+
 def test_a_cached_pass_and_a_row_with_no_ref_are_recorded_with_what_they_read(
     tmp_path: Path,
 ) -> None:
@@ -289,6 +325,30 @@ def test_verify_list_shows_each_rows_last_run(tmp_path: Path) -> None:
         False,
         None,
     ]
+
+
+def test_the_row_cell_and_the_brief_show_the_seconds_a_row_took_and_none_when_it_holds_none(
+    tmp_path: Path,
+) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    timed, untimed = check(claims, "T1", "a.txt"), check(claims, "T1", "b.txt")
+    claims.nodes.add_verification_results(
+        [
+            record("T1", timed.row_key, passed=True, seconds=4.25),
+            record("T1", untimed.row_key, passed=True),
+        ]
+    )
+
+    wide = runner.invoke(app, ["verify", "list", "T1", "-C", str(root)], env={"COLUMNS": "300"})
+    table = " ".join(wide.stdout.split())
+    brief = ok(root, "render", "T1", "--view", "subagent").stdout
+
+    assert "PASS c0ffee1 2026-12-01 09:30 4.2 s cli" in table
+    assert "PASS c0ffee1 2026-12-01 09:30 cli" in table
+    assert "own branch" not in table
+    assert "base, 4.2 s, by cli" in brief
+    assert "base, by cli" in brief
 
 
 def test_task_get_carries_each_rows_last_result(tmp_path: Path) -> None:
@@ -363,6 +423,27 @@ def test_a_restore_of_an_export_without_results_stores_none(tmp_path: Path) -> N
     ok(restored, "restore", str(dump))
 
     assert results(restored, "T1") == []
+
+
+def test_a_restore_of_results_exported_without_times_stores_none(tmp_path: Path) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    check(claims, "T1", "README.md")
+    run(root, "T1", "--ref", "origin/main")
+    dump = tmp_path / "dump"
+    ok(root, "export", str(dump))
+    doc = json.loads((dump / "_tasks.json").read_text())
+    [exported] = doc["tasks"][0]["verification_results"]
+    assert exported["seconds"] is not None
+    for key in ("started_at", "seconds"):
+        del exported[key]
+    (dump / "_tasks.json").write_text(json.dumps(doc))
+
+    restored = restore_root(tmp_path)
+    ok(restored, "restore", str(dump))
+
+    [stored] = results(restored, "T1")
+    assert (stored.started_at, stored.seconds) == (None, None)
 
 
 def test_a_restore_refuses_a_malformed_result_naming_its_node(tmp_path: Path) -> None:

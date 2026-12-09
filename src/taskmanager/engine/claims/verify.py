@@ -17,9 +17,12 @@ class Verified(NamedTuple):
 
 
 class ClaimsVerify(ClaimsCore):
-    def verify(self, node_id: str, ref: str, repo: str | None = None) -> Verified:
+    def verify(
+        self, node_id: str, ref: str, repo: str | None = None, ran_by: str | None = None
+    ) -> Verified:
         """The node's verifications at `ref` (a container's: every descendant task's), limited to
-        `repo` when given. An empty set passes and says so."""
+        `repo` when given, their results stored as run by `ran_by`. An empty set passes and says
+        so."""
         checks, repo_for = self.verification_rows(node_id)
         if repo is not None:
             checks = [v for v in checks if repo_for[v.node_id] == repo]
@@ -33,7 +36,7 @@ class ClaimsVerify(ClaimsCore):
             jobs=self.config.verify_jobs,
             budget=self.config.verify_budget,
         )
-        self.ops.record_results(checks, results)
+        self.ops.record_results(checks, results, ran_by)
         if self.is_container(self.node(node_id)):
             # A row's label names its node; the first `: ` of a line still starts its output.
             results = [

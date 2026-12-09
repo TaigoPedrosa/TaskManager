@@ -107,7 +107,13 @@ function pnStripTip(c, b) {
     return `held by ${b.lease.agent_id}\nlast heartbeat ${pnT(Date.parse(b.lease.last_heartbeat))}${claim}`;
   }
   const job = (b.jobs || []).filter((x) => x.kind === 'land').at(-1);
-  if (c.k === 'merge' && job) return `landing ${job.state.replace(/_/g, ' ')}\nstep ${job.step || '—'}\n${pnDT(Date.parse(job.heartbeat))}`;
+  if (c.k === 'merge' && job) {
+    const l = mdlLanding(job, store.now());
+    const stamps = [['started', l.s], ['ended', l.e]].filter(([, t]) => t !== null).map(([name, t]) => `\n${name} ${pnDT(t)}`);
+    const times = [['active', l.active], ['parked', l.parked], ['gate', l.gate], ['lock', l.lock]].filter(([, ms]) => ms !== null).map(([name, ms]) => `\n${name} ${pnDur(ms)}`);
+    const phases = l.phases.map((p) => `\n${p.k} ${p.e === null ? 'open' : pnDur(p.e - p.s)}${p.outcome ? ` ${p.outcome.replace(/_/g, ' ')}` : ''}`);
+    return `landing ${job.state.replace(/_/g, ' ')}\nstep ${job.step || '—'}${stamps.join('')}${times.join('')}${phases.join('')}`;
+  }
   return '';
 }
 
@@ -227,7 +233,8 @@ function pnLastRun(last) {
   if (!last) return '';
   const sha = last.commit_sha ? last.commit_sha.slice(0, 7) : '—';
   const where = last.on_own_branch ? 'own branch' : 'base';
-  return `<span class="mono sec" data-tip="${esc(`${where} · ${last.ran_by} · ${pnDT(Date.parse(last.ran_at))}`)}">${esc(sha)}</span>`;
+  const took = last.seconds == null ? '' : `<span class="mono sec">${esc(last.seconds.toFixed(1))} s</span>`;
+  return `<span class="mono sec" data-tip="${esc(`${where} · ${last.ran_by} · ${pnDT(Date.parse(last.ran_at))}`)}">${esc(sha)}</span>${took}`;
 }
 
 function pnChecks(b) {
@@ -242,6 +249,48 @@ function pnChecks(b) {
     pnConditions(b.conditions || [])
   );
 }
+
+// A job's time reads in the landing table's own words, empty where the record holds none.
+function pnJobPart(q) {
+  const ok = q.timedOut
+    ? `<span class="ic st-failed" data-tip="timed out">${I('timer-off', 's14')}</span>`
+    : q.ok === true
+      ? `<span class="ic st-done">${I('circle-check', 's14')}</span>`
+      : q.ok === false
+        ? `<span class="ic st-failed">${I('octagon-x', 's14')}</span>`
+        : `<span class="ic st-pending">${I('circle-dashed', 's14')}</span>`;
+  const tags = [q.served, q.lock].filter(Boolean).map((x) => `<span class="tag">${esc(x)}</span>`).join('');
+  return `<div class="jpt">${ok}<span class="trunc">${esc(lkPart(q.name)[0])}</span><span style="display:flex;gap:4px">${tags}</span><span class="mono">${stDurS(q.ms)}</span></div>`;
+}
+
+function pnJob(j) {
+  if (j.kind !== 'land') {
+    return `<div class="job"><div class="jh">${stLandIcon(j.state)}<span class="mono">${esc(j.id)}</span><span class="tag">${esc(j.kind)}</span><span style="flex:1"></span><span class="mono sec">${j.heartbeat ? pnDT(Date.parse(j.heartbeat)) : ''}</span></div></div>`;
+  }
+  const now = store.now();
+  const l = mdlLanding(j, now);
+  const end = (p) => p.e ?? (j.state === 'running' ? now : p.s);
+  const stop = l.e ?? now;
+  const len = Math.max(1, stop - (l.s ?? stop));
+  const x = (t) => ((t - l.s) / len) * 100;
+  const segs = l.phases.flatMap((p, i) => {
+    const out = [[p.s, end(p), p.k]];
+    if (p.outcome === 'needs_agent' && p.e !== null) out.push([p.e, l.phases[i + 1]?.s ?? l.e ?? now, 'parked']);
+    return out;
+  });
+  const fig = (k, v) => `<span><span class="k">${LANDK.lab[k]}</span><span class="v">${stDurS(v)}</span></span>`;
+  const bar = l.s === null ? '' : `<div class="pbar">${segs.filter(([a, b]) => b > a).map(([a, b, k]) => `<i style="left:${x(a)}%;width:${((b - a) / len) * 100}%;background:${lkStep(k)[1]}" data-tip="${esc(lkStep(k)[0])} ${stDurS(b - a)}"></i>`).join('')}</div>`;
+  const rows = l.phases
+    .map((p) => {
+      const out = LANDK.states[p.outcome] ? stLandIcon(p.outcome, 's14') : '<span></span>';
+      const dur = p.e === null && j.state !== 'running' ? '' : stDurS(end(p) - p.s);
+      return `<div class="jph"><span class="sw" style="background:${lkStep(p.k)[1]}"></span><span>${esc(lkStep(p.k)[0])}</span>${out}<span class="mono">${dur}</span></div>${p.parts.map(pnJobPart).join('')}`;
+    })
+    .join('');
+  return `<div class="job"><div class="jh">${stLandIcon(j.state)}<span class="mono">${esc(j.id)}</span><span class="mono sec trunc">${esc(j.repo)} → ${esc(j.target)}</span><span style="flex:1"></span><span class="mono sec">${l.s === null ? '' : pnDT(l.s)}</span></div><div class="jf">${fig('active', l.active)}${fig('gate', l.gate)}${fig('lock', l.lock)}${fig('parked', l.parked)}</div>${bar}${rows}</div>`;
+}
+
+const pnJobs = (b) => [...(b.jobs || [])].reverse().map(pnJob).join('') || pnDash;
 
 function pnTaskItem(t) {
   const b = pnBody(t.id);
@@ -258,6 +307,7 @@ function pnTaskItem(t) {
     ['files', 'Files', (t.files || []).length + (b.node?.frontmatter?.attachments || []).length],
     ['checks', 'Checks', (b.verifications || []).length + (b.conditions || []).length],
     ['findings', 'Findings', fs.length],
+    ['jobs', 'Jobs', (b.jobs || []).length],
     ['events', 'Events', evs.length],
   ]);
   let c;
@@ -268,6 +318,7 @@ function pnTaskItem(t) {
   } else if (cur === 'files') c = pnFiles(t);
   else if (cur === 'checks') c = pnChecks(b);
   else if (cur === 'findings') c = pnFindings(b);
+  else if (cur === 'jobs') c = pnJobs(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
   return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${tabs}${c}`;
 }
@@ -285,6 +336,7 @@ function pnContainerItem(n) {
     ['overview', 'Overview'],
     ...(decs.length ? [['decisions', 'Decisions', decs.length]] : []),
     ...(checks ? [['checks', 'Checks', checks]] : []),
+    ['jobs', 'Jobs', (b.jobs || []).length],
     ['events', 'Events', evs.length],
   ]);
   let c;
@@ -292,6 +344,7 @@ function pnContainerItem(n) {
   else if (cur === 'overview') {
     c = (pnSections(b.sections || []) + pnDecisions(b.decisions || []) + pnNotes(b.notes || []) + pnAttachments(n.id)) || pnDash;
   } else if (cur === 'checks') c = pnChecks(b);
+  else if (cur === 'jobs') c = pnJobs(b);
   else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
   return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnBlockers(n)}${tabs}${c}`;
@@ -548,6 +601,17 @@ body.docked #scrim{display:block}
 .erow:hover{background:var(--alt)}
 .erow.sel{background:var(--sel)}
 .erow .id{max-width:170px}
+.job{border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:12px}
+.job .jh{display:flex;align-items:center;gap:8px;min-width:0}
+.job .jf{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 12px;margin:10px 0}
+.job .jf>span{display:flex;flex-direction:column;gap:1px;min-width:0}
+.job .jf .k{color:var(--sec);font-size:12px}.job .jf .v{font:500 12px JBM,monospace;min-height:17px}
+.pbar{position:relative;height:12px;border-radius:3px;background:var(--rule);overflow:hidden;margin-bottom:10px}
+.pbar i{position:absolute;top:0;bottom:0;display:block;min-width:2px}
+.jph{display:grid;grid-template-columns:10px minmax(0,1fr) auto 64px;gap:8px;align-items:center;height:28px;border-top:1px solid var(--rule)}
+.jph .sw{width:10px;height:10px;border-radius:2px}
+.jpt{display:grid;grid-template-columns:16px minmax(0,1fr) auto 64px;gap:8px;align-items:center;height:26px;padding-left:18px;color:var(--sec)}
+.jph .mono:last-child,.jpt .mono:last-child{text-align:right}
 .rawbar{display:flex;justify-content:flex-end;margin-bottom:6px}
 pre.raw{font:12px/1.5 JBM,monospace;background:var(--alt);border:1px solid var(--rule);border-radius:6px;padding:12px;overflow:auto;margin:0}
 `;

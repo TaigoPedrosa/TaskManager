@@ -20,14 +20,16 @@ from taskmanager.cli.common import (
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import advance
 from taskmanager.core.models import Node
-from taskmanager.core.status import IN_STEP, ConditionStage, Event
+from taskmanager.core.status import IN_STEP, ConditionStage, Event, JobKind
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine.archive import ARCHIVE_FILE, archive_path, completion_times
-from taskmanager.engine.claims import Claims
+from taskmanager.engine.claims import LIVE_JOBS, Claims
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import apply_cycle, cycle_of
+from taskmanager.renderers.importers.jobs import LANDINGS_KEY
 
 
 def _export_dependencies(node_repo: NodeRepository, node_id: str) -> list[str | dict[str, str]]:
@@ -39,7 +41,27 @@ def _export_dependencies(node_repo: NodeRepository, node_id: str) -> list[str | 
     ]
 
 
-def _export_node(node_repo: NodeRepository, node: Node, supersedes: list[str]) -> dict[str, Any]:
+def _export_landings(job_repo: JobRepository, node_id: str) -> list[dict[str, Any]]:
+    """The node's landing jobs that ended, oldest first, with every time they recorded."""
+    return [
+        {
+            "id": j.id,
+            "repo": j.repo,
+            "target": j.target,
+            "state": j.state.value,
+            "started_at": to_db_timestamp(j.started_at) if j.started_at else None,
+            "ended_at": to_db_timestamp(j.ended_at) if j.ended_at else None,
+            "heartbeat": to_db_timestamp(j.heartbeat),
+            "phases": [p.model_dump(mode="json") for p in j.phases],
+        }
+        for j in job_repo.for_node(node_id)
+        if j.kind == JobKind.LAND and j.state not in LIVE_JOBS
+    ]
+
+
+def _export_node(
+    node_repo: NodeRepository, job_repo: JobRepository, node: Node, supersedes: list[str]
+) -> dict[str, Any]:
     return {
         "id": node.id,
         "kind": node.kind.value,
@@ -95,6 +117,7 @@ def _export_node(node_repo: NodeRepository, node: Node, supersedes: list[str]) -
             r.model_dump(mode="json", exclude={"node_id"})
             for r in node_repo.get_verification_results(node.id)
         ],
+        LANDINGS_KEY: _export_landings(job_repo, node.id),
     }
 
 
@@ -111,13 +134,15 @@ def export_cmd(
 ) -> None:
     """Write the whole database as importable JSON: one file per plan and one per spec.
 
-    The only timestamp is a COMPLETED node's `completed_at`, so two exports of the same state are
-    byte-identical: commit the directory and its history is a diff of what changed.
+    The timestamps are a COMPLETED node's `completed_at` and the times each ended landing
+    recorded, all stored, so two exports of the same state are byte-identical: commit the
+    directory and its history is a diff of what changed.
     `tm restore <dir>` rebuilds a database from it.
     """
     root = _get_root(path)
     container = _get_container(root)
     node_repo = container.get(NodeRepository)
+    job_repo = container.get(JobRepository)
 
     documents: dict[str, dict[str, Any]] = {}
 
@@ -141,7 +166,7 @@ def export_cmd(
                 cycle_of(node, sensitive=False, findings=[]), Event.RELEASE_BLOCKED, caps
             )
             node = apply_cycle(node, released)
-        doc = _export_node(node_repo, node, sorted(superseded.get(node.id, [])))
+        doc = _export_node(node_repo, job_repo, node, sorted(superseded.get(node.id, [])))
         if node.id in completed_at:
             doc["completed_at"] = to_db_timestamp(completed_at[node.id])
         return doc

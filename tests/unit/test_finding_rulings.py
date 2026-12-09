@@ -17,7 +17,12 @@ from fastapi.testclient import TestClient
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from pydantic import ValidationError
 from support.owned import owned_args
-from support.schemas import before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import _claims
@@ -407,6 +412,8 @@ def test_tm_db_migrate_from_schema_19_keeps_a_live_lease_and_rules_no_finding(
     step = claim(root, "fix-1")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        before_schema_25(conn)
+        before_schema_24(conn)
         before_schema_21(conn)
         before_schema_20(conn)
         conn.execute("PRAGMA user_version = 19")
@@ -424,7 +431,7 @@ def test_tm_db_migrate_from_schema_19_keeps_a_live_lease_and_rules_no_finding(
             (*lease, lease[6]) for lease in leases
         ]
         assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (23,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (25,)
     assert [f["ruling"] for f in listed(root)] == [None, None]
     assert step["action"] == "fix"
     ok(root, "finding", "dispute", TASK, "1", "--evidence", "the row is never read")

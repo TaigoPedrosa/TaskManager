@@ -93,7 +93,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
     ),
     "check": ("Retired: record a red-check deletion as one `tm note add` line.", True, (), ()),
     "export": (
-        "Write the whole database as importable JSON: one file per plan and one per spec.\n\nThe only timestamp is a COMPLETED node's `completed_at`, so two exports of the same state are\nbyte-identical: commit the directory and its history is a diff of what changed.\n`tm restore <dir>` rebuilds a database from it.",
+        "Write the whole database as importable JSON: one file per plan and one per spec.\n\nThe timestamps are a COMPLETED node's `completed_at` and the times each ended landing\nrecorded, all stored, so two exports of the same state are byte-identical: commit the\ndirectory and its history is a diff of what changed.\n`tm restore <dir>` rebuilds a database from it.",
         False,
         (),
         (

@@ -16,7 +16,14 @@ import yaml
 from click.testing import Result
 from integration.flow_estate import based, copied, initialised, quick_tm  # noqa: F401
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -158,6 +165,8 @@ def test_tm_db_migrate_from_schema_17_folds_each_rule_drops_the_checks_and_keeps
         ok(root, "finding", "add", TASK, "--at", at, "--breaks", breaks, "--blocking")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        before_schema_25(conn)
+        before_schema_24(conn)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)

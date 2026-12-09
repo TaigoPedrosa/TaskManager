@@ -85,6 +85,8 @@ class VerificationRecord(BaseModel):
     timed_out: bool
     ran_at: datetime
     ran_by: str
+    started_at: datetime | None = None
+    seconds: float | None = None
 
     def last(self) -> dict[str, Any]:
         """The fields every reader shows as a row's `last`."""

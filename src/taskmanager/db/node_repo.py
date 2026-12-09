@@ -820,12 +820,15 @@ class NodeRepository:
             self.db.spec_commit(conn)
 
 
-RESULT_COLUMNS = "node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_at, ran_by"
+RESULT_COLUMNS = (
+    "node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_at, ran_by, "
+    "started_at, seconds"
+)
 
 
 def _insert_result(conn: Any, r: VerificationRecord) -> None:
     conn.execute(
-        f"INSERT INTO verification_results ({RESULT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        f"INSERT INTO verification_results ({RESULT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             r.node_id,
             r.row_key,
@@ -835,6 +838,8 @@ def _insert_result(conn: Any, r: VerificationRecord) -> None:
             int(r.timed_out),
             to_db_timestamp(r.ran_at),
             r.ran_by,
+            None if r.started_at is None else to_db_timestamp(r.started_at),
+            r.seconds,
         ),
     )
 
@@ -849,6 +854,8 @@ def _row_to_result(row: tuple[Any, ...]) -> VerificationRecord:
         timed_out=bool(row[5]),
         ran_at=parse_db_datetime(row[6]),
         ran_by=row[7],
+        started_at=None if row[8] is None else parse_db_datetime(row[8]),
+        seconds=row[9],
     )
 
 

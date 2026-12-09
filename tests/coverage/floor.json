@@ -3287,6 +3287,16 @@
     ]
    }
   },
+  "taskmanager.core.durations": {
+   "branches": 1.0,
+   "functions": {
+    "duration": [
+     "tests/integration/test_land_time_export.py",
+     "tests/unit/test_job_record.py",
+     "tests/unit/test_landing_time.py"
+    ]
+   }
+  },
   "taskmanager.core.enums": {
    "branches": 1.0,
    "functions": {}
@@ -41303,6 +41313,22 @@
     "FindingParsing._parse_numbered": [
      "tests/integration/test_export_roundtrip.py",
      "tests/unit/test_import_lifecycle.py"
+    ]
+   }
+  },
+  "taskmanager.renderers.importers.jobs": {
+   "branches": 1.0,
+   "functions": {
+    "parse_landings": [
+     "tests/integration/test_export_restore.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_export.py"
+    ],
+    "write_landings": [
+     "tests/integration/test_export_restore.py",
+     "tests/integration/test_export_roundtrip.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_export.py"
     ]
    }
   },

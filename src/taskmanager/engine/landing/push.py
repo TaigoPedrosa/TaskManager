@@ -148,7 +148,7 @@ class PushStep(Stops):
         lost with the winner's tree half-applied: they run one at a time per target, and a loser
         puts the checkout back."""
         if remote is not None:
-            return gitops.push(worktree, remote, job.target, lease)
+            return self._timed_push(job, worktree, remote, lease)
         lock = (
             self.root
             / ".taskmanager"
@@ -157,7 +157,9 @@ class PushStep(Stops):
         )
         lock.parent.mkdir(parents=True, exist_ok=True)
         with lock.open("a") as held:
-            if not self._acquire(held):
+            with self._part(job, "lock_wait", lock="push") as part:
+                part.ok = self._acquire(held)
+            if not part.ok:
                 return subprocess.CompletedProcess(
                     ["git", "push", job.target],
                     1,
@@ -165,10 +167,18 @@ class PushStep(Stops):
                     f"timed out after {PUSH_LOCK_WAIT_SECONDS}s waiting for another push into "
                     f"{job.target}",
                 )
-            run = gitops.push(worktree, None, job.target, lease)
+            run = self._timed_push(job, worktree, None, lease)
             if run.returncode != 0:
                 self._restore_checkout(job, worktree)
             return run
+
+    def _timed_push(
+        self, job: Job, worktree: Path, remote: str | None, lease: str | None
+    ) -> subprocess.CompletedProcess[str]:
+        with self._part(job, "push") as part:
+            run = gitops.push(worktree, remote, job.target, lease)
+            part.ok = run.returncode == 0
+        return run
 
     @staticmethod
     def _acquire(held: IO[str]) -> bool:
@@ -216,9 +226,11 @@ class PushStep(Stops):
             node=job.node_id,
             repo=job.repo,
         )
-        run = gates.run_gate(
-            command, worktree, AFTER_LAND_TIMEOUT_SECONDS, None, wrapper=self.config.wrapper()
-        )
+        with self._part(job, "after_land") as part:
+            run = gates.run_gate(
+                command, worktree, AFTER_LAND_TIMEOUT_SECONDS, None, wrapper=self.config.wrapper()
+            )
+            part.ok, part.timed_out = run.exit_code == 0, run.timed_out
         self.claims.note(
             job.node_id,
             "merge",
@@ -233,7 +245,9 @@ class PushStep(Stops):
         tries = int(job.result.get("push_tries", 0))
         if tries >= PUSH_TRIES:
             return self._push_gave_up(job)
-        if not self._lock(job):
+        with self._part(job, "lock_wait", lock="branch") as part:
+            part.ok = self._lock(job)
+        if not part.ok:
             return self._park_branch_lock(job)
         ref = f"refs/heads/{job.target}"
         repo_dir = self._dir(job)

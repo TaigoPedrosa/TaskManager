@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from taskmanager.core.durations import duration
 from taskmanager.core.enums import LedgerCommand, NodeKind
 from taskmanager.core.models import Job, LedgerEvent, Node
 from taskmanager.core.status import DisplayStatus, Merge, Status
@@ -74,8 +75,8 @@ def _emit(data: Any, as_yaml: bool = False) -> None:
 # no `completed_at`, so a restored COMPLETED node counts as completed at its restore. Versions 1 to
 # 5 predate tiers, so a Claude id in their model lists or `models.*` is read as its tier. Versions
 # 1 to 6 carry no `investigations` or `resume_at`, so a restored node has had no investigation
-# and has none due.
-EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 7}
+# and has none due. Versions 1 to 7 carry no `landings`, so a restored node has no landing record.
+EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 8}
 
 
 # Config keys whose value holds only on the machine that set it: an export leaves them out, and
@@ -392,8 +393,24 @@ def _pick_fields(doc: dict[str, Any], fields: str) -> dict[str, Any]:
 
 def _print_jobs(title: str, jobs: list[Job]) -> None:
     table = Table(title=title)
-    for column in ("Job ID", "Kind", "Node ID", "Repo", "Target", "State", "Step", "Heartbeat"):
+    columns = (
+        "Job ID",
+        "Kind",
+        "Node ID",
+        "Repo",
+        "Target",
+        "State",
+        "Step",
+        "Started",
+        "Active",
+        "Gate",
+        "Lock",
+        "Parked",
+        "Heartbeat",
+    )
+    for column in columns:
         table.add_column(column)
+    now = datetime.now(tz=UTC)
     for job in jobs:
         table.add_row(
             escape(job.id),
@@ -403,6 +420,11 @@ def _print_jobs(title: str, jobs: list[Job]) -> None:
             escape(job.target),
             job.state.value,
             escape(job.step or "-"),
+            job.started_at.isoformat() if job.started_at else "",
+            duration(job.active_seconds(now)),
+            duration(job.gate_seconds()),
+            duration(job.lock_seconds()),
+            duration(job.parked_seconds(now)),
             job.heartbeat.isoformat(),
         )
     print(table)

@@ -13,7 +13,7 @@ class VerifyStep(Stops):
         branch adds nothing to the target) runs them on the target, since no step ever did, and
         a red row is the node's own defect. A landing killed after its push already ran them."""
         if "own_verify" not in job.result and not self._landed_before(job):
-            passed, report, _ = self.claims.verify(job.node_id, self._target_ref(job), job.repo)
+            passed, report, _ = self._verified(job, self._target_ref(job))
             job.result["own_verify"] = report
             if not passed and not self._advisory(job.node_id):
                 return self._own_defect(job, f"own verifications red on the target:\n{report}")

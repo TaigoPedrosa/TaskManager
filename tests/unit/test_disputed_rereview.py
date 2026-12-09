@@ -14,7 +14,14 @@ from click.testing import Result
 from fastapi.testclient import TestClient
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -213,6 +220,8 @@ def _downgrade_to_schema_12(state_db: Path) -> None:
     try:
         conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
         conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
+        before_schema_25(conn)
+        before_schema_24(conn)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -245,7 +254,7 @@ def test_tm_db_migrate_from_schema_12_keeps_a_live_lease_and_stores_no_dispute(
 
     assert f"from schema 12 to {STATE_SCHEMA_VERSION}" in migrated
     assert f"Kept the lease of {TASK} (agent-a)" in migrated
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
     assert _rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(_rows(state_db, "SELECT fix_disputed FROM nodes")) == {(0,)}
     fresh = sqlite3.connect(":memory:")

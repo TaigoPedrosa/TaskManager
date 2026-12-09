@@ -208,10 +208,14 @@ class VerificationWrites(OperationsCore):
         return sets
 
     def record_results(
-        self, rows: list[NodeVerification], results: list[VerificationResult]
+        self,
+        rows: list[NodeVerification],
+        results: list[VerificationResult],
+        ran_by: str | None = None,
     ) -> None:
-        """One stored result per row, `results` in `rows`' order, each with the commit it read
-        and whether that commit holds work of its node's own branch."""
+        """One stored result per row, `results` in `rows`' order, each with the commit it read,
+        whether that commit holds work of its node's own branch, and the row's own start and
+        seconds. `ran_by` names who ran them, the actor when none is given."""
         ran_at = datetime.now(tz=UTC)
         own: dict[tuple[str, str | None], bool] = {}
         records = []
@@ -228,7 +232,9 @@ class VerificationWrites(OperationsCore):
                     passed=result.passed,
                     timed_out=result.timed_out,
                     ran_at=ran_at,
-                    ran_by=self.actor,
+                    ran_by=ran_by or self.actor,
+                    started_at=result.started_at,
+                    seconds=result.seconds,
                 )
             )
         self.node_repo.add_verification_results(records)

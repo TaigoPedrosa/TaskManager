@@ -8,7 +8,14 @@ from pathlib import Path
 
 import pytest
 import yaml
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -324,7 +331,7 @@ def test_migrate_strips_rows_and_gate_commands_clamps_limits_and_sets_the_wrappe
     assert yaml.safe_load(config.read_text()) == MIGRATED_CONFIG
     assert ConfigStore(tmp_path).project().run_wrapper == WRAPPER
     assert rows(state_db, "SELECT * FROM leases") == [(*LEASE, None, LEASE[6])]
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
     backup = DatabaseManager(tmp_path / ".taskmanager").state_backup(11)
     assert rows(backup, COMMANDS)[0] == ("T", "unit", WRAPPED)
     changed = [
@@ -518,6 +525,8 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
     conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
     conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
     conn.execute("ALTER TABLE external_relations DROP COLUMN stage")
+    before_schema_25(conn)
+    before_schema_24(conn)
     before_schema_21(conn)
     before_schema_20(conn)
     before_schema_19(conn)

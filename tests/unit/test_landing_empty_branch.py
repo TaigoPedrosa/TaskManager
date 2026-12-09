@@ -7,6 +7,7 @@ from lifecycle_estate import add, branch_at, git, section, stored, unsynced  # n
 from test_landing import TRUE, estate_with, land, merges_of, reviewed_task, verification
 
 from taskmanager.core.status import JobState, Outcome, Status
+from taskmanager.db.schema import MIGRATED_PROOF
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -71,3 +72,24 @@ def test_a_fix_cut_after_its_own_landing_with_every_finding_disputed_lands_nothi
     job = claims.jobs.get(job_id)
     assert job is not None and job.result["already_landed"] is True
     assert merges_of(api, "T1") == 1
+
+
+def test_a_landing_that_reaches_verify_with_no_earlier_run_verifies_the_target_as_run_by_its_job(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    reviewed_task(claims)
+    verification(claims, "T1", "api/README.md")
+    git(claims.root / "api", "push", "-q", "origin", "tm/T1:main")
+    started = claims.start("T1", "merger", "s1")
+    assert started.job is not None
+    job = claims.jobs.get(started.job)
+    assert job is not None
+    job.step = "verify"
+    claims.jobs.update(job)
+
+    state = landing.run(started.job)
+
+    assert state == JobState.SUCCEEDED
+    ran = [r for r in claims.nodes.get_verification_results("T1") if r.ran_by != MIGRATED_PROOF]
+    assert {r.ran_by for r in ran} == {started.job}

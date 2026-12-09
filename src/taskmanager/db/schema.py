@@ -29,7 +29,7 @@ SCHEMA_VERSION = 1
 
 # state.db: bumped and migrated separately, since it changes far more often than the ledger
 # or the cache.
-STATE_SCHEMA_VERSION = 23
+STATE_SCHEMA_VERSION = 25
 
 
 def _values(enum: type[StrEnum]) -> str:
@@ -262,7 +262,7 @@ END;
 
 # Every run of a verification row, appended: the latest per row and commit wins. Keyed by the
 # row's `row_key`, never its id, so a re-import that renumbers the rows keeps their results.
-_RESULTS_SQL = """
+_RESULTS_SQL_V15 = """
 CREATE TABLE IF NOT EXISTS verification_results (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -291,6 +291,15 @@ BEGIN
 END;
 """
 
+# Schema 24 adds the row's own start and wall seconds, null for a row that never ran. The fresh
+# table spells them where `ALTER TABLE ... ADD COLUMN` writes them, so a migrated table and a
+# fresh one read alike.
+_RESULT_TIMING_COLUMNS: Final = ("started_at TIMESTAMP", "seconds REAL")
+_RESULTS_SQL = _RESULTS_SQL_V15.replace(
+    "    ran_by TEXT NOT NULL\n);",
+    f"    ran_by TEXT NOT NULL\n, {', '.join(_RESULT_TIMING_COLUMNS)});",
+)
+
 # A discovery's hold on a node it chose, until the claim or `expires_at`: beside the leases, so one
 # transaction reads both before choosing.
 _RESERVATIONS_SQL = """
@@ -304,7 +313,7 @@ CREATE TABLE IF NOT EXISTS reservations (
 
 # Built from the enums, as `nodes` is. Schema 17 rebuilds the table so its CHECKs take the
 # `command` kind and the `failed` state; `rowid` is copied because every reader orders by it.
-_JOBS_BODY_SQL = f"""
+_JOBS_BODY_SQL_V17 = f"""
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ({_values(JobKind)})),
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -317,13 +326,21 @@ _JOBS_BODY_SQL = f"""
     heartbeat TIMESTAMP NOT NULL,
     result_json TEXT NOT NULL DEFAULT '{{}}'
 )"""
+# Schema 25 adds a landing's start, end and phases. The fresh table spells them where
+# `ALTER TABLE ... ADD COLUMN` writes them, so a migrated table and a fresh one read alike.
+_JOB_TIME_COLUMNS: Final = (
+    "started_at TIMESTAMP",
+    "ended_at TIMESTAMP",
+    "phases_json TEXT NOT NULL DEFAULT '[]'",
+)
+_JOBS_BODY_SQL = _JOBS_BODY_SQL_V17.removesuffix("\n)") + f"\n, {', '.join(_JOB_TIME_COLUMNS)})"
 _JOBS_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_jobs_node ON jobs(node_id);\n"
 _JOB_COLUMNS = (
     "rowid, id, kind, node_id, repo, target, state, step, worktree, pid, heartbeat, result_json"
 )
 _MIGRATION_17 = (
     "PRAGMA legacy_alter_table = ON;\n"
-    + f"CREATE TABLE jobs_new ({_JOBS_BODY_SQL};\n"
+    + f"CREATE TABLE jobs_new ({_JOBS_BODY_SQL_V17};\n"
     + f"INSERT INTO jobs_new ({_JOB_COLUMNS}) SELECT {_JOB_COLUMNS} FROM jobs;\n"
     + "DROP TABLE jobs;\n"
     + "ALTER TABLE jobs_new RENAME TO jobs;\n"
@@ -815,7 +832,7 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]
     12: migration_12,
     13: f"ALTER TABLE nodes ADD COLUMN {_FIX_DISPUTED_COLUMN};\n",
     14: _migration_14,
-    15: _RESULTS_SQL,
+    15: _RESULTS_SQL_V15,
     16: f"ALTER TABLE node_findings ADD COLUMN {_FINDING_TIP_COLUMN};\n",
     17: _MIGRATION_17,
     18: _migration_18,
@@ -827,6 +844,10 @@ STATE_MIGRATIONS: dict[int, str | Callable[[sqlite3.Connection], Rewrite | None]
     ),
     22: _migration_22,
     23: _migration_23,
+    24: "".join(
+        f"ALTER TABLE verification_results ADD COLUMN {c};\n" for c in _RESULT_TIMING_COLUMNS
+    ),
+    25: "".join(f"ALTER TABLE jobs ADD COLUMN {c};\n" for c in _JOB_TIME_COLUMNS),
 }
 
 

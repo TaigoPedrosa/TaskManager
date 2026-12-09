@@ -47,6 +47,23 @@ test('the panel draws the last run of each row: its state, the commit it read an
   }
 });
 
+test("the panel shows a row's seconds beside its commit, and nothing for a row that holds none", async () => {
+  const base = seeded('full');
+  const [row] = base.bodies[ID].verifications;
+  const cases = [[4.25, '4.3 s'], [null, null]];
+  for (const [seconds, shownText] of cases) {
+    const data = structuredClone(base);
+    data.bodies[ID].verifications = [{ ...row, last: { ...row.last, seconds } }];
+    const page = await checksOf(data);
+    try {
+      const drawn = await texts(page, '#pbody .sect .crow .mono');
+      assert.deepEqual(drawn.filter((t) => /\d s$/.test(t)), shownText ? [shownText] : []);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test('one failed row marks the header failed; a row never run leaves it pending', async () => {
   const base = seeded('full');
   const [row] = base.bodies[ID].verifications;

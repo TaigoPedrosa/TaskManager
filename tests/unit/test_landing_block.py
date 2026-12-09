@@ -13,7 +13,14 @@ import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
 from lifecycle_estate import add, gated, make_estate, proved, stored, unsynced, worked  # noqa: F401
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    before_schema_24,
+    before_schema_25,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -561,6 +568,8 @@ def at_schema_13(db: Path, *tables: str) -> None:
     with closing(sqlite3.connect(db)) as conn:
         for table in tables:
             conn.execute(f"ALTER TABLE {table} DROP COLUMN stage")
+        before_schema_25(conn)
+        before_schema_24(conn)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -594,7 +603,7 @@ def test_tm_db_migrate_from_schema_13_keeps_a_live_lease_and_every_edge_on_its_c
 
     assert f"from schema 13 to {STATE_SCHEMA_VERSION}" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
     assert rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(rows(state_db, "SELECT stage FROM node_relations")) == {("claim",)}
     assert rows(archive_path(root), "SELECT stage FROM external_relations") == [("claim",)]

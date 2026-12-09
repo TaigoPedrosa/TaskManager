@@ -36,6 +36,7 @@ from taskmanager.engine.archive import (
 )
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
+from taskmanager.web import ui
 from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
 from taskmanager.web.bodies import (
     BodyRepos,
@@ -60,7 +61,7 @@ from taskmanager.web.events import (
 
 _MAX_WATCH: Final = 200
 type WindowName = Literal["timeline", "item"]
-_KINDS: Final = ("node", "run", "decision")
+_KINDS: Final = ("node", "run", "decision", "landing")
 # Meta fields every build moves, so a build that changed nothing else sends no `meta` op.
 _MOVING: Final = frozenset({"now", "hash"})
 
@@ -135,13 +136,14 @@ class _Index:
     node: Mapping[str, Any]
     run: Mapping[str, Any]
     decision: Mapping[str, Any]
+    landing: Mapping[str, Any]
     meta: Mapping[str, Any]
 
     def entry(self, node_id: str) -> Any:
         return self.node.get(node_id) or self.decision.get(node_id)
 
 
-_NOTHING: Final = _Index({}, {}, {}, {})
+_NOTHING: Final = _Index({}, {}, {}, {}, {})
 
 
 def _index(document: Mapping[str, Any]) -> _Index:
@@ -149,6 +151,7 @@ def _index(document: Mapping[str, Any]) -> _Index:
         document["nodes"],
         {r["id"]: r for r in document["runs"]},
         {d["id"]: d for d in document["decisions"]},
+        {x["id"]: x for x in document["landings"]},
         {k: v for k, v in document["meta"].items() if k not in _MOVING},
     )
 
@@ -358,6 +361,11 @@ class LiveHub:
         self._bodies.update(bodies_with_archive(view, self._body_repos(), wanted, self._cold))
 
     def _process_frame(self, session: Session, text: str) -> dict[str, Any]:
+        # Every answer, an error included, names the build that sent it, so a page served by
+        # another build reloads instead of applying a frame it cannot read.
+        return {**self._answer_frame(session, text), "bundle": ui.bundle_hash()}
+
+    def _answer_frame(self, session: Session, text: str) -> dict[str, Any]:
         try:
             raw = json.loads(text)
         except json.JSONDecodeError:
@@ -490,7 +498,13 @@ class LiveHub:
                 if items:
                     await self._send(
                         session,
-                        {"type": "update", "re": None, "hash": self._hash(), "items": items},
+                        {
+                            "type": "update",
+                            "re": None,
+                            "hash": self._hash(),
+                            "bundle": ui.bundle_hash(),
+                            "items": items,
+                        },
                     )
 
     def _rekeyed_items(self, session: Session, built: _Built) -> list[dict[str, Any]]:

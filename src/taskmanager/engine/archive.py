@@ -334,7 +334,7 @@ def _replace_into(conn: sqlite3.Connection, src: str, dst: str, table: str, wher
 def _append_into(conn: sqlite3.Connection, src: str, dst: str, table: str, where: str) -> None:
     """Rows of a table keyed by AUTOINCREMENT, which numbers each store on its own: the id stays
     behind, and a row whose other columns the destination holds already is not copied twice."""
-    columns = [row[1] for row in conn.execute(f"PRAGMA {dst}.table_info({table})")]
+    columns = _shared_columns(conn, src, dst, table).split(", ")
     columns.remove("id")
     held = " AND ".join(f"d.{c} IS s.{c}" for c in columns)
     names = ", ".join(columns)

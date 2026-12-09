@@ -1,10 +1,13 @@
 import json
+from datetime import UTC, datetime
 from typing import Any
 
+from taskmanager.core.durations import duration
 from taskmanager.core.enums import NodeKind, RelationType, RenderView
-from taskmanager.core.models import Node
+from taskmanager.core.models import Job, Node
 from taskmanager.core.models.verification import VerificationRecord
-from taskmanager.core.status import DecisionStatus, FindingState, Status
+from taskmanager.core.status import DecisionStatus, FindingState, JobKind, Status
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.decisions.model import answered_decisions_of
@@ -21,12 +24,14 @@ def _last_result(record: VerificationRecord | None) -> str:
     outcome = "timed out" if record.timed_out else "passed" if record.passed else "failed"
     sha = record.commit_sha[:7] if record.commit_sha else "no commit"
     where = "own branch" if record.on_own_branch else "base"
-    return f"{outcome} at {sha}, {where}, by {record.ran_by}"
+    took = "" if record.seconds is None else f", {record.seconds:.1f} s"
+    return f"{outcome} at {sha}, {where}{took}, by {record.ran_by}"
 
 
 class MarkdownRenderer:
-    def __init__(self, node_repo: NodeRepository) -> None:
+    def __init__(self, node_repo: NodeRepository, job_repo: JobRepository) -> None:
         self.node_repo = node_repo
+        self.job_repo = job_repo
 
     def render(self, node_id: str, view: RenderView | str = RenderView.FULL) -> str:
         node = self.node_repo.get_node(node_id)
@@ -149,6 +154,7 @@ class MarkdownRenderer:
                 else:
                     out.append(sec.content)
             out.extend(self._report(node_id))
+            out.extend(self._landings(node_id))
             return "\n\n".join(out) + "\n"
 
         raise ValueError(f"Unknown view '{view}'. Supported views: summary, subagent, full")
@@ -177,6 +183,28 @@ class MarkdownRenderer:
         if notes:
             out.append("\n".join(["### Notes", *(f"- {n.text}" for n in notes)]))
         return out
+
+    def _landings(self, node_id: str) -> list[str]:
+        now = datetime.now(tz=UTC)
+        lines = [self._landing_line(j, now) for j in self.job_repo.for_node(node_id)]
+        lines = [line for line in lines if line]
+        return ["\n".join(["### Landings", *lines])] if lines else []
+
+    @staticmethod
+    def _landing_line(job: Job, now: datetime) -> str:
+        if job.kind != JobKind.LAND:
+            return ""
+        started = job.started_at.isoformat() if job.started_at else "—"
+        times = (
+            ("active", job.active_seconds(now)),
+            ("gate", job.gate_seconds()),
+            ("lock", job.lock_seconds()),
+            ("parked", job.parked_seconds(now)),
+        )
+        spent = ", ".join(f"{name} {duration(seconds) or '—'}" for name, seconds in times)
+        return (
+            f"- `{job.id}` {job.repo} → {job.target}, {job.state.value}, started {started}, {spent}"
+        )
 
     def _decisions(self, node_id: str) -> list[str]:
         lines: list[str] = []

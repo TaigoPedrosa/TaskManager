@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from taskmanager.cli.main import app
 from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.web.app import create_app
+from taskmanager.web.ui import bundle_hash
 
 runner = CliRunner()
 
@@ -111,7 +112,12 @@ def test_a_subscribe_to_a_body_not_yet_loaded_answers_an_error_frame_and_stops(
         )
         answer = ws.receive_json()
 
-        assert answer == {"type": "error", "re": 2, "detail": RUNNING_TEXT}
+        assert answer == {
+            "type": "error",
+            "re": 2,
+            "detail": RUNNING_TEXT,
+            "bundle": bundle_hash(),
+        }
         assert stopped == [1]
 
 

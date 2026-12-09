@@ -121,15 +121,16 @@ test('a filter nothing matches shows the empty state in each view that filters',
   });
 });
 
-test('a custom window with no events says so in Stats and Timeline', async () => {
+test('a custom window with no events says so in Timeline and leaves Stats the landing parked now', async () => {
   const now = Date.parse(seeded('full').estate.meta.now);
   const from = now - 3 * 864e5;
   const to = now - 2 * 864e5;
   await withView('stats', 'full', async (page) => {
     await customWindow(page, '[data-st="win"]', from, to);
-    await wait(page, `!!${q('.stempty')}`, 'the empty window');
-    assert.match(await text(page, '.stempty span'), /^No steps from /);
-    assert.equal(await count(page, '.tile'), 0);
+    await wait(page, `${qa('.tile .tv')}.length > 0 && ${q('.tile .tv')}.textContent === '0'`, 'the empty window');
+    assert.equal(await count(page, '.stempty'), 0, 'a landing parked or running now keeps the page');
+    assert.equal(await text(page, '.tile:nth-child(5) .tv'), '0s');
+    assert.deepEqual(await page.eval(`${qa('.chart')}.find((c) => c.querySelector('h3').firstChild.textContent === 'Slowest landings').querySelectorAll('.hb .ic')`.concat('.length')), 2);
   });
   await withView('timeline', 'full', async (page) => {
     await customWindow(page, '[data-act="win"]', from, to);
