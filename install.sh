@@ -112,9 +112,12 @@ refresh_cached_plugin() {
     version=$(plugin_version)
     [ -n "$version" ] || return 0
     cached=$PROFILE/plugins/cache/$MARKETPLACE/${PLUGIN%@*}/$version
-    fresh=$PROFILE/plugins/marketplaces/$MARKETPLACE/plugin
+    # A directory marketplace is read in place, so there is no copy under the profile.
+    fresh=${FROM:+$FROM/plugin}
+    fresh=${fresh:-$PROFILE/plugins/marketplaces/$MARKETPLACE/plugin}
     [ -d "$cached" ] && [ -d "$fresh" ] || return 0
-    ! diff -rq "$fresh" "$cached" >/dev/null 2>&1 || return 0
+    # Claude Code writes .in_use/<pid> and .orphaned_at into the cache itself; they are no file of the plugin.
+    ! diff -rq -x .in_use -x .orphaned_at "$fresh" "$cached" >/dev/null 2>&1 || return 0
     say "plugin: refreshing the cached $PLUGIN $version from the marketplace copy, so Claude Code resets its saved options and data"
     claude plugin uninstall "$PLUGIN"
     claude plugin install "$PLUGIN"

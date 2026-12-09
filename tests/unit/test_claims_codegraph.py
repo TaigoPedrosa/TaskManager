@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -329,20 +330,20 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
 ) -> None:
     release, first_in_init, second_waiting = (threading.Event() for _ in range(3))
     codegraph.answers["init_gate"] = release
-    real_call, real_index = codegraph_helpers._codegraph, codegraph_helpers.codegraph_index
+    real_call, real_sleep = codegraph_helpers._codegraph, time.sleep
 
     def call(*args: str, **kwargs: Any) -> str:
         if args[0] == "init":
             first_in_init.set()
         return real_call(*args, **kwargs)
 
-    def index(repo: Path) -> Path:
+    def sleep(seconds: float) -> None:
         if threading.current_thread().name == "second":
             second_waiting.set()
-        return real_index(repo)
+        real_sleep(seconds)
 
     monkeypatch.setattr(codegraph_helpers, "_codegraph", call)
-    monkeypatch.setattr(codegraph_helpers, "codegraph_index", index)
+    monkeypatch.setattr(codegraph_helpers.time, "sleep", sleep)
     worktrees = {name: tmp_path / name for name in ("first", "second")}
     seen: dict[str, list[str]] = {}
 
@@ -354,7 +355,7 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
     threads[0].start()
     assert first_in_init.wait(30), "the first claim never reached init"
     threads[1].start()
-    assert second_waiting.wait(30), "the second claim never looked for the index"
+    assert second_waiting.wait(30), "the second claim never waited on the init lock"
     release.set()
     for thread in threads:
         thread.join(30)

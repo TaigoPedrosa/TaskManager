@@ -504,12 +504,15 @@ def test_install_over_a_github_repo_marketplace_updates_it_in_place(
     assert f"marketplace: taskmanager from {git}{source.partition('#')[1]}" in status.stdout
 
 
-def seed_cached_plugin(scratch: Scratch, tmp_path: Path, *, stale: bool) -> tuple[Path, Path]:
+def seed_cached_plugin(scratch: Scratch, *, stale: bool) -> tuple[Path, Path]:
     seed_marketplace(scratch, "TaigoPedrosa/TaskManager")
     fresh = scratch.profile / "plugins" / "marketplaces" / "taskmanager" / "plugin"
     shutil.copytree(REPO / "plugin", fresh)
     cached = scratch.profile / "plugins" / "cache" / "taskmanager" / "taskmanager" / VERSION
     shutil.copytree(fresh, cached)
+    (cached / ".in_use").mkdir()
+    (cached / ".in_use" / "900283").write_text("")
+    (cached / ".orphaned_at").write_text("1")
     if stale:
         (cached / "workflows" / "tm-wave.js").write_text("const PLUGIN_VERSION = 'old'\n")
     return fresh, cached
@@ -519,7 +522,7 @@ def test_install_replaces_a_cached_plugin_whose_files_differ_from_the_marketplac
     tmp_path: Path,
 ) -> None:
     scratch = scratch_env(tmp_path)
-    fresh, cached = seed_cached_plugin(scratch, tmp_path, stale=True)
+    fresh, cached = seed_cached_plugin(scratch, stale=True)
 
     res = install_sh(scratch)
 
@@ -534,11 +537,28 @@ def test_install_replaces_a_cached_plugin_whose_files_differ_from_the_marketplac
     assert snapshot(cached) == snapshot(fresh)
 
 
+def test_install_from_a_checkout_replaces_a_cached_plugin_whose_files_differ_from_the_checkout(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+    seed_cached_plugin(scratch, stale=True)
+    seed_marketplace(scratch, str(REPO))
+    shutil.rmtree(scratch.profile / "plugins" / "marketplaces")
+
+    res = install_sh(scratch, "--from", str(REPO))
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert plugin_writes(scratch)[-2:] == [
+        f"plugin uninstall {PLUGIN}",
+        f"plugin install {PLUGIN}",
+    ]
+
+
 def test_install_leaves_a_cached_plugin_that_matches_the_marketplace_copy_alone(
     tmp_path: Path,
 ) -> None:
     scratch = scratch_env(tmp_path)
-    _, cached = seed_cached_plugin(scratch, tmp_path, stale=False)
+    _, cached = seed_cached_plugin(scratch, stale=False)
     before = snapshot(cached)
 
     res = install_sh(scratch)
