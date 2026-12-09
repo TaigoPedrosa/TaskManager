@@ -105,6 +105,21 @@ plugin_version() {
         | grep "\"$PLUGIN\"" | sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' | head -n 1 || true
 }
 
+# Claude Code caches a plugin by version and leaves a cached copy of the same version alone, so a
+# fix pushed without a version bump never reaches a profile that cached the earlier files.
+refresh_cached_plugin() {
+    local version cached fresh
+    version=$(plugin_version)
+    [ -n "$version" ] || return 0
+    cached=$PROFILE/plugins/cache/$MARKETPLACE/${PLUGIN%@*}/$version
+    fresh=$PROFILE/plugins/marketplaces/$MARKETPLACE/plugin
+    [ -d "$cached" ] && [ -d "$fresh" ] || return 0
+    ! diff -rq "$fresh" "$cached" >/dev/null 2>&1 || return 0
+    say "plugin: refreshing the cached $PLUGIN $version from the marketplace copy, so Claude Code resets its saved options and data"
+    claude plugin uninstall "$PLUGIN"
+    claude plugin install "$PLUGIN"
+}
+
 marketplace_added() {
     claude plugin marketplace list --json 2>/dev/null | tr -d ' \n' \
         | grep -q "\"name\":\"$MARKETPLACE\""
@@ -204,6 +219,7 @@ install() {
         claude plugin marketplace update "$MARKETPLACE"
         [ -n "$(plugin_version)" ] || claude plugin install "$PLUGIN"
         claude plugin update "$PLUGIN"
+        refresh_cached_plugin
     else
         say "plugin: claude is not on PATH; once it is, run:"
         say "  claude plugin marketplace add $MARKETPLACE_SOURCE"

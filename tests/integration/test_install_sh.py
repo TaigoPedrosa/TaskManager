@@ -20,7 +20,7 @@ VERSION = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["versi
 PLUGIN = "taskmanager@taskmanager"
 
 STUB_CLAUDE = """#!{python}
-import json, os, sys
+import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
@@ -75,6 +75,11 @@ match args:
         if not market.exists():
             sys.exit(1)
         (plugins / plugin).write_text(version(market.read_text()))
+        copy = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "plugins" / "marketplaces" / "taskmanager" / "plugin"
+        if copy.is_dir():
+            cache = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "plugins" / "cache" / "taskmanager" / "taskmanager" / (plugins / plugin).read_text()
+            shutil.rmtree(cache, ignore_errors=True)
+            shutil.copytree(copy, cache)
     case ["plugin", "update", plugin]:
         sys.exit(0 if (plugins / plugin).exists() else 1)
     case ["plugin", "list"]:
@@ -497,6 +502,54 @@ def test_install_over_a_github_repo_marketplace_updates_it_in_place(
     status = install_sh(scratch, "status")
     git = "https://github.com/TaigoPedrosa/TaskManager.git"
     assert f"marketplace: taskmanager from {git}{source.partition('#')[1]}" in status.stdout
+
+
+def seed_cached_plugin(scratch: Scratch, tmp_path: Path, *, stale: bool) -> tuple[Path, Path]:
+    seed_marketplace(scratch, "TaigoPedrosa/TaskManager")
+    fresh = scratch.profile / "plugins" / "marketplaces" / "taskmanager" / "plugin"
+    shutil.copytree(REPO / "plugin", fresh)
+    cached = scratch.profile / "plugins" / "cache" / "taskmanager" / "taskmanager" / VERSION
+    shutil.copytree(fresh, cached)
+    if stale:
+        (cached / "workflows" / "tm-wave.js").write_text("const PLUGIN_VERSION = 'old'\n")
+    return fresh, cached
+
+
+def test_install_replaces_a_cached_plugin_whose_files_differ_from_the_marketplace_copy(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+    fresh, cached = seed_cached_plugin(scratch, tmp_path, stale=True)
+
+    res = install_sh(scratch)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert plugin_writes(scratch)[-3:] == [
+        f"plugin update {PLUGIN}",
+        f"plugin uninstall {PLUGIN}",
+        f"plugin install {PLUGIN}",
+    ]
+    refreshed = [line for line in res.stdout.splitlines() if "refreshing" in line]
+    assert len(refreshed) == 1 and VERSION in refreshed[0]
+    assert snapshot(cached) == snapshot(fresh)
+
+
+def test_install_leaves_a_cached_plugin_that_matches_the_marketplace_copy_alone(
+    tmp_path: Path,
+) -> None:
+    scratch = scratch_env(tmp_path)
+    _, cached = seed_cached_plugin(scratch, tmp_path, stale=False)
+    before = snapshot(cached)
+
+    res = install_sh(scratch)
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert plugin_writes(scratch) == [
+        "plugin marketplace update taskmanager",
+        f"plugin update {PLUGIN}",
+    ]
+    assert "refreshing" not in res.stdout
+    assert snapshot(cached) == before
 
 
 def test_install_at_another_ref_over_a_github_repo_marketplace_re_adds_it_and_says_data_resets(
