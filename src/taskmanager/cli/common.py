@@ -467,8 +467,6 @@ class _RefusingImporter:
             _refuse_import(self._source, f"malformed document ({type(exc).__name__}: {exc})")
 
     def restore(self, documents: Sequence[Any]) -> None:
-        if not all(isinstance(data, dict) for data in documents):
-            _refuse_import(self._source, "the document is not a mapping")
         try:
             self._importer.restore(documents)
         except ValueError as exc:
