@@ -440,3 +440,55 @@ def test_a_landing_stopped_while_it_waits_writes_nothing_more_and_drops_its_work
     assert len(pauses) == 1
     assert holder.conn.in_transaction
     assert not worktree.exists()
+
+
+def test_a_landing_that_ended_its_job_waits_out_the_lock_for_the_park_that_follows(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    claims.nodes.add_verification(
+        NodeVerification(
+            node_id="T1",
+            verification_type=VerificationType.FILE_EXISTS,
+            target_path="api/missing.py",
+        )
+    )
+    real_end = landing._end
+
+    def end(job: Job, state: JobState, **result: str) -> bool:
+        ended = real_end(job, state, **result)
+        holder.take()
+        return ended
+
+    monkeypatch.setattr(landing, "_end", end)
+    pauses: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+        holder.release()
+
+    landing.sleep = sleep
+
+    assert landing.run(job_id) == JobState.OWN_DEFECT
+
+    assert pauses
+    job = claims.jobs.get(job_id)
+    assert job is not None and job.state == JobState.OWN_DEFECT
+
+
+def test_a_write_that_meets_the_lock_after_the_stop_ends_the_run_not_with_a_busy_error(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    claims = open_estate(estate, GATE)
+    landing, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
+    lock_after_gate(landing, holder, monkeypatch)
+    worktree = claims.root / claims.config.worktree_dir / "land" / job_id
+
+    def sleep(_seconds: float) -> None:
+        connection.stop_waiting()
+
+    landing.sleep = sleep
+
+    assert landing.run(job_id) == JobState.RUNNING
+    assert not worktree.exists()

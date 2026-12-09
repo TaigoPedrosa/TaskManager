@@ -294,8 +294,9 @@ def test_after_the_stop_a_busy_write_fails_at_once_with_no_wait(
 
     with patient(lambda: calls.append("keep") or True, lambda _: calls.append("pause")):
         stop_waiting()
-        with pytest.raises(sqlite3.OperationalError):
+        with pytest.raises(PatienceEnded) as ended:
             RuntimeRepository(estate).heartbeat("T1")
+        assert isinstance(ended.value.__cause__, sqlite3.OperationalError)
         with estate.get_ledger_connection() as conn:
             conn.execute("PRAGMA busy_timeout").fetchone()
         with estate.get_state_connection() as conn:

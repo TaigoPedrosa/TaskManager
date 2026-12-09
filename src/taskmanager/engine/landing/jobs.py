@@ -170,8 +170,9 @@ class Jobs:
                     return self._needs_agent(job, "error", error=detail.strip())
 
     def _waiting(self, job: Job) -> bool:
-        """Reads only, so it never waits on the write lock it is asked about."""
-        if self._state(job) != JobState.RUNNING:
+        """Reads only, so it never waits on the write lock it is asked about. A job this runner
+        ended itself keeps its writes waiting: the park and the ledger follow the end."""
+        if job.state == JobState.RUNNING and self._state(job) != JobState.RUNNING:
             return False
         lease = self.claims.runtime.get_lease(job.node_id)
         return lease is not None and lease_alive(

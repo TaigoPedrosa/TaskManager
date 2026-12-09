@@ -140,10 +140,13 @@ class PatientConnection(sqlite3.Connection):
                     was_in_transaction
                     or not _is_busy(error)
                     or not waits
-                    or _STOP.is_set()
                     or getattr(_PATIENCE, "suspended", False)
                 ):
                     raise
+                if _STOP.is_set():
+                    # A cleanup write that meets the lock after the stop must not surface as a
+                    # raw busy error over the exception the runner is already unwinding.
+                    raise PatienceEnded from error
                 keep_waiting, pause = waits[-1]
                 if self.in_transaction:
                     self.rollback()
