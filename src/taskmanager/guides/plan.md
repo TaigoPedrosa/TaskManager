@@ -55,7 +55,7 @@ The spec's target is the branch its frontmatter `land_on` names, else each repos
 
 `<area>` is one of the project's `sensitive_areas` (`tenant`, `rls`, `crypto` and `migration` unless set), or a list of them. tm turns `review` and `fix` on for a node once `sensitive` is set on it or a step's close writes a migration path.
 
-tm takes the third row itself for a declared migration path. Take any other row below the first only after writing into the plan's `body` what a defect in that node costs when only the spec's review finds it and which tasks' waits the row changes.
+tm takes the third row itself for a declared migration path. Take any other row below the first only after writing into the plan's `body` what a defect in that node costs when only the spec's review finds it and which tasks' waits the row changes. Before the last row, weigh its alternatives: one plan for both tasks, or the whole-plan wait.
 
 `acceptable_models` lists tiers (`light`, `standard`, `strong`), cheapest first: the first implements, the last fixes a rejected review, and an empty list is the project's `models.default`. Name the cheapest tier that can build the task from its brief; on a node whose review runs on `strong`, name `strong` after it, so the fix of what that review rejects runs there. The first of a node's frontmatter `review_models` names its review's model; with none, the review of a sensitive node, a plan and a spec runs on `strong`, and any other on the tier that implemented the task. `requires` names what the agent must reach, such as `figma`.
 

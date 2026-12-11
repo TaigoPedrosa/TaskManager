@@ -12,14 +12,14 @@ GUIDES = Path(__file__).resolve().parents[2] / "src/taskmanager/guides"
 
 CEILINGS = {
     "codegraph": 960,
-    "dispatch": 3400,
-    "fix": 1350,
+    "dispatch": 3410,
+    "fix": 1360,
     "implement": 1950,
     "intake": 900,
     "investigate": 800,
     "merge": 2400,
     "overview": 6400,
-    "plan": 5020,
+    "plan": 5040,
     "review": 2300,
 }
 

@@ -46,7 +46,9 @@ class ClaimsSync(ClaimsCore):
         lacks both the carrier's landed branch and the source. Only the dependency's code
         triggers a sync, never the source merely moving on; a repository without the carrier's
         branch has nothing to sync. A carrier landed with an empty diff is on the source's tree
-        but not its history, so the base holding the source is what ends its sync."""
+        but not its history, so the base holding the source is what ends its sync. A carrier
+        squashed onto the target is never an ancestor of it, so a base that already holds every
+        change of the carrier's branch is up to date."""
         units: list[tuple[str, str, str]] = []
         fetched: set[tuple[str, str]] = set()
         for source, base, carrier in pairs:
@@ -68,6 +70,7 @@ class ClaimsSync(ClaimsCore):
                     present
                     and not gitops.is_ancestor(repo_dir, carried, base_branch)
                     and not gitops.is_ancestor(repo_dir, source_ref, base_branch)
+                    and not gitops.holds_nothing_past(repo_dir, base_branch, carried)
                     and unit not in units
                 ):
                     units.append(unit)

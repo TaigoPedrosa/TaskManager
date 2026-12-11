@@ -5,6 +5,7 @@ from lifecycle_estate import (
     add,
     attach_landing,
     branch_at,
+    commit,
     gated,
     git,
     make_estate,
@@ -123,5 +124,24 @@ def test_a_carrier_already_in_the_base_starts_no_sync(tmp_path: Path) -> None:
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Y")
     branch_at(claims.root / "api", "tm/P")
+
+    assert units(claims, "X") == []
+
+
+def test_a_peer_squashed_onto_the_target_before_the_plan_was_cut_starts_no_sync(
+    tmp_path: Path,
+) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "P", NodeKind.PLAN, review=True, fix=True)
+    add(claims, "Y", status=Status.LANDED, files=["f.py"])
+    add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
+    repo = claims.root / "api"
+    branch_at(repo, "tm/Y")
+    scratch = tmp_path / "y"
+    git(repo, "worktree", "add", "-q", str(scratch), "tm/Y")
+    commit(scratch, "f.py", "Y\n", "Y: f.py")
+    push_main(repo, "f.py", "Y\n")
+    branch_at(repo, "tm/P")
+    push_main(repo, "other.py", "unrelated\n")
 
     assert units(claims, "X") == []

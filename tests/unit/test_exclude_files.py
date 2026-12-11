@@ -47,7 +47,17 @@ def test_select_with_the_excluded_node_ordered_last_still_holds_the_other(
     assert w.held == ["A: declared_files overlap B", "B: excluded by args"]
 
 
-def test_select_with_an_excluded_review_reserves_no_files(memory_estate: DatabaseManager) -> None:
+def test_an_excluded_review_reserves_no_files(memory_estate: DatabaseManager) -> None:
+    world = Estate(memory_estate)
+    world.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": ["api/shared.py"]})
+    candidates_module = sys.modules["taskmanager.engine.selection.candidates"]
+
+    assert candidates_module._reserved(["A"], world.snap(), only_claimable=True) == {}
+
+
+def test_an_excluded_review_does_not_free_a_fix_from_the_file_wait(
+    memory_estate: DatabaseManager,
+) -> None:
     world = Estate(memory_estate)
     world.add("A", status=Status.IMPLEMENTED, frontmatter={"declared_files": ["api/shared.py"]})
     world.add(
