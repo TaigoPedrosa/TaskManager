@@ -32,9 +32,8 @@ def no_traceback(res: Result) -> None:
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    assert tm(tmp_path, "init").exit_code == 0
-    return tmp_path
+def root(fresh_estate: Path) -> Path:
+    return fresh_estate
 
 
 PLAN_YAML = """\

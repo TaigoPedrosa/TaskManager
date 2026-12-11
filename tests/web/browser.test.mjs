@@ -331,3 +331,19 @@ for (const signal of ['SIGKILL', 'SIGTERM']) {
     });
   }
 }
+
+test('a browser run leaves nothing in TMPDIR', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 't-'));
+  try {
+    const script = `import { openPage } from ${JSON.stringify(new URL('./browser.mjs', import.meta.url).href)};
+      const shared = await openPage({ html: '<p>x</p>' });
+      const own = await openPage({ html: '<p>y</p>', own: true });
+      await own.close();
+      await shared.close();
+      process.exit(0);`;
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, TMPDIR: tmp }, encoding: 'utf8', timeout: 60000 });
+    assert.equal(run.status, 0, run.stderr);
+    await waitFor(() => readdirSync(tmp).length === 0, `${tmp} to be empty`, 5000).catch(() => {});
+    assert.deepEqual(readdirSync(tmp), []);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
