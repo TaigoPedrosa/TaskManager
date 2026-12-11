@@ -4,9 +4,11 @@ For the agent holding a node's `fix` step, which is done when every open finding
 
 ## 1. The claim
 
-Without a claim in your prompt, `tm task start <node-id> --agent <name> --session <id>` prints one: edit only in its worktree, and read a `base` outside `tm/` as `<remote>/<base>` where `remotes` names a remote. A plan or spec whose review ran on its landed target continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from; the minor findings of an approved node are fixed the same way.
+Without a claim in your prompt, `tm task start <node-id> --agent <name> --session <id>` prints one; edit only in its worktree, and read a `base` outside `tm/` as `<remote>/<base>` where `remotes` names a remote. A plan or spec whose review ran on its landed target continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from; the minor findings of an approved node are fixed the same way.
 
-The worktree may be sparse: `git sparse-checkout list` prints the cone `sparse` names. Before reading or writing outside it, run `git sparse-checkout add <dir>`; never `set` or `disable`.
+A fix waits on a started node's declared files as an implement does.
+
+The worktree may be sparse: `git sparse-checkout list` prints the cone `sparse` names. Before touching a path outside it, run `git sparse-checkout add <dir>`; never `set` or `disable`.
 
 ## 2. Read the assignment
 
@@ -32,7 +34,7 @@ A fix lands unread, except that a sensitive node's, and any node's that disputes
 - **Dispute** what the code or the brief refutes, or what no longer reproduces, and leave the code: `tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence "<what was read or run>"`. One `--evidence` holds it all, for a reviewer with no brief: the brief's line or the decision's answer quoted, and for something claimed absent the search and its range.
 - **Leave open** what neither the brief nor the code settles, and a break that is real although the code does what the brief orders: that is the owner's decision, unless the brief or a decision in its `decisions:` already rules on it, which you then follow. Answer the rest, then release on it (§6). A finding's `ruling` in `tm finding list` is the owner's: `upheld` stays open and blocking, so fix it; tm refuses to dispute a ruled one.
 
-Every behaviour a fix changes is held by a test that runs the code (reading source text is no test) and that you saw fail for the finding's reason without the fix and pass with it: what a failed landing left red, else one written first. A fix that changes no behaviour (a name, a comment, dead code) needs none. A test or a verification itself changes only when a finding is about it, or it asserts the old state of what the brief or a finding you close changes, and is proved likewise, seen red with its behaviour broken. Replace a verification with `tm verify replace <node-id> <id> --finding <n> --type <type> --target <target> --pattern <pattern> --agent <name> --token <token>` (the id `tm verify list <node-id>` prints).
+Every behaviour a fix changes is held by a test that runs the code and that you saw fail for the finding's reason without the fix and pass with it: what a failed landing left red, else one written first. A fix that changes no behaviour (a name, a comment, dead code) needs none. A test or a verification itself changes only when a finding is about it, or it asserts the old state of what the brief or a finding you close changes, and is proved likewise, seen red with its behaviour broken. Replace a verification with `tm verify replace <node-id> <id> --finding <n> --type <type> --target <target> --pattern <pattern> --agent <name> --token <token>` (the id `tm verify list <node-id>` prints).
 
 A fix changes only paths in its node's `declared_files`: declare another before editing it with `tm task declare <node-id> --add <path> --agent <name> --token <token>`, refused naming a task that declares it (release on that node, §6).
 
@@ -45,9 +47,9 @@ tm verify run <node-id> --ref tm/<node-id>
 tm task heartbeat <node-id> --agent <name> --token <token> -- <command>
 ```
 
-The first runs the node's verifications on the branch's last commit and stores each result with it: `tm task complete` refuses unless every row its landing runs has a passing result at the branch's tip. A `tree: true` row runs in a detached worktree of the ref; any other `test_command` runs from the tm root with the ref only in `TM_VERIFY_REF`. Exit 2 says the node has none. A container's rows are its own and every descendant task's, which its landing and this command both run. Beyond verifications, run the tests the fix can break, never the suite: tm runs the gate before the work leaves the `tm/` branches. A verification, or a test red on the branch and green on its base, that you cannot turn green is a release (§6), never a note.
+The first runs the node's verifications on the branch's last commit and stores each result with it: `tm task complete` refuses unless every row its landing runs has a passing result at the branch's tip. A `tree: true` row runs in a detached worktree of the ref; any other `test_command` runs from the tm root with the ref only in `TM_VERIFY_REF`. Exit 2 says the node has none. A container's rows are its own and every descendant task's, which its landing and this command both run. Beyond verifications, run the tests the fix can break, never the suite; tm runs the gate before the work leaves the `tm/` branches. A verification, or a test red on the branch and green on its base, that you cannot turn green is a release (§6), never a note.
 
-The claim is a lease that lasts {{lease_ttl.fix}} seconds (`lease_ttl.fix`). Every command here passes `--agent <name> --token <token>`, which tm requires and which renews the lease; the second form extends it while a wrapped build or test runs. With `--detach` a job does that and prints its id: `tm job status <job> --wait <seconds>` and `tm job log <job>` read it. Never end your turn while a command you started still runs: nothing resumes you.
+The claim is a lease that lasts {{lease_ttl.fix}} seconds (`lease_ttl.fix`). Every command here passes `--agent <name> --token <token>`, which tm requires and which renews the lease; the second form extends it while a wrapped build or test runs. `--detach` prints a job id: `tm job status <job> --wait <seconds>` and `tm job log <job>` read it. Never end your turn while a command you started still runs: nothing resumes you.
 
 ## 5. Record and close
 

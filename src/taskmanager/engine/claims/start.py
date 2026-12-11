@@ -38,7 +38,7 @@ from taskmanager.engine.decisions import open_failed_decision
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.routing import model_for, resolve
 from taskmanager.engine.selection.holds_before import parked_job_decisions
-from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors
+from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors, with_cycle
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.verification import TreeIndexError, indexed_tree
 
@@ -62,9 +62,10 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         reason = self._condition_reason(node, snap, action)
         if reason is not None:
             return reason
-        return selection.blocked_reason_after_condition(
+        reason = selection.blocked_reason_after_condition(
             node, snap, action, repo_order=self.config.repo_order
         )
+        return None if reason is None else with_cycle(snap, node.id, reason)
 
     def gate_unproved(self, node: Node, snap: Snapshot) -> str | None:
         """Why the first claim under `node`'s spec waits: a repository the spec names has no

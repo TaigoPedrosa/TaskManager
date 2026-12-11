@@ -303,6 +303,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         NodeRelation(source_id="SPEC", target_id="PLAN", relation_type=RelationType.CONTAINS)
     )
     shared_path = "src/shared/module.py"
+    leased_only_path = "src/shared/leased_only.py"
 
     def add_task(task_id: str, status: Status, repo: str = "core", **fields: Any) -> None:
         node_repo.save_node(
@@ -342,7 +343,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         Status.REVIEWED,
         repo="web",
         outcome=Outcome.REJECT,
-        frontmatter={"declared_files": [shared_path]},
+        frontmatter={"declared_files": [leased_only_path]},
     )
     node_repo.save_node(
         Node(id="DECISION", kind=NodeKind.DECISION, title="Which way?", status=DecisionStatus.OPEN)
@@ -379,7 +380,10 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
     )
     assert RuntimeRepository(db_mgr).claim(
         lease,
-        [FileLock(file_path=locked_key("web", shared_path), task_id="T-IMPLEMENTING")],
+        [
+            FileLock(file_path=locked_key("web", path), task_id="T-IMPLEMENTING")
+            for path in (shared_path, leased_only_path)
+        ],
         claimed,
     )
     _add_container_graphs(node_repo)

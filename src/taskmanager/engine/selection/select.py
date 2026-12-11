@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from taskmanager.core.status import Action
 from taskmanager.engine.selection.candidates import Candidate, _reserved
 from taskmanager.engine.selection.holds_after import _locked_files
+from taskmanager.engine.snapshot import closes_knot, cycle_text
 from taskmanager.engine.stepgraph import Snapshot, migration_holders
 
 
@@ -71,6 +72,8 @@ def select(
     taken = _reserved(exclude, snap, only_claimable=True)
     for path, owner in _reserved(reserved, snap).items():
         taken[path] = owner
+    # Whoever this wave starts, or another run is about to, counts as started for the check.
+    starting = list(dict.fromkeys(taken.values()))
     chain_holders: dict[str, dict[str, str]] = {}
     free = dict(tier_free)
     waiting = 0
@@ -95,6 +98,10 @@ def select(
         overlapping = list(dict.fromkeys(taken[path] for path in files if path in taken))
         if overlapping:
             why.append(f"declared_files overlap {', '.join(overlapping)}")
+        if cand.action == Action.IMPLEMENT and starting:
+            closing = closes_knot(snap, node, starting)
+            if closing is not None:
+                why.append(f"starting it closes a wait cycle: {cycle_text(closing[1])}")
         tier = tier_of(cand.model, strong)
         if free.get(tier, 1) <= 0:
             why.append(f"no free {tier}-model slot")
@@ -116,6 +123,7 @@ def select(
                 "job": cand.job,
             }
         )
+        starting.append(node.id)
         for path in files:
             taken.setdefault(path, node.id)
         if tier in free:

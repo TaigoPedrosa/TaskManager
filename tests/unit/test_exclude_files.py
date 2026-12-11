@@ -57,8 +57,8 @@ def test_select_with_an_excluded_review_reserves_no_files(memory_estate: Databas
         frontmatter={"declared_files": ["api/shared.py"]},
     )
     w = wave(world, exclude=("A",))
-    assert chosen(w) == [("B", "fix")]
-    assert w.held == ["A: excluded by args"]
+    assert chosen(w) == []
+    assert w.held == ["B: declared files wait on A to land", "A: excluded by args"]
 
 
 def test_select_scoped_to_one_spec_holds_a_node_sharing_a_file_with_an_excluded_node_of_another(

@@ -8,7 +8,7 @@ from taskmanager.db.cache_repo import _command_hash
 from taskmanager.db.node_repo import declared_files_of
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.selection.holds_before import blocked_reason_before_condition
-from taskmanager.engine.snapshot import SnapshotBuilder, file_holders
+from taskmanager.engine.snapshot import SnapshotBuilder, closes_knot, cycle_text, file_holders
 from taskmanager.engine.stepgraph import Snapshot
 
 
@@ -90,6 +90,8 @@ def blocked_reason_after_condition(
     holders = file_holders(snap, node)
     if holders:
         return f"declared files wait on {', '.join(holders)} to land"
+    if action == Action.IMPLEMENT and (closing := closes_knot(snap, node)) is not None:
+        return f"starting it closes a wait cycle: {cycle_text(closing[1])}"
     return None
 
 

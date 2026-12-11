@@ -2,11 +2,14 @@
 
 from taskmanager.core import lifecycle
 from taskmanager.core.models import Lease
-from taskmanager.core.status import Action, JobState, Status
+from taskmanager.core.status import EXITS, Action, JobState, Status
 from taskmanager.engine import git as gitops
-from taskmanager.engine.chains import TOP, meeting, sync_pairs
+from taskmanager.engine.chains import TOP, landing_chain, meeting, satisfied, sync_pairs
 from taskmanager.engine.claims.core import ClaimsCore, SyncPair
+from taskmanager.engine.snapshot import lock_index
 from taskmanager.engine.stepgraph import Snapshot
+
+_UNLANDED = frozenset({Status.READY}) | EXITS
 
 
 class ClaimsSync(ClaimsCore):
@@ -14,7 +17,7 @@ class ClaimsSync(ClaimsCore):
         """(source, base, carrier) per merge a claim of `node_id` may need: the carrier is the
         node whose landing put the dependency's code on the source."""
         pairs: list[SyncPair] = []
-        for dep in snap.inherited_edges(node_id):
+        for dep in [*snap.inherited_edges(node_id), *self._file_peers(node_id, snap)]:
             if not isinstance(snap.status(dep), Status):
                 continue
             carrier = meeting(snap, node_id, dep)
@@ -22,6 +25,21 @@ class ClaimsSync(ClaimsCore):
                 if (source, base, carrier) not in pairs:
                     pairs.append((source, base, carrier))
         return pairs
+
+    @staticmethod
+    def _file_peers(node_id: str, snap: Snapshot) -> list[str]:
+        """The started nodes declaring a file `node_id` locks whose landing has freed it from the
+        file wait: their code is on a branch it builds on and must reach each base in between."""
+        sets, index = lock_index(snap)
+        own = {node_id, *snap.descendants(node_id)}
+        peers = {nid for key in sets[node_id] for nid in index.get(key, ())} - own
+        return sorted(
+            peer
+            for peer in peers
+            if snap.status(peer) not in _UNLANDED
+            and not any(snap.status(x) in EXITS for x in landing_chain(snap, peer))
+            and satisfied(snap, node_id, peer)
+        )
 
     def sync_units(self, pairs: list[SyncPair]) -> list[tuple[str, str, str]]:
         """(source ref, base branch, repository) for each pair and repository where the base

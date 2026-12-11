@@ -17,7 +17,7 @@ from taskmanager.cli.common import (
     _RefusingImporter,
 )
 from taskmanager.core.enums import ImportFormat, LedgerCommand
-from taskmanager.engine.shape import cross_plan_edges, spec_shapes
+from taskmanager.engine.shape import cross_plan_edges, file_overlaps, spec_shapes
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.renderers.importers import BulkImporter
 
@@ -120,3 +120,8 @@ def import_cmd(
         sys.stdout.write(
             f"crosses plans: {edge.owner} waits on all of {edge.plan} through {edge.through}\n"
         )
+    try:
+        for line in file_overlaps(snapshot, touched):
+            sys.stdout.write(f"{line}\n")
+    except Exception as exc:  # noqa: BLE001 -- the import has committed; a report must not fail it
+        sys.stdout.write(f"overlaps not computed: {exc}\n")

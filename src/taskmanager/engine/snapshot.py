@@ -3,16 +3,20 @@ from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import cache, partial
+from hashlib import sha256
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final, Literal
 
 from taskmanager.core.display import Facts, display_status, phase
 from taskmanager.core.enums import CONTAINERS, NodeKind, RelationType, VerificationType
-from taskmanager.core.lifecycle import Cycle, next_action
+from taskmanager.core.lifecycle import Cycle, LifecycleError, claim, next_action
 from taskmanager.core.models import Finding, LedgerEvent, Node
 from taskmanager.core.rollup import rollup
 from taskmanager.core.status import (
     EXITS,
+    IN_STEP,
+    ON_TARGET,
+    SET_ASIDE,
     Action,
     ConditionStage,
     DecisionStatus,
@@ -33,7 +37,7 @@ from taskmanager.db.node_repo import (
 )
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive
-from taskmanager.engine.chains import landing_chain, satisfied
+from taskmanager.engine.chains import landing_chain, meeting, satisfied
 from taskmanager.engine.config import ConfigStore, ProjectConfig
 from taskmanager.engine.rows import row_refusal
 from taskmanager.engine.stepgraph import SnapNode, Snapshot, migration_holders
@@ -537,20 +541,34 @@ def chain_holder(snapshot: Snapshot, node: Node) -> str | None:
     return migration_holders(snapshot, node.target_repo or "").get(node.id)
 
 
+def lock_index(snapshot: Snapshot) -> tuple[dict[str, frozenset[str]], dict[str, list[str]]]:
+    """Every node's lock set and, for each file key, the ids of the nodes whose set holds it, built
+    in one pass the first time a snapshot is asked and kept for its life."""
+    if snapshot._lock_sets is None:
+        sets = {nid: frozenset(SnapshotBuilder.lock_set(nid, snapshot)) for nid in snapshot.nodes}
+        for nid, keys in sets.items():
+            for key in keys:
+                snapshot._file_index.setdefault(key, []).append(nid)
+        snapshot._lock_sets = sets
+    return snapshot._lock_sets, snapshot._file_index
+
+
 def file_holders(snapshot: Snapshot, node: Node) -> list[str]:
-    """The started nodes an implement of `node` waits behind because they declare one of its
-    files: a branch cut before their code reaches one `node` builds on misses their change to it.
-    A lease locks the files only while its step runs, so this holds through review and landing."""
-    if next_action(cycle_in(snapshot, node)) != Action.IMPLEMENT:
+    """The started nodes an implement or fix of `node` waits behind because they declare one of
+    its files: a branch cut before their code reaches one `node` builds on misses their change to
+    it. A lease locks the files only while its step runs, so this holds through review and landing."""
+    if next_action(cycle_in(snapshot, node)) not in _LOCKING:
         return []
-    mine = set(SnapshotBuilder.lock_set(node.id, snapshot))
+    sets, index = lock_index(snapshot)
+    # A fix claims a node that already holds its files, and a container's subtree is its own work.
+    own = {node.id, *snapshot.descendants(node.id)}
+    candidates = {nid for key in sets[node.id] for nid in index.get(key, ())} - own
     return sorted(
         other.id
-        for other in snapshot.nodes.values()
+        for other in (snapshot.nodes[nid] for nid in candidates)
         # A container's lock set is its children's files, so its children answer for them.
         if other.kind not in CONTAINERS
         and other.status != Status.READY
-        and mine.intersection(SnapshotBuilder.lock_set(other.id, snapshot))
         # Code parked on a branch that was set aside never reaches a target, so it holds nothing.
         and not any(snapshot.status(x) in EXITS for x in landing_chain(snapshot, other.id))
         and not satisfied(snapshot, node.id, other.id)
@@ -571,7 +589,7 @@ def children_holders(snapshot: Snapshot, node: Node) -> list[str]:
     ]
     held: list[str] = []
     for child in unfinished:
-        work = waits_on(snapshot, data.nodes[child])[0]
+        work = base_waits(snapshot, data.nodes[child])[0]
         if not work:
             return []
         held += [h for h in work if h not in held]
@@ -591,6 +609,102 @@ def landing_next(snapshot: Snapshot, node: Node) -> bool:
 def waits_on(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
     """The work `node` waits to see landed and the open decisions it waits on, its containers'
     edges and its migration chain included: every reason its display blocks on, by name."""
+    work, decisions = base_waits(snapshot, node)
+    closing = closes_knot(snapshot, node)
+    if closing is not None:
+        work = [*work, *(t for t in closing[0] if t not in work)]
+    return work, decisions
+
+
+def _claimed_copy(snapshot: Snapshot, node: Node) -> Snapshot:
+    """`snapshot` with `node` at the status its next claim gives it, as `next_step` builds it."""
+    claimed = claim(cycle_in(snapshot, node))
+    started = replace(
+        snapshot.nodes[node.id], status=claimed.status, claimed_from=claimed.claimed_from
+    )
+    return replace(snapshot, nodes={**snapshot.nodes, node.id: started})
+
+
+def _start_waits(snapshot: Snapshot, node: Node) -> dict[str, str]:
+    """The waits a start of `node` would add: each READY task whose files meet `node`'s and that
+    `node`'s landing has yet to satisfy, mapped to the node whose landing ends its wait. Only a
+    node sharing a file with a READY task or writing a migration can add any."""
+    if node.kind in CONTAINERS or next_action(cycle_in(snapshot, node)) != Action.IMPLEMENT:
+        return {}
+    sets, index = lock_index(snapshot)
+    added: dict[str, str] = {}
+    waiters = {nid for key in sets.get(node.id, ()) for nid in index.get(key, ())} - {node.id}
+    for nid in sorted(waiters):
+        other = snapshot.nodes[nid]
+        if (
+            other.kind not in CONTAINERS
+            and other.status == Status.READY
+            and not satisfied(snapshot, nid, node.id)
+        ):
+            added[nid] = meeting(snapshot, nid, node.id)
+    if snapshot.nodes[node.id].writes_migration:
+        after = _claimed_copy(snapshot, node)
+        for writer, holder in migration_holders(after, node.target_repo or "").items():
+            if holder == node.id and snapshot.nodes[writer].status == Status.READY:
+                added.setdefault(writer, meeting(snapshot, writer, node.id))
+    return added
+
+
+def closes_knot(
+    snapshot: Snapshot, node: Node, starting: Collection[str] = ()
+) -> tuple[list[str], list[str]] | None:
+    """The READY tasks a start of `node` would make wait on it and the cycle those waits would
+    close, each id followed by the node it waits on and the first repeated at the end; None when
+    the start closes none. `starting` names nodes a wave has already decided to start: their waits
+    count as held, so two starts that are harmless alone cannot close a cycle together."""
+    if node.kind == NodeKind.DECISION or node.id not in snapshot.nodes:
+        return None
+    if base_waits(snapshot, node)[0]:
+        return None
+    added: dict[str, str] = {}
+    nodes = snapshot.graph_data().nodes
+    for starter in (*(s for s in starting if s in nodes), node.id):
+        for waiter, met in _start_waits(snapshot, nodes[starter]).items():
+            if waiter not in starting:
+                added.setdefault(waiter, met)
+    if not added:
+        return None
+    graph = {nid: set(on) for nid, on in wait_graph(snapshot).items()}
+    for starter in (*starting, node.id):
+        if starter in graph:
+            graph[starter] = set()
+    for waiter, met in added.items():
+        graph.setdefault(waiter, set()).add(met)
+    loops = {w: path for w in sorted(added) if (path := _shortest_path(graph, added[w], w))}
+    if not loops:
+        return None
+    first = next(iter(loops))
+    return list(loops), [first, *loops[first]]
+
+
+def _shortest_path(graph: dict[str, set[str]], start: str, goal: str) -> list[str] | None:
+    """The fewest-step path from `start` to `goal` along `graph`, both included; None when
+    `goal` is out of reach."""
+    came: dict[str, str | None] = {start: None}
+    frontier = [start]
+    while frontier:
+        following: list[str] = []
+        for current in frontier:
+            if current == goal:
+                path = [current]
+                while (previous := came[path[-1]]) is not None:
+                    path.append(previous)
+                return path[::-1]
+            for succ in sorted(graph.get(current, ())):
+                if succ not in came:
+                    came[succ] = current
+                    following.append(succ)
+        frontier = following
+    return None
+
+
+def base_waits(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
+    """The waits the graph itself holds on `node`, before any a start of `node` would add."""
     if node.id not in snapshot.nodes or node.kind == NodeKind.DECISION:
         return [], []
     # Read only for a node with a landing edge of its own: the cycle costs a subtree walk.
@@ -613,3 +727,137 @@ def waits_on(snapshot: Snapshot, node: Node) -> tuple[list[str], list[str]]:
 def phase_of(node: Node) -> str | None:
     status = stored_status(node)
     return phase(status).value if isinstance(status, Status) else None
+
+
+_NO_WAITS = IN_STEP | EXITS | ON_TARGET
+
+
+def wait_graph(snapshot: Snapshot) -> dict[str, set[str]]:
+    """For each node the lifecycle can read, the nodes whose landing it waits for: the meeting
+    node of each work entry `base_waits` names, and a container's counted children not yet
+    complete. A node in a step, or finished, waits on nothing, so only held nodes sit in a knot."""
+    if snapshot._waits is None:
+        waits: dict[str, set[str]] = {}
+        for nid, node in snapshot.graph_data().nodes.items():
+            if node.kind == NodeKind.DECISION:
+                continue
+            if node.status in _NO_WAITS:
+                waits[nid] = set()
+                continue
+            try:
+                work, _ = base_waits(snapshot, node)
+            except LifecycleError:
+                continue
+            on = {meeting(snapshot, nid, entry) for entry in work}
+            if node.kind in CONTAINERS:
+                on.update(
+                    c
+                    for c in snapshot.children(nid)
+                    if snapshot.status(c) not in SET_ASIDE | {Status.COMPLETED}
+                )
+            waits[nid] = on - {nid}
+        snapshot._waits = {nid: {t for t in on if t in waits} for nid, on in waits.items()}
+        snapshot._knots = _components(snapshot._waits)
+        for knot in snapshot._knots:
+            for nid in knot:
+                snapshot._cycles[nid] = _shortest_cycle(snapshot._waits, nid, knot)
+    return snapshot._waits
+
+
+def wait_knots(snapshot: Snapshot) -> list[frozenset[str]]:
+    """The groups of more than one node that wait on one another, by smallest id."""
+    wait_graph(snapshot)
+    return list(snapshot._knots)
+
+
+def knot_cycle(snapshot: Snapshot, node_id: str) -> list[str] | None:
+    """The shortest cycle through `node_id` inside its knot, each id followed by the node it
+    waits on and the first repeated at the end; None outside a knot."""
+    wait_graph(snapshot)
+    cycle = snapshot._cycles.get(node_id)
+    return None if cycle is None else list(cycle)
+
+
+def knot_hash(knot: Collection[str]) -> str:
+    return sha256(",".join(sorted(knot)).encode()).hexdigest()[:12]
+
+
+def cycle_text(cycle: Sequence[str]) -> str:
+    return " <- ".join(cycle)
+
+
+def with_cycle(snapshot: Snapshot, node_id: str, reason: str) -> str:
+    """`reason`, and the cycle `node_id` sits in when it sits in one; a reason that names a
+    cycle already is left as it is."""
+    cycle = knot_cycle(snapshot, node_id)
+    if cycle is None or "; wait cycle " in reason:
+        return reason
+    knot = next(k for k in snapshot._knots if node_id in k)
+    return f"{reason}; wait cycle {knot_hash(knot)}: {cycle_text(cycle)}"
+
+
+def _components(graph: dict[str, set[str]]) -> list[frozenset[str]]:
+    """Tarjan's strongly connected components of more than one node, iteratively, so a long
+    chain of waits never meets the recursion limit."""
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    found: list[frozenset[str]] = []
+    for root in sorted(graph):
+        if root in index:
+            continue
+        index[root] = low[root] = len(index)
+        stack.append(root)
+        on_stack.add(root)
+        work = [(root, iter(sorted(graph[root])))]
+        while work:
+            node, successors = work[-1]
+            advanced = False
+            for succ in successors:
+                if succ not in index:
+                    index[succ] = low[succ] = len(index)
+                    stack.append(succ)
+                    on_stack.add(succ)
+                    work.append((succ, iter(sorted(graph[succ]))))
+                    advanced = True
+                    break
+                if succ in on_stack:
+                    low[node] = min(low[node], index[succ])
+            if advanced:
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                members = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    members.append(member)
+                    if member == node:
+                        break
+                if len(members) > 1:
+                    found.append(frozenset(members))
+    return sorted(found, key=min)
+
+
+def _shortest_cycle(graph: dict[str, set[str]], start: str, knot: frozenset[str]) -> list[str]:
+    """Breadth first from `start` back to itself, inside `knot`."""
+    came: dict[str, str] = {}
+    frontier = [start]
+    while frontier:
+        following: list[str] = []
+        for node in frontier:
+            for succ in sorted(graph[node] & knot):
+                if succ == start:
+                    path = [node]
+                    while path[-1] != start:
+                        path.append(came[path[-1]])
+                    return [*reversed(path), start]
+                if succ not in came:
+                    came[succ] = node
+                    following.append(succ)
+        frontier = following
+    return [start]

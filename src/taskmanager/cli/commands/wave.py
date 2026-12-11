@@ -13,6 +13,7 @@ from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.discovery import discover, djb2
 
 _RUN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_CYCLE_IDS = re.compile(r"(?<=; wait cycle [0-9a-f]{12}): .*$")
 
 
 def _run_id(run: str | None) -> str | None:
@@ -131,7 +132,8 @@ def wave_discover(
     ]
     # A held reason can quote free text, such as a condition's --needs, and the caller reads one
     # record per line.
-    out += [f"H {' '.join(held.split())}" for held in data.get("held", [])]
+    # and a cycle's ids stay in the payload: the line the caller checksums carries its hash only.
+    out += [f"H {_CYCLE_IDS.sub('', ' '.join(held.split()))}" for held in data.get("held", [])]
     out.append(f"W {data.get('waiting_for_slot', 0)}")
     sys.stdout.write("\n".join(out) + "\n")
 

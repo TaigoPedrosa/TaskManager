@@ -55,7 +55,7 @@ from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
 
-VARIANTS = ("empty", "full", "overflow")
+VARIANTS = ("empty", "full", "overflow", "waitcycle")
 # The implement lease the held run's backdated heartbeat outlives; long enough that the one
 # still implementing outlasts any seed and read.
 LEASE_SECONDS = 600
@@ -437,10 +437,33 @@ def overflow(s: Seed) -> None:
     )
 
 
+def waitcycle(s: Seed) -> None:
+    """Specs A and B on one target, A1 started: starting B2 would close a wait cycle, so B2
+    waits on A2 as a `closes` blocker."""
+    base(s)
+    for spec in ("A", "B"):
+        s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
+        s.tm(
+            "plan", "add", f"Plan {spec}", "--spec", spec, "--slug", "P", "--no-review", "--no-fix"
+        )
+    for spec, slug, file in (("A", "1", "f"), ("A", "2", "g"), ("B", "1", "f"), ("B", "2", "g")):
+        s.add(
+            f"{spec}-P",
+            slug,
+            f"{spec}{slug} edits {file}",
+            "--no-review",
+            "--no-fix",
+            "--set",
+            f'declared_files=["{file}"]',
+        )
+    s.claim("A-P-1")
+
+
 BUILDERS: dict[str, Callable[[Seed], None]] = {
     "empty": empty,
     "full": full,
     "overflow": overflow,
+    "waitcycle": waitcycle,
 }
 
 

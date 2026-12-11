@@ -271,6 +271,7 @@ const MAP_CSS = `
 .bk-children{outline:2px dashed var(--needs)}
 .bk-chain{outline:2px dashed var(--held)}
 .bk-landing{outline:3px double var(--needs)}
+.bk-closes{outline:2px solid var(--red);box-shadow:0 0 0 4px var(--bg),0 0 0 6px var(--red)}
 .mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}

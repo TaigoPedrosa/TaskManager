@@ -44,6 +44,7 @@ from taskmanager.engine.simulate import simulate
 from taskmanager.engine.snapshot import (
     chain_holder,
     children_holders,
+    closes_knot,
     cycle_in,
     stored_status,
     waits_on,
@@ -251,14 +252,19 @@ def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
     """What `node` waits on as `[id, kind]`, in the order `tm task get` prints `blocked_by`:
     `edge` its own dependency (a missing one first), `inherited` one of a container above it,
     `chain` its repository's migration holder, `children` outside work holding every unfinished
-    child of a container, `overlap` a holder of a file it declares."""
+    child of a container, `overlap` a holder of a file it declares, `closes` a READY task that
+    starting the node would make wait on it, closing a wait cycle."""
     snap = store.snap
     work, _ = waits_on(snap, node)
+    closing = closes_knot(snap, node)
+    closes = set(closing[0]) if closing else set()
     owners = snap.edge_owners(node.id)
     holder = chain_holder(snap, node)
     held_children = children_holders(snap, node)
 
     def kind(dep: str) -> str:
+        if dep in closes:
+            return "closes"
         if dep in owners:
             return "edge" if owners[dep] == node.id else "inherited"
         if dep == holder:

@@ -37,7 +37,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.chains import landing_chain
-from taskmanager.engine.snapshot import SnapshotBuilder, stored_status, waits_on
+from taskmanager.engine.snapshot import SnapshotBuilder, knot_cycle, stored_status, waits_on
 from taskmanager.renderers.markdown import MarkdownRenderer
 
 
@@ -196,6 +196,7 @@ def task_get(
                 ],
                 "blocked_by": [d for d, n in deps.items() if n is None] + waiting,
                 "awaiting_decisions": awaiting,
+                "wait_cycle": knot_cycle(snapshot, task_id),
                 "conditions": [
                     c.model_dump(mode="json", exclude={"node_id"})
                     for c in node_repo.get_conditions(task_id)
@@ -244,6 +245,9 @@ def task_get(
     if verifications:
         v_str = ", ".join(f"{v.verification_type.value}:{v.target_path}" for v in verifications)
         print(f"[bold]Verifications:[/] {escape(v_str)}")
+    cycle = knot_cycle(snapshot, task_id)
+    if cycle:
+        print(f"[bold]Wait cycle:[/] {escape(' <- '.join(cycle))}")
 
 
 def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:

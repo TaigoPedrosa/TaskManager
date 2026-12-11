@@ -15,7 +15,7 @@ from taskmanager.engine.selection.holds_after import (
     ungated_reason,
 )
 from taskmanager.engine.selection.holds_before import open_decisions, parked_job_decisions
-from taskmanager.engine.snapshot import apply_cycle, cycle_in
+from taskmanager.engine.snapshot import apply_cycle, cycle_in, with_cycle
 from taskmanager.engine.stepgraph import Snapshot
 
 OWNERS_FAILED = "FAILED, the owner's: tm task reopen or abandon"
@@ -114,6 +114,10 @@ def candidates(
     found: list[Candidate] = []
     held: list[str] = []
     data = snap.graph_data()
+
+    def hold(node_id: str, reason: str) -> None:
+        held.append(f"{node_id}: {with_cycle(snap, node_id, reason)}")
+
     for node in data.nodes.values():
         if node.kind == NodeKind.DECISION or not _in_scope(snap, node, specs):
             continue
@@ -126,7 +130,7 @@ def candidates(
                 job_action = Action.MERGE if waiting.kind == JobKind.LAND else Action.SYNC
                 decisions = parked_job_decisions(snap, node.id, waiting)
                 if decisions:
-                    held.append(f"{node.id}: awaiting decision {', '.join(decisions)}")
+                    hold(node.id, f"awaiting decision {', '.join(decisions)}")
                     continue
                 found.append(Candidate(node, job_action, models.merge, waiting.id, [waiting.repo]))
             continue
@@ -136,24 +140,24 @@ def candidates(
             action, model = step(node, snap)
         except LifecycleError as exc:
             # One node the lifecycle cannot read must not stop the wave for every other node.
-            held.append(f"{node.id}: {exc}")
+            hold(node.id, str(exc))
             continue
         if action is None or model is None:
             if node.status == Status.FAILED and not _awaiting_decision(snap, node.id):
-                held.append(f"{node.id}: {OWNERS_FAILED}")
+                hold(node.id, OWNERS_FAILED)
             continue
         reason = blocked_reason(node, snap, action)
         if reason is not None:
-            held.append(f"{node.id}: {reason}")
+            hold(node.id, reason)
             continue
         repos = repos_of(snap, node.id, repo_order)
         ungated = None if gated is None else ungated_reason(repos, gated)
         if ungated is not None:
-            held.append(f"{node.id}: {ungated}")
+            hold(node.id, ungated)
             continue
         gate = None if unproved is None else unproved(node, snap)
         if gate is not None:
-            held.append(f"{node.id}: {gate}")
+            hold(node.id, gate)
             continue
         found.append(Candidate(node, action, model, None, repos))
     return sorted(found, key=lambda c: (_STAGE[c.action], -c.node.priority, c.node.id)), held

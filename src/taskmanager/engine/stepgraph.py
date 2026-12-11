@@ -65,6 +65,22 @@ class Snapshot:
     _descendants_cache: dict[str, list[str]] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
+    # Each node's lock set and the nodes holding each file, read together so one pass fills both.
+    _lock_sets: dict[str, frozenset[str]] | None = field(
+        init=False, repr=False, compare=False, default=None
+    )
+    _file_index: dict[str, list[str]] = field(
+        init=False, repr=False, compare=False, default_factory=dict
+    )
+
+    # Who waits on whom, its knots and each knot node's shortest cycle, built together once.
+    _waits: dict[str, set[str]] | None = field(init=False, repr=False, compare=False, default=None)
+    _knots: list[frozenset[str]] = field(
+        init=False, repr=False, compare=False, default_factory=list
+    )
+    _cycles: dict[str, list[str]] = field(
+        init=False, repr=False, compare=False, default_factory=dict
+    )
 
     def __post_init__(self) -> None:
         for node_id in sorted(self.nodes):
