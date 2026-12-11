@@ -21,7 +21,14 @@ from lifecycle_estate import (  # noqa: F401
     unsynced,
     worked,
 )
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    holds_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -29,12 +36,12 @@ from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import Merge, Status
+from taskmanager.db import state_registry
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import ARCHIVE_FILE, archive_path, archive_spec, unarchive_spec
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
@@ -524,23 +531,23 @@ def test_tm_db_migrate_from_schema_14_adds_the_table_and_keeps_a_live_lease(
     claims.nodes.db.close()
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 14)
         conn.execute("DROP TABLE verification_results")
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 14")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 14 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 14;" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = (
             "SELECT type, name, sql FROM sqlite_master "
             "WHERE tbl_name = 'verification_results' ORDER BY name"
@@ -550,7 +557,7 @@ def test_tm_db_migrate_from_schema_14_adds_the_table_and_keeps_a_live_lease(
                 (*lease, None, lease[6]) for lease in leases
             ]
             assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-            assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+            assert holds_every_step(conn)
     finally:
         fresh.close()
     assert step.token is not None

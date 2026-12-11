@@ -12,7 +12,9 @@ from taskmanager.core.status import ConditionStage, DecisionStatus, Merge, Outco
 from taskmanager.db.connection import DatabaseManager, PreLifecycleEstate
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import SCHEMA_VERSION, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import REGISTRY_SENTINEL, SCHEMA_VERSION
+from taskmanager.db.state_registry import applied_through, steps
+from taskmanager.engine.archive import archive_path, archived_repo
 
 PRE_LIFECYCLE = (
     "this directory holds a pre-lifecycle estate: the owner moves it with `tm init --archive` to "
@@ -42,10 +44,13 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
-def test_init_creates_state_and_ledger_at_the_current_schema_version(tmp_path: Path) -> None:
+def test_init_creates_state_with_every_step_and_ledger_at_the_current_schema_version(
+    tmp_path: Path,
+) -> None:
     db = _fresh(tmp_path)
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (REGISTRY_SENTINEL,)
+        assert applied_through(conn, steps()[-1].name)
         assert {
             "nodes",
             "node_sections",
@@ -62,6 +67,44 @@ def test_init_creates_state_and_ledger_at_the_current_schema_version(tmp_path: P
     with db.get_ledger_connection() as conn:
         assert conn.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
         assert "ledger_events" in _tables(conn)
+
+
+def test_init_over_an_estate_leaves_its_schema_and_its_steps_as_they_are(tmp_path: Path) -> None:
+    db = _fresh(tmp_path)
+    with db.get_state_connection() as conn:
+        before = conn.execute("SELECT name, applied_at FROM state_steps_applied").fetchall()
+        schema = conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+
+    db.init_all()
+
+    with db.get_state_connection() as conn:
+        assert conn.execute("SELECT name, applied_at FROM state_steps_applied").fetchall() == before
+        assert (
+            conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
+        )
+
+
+def test_a_fresh_archive_holds_the_baseline_with_every_step_beside_its_own_tables(
+    tmp_path: Path,
+) -> None:
+    db = _fresh(tmp_path)
+    archived_repo(tmp_path)
+    shared = (
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
+        "AND name NOT LIKE 'vec_nodes%' AND name NOT IN ('ledger_events', 'idx_ledger_target', "
+        "'external_relations', 'sqlite_autoindex_external_relations_1') ORDER BY name"
+    )
+
+    archive = sqlite3.connect(archive_path(tmp_path))
+    try:
+        assert archive.execute("PRAGMA user_version").fetchone() == (REGISTRY_SENTINEL,)
+        assert applied_through(archive, steps()[-1].name)
+        assert {"ledger_events", "external_relations"} <= _tables(archive)
+        held = archive.execute(shared).fetchall()
+    finally:
+        archive.close()
+    with db.get_state_connection() as conn:
+        assert held == conn.execute(shared).fetchall()
 
 
 @pytest.mark.parametrize("name", ["spec.db", "runtime.db", "ledger.db"])

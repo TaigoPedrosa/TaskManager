@@ -9,9 +9,10 @@ from typing import Any
 
 import pytest
 from support.proofs import prove_estate
+from support.schemas import migrated_through_every_step
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
-from taskmanager.db.schema import MIGRATED_PROOF, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import MIGRATED_PROOF, STATE_MIGRATIONS
 
 from .test_investigate_upgrade import downgrade_to_schema_10, ok, rows, tm
 
@@ -103,7 +104,7 @@ def test_a_0_3_28_estate_with_a_live_lease_migrates_keeping_the_lease_and_provin
     migrated = ok(estate, "db", "migrate")
 
     assert f"Kept the lease of {HELD} (agent-a)" in " ".join(migrated.stdout.split())
-    assert rows(db_file, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)]
+    assert migrated_through_every_step(db_file)
     assert lease_rows(db_file) == before
     assert {"verification_results"} <= tables(db_file)
     assert {"investigate_hash", "claim_ready_at"} <= set(columns(db_file, "leases"))

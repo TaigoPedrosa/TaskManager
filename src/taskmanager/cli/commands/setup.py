@@ -26,7 +26,7 @@ from taskmanager.cli.common import (
 from taskmanager.core.enums import LedgerCommand
 from taskmanager.db.connection import DatabaseManager, JobsRunning, StateNotInitialized
 from taskmanager.db.graph_reader import read_graph
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.db.schema import REGISTRY_SENTINEL
 from taskmanager.engine import doctor, harnesses, setup
 from taskmanager.engine.archive import archive_path
 from taskmanager.engine.config import TIERS, ConfigStore
@@ -243,14 +243,28 @@ def _web_restart_command(url: str, root: Path) -> str:
     return f"tm web --bg --host {host} --port {served.port}{expose} --no-open -C {root}"
 
 
+def _migrated_line(name: str, found: int, db: DatabaseManager) -> str:
+    since = "" if found == REGISTRY_SENTINEL else f" from schema {found}"
+    return (
+        f"[green]Migrated {name}{since}[/green]; the copy from before is {escape(str(db.backup))}"
+    )
+
+
+def _step_lines(name: str, db: DatabaseManager) -> list[str]:
+    return [f"{name} took the state step {step}" for step in db.applied]
+
+
 @db_app.command("migrate")
 def db_migrate(
     path: Annotated[
         Path | None, typer.Option("--path", "-C", help="Project root directory")
     ] = None,
 ) -> None:
-    """Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup
-    API, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.
+    """Copy .taskmanager/state.db to .taskmanager/state.db.schema<mark>.bak with SQLite's backup
+    API, <mark> being the schema a pre-registry estate is at or the last state step a registry
+    estate holds. Then take a pre-registry estate through the schema chain to v0.3.30's and
+    apply every named state step it lacks, each in its own transaction, printing one line per
+    step; archive.db likewise.
     Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing
     schema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,
     clamps the stored limits, raises verify_timeout to the largest timeout taken out of a
@@ -268,9 +282,10 @@ def db_migrate(
     stripped: list[str] = []
 
     def rewrite_config(found: int) -> None:
-        # After every step and before they commit, so a step that fails leaves the file as it
-        # was, and a write that fails leaves the rerun to do it. Schema 12's first: the
-        # model's read below refuses a limit it has not clamped yet.
+        # After the frozen chain and before it commits, so a schema in it that fails leaves the
+        # file as it was, and a write that fails leaves the rerun to do it. The named steps commit
+        # later, one by one, and rewrite nothing here. Schema 12's first: the model's read below
+        # refuses a limit it has not clamped yet.
         if found < 12:
             stripped.extend(config.migrate_stored(db.wrappers, db.row_timeouts))
         # Only across schema 10, when the nodes' ids turn into tiers: a Claude id set since is a
@@ -289,16 +304,13 @@ def db_migrate(
         _stderr.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
     if found is None:
-        print(f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate")
+        print("state.db holds every state step: nothing to migrate")
     else:
-        print(
-            f"[green]Migrated state.db from schema {found} to {STATE_SCHEMA_VERSION}[/green]; "
-            f"the schema-{found} copy is {escape(str(db.state_backup(found)))}"
-        )
+        print(_migrated_line("state.db", found, db))
     refused = refused_rows(read_graph(db))
     # The read leaves a WAL beside state.db until its connections close.
     db.close()
-    for line in [*db.migrated, *stripped, *refused]:
+    for line in [*_step_lines("state.db", db), *db.migrated, *stripped, *refused]:
         print(escape(line))
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
@@ -331,11 +343,9 @@ def db_migrate(
     # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
     archived = archive.migrate_state(keep_archive_wrapper, jobs_hold=False)
     if archived is not None:
-        print(
-            f"[green]Migrated archive.db from schema {archived} to {STATE_SCHEMA_VERSION}"
-            f"[/green]; the schema-{archived} copy is "
-            f"{escape(str(archive.state_backup(archived)))}"
-        )
+        print(_migrated_line("archive.db", archived, archive))
+    for line in _step_lines("archive.db", archive):
+        print(escape(line))
     for line in archive.migrated:
         print(f"archive.db {escape(line)}")
     for line in archive_stripped:

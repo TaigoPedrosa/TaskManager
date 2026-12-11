@@ -86,7 +86,9 @@ def blocked_reason_after_condition(
         return "nothing to land: no task under it names a target_repo"
     conflicts = _conflicts(_locked_files(node.id, action, snap), snap)
     if conflicts:
-        return f"declared files locked: {', '.join(sorted(conflicts))}"
+        return "declared files locked: " + ", ".join(
+            f"{path} ({conflicts[path]})" for path in sorted(conflicts)
+        )
     holders = file_holders(snap, node)
     if holders:
         return f"declared files wait on {', '.join(holders)} to land"

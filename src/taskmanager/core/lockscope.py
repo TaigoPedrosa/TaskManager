@@ -1,0 +1,748 @@
+"""The lock-key contract: what a key names, which modes a task declares, when two keys conflict and
+which branch a step's edits land on. Pure: it reads neither the disk nor the database."""
+
+import ast
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+from taskmanager.core.enums import LockType, VerificationType
+from taskmanager.core.status import Action
+from taskmanager.engine.chains import Tree, landing_target
+
+KeyKind = Literal["file", "symbol", "pseudo", "heading"]
+
+IMPORTS = "<imports>"
+MODULE = "<module>"
+PREAMBLE = "<preamble>"
+
+_PYTHON = (".py", ".pyi")
+_MARKDOWN = (".md", ".markdown")
+_GLOB = frozenset("*?[]{}")
+_PYTHON_PSEUDO_SCOPES = (IMPORTS, MODULE)
+_CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
+_INDEXED = re.compile(r"^(.*)\[(\d+)\]$", re.DOTALL)
+_PATHY_VERIFICATIONS = frozenset(
+    {VerificationType.FILE_EXISTS, VerificationType.FILE_ABSENT, VerificationType.FILE_CONTAINS}
+)
+
+ACCEPTED_FORMS = (
+    "<path>, <path>::<Name>(.<Name>)*, <path>::<imports>, <path>::<module> (Python files), "
+    "<path>#<Heading>(#<Heading>)*, <path>#<Heading>[k], <path>#<preamble> (Markdown files); "
+    "write # in a path or heading as \\# and a backslash as \\\\"
+)
+
+
+class LockKeyError(ValueError):
+    """A lock key or a declared list the contract refuses."""
+
+
+@dataclass(frozen=True)
+class ScopeKey:
+    """One lock key. A heading element keeps its `[k]` suffix when the key wrote one."""
+
+    path: str
+    kind: KeyKind
+    scope: tuple[str, ...]
+
+    def __str__(self) -> str:
+        path = _escape(self.path)
+        if self.kind == "file":
+            return path
+        if self.kind == "symbol":
+            return f"{path}::{'.'.join(self.scope)}"
+        if self.kind == "pseudo" and self.path.endswith(_PYTHON):
+            return f"{path}::{self.scope[0]}"
+        return path + "".join(f"#{_escape(element)}" for element in self.scope)
+
+
+@dataclass(frozen=True)
+class LockKey:
+    key: ScopeKey
+    mode: LockType
+
+
+@dataclass(frozen=True)
+class Holder:
+    task_id: str
+    key: LockKey
+    mode: LockType
+
+
+class Verification(Protocol):
+    @property
+    def verification_type(self) -> VerificationType: ...
+    @property
+    def target_path(self) -> str | None: ...
+
+
+class DomainTree(Tree, Protocol):
+    def children(self, node_id: str) -> list[str]: ...
+
+
+def _refuse(text: str, why: str) -> LockKeyError:
+    return LockKeyError(f"lock key {text!r} is refused: {why}; tm accepts {ACCEPTED_FORMS}")
+
+
+def _escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("#", "\\#")
+
+
+def _split_unescaped(text: str, whole: str) -> list[str]:
+    """`text` cut at each unescaped `#`, with `\\#` and `\\\\` resolved in every piece."""
+    pieces = [""]
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            nxt = text[i + 1 : i + 2]
+            if nxt not in ("#", "\\"):
+                raise _refuse(whole, "a backslash escapes only # or a backslash")
+            pieces[-1] += nxt
+            i += 2
+            continue
+        if char == "#":
+            pieces.append("")
+        else:
+            pieces[-1] += char
+        i += 1
+    return pieces
+
+
+def _resolved(text: str) -> str:
+    return re.sub(r"\\(.)", r"\1", text)
+
+
+def _python_split(text: str) -> tuple[str, str | None]:
+    """The unescaped path and the symbol text after the first `::` that follows a Python path."""
+    i = 0
+    raw_path = ""
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            raw_path += text[i : i + 2]
+            i += 2
+            continue
+        if text.startswith("::", i) and _resolved(raw_path).endswith(_PYTHON):
+            return raw_path, text[i + 2 :]
+        raw_path += char
+        i += 1
+    return raw_path, None
+
+
+def _check_path(path: str, text: str) -> None:
+    if not path:
+        raise _refuse(text, "the path is empty")
+    if path.startswith("/"):
+        raise _refuse(text, "the path is absolute")
+    if _GLOB & set(path):
+        raise _refuse(text, "the path holds a glob character")
+    for segment in path.split("/"):
+        if segment in ("", ".", ".."):
+            raise _refuse(text, f"the path holds an empty, '.' or '..' segment ({segment!r})")
+
+
+def _heading(element: str, text: str) -> str:
+    stripped = element.strip()
+    stripped = _CLOSING_HASHES.sub("", stripped).strip()
+    indexed = _INDEXED.match(stripped)
+    base, suffix = (
+        (indexed.group(1).rstrip(), f"[{indexed.group(2)}]") if indexed else (stripped, "")
+    )
+    if not base:
+        raise _refuse(text, "a heading name is empty")
+    if suffix and int(suffix[1:-1]) < 1:
+        raise _refuse(text, "a heading index starts at 1")
+    return base + suffix
+
+
+def heading_index(element: str) -> tuple[str, int | None]:
+    """A heading element split into its text and its 1-based `[k]` index, `None` when bare."""
+    indexed = _INDEXED.match(element)
+    if indexed:
+        return indexed.group(1), int(indexed.group(2))
+    return element, None
+
+
+def parse_key(text: str) -> ScopeKey:
+    if not isinstance(text, str) or not text:
+        raise _refuse(str(text), "the key is empty")
+    raw_path, symbol = _python_split(text)
+    if symbol is not None:
+        pieces = _split_unescaped(raw_path, text)
+        if len(pieces) > 1:
+            raise _refuse(text, "'#' is valid only after a .md or .markdown path")
+        return _parse_python(text, pieces[0], symbol)
+    pieces = _split_unescaped(text, text)
+    path, headings = pieces[0], pieces[1:]
+    _check_path(path, text)
+    if "::" in path and not path.endswith(_PYTHON):
+        raise _refuse(text, "'::' is valid only after a .py or .pyi path")
+    if not headings:
+        return ScopeKey(path, "file", ())
+    if not path.endswith(_MARKDOWN):
+        raise _refuse(text, "'#' is valid only after a .md or .markdown path")
+    if headings == [PREAMBLE]:
+        return ScopeKey(path, "pseudo", (PREAMBLE,))
+    if len(headings) == 1 and re.fullmatch(r"<[^<>]*>", headings[0].strip()):
+        raise _refuse(text, f"{headings[0].strip()!r} is not a known pseudo-scope")
+    return ScopeKey(path, "heading", tuple(_heading(h, text) for h in headings))
+
+
+def _parse_python(text: str, path: str, symbol: str) -> ScopeKey:
+    _check_path(path, text)
+    if not symbol:
+        raise _refuse(text, "the symbol is empty")
+    if symbol.startswith("<"):
+        if symbol not in _PYTHON_PSEUDO_SCOPES:
+            raise _refuse(text, f"{symbol!r} is not a known pseudo-scope")
+        return ScopeKey(path, "pseudo", (symbol,))
+    names = tuple(symbol.split("."))
+    if not all(name.isidentifier() for name in names):
+        raise _refuse(text, "a symbol is a dotted run of Python names")
+    return ScopeKey(path, "symbol", names)
+
+
+def _list_of_keys(frontmatter: Mapping[str, Any], name: str, mode: LockType) -> list[LockKey]:
+    value = frontmatter.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise LockKeyError(
+            f"{name} is a YAML list of lock key strings, got {value!r}; tm accepts {ACCEPTED_FORMS}"
+        )
+    return list(dict.fromkeys(LockKey(parse_key(item), mode) for item in value))
+
+
+def declared_keys(
+    frontmatter: Mapping[str, Any], verifications: Iterable[Verification]
+) -> list[LockKey]:
+    if "files" in frontmatter:
+        raise LockKeyError(
+            f"the files key is refused; list lock keys under declared_files or shared_files; "
+            f"tm accepts {ACCEPTED_FORMS}"
+        )
+    exclusive = _list_of_keys(frontmatter, "declared_files", LockType.EXCLUSIVE)
+    shared = _list_of_keys(frontmatter, "shared_files", LockType.SHARED)
+    exclusive_scopes = {k.key for k in exclusive}
+    whole_exclusive = {k.key.path for k in exclusive if k.key.kind == "file"}
+    for k in shared:
+        if k.key in exclusive_scopes:
+            raise LockKeyError(f"{k.key} is in both declared_files and shared_files")
+        if k.key.path in whole_exclusive:
+            raise LockKeyError(
+                f"{k.key} is shared while {k.key.path} is declared whole and exclusive"
+            )
+    keys = [*exclusive, *shared]
+    named = {k.key.path for k in keys}
+    for v in verifications:
+        if v.verification_type in _PATHY_VERIFICATIONS and v.target_path:
+            key = parse_key(_escape(v.target_path))
+            if key.path not in named:
+                named.add(key.path)
+                keys.append(LockKey(key, LockType.EXCLUSIVE))
+    return keys
+
+
+def declared_paths(keys: Iterable[LockKey]) -> list[str]:
+    return list(dict.fromkeys(k.key.path for k in keys))
+
+
+def union_keys(keys: Iterable[LockKey]) -> list[LockKey]:
+    held: dict[ScopeKey, LockType] = {}
+    for k in keys:
+        if held.get(k.key) != LockType.EXCLUSIVE:
+            held[k.key] = k.mode
+    return [LockKey(key, mode) for key, mode in held.items()]
+
+
+def canonical_element(element: str) -> str:
+    # `Text[1]` and the bare `Text` name one heading: a bare key with duplicates is refused at
+    # claim, so a held bare key is the only one.
+    text, index = heading_index(element)
+    return text if index == 1 else element
+
+
+def lock_relation(a: tuple[str, ...], b: tuple[str, ...]) -> Literal["same", "a", "b"] | None:
+    """`a` or `b` when that scope is the other's ancestor, `same`, or `None` when disjoint."""
+    shorter = min(len(a), len(b))
+    if tuple(map(canonical_element, a[:shorter])) != tuple(map(canonical_element, b[:shorter])):
+        return None
+    if len(a) == len(b):
+        return "same"
+    return "a" if len(a) < len(b) else "b"
+
+
+def conflicts(a: LockKey, b: LockKey) -> bool:
+    if a.key.path != b.key.path:
+        return False
+    relation = lock_relation(a.key.scope, b.key.scope)
+    if relation is None:
+        return False
+    if relation == "same":
+        return LockType.EXCLUSIVE in (a.mode, b.mode)
+    ancestor = a if relation == "a" else b
+    return ancestor.mode == LockType.EXCLUSIVE
+
+
+def lock_domain(t: DomainTree, node_id: str, action: Action) -> str:
+    if action == Action.FIX and t.children(node_id):
+        return node_id
+    if action in (Action.IMPLEMENT, Action.FIX):
+        return landing_target(t, node_id)
+    raise ValueError(f"a {action} step holds no lock domain")
+
+
+Scope = tuple[str, ...]
+Range = tuple[int, int]
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+@dataclass(frozen=True)
+class Span:
+    """The lines a scope owns, 1-based and inclusive. `first` and `last` bound the scope; `ranges`
+    are the exact runs inside them, which differ when same-named definitions sit apart."""
+
+    scope: Scope
+    first: int
+    last: int
+    ranges: tuple[Range, ...] = field(default=(), compare=False)
+
+    def lines(self) -> Iterable[int]:
+        for first, last in self.ranges or ((self.first, self.last),):
+            yield from range(first, last + 1)
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A run of changed lines no exclusive key allows. `side` says whether the lines are read in
+    the base text (`old`) or the tip text (`new`); `parse_error` is set when a Python side does
+    not parse, with `first` and `last` zero."""
+
+    path: str
+    first: int
+    last: int
+    scope: Scope
+    side: Literal["old", "new"] = "new"
+    parse_error: str | None = None
+
+    @property
+    def key(self) -> str:
+        if not self.scope:
+            return _escape(self.path)
+        if self.path.endswith(_MARKDOWN):
+            kind: KeyKind = "pseudo" if self.scope == (PREAMBLE,) else "heading"
+        else:
+            kind = "pseudo" if self.scope[0].startswith("<") else "symbol"
+        return str(ScopeKey(self.path, kind, self.scope))
+
+
+def _lines(text: str) -> list[str]:
+    # Git counts lines by "\n" alone, which `str.splitlines` does not.
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _attached_first(first: int, lines: list[str]) -> int:
+    i = first - 1
+    while i >= 1 and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith("#")):
+        i -= 1
+    return i + 1
+
+
+def _assigned_names(target: ast.expr) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Tuple | ast.List):
+        return [name for element in target.elts for name in _assigned_names(element)]
+    if isinstance(target, ast.Starred):
+        return _assigned_names(target.value)
+    return []
+
+
+def _defined_names(node: ast.stmt) -> list[str]:
+    if isinstance(node, ast.Assign):
+        return [name for target in node.targets for name in _assigned_names(target)]
+    if isinstance(node, ast.AnnAssign | ast.AugAssign):
+        return _assigned_names(node.target)
+    return []
+
+
+def _holds_only_imports(node: ast.stmt) -> bool:
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return True
+    if isinstance(node, ast.If):
+        bodies = [node.body, node.orelse]
+    elif isinstance(node, ast.Try | ast.TryStar):
+        bodies = [node.body, node.orelse, node.finalbody, *(h.body for h in node.handlers)]
+    else:
+        return False
+    return all(_holds_only_imports(child) for body in bodies for child in body) and bool(node.body)
+
+
+def _runs(lines: Iterable[int]) -> tuple[Range, ...]:
+    runs: list[Range] = []
+    for line in sorted(set(lines)):
+        if runs and runs[-1][1] == line - 1:
+            runs[-1] = (runs[-1][0], line)
+        else:
+            runs.append((line, line))
+    return tuple(runs)
+
+
+def _span(scope: Scope, ranges: Iterable[Range]) -> Span:
+    runs = _runs(line for first, last in ranges for line in range(first, last + 1))
+    return Span(scope, runs[0][0], runs[-1][1], runs)
+
+
+def locate_python(text: str) -> list[Span]:
+    """One span per symbol, plus `<imports>` and `<module>`; raises `SyntaxError` on a text that
+    does not parse."""
+    tree = ast.parse(text)
+    lines = _lines(text)
+    owned: dict[Scope, list[Range]] = {}
+
+    def add(scope: Scope, first: int, last: int) -> None:
+        owned.setdefault(scope, []).append((first, last))
+
+    def symbols(body: list[ast.stmt], prefix: Scope) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                first = min([d.lineno for d in node.decorator_list] + [node.lineno])
+                scope = (*prefix, node.name)
+                add(scope, _attached_first(first, lines), node.end_lineno or node.lineno)
+                if isinstance(node, ast.ClassDef):
+                    symbols(node.body, scope)
+                continue
+            for name in _defined_names(node):
+                add(
+                    (*prefix, name),
+                    _attached_first(node.lineno, lines),
+                    node.end_lineno or node.lineno,
+                )
+
+    symbols(tree.body, ())
+    for node in tree.body:
+        if _holds_only_imports(node):
+            add((IMPORTS,), node.lineno, node.end_lineno or node.lineno)
+
+    taken = {
+        line
+        for ranges in owned.values()
+        for first, last in ranges
+        for line in range(first, last + 1)
+    }
+    spans = [_span(scope, ranges) for scope, ranges in owned.items()]
+    rest = [line for line in range(1, len(lines) + 1) if line not in taken]
+    if rest:
+        spans.append(_span((MODULE,), _runs(rest)))
+    return sorted(spans, key=lambda s: (s.first, len(s.scope)))
+
+
+def locate_markdown(text: str) -> list[Span]:
+    lines = _lines(text)
+    headings: list[tuple[int, int, str]] = []
+    fence: str | None = None
+    for number, line in enumerate(lines, 1):
+        opening = _FENCE.match(line)
+        if fence is not None:
+            closes = (
+                opening
+                and opening.group(1)[0] == fence[0]
+                and len(opening.group(1)) >= len(fence)
+                and not line.strip().strip(fence[0])
+            )
+            if closes:
+                fence = None
+            continue
+        if opening:
+            fence = opening.group(1)
+            continue
+        atx = _ATX.match(line)
+        if atx:
+            title = _CLOSING_HASHES.sub("", (atx.group(2) or "").strip()).strip()
+            headings.append((number, len(atx.group(1)), title))
+
+    parents: list[int | None] = []
+    stack: list[int] = []
+    for index, (_, level, _) in enumerate(headings):
+        while stack and headings[stack[-1]][1] >= level:
+            stack.pop()
+        parents.append(stack[-1] if stack else None)
+        stack.append(index)
+    totals: dict[tuple[int | None, str], int] = {}
+    for index, (_, _, title) in enumerate(headings):
+        key = (parents[index], title)
+        totals[key] = totals.get(key, 0) + 1
+    seen: dict[tuple[int | None, str], int] = {}
+    scopes: list[Scope] = []
+    for index, (_, _, title) in enumerate(headings):
+        key = (parents[index], title)
+        seen[key] = seen.get(key, 0) + 1
+        name = title if totals[key] == 1 else f"{title}[{seen[key]}]"
+        parent_index = parents[index]
+        parent = scopes[parent_index] if parent_index is not None else ()
+        scopes.append((*parent, name))
+
+    spans: list[Span] = []
+    first_heading = headings[0][0] if headings else len(lines) + 1
+    if first_heading > 1:
+        spans.append(Span((PREAMBLE,), 1, first_heading - 1))
+    for index, (number, level, _) in enumerate(headings):
+        end = next((h[0] - 1 for h in headings[index + 1 :] if h[1] <= level), len(lines))
+        spans.append(Span(scopes[index], number, end))
+    return spans
+
+
+@dataclass
+class _FileDiff:
+    old: str | None = None
+    new: str | None = None
+    hunks: list[tuple[int, int, int, int]] = field(default_factory=list)
+
+
+def _diff_path(text: str, prefix: str) -> str | None:
+    path = text.split("\t")[0].strip()
+    if path == "/dev/null":
+        return None
+    return path[2:] if path.startswith(prefix) else path
+
+
+def _parse_diff(diff: str) -> list[_FileDiff]:
+    files: list[_FileDiff] = []
+    current: _FileDiff | None = None
+    remaining = 0
+    for line in diff.splitlines():
+        if remaining > 0:
+            if line[:1] in ("-", "+"):
+                remaining -= 1
+            continue
+        if line.startswith("diff --git "):
+            current = _FileDiff()
+            files.append(current)
+        elif line.startswith("--- "):
+            if current is None or current.hunks or current.old is not None:
+                current = _FileDiff()
+                files.append(current)
+            current.old = _diff_path(line[4:], "a/")
+        elif line.startswith("+++ ") and current is not None:
+            current.new = _diff_path(line[4:], "b/")
+        elif current is not None and (match := _HUNK.match(line)):
+            old_start, old_count, new_start, new_count = match.groups()
+            hunk = (
+                int(old_start),
+                1 if old_count is None else int(old_count),
+                int(new_start),
+                1 if new_count is None else int(new_count),
+            )
+            current.hunks.append(hunk)
+            remaining = hunk[1] + hunk[3]
+    return files
+
+
+def _canonical_scope(scope: Scope) -> Scope:
+    return tuple(map(canonical_element, scope))
+
+
+def _is_ancestor(ancestor: Scope, scope: Scope) -> bool:
+    return len(ancestor) < len(scope) and _canonical_scope(ancestor) == _canonical_scope(
+        scope[: len(ancestor)]
+    )
+
+
+class _Side:
+    """One text of a file, its spans and, per line, the scopes that contain it."""
+
+    def __init__(self, path: str, text: str | None) -> None:
+        self.text = text or ""
+        self.lines = _lines(self.text)
+        self.parse_error: str | None = None
+        self.spans: list[Span] = []
+        if text and path.endswith(_PYTHON):
+            try:
+                self.spans = locate_python(text)
+            except SyntaxError as error:
+                self.parse_error = f"{error.msg} (line {error.lineno})"
+        elif text and path.endswith(_MARKDOWN):
+            self.spans = locate_markdown(text)
+        self._by_line: dict[int, list[Scope]] = {}
+        for span in self.spans:
+            for line in span.lines():
+                self._by_line.setdefault(line, []).append(span.scope)
+        self.scopes = {_canonical_scope(span.scope) for span in self.spans}
+
+    def is_blank(self, line: int) -> bool:
+        return not (0 < line <= len(self.lines)) or not self.lines[line - 1].strip()
+
+    def containing(self, line: int) -> list[Scope]:
+        return self._by_line.get(line, [])
+
+    def innermost(self, line: int) -> list[Scope]:
+        found = self.containing(line)
+        deepest = max(map(len, found), default=0)
+        return [scope for scope in found if len(scope) == deepest]
+
+    def import_names(self) -> dict[int, set[str]]:
+        names: dict[int, set[str]] = {}
+        for node in ast.walk(ast.parse(self.text)):
+            if not isinstance(node, ast.Import | ast.ImportFrom):
+                continue
+            bound = {
+                (a.asname or (a.name.split(".")[0] if isinstance(node, ast.Import) else a.name))
+                for a in node.names
+            }
+            for line in range(node.lineno, (node.end_lineno or node.lineno) + 1):
+                names[line] = set(bound)
+            for alias in node.names:
+                own = alias.asname or (
+                    alias.name.split(".")[0] if isinstance(node, ast.Import) else alias.name
+                )
+                for line in range(alias.lineno, (alias.end_lineno or alias.lineno) + 1):
+                    names[line] = {own}
+        return names
+
+
+def _covered(exclusive: list[ScopeKey], scopes: list[Scope]) -> bool:
+    canonical = [_canonical_scope(scope) for scope in scopes]
+    return any(_canonical_scope(k.scope) in canonical for k in exclusive)
+
+
+def _new_child_allowed(shared: list[ScopeKey], base: _Side, innermost: list[Scope]) -> bool:
+    for scope in innermost:
+        if scope == (IMPORTS,):
+            if any(k.scope in ((), (IMPORTS,)) for k in shared):
+                return True
+        elif not scope[0].startswith("<") or scope == (PREAMBLE,):
+            absent = _canonical_scope(scope) not in base.scopes
+            if absent and any(_is_ancestor(k.scope, scope) for k in shared):
+                return True
+    return False
+
+
+def _import_deletion_allowed(
+    line: int, base: _Side, tip: _Side, names: dict[int, set[str]], holds_symbol: bool
+) -> bool:
+    if not holds_symbol or base.innermost(line) != [(IMPORTS,)]:
+        return False
+    deleted = names.get(line, set())
+    return "*" not in deleted and not any(
+        re.search(rf"\b{re.escape(name)}\b", tip.text) for name in deleted
+    )
+
+
+def _group(path: str, side: Literal["old", "new"], found: list[tuple[int, Scope]]) -> list[Refusal]:
+    refusals: list[Refusal] = []
+    for line, scope in found:
+        last = refusals[-1] if refusals else None
+        if last and last.scope == scope and last.last == line - 1:
+            refusals[-1] = Refusal(path, last.first, line, scope, side)
+        else:
+            refusals.append(Refusal(path, line, line, scope, side))
+    return refusals
+
+
+def _sides[T](
+    old: str | None, new: str | None, base: T, tip: T
+) -> tuple[
+    tuple[str | None, Literal["old", "new"], T], tuple[str | None, Literal["old", "new"], T]
+]:
+    return (old, "old", base), (new, "new", tip)
+
+
+def check_diff(
+    keys: Iterable[LockKey],
+    diff: str,
+    base_texts: Mapping[str, str],
+    tip_texts: Mapping[str, str],
+) -> list[Refusal]:
+    """The changed lines of a `-U0` diff that no exclusive key allows. Old-side lines are located
+    in `base_texts`, new-side lines in `tip_texts`; a path with no key is not this check's."""
+    by_path: dict[str, list[LockKey]] = {}
+    for held in keys:
+        by_path.setdefault(held.key.path, []).append(held)
+    whole = {
+        path
+        for path, held in by_path.items()
+        if any(k.mode == LockType.EXCLUSIVE and k.key.kind == "file" for k in held)
+    }
+    checked = {path for path in by_path if path not in whole}
+    refusals: list[Refusal] = []
+    for changed in _parse_diff(diff):
+        old, new = changed.old, changed.new
+        if (old not in checked) and (new not in checked):
+            continue
+        missing = next(
+            (
+                (path, side)
+                for path, side, texts in _sides(old, new, base_texts, tip_texts)
+                if path in checked and path not in texts
+            ),
+            None,
+        )
+        if missing:
+            refusals.append(
+                Refusal(missing[0] or "", 0, 0, (), missing[1], "the text of the file is missing")
+            )
+            continue
+        base = _Side(old or "", base_texts.get(old) if old else None)
+        tip = _Side(new or "", tip_texts.get(new) if new else None)
+        error = next(
+            (
+                (path, side, found.parse_error)
+                for path, side, found in _sides(old, new, base, tip)
+                if path in checked and found.parse_error
+            ),
+            None,
+        )
+        if error:
+            refusals.append(Refusal(error[0] or "", 0, 0, (), error[1], error[2]))
+            continue
+        if old in checked:
+            refusals += _check_old(old, by_path[old], changed, base, tip)
+        if new in checked:
+            refusals += _check_new(new, by_path[new], changed, base, tip)
+    return refusals
+
+
+def _exclusive(held: list[LockKey]) -> list[ScopeKey]:
+    return [k.key for k in held if k.mode == LockType.EXCLUSIVE]
+
+
+def _check_old(
+    path: str | None, held: list[LockKey], changed: _FileDiff, base: _Side, tip: _Side
+) -> list[Refusal]:
+    exclusive = _exclusive(held)
+    holds_symbol = any(k.kind == "symbol" for k in exclusive)
+    names = base.import_names() if holds_symbol and base.spans else {}
+    found: list[tuple[int, Scope]] = []
+    for old_start, old_count, _, _ in changed.hunks:
+        for line in range(old_start, old_start + old_count):
+            if base.is_blank(line) or _covered(exclusive, base.containing(line)):
+                continue
+            if _import_deletion_allowed(line, base, tip, names, holds_symbol):
+                continue
+            inner = base.innermost(line)
+            found.append((line, inner[0] if inner else ()))
+    return _group(path or "", "old", found)
+
+
+def _check_new(
+    path: str | None, held: list[LockKey], changed: _FileDiff, base: _Side, tip: _Side
+) -> list[Refusal]:
+    exclusive = _exclusive(held)
+    shared = [k.key for k in held if k.mode == LockType.SHARED]
+    found: list[tuple[int, Scope]] = []
+    for _, _, new_start, new_count in changed.hunks:
+        for line in range(new_start, new_start + new_count):
+            if tip.is_blank(line) or _covered(exclusive, tip.containing(line)):
+                continue
+            inner = tip.innermost(line)
+            if not _new_child_allowed(shared, base, inner):
+                found.append((line, inner[0] if inner else ()))
+    return _group(path or "", "new", found)

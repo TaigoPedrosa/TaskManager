@@ -3,14 +3,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from support.schemas import before_schema_24, before_schema_25
+from support.schemas import pre_registry, without_step
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.db.state_registry import applied_through
 
 JOB_COLUMNS = {"started_at", "ended_at", "phases_json"}
 RESULT_COLUMNS = {"started_at", "seconds"}
@@ -21,9 +21,10 @@ def columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
 
 
-def stored_estate(estate: Path, version: int) -> sqlite3.Connection:
-    """The estate taken back to `version`, holding a live lease, a landed job and a result row
-    written in that schema."""
+def stored_estate(estate: Path, version: int | None) -> sqlite3.Connection:
+    """The estate taken back to pre-registry schema `version`, or with None to a registry one
+    lacking the job times step, holding a live lease, a landed job and a result row written in
+    that schema."""
     conn = sqlite3.connect(estate / ".taskmanager" / "state.db")
     conn.execute("INSERT INTO nodes (id, kind, title, status) VALUES ('T', 'task', 'T', 'READY')")
     conn.execute(
@@ -36,7 +37,10 @@ def stored_estate(estate: Path, version: int) -> sqlite3.Connection:
         "INSERT INTO file_locks (file_path, task_id) VALUES ('src/a.py', 'T')",
     )
     conn.execute("DELETE FROM jobs")
-    before_schema_25(conn)
+    if version is None:
+        without_step(conn, "0001_job_times")
+    else:
+        pre_registry(conn, version)
     conn.execute(
         "INSERT INTO jobs (id, kind, node_id, repo, target, state, step, heartbeat, result_json) "
         "VALUES ('land-1', 'land', 'T', 'core', 'main', 'succeeded', 'verify', ?, "
@@ -44,7 +48,6 @@ def stored_estate(estate: Path, version: int) -> sqlite3.Connection:
         (STORED_AT,),
     )
     if version == 23:
-        before_schema_24(conn)
         conn.execute(
             "INSERT INTO verification_results (node_id, row_key, commit_sha, on_own_branch, "
             "passed, timed_out, ran_at, ran_by) VALUES ('T', 'k', 'abc', 1, 1, 0, ?, 'land-1')",
@@ -57,14 +60,13 @@ def stored_estate(estate: Path, version: int) -> sqlite3.Connection:
             "VALUES ('T', 'k', 'abc', 1, 1, 0, ?, 'land-1', NULL, NULL)",
             (STORED_AT,),
         )
-    conn.execute(f"PRAGMA user_version = {version}")
     conn.commit()
     return conn
 
 
-@pytest.mark.parametrize("version", [23, 24])
+@pytest.mark.parametrize("version", [23, 24, None])
 def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
-    estate: Path, version: int
+    estate: Path, version: int | None
 ) -> None:
     conn = stored_estate(estate, version)
     lease = conn.execute("SELECT * FROM leases").fetchall()
@@ -76,10 +78,17 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
     done = CliRunner().invoke(app, ["db", "migrate", "-C", str(estate)])
 
     assert done.exit_code == 0, done.output
+    took = [line for line in done.output.splitlines() if "took the state step" in line]
+    assert took == [
+        f"state.db took the state step {name}"
+        for name in ("0001_job_times", "0001_result_timing")
+        if name == "0001_job_times" or version == 23
+    ]
     state = estate / ".taskmanager" / "state.db"
     conn = sqlite3.connect(state)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, "0001_job_times")
+        assert applied_through(conn, "0001_result_timing")
         assert conn.execute("SELECT * FROM leases").fetchall() == lease
         assert conn.execute("SELECT * FROM file_locks").fetchall() == locks
         assert JOB_COLUMNS <= columns(conn, "jobs")

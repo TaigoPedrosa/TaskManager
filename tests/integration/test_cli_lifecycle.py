@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from support.clock import FakeClock
 from support.owned import owned_args
 from support.proofs import prove_estate
+from support.schemas import TAKE_NEWER_STEP
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
@@ -29,7 +30,6 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 from taskmanager.di.container import create_container
 from taskmanager.engine.discovery import djb2
@@ -652,7 +652,7 @@ def test_heartbeat_runs_no_command_for_a_node_without_a_live_lease(
             "UPDATE leases SET token='successor' WHERE task_id='S1-P1-a'",
             "another claim holds it now",
         ),
-        (f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}", "restart it with the installed tm"),
+        (TAKE_NEWER_STEP, "restart it with the installed tm"),
     ],
 )
 def test_heartbeat_stops_its_command_once_its_lease_is_gone_or_the_estate_moves_on(

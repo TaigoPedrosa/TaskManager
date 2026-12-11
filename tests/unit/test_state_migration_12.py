@@ -13,8 +13,8 @@ from support.schemas import (
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    migrated_through_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -22,10 +22,10 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import Node, NodeRelation, NodeVerification
 from taskmanager.core.status import Status
-from taskmanager.db import connection, strip
+from taskmanager.db import strip
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import STATE_MIGRATIONS
 from taskmanager.db.strip import LIMIT_CAP, rewrite_stored, strip_command, strip_rows
 from taskmanager.engine import config as config_module
 from taskmanager.engine.archive import archive_path, archive_spec
@@ -331,7 +331,7 @@ def test_migrate_strips_rows_and_gate_commands_clamps_limits_and_sets_the_wrappe
     assert yaml.safe_load(config.read_text()) == MIGRATED_CONFIG
     assert ConfigStore(tmp_path).project().run_wrapper == WRAPPER
     assert rows(state_db, "SELECT * FROM leases") == [(*LEASE, None, LEASE[6])]
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(state_db)
     backup = DatabaseManager(tmp_path / ".taskmanager").state_backup(11)
     assert rows(backup, COMMANDS)[0] == ("T", "unit", WRAPPED)
     changed = [
@@ -435,8 +435,7 @@ def test_a_step_after_the_strip_that_fails_leaves_config_yaml_as_it_was(
     def failing(conn: sqlite3.Connection) -> None:
         raise RuntimeError("the next schema failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
-    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
+    monkeypatch.setitem(STATE_MIGRATIONS, 13, failing)
     done = runner.invoke(app, ["db", "migrate", "-C", str(tmp_path)])
 
     assert isinstance(done.exception, RuntimeError)
@@ -525,14 +524,12 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
     conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
     conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
     conn.execute("ALTER TABLE external_relations DROP COLUMN stage")
-    before_schema_25(conn)
-    before_schema_24(conn)
+    pre_registry(conn, 11)
     before_schema_21(conn)
     before_schema_20(conn)
     before_schema_19(conn)
     before_schema_18(conn)
     conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-    conn.execute("PRAGMA user_version = 11")
     conn.commit()
     conn.close()
     config = ConfigStore(archived).document()

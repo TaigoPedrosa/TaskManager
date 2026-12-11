@@ -12,14 +12,14 @@ from typing import Any, Literal
 import sqlite_vec  # type: ignore[import-untyped]
 
 import taskmanager
+from taskmanager.db import state_registry
 from taskmanager.db.schema import (
     CACHE_SCHEMA_SQL,
+    FROZEN_STATE_VERSION,
     LEDGER_SCHEMA_SQL,
-    NODE_REV_TRIGGERS_SQL,
+    REGISTRY_SENTINEL,
     SCHEMA_VERSION,
     STATE_MIGRATIONS,
-    STATE_SCHEMA_SQL,
-    STATE_SCHEMA_VERSION,
     vec_nodes_sql,
 )
 from taskmanager.db.utils import job_process_alive, lease_alive, parse_db_datetime
@@ -49,21 +49,31 @@ class PreLifecycleEstate(Exception):
 
 
 class StateSchemaTooNew(Exception):
-    """`running` says this process opened the estate at its own schema before it moved on, so
-    the installed tm is the newer one and a restart, not an upgrade, is the fix."""
+    """`found` is the state steps the database applied that this tm does not hold, or the
+    `user_version` of a database newer than any this tm reads. `running` says this process opened
+    the estate with every step it holds before it moved on, so the installed tm is the newer one
+    and a restart, not an upgrade, is the fix."""
 
-    def __init__(self, found: int, running: bool = False) -> None:
+    def __init__(self, found: list[str] | int, running: bool = False) -> None:
+        moved = (
+            f"took the state steps {', '.join(found)}"
+            if isinstance(found, list)
+            else f"moved to schema {found}"
+        )
+        newer = (
+            f"holds state steps this tm does not know: {', '.join(found)}"
+            if isinstance(found, list)
+            else f"is schema {found}, newer than this tm"
+        )
         super().__init__(
-            f"state.db moved to schema {found} after this tm process opened it at schema "
-            f"{STATE_SCHEMA_VERSION}: restart it with the installed tm"
+            f"state.db {moved} after this tm process opened it: restart it with the installed tm"
             if running
-            else f"state.db is schema {found}, newer than this tm ({STATE_SCHEMA_VERSION}): "
-            "upgrade tm"
+            else f"state.db {newer}: upgrade tm"
         )
 
 
-# The state-schema databases this process opened at `STATE_SCHEMA_VERSION`, by resolved path, so
-# one that opened estate A still reads a newer estate B it never opened as "upgrade tm".
+# The state-schema databases this process opened with every state step it holds, by resolved
+# path, so one that opened estate A still reads a newer estate B it never opened as "upgrade tm".
 _OPENED: set[Path] = set()
 
 
@@ -210,13 +220,39 @@ class StateConnection(PatientConnection):
         return False
 
 
+def state_backup_path(db_file: Path, mark: int | str) -> Path:
+    """Where `tm db migrate` copies `db_file` first: `mark` is the pre-registry schema it was at,
+    or the last state step it held."""
+    return db_file.with_name(f"{db_file.name}.schema{mark}.bak")
+
+
+def backup_mark(conn: sqlite3.Connection) -> int | str:
+    """What names the backup of the database `conn` reads, as `state_backup_path` takes it."""
+    version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != REGISTRY_SENTINEL:
+        return version
+    return max(state_registry.applied_names(conn), default="baseline")
+
+
 def check_state_schema(conn: sqlite3.Connection) -> None:
-    """Raises `StateSchemaTooNew` when the database `conn` reads has moved past this tm."""
-    found: int = conn.execute("PRAGMA user_version").fetchone()[0]
-    if found > STATE_SCHEMA_VERSION:
-        raise StateSchemaTooNew(
-            found, running=isinstance(conn, StateConnection) and conn.path in _OPENED
-        )
+    """Raises `StateSchemaTooNew` when the database `conn` reads has moved past this tm, and
+    `StateSchemaTooOld` when it lacks a state step this tm holds. A pre-registry database passes:
+    opening it refused it already, and an uninitialised one is `tm init`'s to create."""
+    running = isinstance(conn, StateConnection) and conn.path in _OPENED
+    version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version != REGISTRY_SENTINEL:
+        if version > state_registry.newest_legacy_version():
+            raise StateSchemaTooNew(version, running=running)
+        return
+    # One read of the record, which every registry database holds: this runs before every use
+    # of a held connection and every commit.
+    done = {name for (name,) in conn.execute("SELECT name FROM state_steps_applied")}
+    known = state_registry.steps()
+    if unknown := sorted(done - {s.name for s in known}):
+        raise StateSchemaTooNew(unknown, running=running)
+    if missing := [s.name for s in known if s.name not in done]:
+        main = conn.execute("PRAGMA database_list").fetchone()[2]
+        raise StateSchemaTooOld(missing, state_backup_path(Path(main), backup_mark(conn)))
 
 
 class StateNotInitialized(Exception):
@@ -239,27 +275,18 @@ class JobsRunning(Exception):
 
 
 class StateSchemaTooOld(Exception):
-    def __init__(self, found: int, backup: Path) -> None:
-        super().__init__(
-            f"state.db is schema {found}; run `tm db migrate`, which copies it to {backup} and "
-            f"then migrates it to schema {STATE_SCHEMA_VERSION} keeping every lease, then run "
-            "this command again"
+    """`found` is the pre-registry schema the database is at, or the state steps it lacks."""
+
+    def __init__(self, found: int | list[str], backup: Path) -> None:
+        held = (
+            f"lacks the state steps {', '.join(found)}"
+            if isinstance(found, list)
+            else f"is schema {found}"
         )
-
-
-def _statements(script: str) -> list[str]:
-    """A migration's own statements, in order, split by `sqlite3.complete_statement`
-    (`sqlite3_complete()`), which reads a trigger body's own semicolons correctly rather than
-    ending the statement at the first one."""
-    statements = []
-    buf = ""
-    for line in script.splitlines(keepends=True):
-        buf += line
-        if buf.strip() and sqlite3.complete_statement(buf):
-            statements.append(buf)
-            buf = ""
-    assert not buf.strip(), f"incomplete statement left over: {buf!r}"
-    return statements
+        super().__init__(
+            f"state.db {held}; run `tm db migrate`, which copies it to {backup} and then applies "
+            "every state step it lacks keeping every lease, then run this command again"
+        )
 
 
 def _live_leases(conn: sqlite3.Connection) -> list[str]:
@@ -343,6 +370,10 @@ class DatabaseManager:
         # (row name, seconds) for each stored row the last `migrate_state` took a `timeout` out
         # of; its caller raises `verify_timeout` with them, under the config's lock.
         self.row_timeouts: list[tuple[str, int]] = []
+        # Each state step the last `migrate_state` applied, by name, in order.
+        self.applied: list[str] = []
+        # Where the last `migrate_state` copied the database before it changed anything.
+        self.backup: Path | None = None
         self._busy_timeout: int | None = None
 
     @property
@@ -389,7 +420,8 @@ class DatabaseManager:
             except BaseException:
                 conn.close()
                 raise
-            if conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION:
+            # The check above refused a registry database lacking a step or holding an unknown one.
+            if conn.execute("PRAGMA user_version").fetchone()[0] == REGISTRY_SENTINEL:
                 _OPENED.add(db_path.resolve())
         conn.execute("PRAGMA foreign_keys = ON;")
         # After any refusal above: turning WAL on rewrites the file's header even for a
@@ -403,16 +435,18 @@ class DatabaseManager:
             self._all_conns.append((threading.current_thread(), conn))
         return conn
 
-    def state_backup(self, schema: int) -> Path:
+    def state_backup(self, mark: int | str) -> Path:
         # Named after the file, so migrating archive.db, which shares this schema, keeps its own.
-        return self.state_db.with_name(f"{self.state_db.name}.schema{schema}.bak")
+        return state_backup_path(self.state_db, mark)
 
     def migrate_state(
         self, before_commit: Callable[[int], None] | None = None, *, jobs_hold: bool = True
     ) -> int | None:
-        """Brings `state.db` to `STATE_SCHEMA_VERSION` and returns the schema it was at, or None
-        when there was nothing to migrate. `before_commit` gets that schema once every step has
-        run and before they commit, so whatever it raises leaves `state.db` where it was. With
+        """Brings `state.db` to every state step this tm holds and returns the `user_version` it
+        was at (`REGISTRY_SENTINEL` for a registry database), or None when there was nothing to
+        migrate. A pre-registry database first runs the frozen chain and records the steps its
+        schema held; `before_commit` gets that version before they commit, so whatever it raises
+        leaves `state.db` where it was. Each step then commits alone with its record. With
         `jobs_hold`, a land or sync job still running refuses it with `JobsRunning`."""
         if self.is_pre_lifecycle():
             raise PreLifecycleEstate()
@@ -420,6 +454,7 @@ class DatabaseManager:
             # Before connecting: sqlite3.connect creates the file it is pointed at.
             raise StateNotInitialized(self.state_db)
         self.migrated, self.wrappers, self.row_timeouts = [], [], []
+        self.applied, self.backup = [], None
         conn = self._plain_connection()
         try:
             return self._migrate_state(
@@ -449,65 +484,98 @@ class DatabaseManager:
         opening the estate never changes its schema, so a build that carries a migration cannot
         lock an older tm out of the estate just by reading it. `BEGIN IMMEDIATE` takes SQLite's
         write lock before the real check, so a second migration racing this one blocks here and
-        then re-reads `user_version` and finds nothing left to do.
+        then re-reads the database and finds nothing left to do.
         """
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version == STATE_SCHEMA_VERSION:
-            return None
-        if version > STATE_SCHEMA_VERSION:
-            raise StateSchemaTooNew(version, running=self.state_db.resolve() in _OPENED)
-        has_nodes = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'"
-        ).fetchone()
-        if not has_nodes:
-            if migrate:
-                raise StateNotInitialized(self.state_db)
-            return None  # uninitialised directory: `tm init` creates it at the current version
+        running = self.state_db.resolve() in _OPENED
+        has_nodes = (
+            version == REGISTRY_SENTINEL
+            or conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'"
+            ).fetchone()
+        )
         if not migrate:
+            check_state_schema(conn)
+            if version == REGISTRY_SENTINEL or not has_nodes:
+                return None  # uninitialised directory: `tm init` creates it with every step
             raise StateSchemaTooOld(version, self.state_backup(version))
-        # Off explicitly, not left to the build's SQLITE_DEFAULT_FOREIGN_KEYS: a rebuild drops
-        # `nodes`, and under enforced foreign keys that drop cascades into every table
+        if not has_nodes:
+            raise StateNotInitialized(self.state_db)
+        # Off explicitly, not left to the build's SQLITE_DEFAULT_FOREIGN_KEYS: a rebuild drops a
+        # table, and under enforced foreign keys that drop cascades into every table
         # referencing it. Before BEGIN, because SQLite ignores this pragma inside a transaction.
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("BEGIN IMMEDIATE")
         try:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version > STATE_SCHEMA_VERSION:
-                raise StateSchemaTooNew(version)
-            if version < STATE_SCHEMA_VERSION:
-                running = _running_jobs(conn) if jobs_hold else []
-                if running:
-                    raise JobsRunning(running)
-                self._back_up_state(version)
-            for target in range(version + 1, STATE_SCHEMA_VERSION + 1):
-                # Not `executescript`: it commits whatever transaction is already open before
-                # it runs a single statement, which would drop the lock above and let a second
-                # connection start migrating too.
+            version = self._into_registry(
+                conn, before_commit=before_commit, jobs_hold=jobs_hold, running=running
+            )
+        except BaseException:
+            conn.rollback()
+            raise
+        conn.commit()
+        if version is None:
+            return None
+        for step in state_registry.missing(conn):
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                # Re-read under the lock: a second migration may have applied it meanwhile.
+                fresh = step.name not in state_registry.applied_names(conn)
+                if fresh:
+                    state_registry.apply(conn, step)
+            except BaseException:
+                conn.rollback()
+                raise
+            conn.commit()
+            if fresh:
+                self.applied.append(step.name)
+        return version
+
+    def _into_registry(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        before_commit: Callable[[int], None] | None,
+        jobs_hold: bool,
+        running: bool,
+    ) -> int | None:
+        """Inside the migration's first transaction: the database backed up and, when it predates
+        the registry, taken through the frozen chain and its steps recorded. The version it was
+        at, or None when it lacks no step. `running` is `StateSchemaTooNew`'s."""
+        version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == REGISTRY_SENTINEL:
+            if unknown := state_registry.unknown(conn):
+                raise StateSchemaTooNew(unknown, running=running)
+            if not state_registry.missing(conn):
+                return None
+        elif version > state_registry.newest_legacy_version():
+            raise StateSchemaTooNew(version, running=running)
+        jobs = _running_jobs(conn) if jobs_hold else []
+        if jobs:
+            raise JobsRunning(jobs)
+        self.backup = self.state_backup(backup_mark(conn))
+        self._back_up_state(self.backup)
+        if version != REGISTRY_SENTINEL:
+            for target in range(version + 1, FROZEN_STATE_VERSION + 1):
                 step = STATE_MIGRATIONS[target]
                 if isinstance(step, str):
-                    for statement in _statements(step):
-                        conn.execute(statement)
+                    state_registry.run_script(conn, step)
                 elif (done := step(conn)) is not None:
                     self.migrated.extend(done.lines)
                     self.wrappers.extend(done.wrappers)
                     self.row_timeouts.extend(done.timeouts)
-                conn.execute(f"PRAGMA user_version = {target}")
-            if before_commit is not None:
-                before_commit(version)
-        except BaseException:
-            conn.rollback()
-            raise
-        else:
-            conn.commit()
-        return version if version < STATE_SCHEMA_VERSION else None
+            state_registry.seed(conn, version)
+        if before_commit is not None:
+            before_commit(version)
+        return version
 
-    def _back_up_state(self, schema: int) -> None:
+    def _back_up_state(self, backup: Path) -> None:
         # Read through a second connection: SQLite's backup API answers SQLITE_BUSY, which
         # Python's backup() retries forever, from a source that holds a write transaction. The
         # caller holds one, so nothing commits between this copy and the migration.
         source = self._plain_connection()
         try:
-            target = sqlite3.connect(str(self.state_backup(schema)))
+            target = sqlite3.connect(str(backup))
             try:
                 source.backup(target)
             finally:
@@ -626,10 +694,11 @@ class DatabaseManager:
 
     def init_all(self, vector_dimensions: int = 384) -> None:
         with self.get_state_connection() as conn:
-            conn.executescript(STATE_SCHEMA_SQL)
-            conn.executescript(NODE_REV_TRIGGERS_SQL)
+            # Opening it refused a registry database lacking a step, so one at the sentinel is
+            # current: `tm init` and `tm restore` over an estate leave its schema as it is.
+            if conn.execute("PRAGMA user_version").fetchone()[0] != REGISTRY_SENTINEL:
+                state_registry.create(conn)
             conn.execute(vec_nodes_sql(vector_dimensions))
-            conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION}")
             conn.commit()
 
         with self.get_ledger_connection() as conn:

@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- tm's own state schema changes are named steps: `state.db` and `archive.db` record each step
+  they applied, so schema changes from separate branches land in any order. `tm db migrate`
+  brings an estate from 0.3.30 or earlier through its old migrations, records what its schema
+  held, then applies every step it lacks, each in its own transaction, and prints a line per
+  step. It still backs the database up first, keeps every lease and refuses while a job runs. An
+  estate lacking a step is refused with `run tm db migrate`; one holding a step this tm does not
+  know is refused as newer, naming the step. A pre-step tm refuses a migrated estate as newer.
+
 ### Fixed
 
 - `tm restore` rebuilds an export in which a spec holds a COMPLETED plan before its other plans:

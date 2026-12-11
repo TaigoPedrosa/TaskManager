@@ -11,19 +11,19 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.schemas import NEWER_STEP, from_a_newer_tm
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.web.app import create_app
 from taskmanager.web.ui import bundle_hash
 
 runner = CliRunner()
 
 RUNNING_TEXT = (
-    f"state.db moved to schema {STATE_SCHEMA_VERSION + 1} after this tm process opened it at "
-    f"schema {STATE_SCHEMA_VERSION}: restart it with the installed tm"
+    f"state.db took the state steps {NEWER_STEP} after this tm process opened it: restart it "
+    "with the installed tm"
 )
 
 
@@ -65,7 +65,7 @@ def estate(with_decision: Path, tmp_path: Path) -> Path:
 
 def move_schema_past(root: Path) -> None:
     with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
-        conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
+        from_a_newer_tm(conn)
 
 
 def test_a_write_route_answers_503_with_the_restart_text_and_stops(estate: Path) -> None:

@@ -2,13 +2,14 @@ import hashlib
 import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from support.schemas import extra_step, migrated_through_every_step
 from test_migrate_running_jobs import hold, runner_of
 from test_state_migration import (
     _as_migrated,
@@ -21,9 +22,12 @@ from test_state_migration_12 import schema_11_estate
 
 from taskmanager.cli.main import main
 from taskmanager.core.status import IN_STEP
-from taskmanager.db import connection
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db import DatabaseManager, state_registry
+from taskmanager.db.state_registry import steps
 from taskmanager.engine.config import ConfigStore
+
+CURRENT = "state.db holds every state step: nothing to migrate"
+TOOK = " ".join(f"state.db took the state step {s.name}" for s in steps())
 
 
 def _sha256(data: bytes) -> str:
@@ -76,13 +80,11 @@ def test_migrate_schema_2_estate_backs_it_up_then_keeps_every_row(
     code, out = _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys)
 
     assert code == 0
-    assert out == (
-        f"Migrated state.db from schema 2 to {STATE_SCHEMA_VERSION}; the schema-2 copy is {backup}"
-    )
+    assert out == f"Migrated state.db from schema 2; the copy from before is {backup} {TOOK}"
     assert _user_version(backup) == 2
     assert _dump(backup) == before_dump
     assert _raw_rows(backup) == before_rows
-    assert _user_version(state_db) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(state_db)
     assert _raw_rows(state_db) == _as_migrated(before_rows)
     assert all(before_rows.values())
 
@@ -99,7 +101,7 @@ def test_migrate_a_current_estate_says_so_and_changes_nothing(
     code, out = _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys)
 
     assert code == 0
-    assert out == f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate"
+    assert out == CURRENT
     assert _sha256(state_db.read_bytes()) == migrated
     assert _sha256(backup.read_bytes()) == backed_up
     assert sorted(p.name for p in state_db.parent.iterdir()) == ["state.db", backup.name]
@@ -127,7 +129,7 @@ def test_migrate_lists_each_refused_row_of_an_open_node(
 
     assert code == 0
     assert out == (
-        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate "
+        f"{CURRENT} "
         "S1-P1-t: row rule: lbl: holds a command substitution other than $(mktemp -d): $(pwd)"
     )
 
@@ -156,10 +158,7 @@ def test_migrate_across_schema_12_raises_verify_timeout_and_lists_refused_rows(
     assert code == 0
     assert "verify_timeout: set to 500, the largest timeout taken out of a row" in out
     assert refused in out
-    assert again == (
-        0,
-        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate {refused}",
-    )
+    assert again == (0, f"{CURRENT} {refused}")
 
 
 def test_migrate_without_state_db_refuses_and_creates_nothing(
@@ -189,13 +188,58 @@ def test_migrate_an_empty_state_db_refuses_and_leaves_it_untouched(
     assert [p.name for p in state_db.parent.iterdir()] == ["state.db"]
 
 
+def test_migrate_of_a_schema_newer_than_this_tm_refuses_and_copies_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    newer = state_registry.newest_legacy_version() + 1
+    state_db = _v2_estate(tmp_path) / ".taskmanager" / "state.db"
+    with closing(sqlite3.connect(state_db)) as conn:
+        conn.execute(f"PRAGMA user_version = {newer}")
+    before = _dump(state_db)
+
+    code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
+
+    assert code == 1
+    assert out == f"state.db is schema {newer}, newer than this tm: upgrade tm"
+    assert _dump(state_db) == before
+    assert [p.name for p in state_db.parent.iterdir()] == ["state.db"]
+
+
+def test_a_step_a_second_migration_applied_meanwhile_is_left_to_it(tmp_path: Path) -> None:
+    state_db = _v2_estate(tmp_path) / ".taskmanager" / "state.db"
+    first, second = DatabaseManager(state_db.parent), DatabaseManager(state_db.parent)
+    real_missing = state_registry.missing
+    reads: list[None] = []
+
+    def raced(conn: sqlite3.Connection) -> list[state_registry.Step]:
+        lacking = real_missing(conn)
+        if not reads:
+            reads.append(None)
+            second.migrate_state()
+        return lacking
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(state_registry, "missing", raced)
+        first.migrate_state()
+
+    assert first.applied == []
+    assert second.applied == [s.name for s in steps()]
+    with closing(sqlite3.connect(state_db)) as conn:
+        assert [n for (n,) in conn.execute("SELECT name FROM state_steps_applied")] == sorted(
+            s.name for s in steps()
+        )
+
+
 def test_migrate_help_names_the_backup_path(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, out = _tm(["db", "migrate", "--help"], monkeypatch, capsys)
 
     assert code == 0
-    assert ".taskmanager/state.db.schema<n>.bak" in out
+    flat = " ".join(out.split())
+    assert ".taskmanager/state.db.schema<mark>.bak" in flat
+    assert "the last state step a registry estate holds" in flat
+    assert "every named state step it lacks" in flat
 
 
 def _lease(state_db: Path, node_id: str, agent: str, ttl: int | None, beat: datetime) -> None:
@@ -213,9 +257,7 @@ def _lease(state_db: Path, node_id: str, agent: str, ttl: int | None, beat: date
 
 def _migrated(root: Path) -> str:
     backup = root / ".taskmanager" / "state.db.schema2.bak"
-    return (
-        f"Migrated state.db from schema 2 to {STATE_SCHEMA_VERSION}; the schema-2 copy is {backup}"
-    )
+    return f"Migrated state.db from schema 2; the copy from before is {backup} {TOOK}"
 
 
 @pytest.mark.parametrize(
@@ -251,12 +293,9 @@ def test_migrate_with_leases_live_names_each_it_kept_and_skips_a_lapsed_one(
 
     assert code == 0
     assert out == _migrated(v2_estate) + kept
-    assert _user_version(state_db) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(state_db)
     # Nothing migrated, so nothing was kept.
-    assert _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys) == (
-        0,
-        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate",
-    )
+    assert _tm(["db", "migrate", "-C", str(v2_estate)], monkeypatch, capsys) == (0, CURRENT)
 
 
 def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
@@ -265,13 +304,16 @@ def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
     v2_estate = _v2_estate(tmp_path)
     state_db = v2_estate / ".taskmanager" / "state.db"
     _lease(state_db, "T01", "implementer-1", 300, datetime.now(tz=UTC))
-    before = _dump(state_db)
+    held = "SELECT task_id, agent_id, branch_name, last_heartbeat, token FROM leases"
+    with sqlite3.connect(state_db) as conn:
+        lease = conn.execute(held).fetchall()
+    conn.close()
 
     def failing(conn: sqlite3.Connection) -> None:
+        conn.execute("ALTER TABLE jobs ADD COLUMN half_done TEXT")
         raise RuntimeError("the last step failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
-    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
+    extra_step(monkeypatch, "9000_failing", failing)
     monkeypatch.setattr(sys, "argv", ["tm", "db", "migrate", "-C", str(v2_estate)])
     capsys.readouterr()
 
@@ -280,7 +322,12 @@ def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
 
     out, err = capsys.readouterr()
     assert "Kept" not in out + err
-    assert _dump(state_db) == before
+    with sqlite3.connect(state_db) as conn:
+        # Each step commits alone: those before the failing one stay, and it leaves nothing.
+        assert state_registry.applied_names(conn) == {s.name for s in steps()}
+        assert "half_done" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        assert conn.execute(held).fetchall() == lease
+    conn.close()
 
 
 _CLAUDE_CONFIG = (
@@ -306,8 +353,7 @@ def test_migrate_across_schema_10_rewrites_config_models_into_tiers_and_says_so(
     assert code == 0
     backup = tmp_path / ".taskmanager" / "state.db.schema9.bak"
     assert out == (
-        f"Migrated state.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is "
-        f"{backup} "
+        f"Migrated state.db from schema 9; the copy from before is {backup} {TOOK} "
         "Rewrote models.default, models.merge, models.strong in config.yaml from Claude ids "
         "into tiers"
     )
@@ -351,13 +397,17 @@ def test_migrate_past_schema_10_keeps_a_claude_id_config_set_since_as_a_pin(
     assert _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)[0] == 0
     config = tmp_path / ".taskmanager" / "config.yaml"
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
-    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, "")
+    extra_step(monkeypatch, "9000_later", lambda conn: None)
 
     code, out = _tm(["db", "migrate", "-C", str(tmp_path)], monkeypatch, capsys)
 
     assert code == 0
-    assert out.startswith(f"Migrated state.db from schema {STATE_SCHEMA_VERSION} to")
+    last = steps()[-1].name
+    assert out == (
+        "Migrated state.db; the copy from before is "
+        f"{tmp_path / '.taskmanager' / f'state.db.schema{last}.bak'} "
+        "state.db took the state step 9000_later"
+    )
     assert "config.yaml" not in out
     assert config.read_text(encoding="utf-8") == _CLAUDE_CONFIG
 
@@ -388,7 +438,7 @@ def test_migrate_rerun_after_a_failed_config_write_rewrites_the_config(
         "Rewrote models.default, models.merge, models.strong in config.yaml from Claude ids "
         "into tiers"
     )
-    assert _user_version(state_db) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(state_db)
     assert yaml.safe_load(config.read_text(encoding="utf-8"))["models"] == {
         "default": "standard",
         "merge": "light",

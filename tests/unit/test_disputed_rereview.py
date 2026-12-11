@@ -19,15 +19,15 @@ from support.schemas import (
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    migrated_through_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.lifecycle import Caps, Cycle, advance, next_action, reopen
 from taskmanager.core.status import Action, Event, Outcome, Status
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.web.app import create_app
 
 TASK = "S1-P1-a"
@@ -220,14 +220,12 @@ def _downgrade_to_schema_12(state_db: Path) -> None:
     try:
         conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
         conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 12)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 12")
         conn.commit()
     finally:
         conn.close()
@@ -252,14 +250,14 @@ def test_tm_db_migrate_from_schema_12_keeps_a_live_lease_and_stores_no_dispute(
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 12 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 12;" in migrated
     assert f"Kept the lease of {TASK} (agent-a)" in migrated
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(state_db)
     assert _rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(_rows(state_db, "SELECT fix_disputed FROM nodes")) == {(0,)}
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE name = 'nodes'"
         assert _rows(state_db, schema) == fresh.execute(schema).fetchall()
     finally:

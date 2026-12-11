@@ -64,6 +64,10 @@ build-backend = "hatchling.build"
 line-length = 100
 target-version = "py314"
 
+# A state step is named by the number it applies at, as the step registry orders them.
+[tool.ruff.lint.per-file-ignores]
+"src/taskmanager/db/state_steps/[0-9]*.py" = ["N999"]
+
 [tool.mypy]
 python_version = "3.14"
 strict = true

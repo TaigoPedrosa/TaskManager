@@ -19,6 +19,7 @@ from typing import Any, Literal
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
+from support.schemas import from_a_newer_tm
 from websockets.client import ClientProtocol
 from websockets.extensions.permessage_deflate import (
     ClientPerMessageDeflateFactory,
@@ -42,7 +43,6 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import archive_path, archived_repo
 from taskmanager.engine.config import LEASE_TTL_DEFAULTS
 from taskmanager.engine.snapshot import SnapshotBuilder
@@ -1026,7 +1026,7 @@ async def test_a_subscribe_whose_answer_raises_gets_an_error_frame_and_keeps_the
 
 def _move_schema_past(estate: Estate) -> None:
     with sqlite3.connect(estate.db.state_db) as conn:
-        conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
+        from_a_newer_tm(conn)
 
 
 @run_async
@@ -1045,7 +1045,7 @@ async def test_a_refresh_that_meets_a_schema_that_moved_logs_it_and_stops_the_se
     assert stopped == [1]
     assert any(
         r.levelno == logging.ERROR
-        and "moved to schema" in r.getMessage()
+        and "took the state steps 9999_from_a_newer_tm" in r.getMessage()
         and "restart it with the installed tm" in r.getMessage()
         for r in caplog.records
     )

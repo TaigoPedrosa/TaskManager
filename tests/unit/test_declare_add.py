@@ -87,6 +87,19 @@ def test_add_refuses_a_path_a_started_unlanded_task_declares_and_names_it(
     assert locked(claims, "T1") == {SEEDED, "api:src/a.py"}
 
 
+def test_add_refuses_a_directory_holding_a_path_a_started_unlanded_task_declares(
+    estate: Path,
+) -> None:
+    claims, token = started(estate)
+    add(claims, "T2", files=["src/dir/b.py"], status=Status.IMPLEMENTED)
+
+    code, output = declare(estate, token, "src/dir")
+
+    assert code == 1
+    assert "src/dir is declared by T2" in output
+    assert declared(claims, "T1") == ["src/a.py"]
+
+
 def test_add_refuses_a_path_a_task_holding_a_live_claim_declares(estate: Path) -> None:
     claims, token = started(estate)
     add(claims, "T2", files=["src/b.py"])

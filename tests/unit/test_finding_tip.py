@@ -22,8 +22,8 @@ from support.schemas import (
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    holds_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -32,7 +32,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Finding
 from taskmanager.core.status import Severity, Status
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.engine.claims.findings import _hash_of, filed_tips
 from taskmanager.web.app import create_app
 
@@ -232,31 +232,29 @@ def test_tm_db_migrate_from_schema_15_keeps_a_live_lease_and_closes_an_untipped_
     step = claim(root, "fix-1")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 15)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 15")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 15 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 15;" in migrated
     assert f"Kept the lease of {TASK} (fix-1)" in migrated
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE name = 'node_findings'"
         with closing(sqlite3.connect(state_db)) as conn:
             assert conn.execute("SELECT * FROM leases").fetchall() == [
                 (*lease, None, lease[6]) for lease in leases
             ]
             assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-            assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+            assert holds_every_step(conn)
     finally:
         fresh.close()
     assert [f["tip"] for f in listed(root)] == [None]

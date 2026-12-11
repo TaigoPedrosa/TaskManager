@@ -35,7 +35,12 @@ from taskmanager.db.node_repo import (
     is_locked_path,
     locked_key,
 )
-from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.db.runtime_repo import (
+    RuntimeRepository,
+    keys_overlap,
+    lock_ancestors,
+    normal_key,
+)
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine.chains import landing_chain, meeting, satisfied
 from taskmanager.engine.config import ConfigStore, ProjectConfig
@@ -340,16 +345,16 @@ class SnapshotBuilder:
         `RuntimeRepository.get_conflicting_tasks` reads it -- from the snapshot's one bulk read,
         not a query per call."""
         data = snapshot.graph_data()
-        wanted = set(files)
         found: dict[str, str] = {}
         for lock in data.file_locks:
-            if lock.file_path not in wanted:
-                continue
             lease = data.leases.get(lock.task_id)
-            if lease is not None and lease_alive(
+            if lease is None or not lease_alive(
                 lease.ttl_seconds, lease.last_heartbeat, data.built_at
             ):
-                found[lock.file_path] = f"Task: {lock.task_id}, Agent: {lease.agent_id}"
+                continue
+            for path in files:
+                if keys_overlap(path, lock.file_path):
+                    found.setdefault(path, f"Task: {lock.task_id}, Agent: {lease.agent_id}")
         return found
 
     def facts(self, node_id: str, snapshot: Snapshot) -> Facts:
@@ -546,9 +551,26 @@ def lock_index(snapshot: Snapshot) -> tuple[dict[str, frozenset[str]], dict[str,
     in one pass the first time a snapshot is asked and kept for its life."""
     if snapshot._lock_sets is None:
         sets = {nid: frozenset(SnapshotBuilder.lock_set(nid, snapshot)) for nid in snapshot.nodes}
+        holding: dict[str, list[str]] = {}
         for nid, keys in sets.items():
             for key in keys:
-                snapshot._file_index.setdefault(key, []).append(nid)
+                holding.setdefault(normal_key(key), []).append(nid)
+        below: dict[str, set[str]] = {}
+        for key in holding:
+            for above in lock_ancestors(key):
+                if above in holding:
+                    below.setdefault(above, set()).add(key)
+        for nid, keys in sets.items():
+            for key in keys:
+                norm = normal_key(key)
+                related = [
+                    norm,
+                    *(a for a in lock_ancestors(norm) if a in holding),
+                    *below.get(norm, ()),
+                ]
+                snapshot._file_index[key] = list(
+                    dict.fromkeys(n for r in related for n in holding[r])
+                )
         snapshot._lock_sets = sets
     return snapshot._lock_sets, snapshot._file_index
 

@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.schemas import from_a_newer_tm
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -29,15 +30,18 @@ from taskmanager.core.models import (
 )
 from taskmanager.core.status import DecisionStatus, FindingState, JobKind, Severity, Status
 from taskmanager.db import schema as state_schema
+from taskmanager.db import state_registry
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooNew, StateSchemaTooOld
 from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import SCHEMA_VERSION, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import REGISTRY_SENTINEL, SCHEMA_VERSION, STATE_MIGRATIONS
+from taskmanager.db.state_registry import applied_through, newest_legacy_version, steps
 from taskmanager.web.app import create_app
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
+LAST_STEP = steps()[-1].name
 runner = CliRunner()
 
 _built: dict[str, Path] = {}
@@ -100,7 +104,8 @@ def _sqlite_master_rows(db: DatabaseManager) -> list[tuple[str, str, str, str]]:
         return conn.execute(
             "SELECT type, name, tbl_name, sql FROM sqlite_master "
             "WHERE name IN ('nodes', 'node_findings', 'reservations', 'leases', "
-            "'file_locks', 'jobs', 'idx_jobs_node') "
+            "'file_locks', 'jobs', 'idx_jobs_node', 'verification_results', "
+            "'state_steps_applied') "
             "OR name LIKE 'trg_%rev%' "
             "ORDER BY name"
         ).fetchall()
@@ -121,11 +126,11 @@ def test_migrated_v1_estate_matches_a_fresh_init(
     migrated = DatabaseManager(old)
     assert migrated.migrate_state() == 1
     with migrated.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
+        assert applied_through(conn, LAST_STEP)
         assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
 
     with memory_estate.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, LAST_STEP)
 
     assert _sqlite_master_rows(migrated) == _sqlite_master_rows(memory_estate)
 
@@ -292,7 +297,7 @@ def test_migrate_schema_2_estate_keeps_every_row_and_column_but_merge_main_uncha
     db = DatabaseManager(old)
     assert db.migrate_state() == 2
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, LAST_STEP)
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert conn.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
     db.close()
@@ -319,7 +324,7 @@ def test_migrate_schema_2_estate_on_a_foreign_keys_on_build_keeps_every_child_ro
     db = DatabaseManager(old)
     assert db.migrate_state() == 2
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, LAST_STEP)
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     db.close()
 
@@ -393,9 +398,8 @@ def _dump_as_migrated(state_db: Path, scratch: Path) -> list[str]:
     and schema 16's finding `tip` added, schema 17's `jobs` rebuilt, schema 18's finding `rule`
     and checks dropped, schema 19's lease `investigate_hash`, schema 20's finding ruling and
     schema 21's lease `claim_ready_at` added, schema 22's proof of each verification row, and
-    schema 24's result `started_at` and `seconds`, and schema 25's job times and phases; every
-    other line as it is, since schema 10 rewrites only Claude ids and schema 12 only wrapped
-    commands, and these rows hold neither."""
+    every state step applied and recorded; every other line as it is, since schema 10 rewrites
+    only Claude ids and schema 12 only wrapped commands, and these rows hold neither."""
     shutil.copyfile(state_db, scratch)
     conn = sqlite3.connect(scratch)
     try:
@@ -432,9 +436,10 @@ def _dump_as_migrated(state_db: Path, scratch: Path) -> list[str]:
         proofs = STATE_MIGRATIONS[22]
         assert callable(proofs)
         proofs(conn)
+        state_registry.seed(conn, 22)
+        for step in steps():
+            state_registry.apply(conn, step)
         conn.commit()
-        conn.executescript(STATE_MIGRATIONS[24])
-        conn.executescript(STATE_MIGRATIONS[25])
     finally:
         conn.close()
     return sorted(line.replace(_MERGE_COLUMN_V3, _MERGE_COLUMN_V4) for line in _dump(scratch))
@@ -444,7 +449,8 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Both migrations of this estate stamp their proofs, so the two dumps compare at one instant.
-    monkeypatch.setattr(state_schema, "to_db_timestamp", lambda: "2026-12-01T09:30:00+00:00")
+    for stamps in (state_schema, state_registry):
+        monkeypatch.setattr(stamps, "to_db_timestamp", lambda: "2026-12-01T09:30:00+00:00")
     old = tmp_path / "old"
     _build_v3_estate(old)
     state_db = old / "state.db"
@@ -462,7 +468,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
 
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
+        assert applied_through(conn, LAST_STEP)
         merges = dict(conn.execute("SELECT id, merge FROM nodes").fetchall())
     finally:
         conn.close()
@@ -607,7 +613,7 @@ def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path
 
     again = DatabaseManager(estate)
     with again.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION == 25
+        assert applied_through(conn, LAST_STEP)
     again.close()
 
     assert (estate / "state.db").read_bytes() == before
@@ -624,7 +630,8 @@ def test_uninitialised_directory_is_left_to_tm_init(tmp_path: Path) -> None:
 
     db.init_all()
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == REGISTRY_SENTINEL
+        assert applied_through(conn, LAST_STEP)
 
 
 def test_two_database_managers_migrate_the_same_estate_exactly_once(tmp_path: Path) -> None:
@@ -633,12 +640,15 @@ def test_two_database_managers_migrate_the_same_estate_exactly_once(tmp_path: Pa
 
     errors: list[BaseException] = []
     migrated_from: list[int | None] = []
+    applied: list[str] = []
     barrier = threading.Barrier(2)
 
     def migrate_it() -> None:
         try:
             barrier.wait(timeout=5)
-            migrated_from.append(DatabaseManager(estate).migrate_state())
+            db = DatabaseManager(estate)
+            migrated_from.append(db.migrate_state())
+            applied.extend(db.applied)
         except BaseException as exc:  # noqa: BLE001 -- captured across the thread boundary
             errors.append(exc)
 
@@ -649,10 +659,14 @@ def test_two_database_managers_migrate_the_same_estate_exactly_once(tmp_path: Pa
         t.join()
 
     assert errors == []
-    assert sorted(migrated_from, key=str) == [1, None]
+    # The frozen chain runs once; the steps it leaves may be shared between the two, each
+    # applied by one of them.
+    assert migrated_from.count(1) == 1
+    assert set(migrated_from) <= {1, None, REGISTRY_SENTINEL}
+    assert sorted(applied) == sorted(s.name for s in steps())
     conn = sqlite3.connect(estate / "state.db")
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, LAST_STEP)
     finally:
         conn.close()
 
@@ -661,7 +675,7 @@ def test_newer_schema_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
     future = tmp_path / "future"
     _build_v1_estate(future)
     conn = sqlite3.connect(future / "state.db")
-    conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
+    conn.execute(f"PRAGMA user_version = {newest_legacy_version() + 1}")
     conn.commit()
     conn.close()
     before = (future / "state.db").read_bytes()
@@ -669,7 +683,7 @@ def test_newer_schema_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
     with (
         pytest.raises(
             StateSchemaTooNew,
-            match=rf"schema {STATE_SCHEMA_VERSION + 1}.*\({STATE_SCHEMA_VERSION}\)",
+            match=rf"state.db is schema {newest_legacy_version() + 1}, newer than this tm",
         ),
         DatabaseManager(future).get_state_connection(),
     ):
@@ -713,8 +727,8 @@ def test_open_older_schema_without_migrate_refuses_and_leaves_the_file_untouched
 
     assert str(refused.value) == (
         f"state.db is schema {schema}; run `tm db migrate`, which copies it to "
-        f"{estate / f'state.db.schema{schema}.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
+        f"{estate / f'state.db.schema{schema}.bak'} and then applies every state step it lacks "
+        "keeping every lease, then run this command again"
     )
     assert _user_version(estate / "state.db") == schema
     assert _sha256(estate / "state.db") == before
@@ -739,7 +753,7 @@ def test_the_web_app_factory_refuses_an_older_schema_at_startup(tmp_path: Path) 
 
 @pytest.mark.parametrize(
     ("version", "refusal"),
-    [(STATE_SCHEMA_VERSION + 1, StateSchemaTooNew), (1, StateSchemaTooOld)],
+    [(newest_legacy_version() + 1, StateSchemaTooNew), (1, StateSchemaTooOld)],
     ids=["newer", "older"],
 )
 def test_a_refused_connection_is_closed_not_leaked(
@@ -812,7 +826,7 @@ def test_a_too_new_schema_is_only_its_refusal_from_every_command(
 ) -> None:
     root = estate
     conn = sqlite3.connect(root / ".taskmanager" / "state.db")
-    conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}")
+    from_a_newer_tm(conn)
     conn.commit()
     conn.close()
     monkeypatch.chdir(tmp_path)
@@ -825,8 +839,7 @@ def test_a_too_new_schema_is_only_its_refusal_from_every_command(
     out, err = capsys.readouterr()
     assert exited.value.code == 1
     assert err.strip() == (
-        f"state.db is schema {STATE_SCHEMA_VERSION + 1}, newer than this tm "
-        f"({STATE_SCHEMA_VERSION}): upgrade tm"
+        "state.db holds state steps this tm does not know: 9999_from_a_newer_tm: upgrade tm"
     ), out + err
     assert out == ""
 
@@ -857,8 +870,8 @@ def test_an_older_schema_is_only_its_refusal_from_every_command_and_stays_unmigr
     # Rich wraps a line at the terminal width, and the backup path makes this one long.
     assert " ".join(err.split()) == (
         f"state.db is schema 2; run `tm db migrate`, which copies it to "
-        f"{root / '.taskmanager' / 'state.db.schema2.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
+        f"{root / '.taskmanager' / 'state.db.schema2.bak'} and then applies every state step it "
+        "lacks keeping every lease, then run this command again"
     ), out + err
     assert out == ""
     assert _user_version(state_db) == 2

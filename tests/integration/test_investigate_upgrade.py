@@ -11,11 +11,12 @@ from typing import Any
 
 import pytest
 from support.proofs import prove_estate
+from support.schemas import migrated_through_every_step
 from typer.testing import CliRunner, Result
 
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import STATE_MIGRATIONS
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
@@ -214,7 +215,7 @@ def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_an
 
     ok(estate, "db", "migrate")
 
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(state_db)
     assert stored(estate, REOPENED) == ("READY", 1, None)
     assert stored(estate, FAILED) == ("FAILED", 0, None)
     assert rows(state_db, query) == before

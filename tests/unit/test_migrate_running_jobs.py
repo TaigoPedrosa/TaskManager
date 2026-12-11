@@ -14,13 +14,15 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.schemas import migrated_through_every_step
 from test_state_migration import copy_of
 
 from taskmanager.cli.main import main
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind
 from taskmanager.db import utils as db_utils
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import STATE_MIGRATIONS
+from taskmanager.db.state_registry import steps
 from taskmanager.db.utils import PS_TIMEOUT_SECONDS, job_process_alive
 from taskmanager.engine.archive import archive_path
 from taskmanager.engine.claims.core import _stop_process
@@ -148,7 +150,8 @@ def tm_migrate(
 
 def migrated(root: Path, db: str = "state.db") -> str:
     backup = root / ".taskmanager" / f"{db}.schema10.bak"
-    return f"Migrated {db} from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is {backup}"
+    took = " ".join(f"{db} took the state step {s.name}" for s in steps())
+    return f"Migrated {db} from schema 10; the copy from before is {backup} {took}"
 
 
 def user_version(db_file: Path) -> int:
@@ -188,7 +191,7 @@ def test_a_running_job_refuses_the_migration_with_nothing_written_until_its_runn
     assert out == (
         f"{migrated(tmp_path)} Kept the lease of N1 (lander): its step closes with this tm"
     )
-    assert user_version(state_db) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(state_db)
 
 
 def test_two_running_jobs_are_each_named_in_the_refusal(
@@ -309,7 +312,7 @@ def test_a_job_row_whose_runner_cannot_be_mid_step_does_not_hold_the_migration(
 
     assert code == 0
     assert out == f"{migrated(tmp_path)} {kept}".strip()
-    assert user_version(state_db) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(state_db)
 
 
 def test_a_running_job_in_archive_db_does_not_hold_its_migration(
@@ -324,7 +327,7 @@ def test_a_running_job_in_archive_db_does_not_hold_its_migration(
 
     assert code == 0
     assert out == f"{migrated(tmp_path)} {migrated(tmp_path, 'archive.db')}"
-    assert user_version(archive) == STATE_SCHEMA_VERSION
+    assert migrated_through_every_step(archive)
 
 
 def test_job_process_alive_matches_the_runner_of_that_job_only() -> None:

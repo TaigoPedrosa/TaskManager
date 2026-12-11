@@ -4120,6 +4120,188 @@
     ]
    }
   },
+  "taskmanager.core.lockscope": {
+   "branches": 1.0,
+   "functions": {
+    "Refusal.key": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "ScopeKey.__str__": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "Span.lines": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_Side.__init__": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_Side.containing": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_Side.import_names": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_Side.innermost": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_Side.is_blank": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_assigned_names": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_attached_first": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "canonical_element": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_canonical_scope": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_check_new": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_check_old": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_check_path": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_covered": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_defined_names": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_diff_path": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_escape": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "_exclusive": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_group": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_heading": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_holds_only_imports": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_import_deletion_allowed": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_is_ancestor": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_lines": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_list_of_keys": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "_new_child_allowed": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_parse_diff": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "_parse_python": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_python_split": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_refuse": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "lock_relation": [
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_resolved": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "_runs": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_span": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "_split_unescaped": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "check_diff": [
+     "tests/unit/test_lockscope_diff.py"
+    ],
+    "conflicts": [
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "declared_keys": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "declared_paths": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "heading_index": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "locate_markdown": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "locate_python": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "locate_python.add": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "locate_python.symbols": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_locate.py"
+    ],
+    "lock_domain": [
+     "tests/unit/test_lock_domains.py"
+    ],
+    "parse_key": [
+     "tests/unit/test_lockscope_diff.py",
+     "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "union_keys": [
+     "tests/unit/test_lockscope_matrix.py"
+    ]
+   }
+  },
   "taskmanager.core.models": {
    "branches": 1.0,
    "functions": {}
@@ -13696,6 +13878,239 @@
      "tests/unit/test_web_ui.py"
     ]
    }
+  },
+  "taskmanager.db.state_registry": {
+   "branches": 1.0,
+   "functions": {
+    "RebuildDropsColumn.__init__": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "Step.number": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "_load": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "applied_names": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "applied_through": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "apply": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "create": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "missing": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "newest_legacy_version": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "number_clashes": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "rebuild_table": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "run_script": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "seed": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_verification_results.py"
+    ],
+    "steps": [
+     "tests/unit/test_state_registry.py"
+    ],
+    "unknown": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps": {
+   "branches": 1.0,
+   "functions": {}
+  },
+  "taskmanager.db.state_steps.0001_job_times": {
+   "branches": 1.0,
+   "functions": {
+    "apply": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0001_result_timing": {
+   "branches": 1.0,
+   "functions": {
+    "apply": [
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_disputed_rereview.py",
+     "tests/unit/test_finding_rulings.py",
+     "tests/unit/test_finding_tip.py",
+     "tests/unit/test_held_connection.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_migrate_running_jobs.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py",
+     "tests/unit/test_verification_results.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.baseline": {
+   "branches": 1.0,
+   "functions": {}
   },
   "taskmanager.db.strip": {
    "branches": 0.9375,

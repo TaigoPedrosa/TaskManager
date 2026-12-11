@@ -19,6 +19,7 @@ from taskmanager.core.status import (
     Merge,
     Status,
 )
+from taskmanager.db.runtime_repo import keys_overlap
 from taskmanager.engine.operations.core import (
     OperationError,
     OperationsCore,
@@ -347,8 +348,9 @@ class NodeWrites(OperationsCore):
                 continue
             theirs = SnapshotBuilder._declared_files(other_id, data)
             for key in locked_keys(snapshot, repo, theirs):
-                if key in keys:
-                    found.setdefault(keys[key], other_id)
+                for mine, path in keys.items():
+                    if keys_overlap(mine, key):
+                        found.setdefault(path, other_id)
         return found
 
     def _lock_declared_files(self, node_id: str) -> None:

@@ -17,8 +17,7 @@ from support.schemas import (
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -241,9 +240,7 @@ def test_the_migration_rekeys_a_stored_investigate_option_and_the_reopen_works(
     )
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
-        before_schema_25(conn)
-        before_schema_24(conn)
-        conn.execute("PRAGMA user_version = 22")
+        pre_registry(conn, 22)
         conn.commit()
 
     ok(root, "db", "migrate")
@@ -263,12 +260,10 @@ def test_an_investigation_claimed_before_the_lease_held_its_hash_closes_after_tm
     investigating(root)
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 18)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
-        conn.execute("PRAGMA user_version = 18")
         conn.commit()
 
     ok(root, "db", "migrate")

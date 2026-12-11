@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from support.schemas import NEWER_STEP, from_a_newer_tm
 from test_state_migration import copy_of
 
 from taskmanager.cli.main import main
@@ -21,7 +22,7 @@ from taskmanager.db.connection import (
 )
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.db.state_registry import applied_through, steps
 from taskmanager.engine.archive import (
     archive_path,
     archived_repo,
@@ -32,12 +33,11 @@ from taskmanager.engine.archive import (
 from taskmanager.engine.config import EmbeddingsConfig
 from taskmanager.engine.search import MockEmbeddingProvider, SearchEngine
 
-NEWER = STATE_SCHEMA_VERSION + 1
 RESTART = (
-    f"state.db moved to schema {NEWER} after this tm process opened it at schema "
-    f"{STATE_SCHEMA_VERSION}: restart it with the installed tm"
+    f"state.db took the state steps {NEWER_STEP} after this tm process opened it: restart it "
+    "with the installed tm"
 )
-UPGRADE = f"state.db is schema {NEWER}, newer than this tm ({STATE_SCHEMA_VERSION}): upgrade tm"
+UPGRADE = f"state.db holds state steps this tm does not know: {NEWER_STEP}: upgrade tm"
 DIMS = 8
 
 
@@ -56,10 +56,10 @@ def _make_estate(tm_dir: Path) -> None:
     maker.close()
 
 
-def _set_version(db_file: Path, version: int) -> None:
+def _take_a_newer_step(db_file: Path) -> None:
     conn = sqlite3.connect(db_file)
     try:
-        conn.execute(f"PRAGMA user_version = {version}")
+        from_a_newer_tm(conn)
         conn.commit()
     finally:
         conn.close()
@@ -77,7 +77,7 @@ def _title(db_file: Path, node_id: str) -> str | None:
 def _opened(tm_dir: Path) -> DatabaseManager:
     db = DatabaseManager(tm_dir)
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, steps()[-1].name)
     return db
 
 
@@ -89,10 +89,11 @@ def _raise_version_as_the_next_statement_starts(db: DatabaseManager) -> None:
     fired: list[str] = []
 
     def trace(sql: str) -> None:
-        if fired or sql.startswith("PRAGMA user_version"):
+        # The check's own reads come before the statement it lets through.
+        if fired or sql.startswith("PRAGMA user_version") or "state_steps_applied" in sql:
             return
         fired.append(sql)
-        _set_version(db.state_db, NEWER)
+        _take_a_newer_step(db.state_db)
 
     conn.set_trace_callback(trace)
 
@@ -105,7 +106,7 @@ def test_a_held_connection_refuses_a_schema_raised_after_it_opened_with_restart(
     tmp_path: Path,
 ) -> None:
     db = _opened(_estate(tmp_path))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
 
     with pytest.raises(StateSchemaTooNew) as refused, db.get_state_connection():
         pass
@@ -117,7 +118,7 @@ def test_a_new_manager_in_the_process_that_opened_the_estate_refuses_with_restar
     tmp_path: Path,
 ) -> None:
     db = _opened(_estate(tmp_path))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
 
     with (
         pytest.raises(StateSchemaTooNew) as refused,
@@ -134,7 +135,7 @@ def test_an_estate_opened_through_a_relative_path_refuses_with_restart(
     _estate(tmp_path)
     monkeypatch.chdir(tmp_path)
     db = _opened(Path(".taskmanager"))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
 
     with pytest.raises(StateSchemaTooNew) as held, db.get_state_connection():
         pass
@@ -150,7 +151,7 @@ def test_an_estate_opened_through_a_relative_path_refuses_with_restart(
 
 def test_a_fresh_process_opening_the_moved_estate_is_told_to_upgrade(tmp_path: Path) -> None:
     db = _opened(_estate(tmp_path))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
     probe = (
         "import sys\n"
         "from pathlib import Path\n"
@@ -179,7 +180,7 @@ def test_an_estate_this_process_never_opened_is_still_upgrade_tm_beside_one_it_d
 ) -> None:
     _opened(_estate(tmp_path / "a"))
     other = _estate(tmp_path / "b")
-    _set_version(other / "state.db", NEWER)
+    _take_a_newer_step(other / "state.db")
 
     with pytest.raises(StateSchemaTooNew) as refused, DatabaseManager(other).get_state_connection():
         pass
@@ -189,8 +190,13 @@ def test_an_estate_this_process_never_opened_is_still_upgrade_tm_beside_one_it_d
 
 def test_an_older_estate_this_process_opened_is_still_refused_as_too_old(tmp_path: Path) -> None:
     db = _opened(_estate(tmp_path))
-    older = STATE_SCHEMA_VERSION - 1
-    _set_version(db.state_db, older)
+    first, *rest = [s.name for s in steps()]
+    conn = sqlite3.connect(db.state_db)
+    try:
+        conn.execute("DELETE FROM state_steps_applied WHERE name = ?", (first,))
+        conn.commit()
+    finally:
+        conn.close()
 
     with (
         pytest.raises(StateSchemaTooOld) as refused,
@@ -199,10 +205,26 @@ def test_an_older_estate_this_process_opened_is_still_refused_as_too_old(tmp_pat
         pass
 
     assert str(refused.value) == (
-        f"state.db is schema {older}; run `tm db migrate`, which copies it to "
-        f"{db.dir / f'state.db.schema{older}.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
+        f"state.db lacks the state steps {first}; run `tm db migrate`, which copies it to "
+        f"{db.dir / f'state.db.schema{max(rest)}.bak'} and then applies every state step it "
+        "lacks keeping every lease, then run this command again"
     )
+
+
+def test_a_held_connection_refuses_a_step_taken_back_out_with_tm_db_migrate(
+    tmp_path: Path,
+) -> None:
+    db = _opened(_estate(tmp_path))
+    last = steps()[-1].name
+    conn = sqlite3.connect(db.state_db)
+    try:
+        conn.execute("DELETE FROM state_steps_applied WHERE name = ?", (last,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(StateSchemaTooOld, match="run `tm db migrate`"), db.get_state_connection():
+        pass
 
 
 def test_a_repository_write_begun_after_the_schema_moved_is_rolled_back_at_commit(
@@ -251,7 +273,7 @@ def test_the_restore_clash_check_refuses_a_state_db_that_moved_and_writes_nothin
     copy_to_archive(source.parent, "S1")
     db = _opened(_estate(tmp_path / "here"))
     archived_repo(db.dir.parent)
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
     before = _sha256(db.state_db)
 
     with pytest.raises(StateSchemaTooNew) as refused:
@@ -270,7 +292,7 @@ def test_a_merge_into_an_archive_that_moved_is_rolled_back_at_commit(tmp_path: P
     copy_to_archive(source.parent, "S2")
     here = _estate(tmp_path / "here").parent
     archived_repo(here)
-    _set_version(archive_path(here), NEWER)
+    _take_a_newer_step(archive_path(here))
 
     with pytest.raises(StateSchemaTooNew) as refused:
         merge_archive(here, archive_path(source.parent))
@@ -296,7 +318,7 @@ def test_a_refused_commit_rolls_back_and_frees_the_write_lock_for_the_next_write
     tmp_path: Path,
 ) -> None:
     db = _opened(_estate(tmp_path))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
     conn = sqlite3.connect(db.state_db, factory=StateConnection)
     try:
         conn.execute("UPDATE nodes SET title = 'after' WHERE id = 'S1'")
@@ -332,7 +354,7 @@ def test_a_commit_holding_no_transaction_is_not_refused_after_the_schema_moved(
     conn = sqlite3.connect(db.state_db, factory=StateConnection)
     try:
         assert conn.execute("SELECT title FROM nodes").fetchall() == [("before",)]
-        _set_version(db.state_db, NEWER)
+        _take_a_newer_step(db.state_db)
         conn.commit()
     finally:
         conn.close()
@@ -343,7 +365,7 @@ def test_the_schema_check_on_an_estate_this_process_never_opened_says_upgrade(
     tmp_path: Path, factory: type[sqlite3.Connection]
 ) -> None:
     state_db = _estate(tmp_path) / "state.db"
-    _set_version(state_db, NEWER)
+    _take_a_newer_step(state_db)
     conn = sqlite3.connect(state_db, factory=factory)
     try:
         with pytest.raises(StateSchemaTooNew) as refused:
@@ -407,7 +429,7 @@ def test_a_rebuild_of_the_vector_index_refuses_a_moved_schema_before_it_drops_th
     db = _opened(_estate(tmp_path))
     engine = _indexed(db)
     vectors = _vectors(db.state_db)
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
 
     with pytest.raises(StateSchemaTooNew) as refused:
         engine.index(rebuild=True)
@@ -424,7 +446,7 @@ def test_the_index_ddl_rechecks_the_schema_after_the_use_check_passed(
     vectors = _vectors(db.state_db)
 
     def migrated_meanwhile(_conn: sqlite3.Connection) -> bool:
-        _set_version(db.state_db, NEWER)
+        _take_a_newer_step(db.state_db)
         return True
 
     monkeypatch.setattr(engine, "_never_indexed", migrated_meanwhile)
@@ -440,15 +462,32 @@ def test_the_index_ddl_rechecks_the_schema_after_the_use_check_passed(
 def test_the_too_new_refusal_carries_the_text_for_whether_the_process_had_opened_it(
     running: bool, text: str
 ) -> None:
-    assert str(StateSchemaTooNew(NEWER, running=running)) == text
-    assert str(StateSchemaTooNew(NEWER)) == UPGRADE
+    assert str(StateSchemaTooNew([NEWER_STEP], running=running)) == text
+    assert str(StateSchemaTooNew([NEWER_STEP])) == UPGRADE
+
+
+@pytest.mark.parametrize(
+    ("running", "text"),
+    [
+        (False, "state.db is schema 1000001, newer than this tm: upgrade tm"),
+        (
+            True,
+            (
+                "state.db moved to schema 1000001 after this tm process opened it: restart it "
+                "with the installed tm"
+            ),
+        ),
+    ],
+)
+def test_a_schema_past_the_registry_is_refused_by_its_number(running: bool, text: str) -> None:
+    assert str(StateSchemaTooNew(1_000_001, running=running)) == text
 
 
 def test_the_console_entry_prints_the_restart_text_with_exit_1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     db = _opened(_estate(tmp_path))
-    _set_version(db.state_db, NEWER)
+    _take_a_newer_step(db.state_db)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["tm", "task", "list", "-C", str(tmp_path)])
     capsys.readouterr()

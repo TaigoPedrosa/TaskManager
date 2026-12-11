@@ -8,10 +8,10 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
-from taskmanager.db import connection
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS
+from taskmanager.db.state_registry import applied_through, steps
 from taskmanager.engine.archive import ARCHIVE_FILE, archived_repo
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
@@ -127,9 +127,6 @@ def _write_schema_9(tm_dir: Path, *, archive: bool) -> None:
     _save(tm_dir / "state.db", before)
     if archive:
         _save(tm_dir / ARCHIVE_FILE, {f"OLD-{node_id}": row for node_id, row in before.items()})
-    with pytest.MonkeyPatch.context() as at_9:
-        at_9.setattr(connection, "STATE_SCHEMA_VERSION", 9)
-        DatabaseManager(tm_dir).close()
 
 
 def _rows(db_file: Path) -> dict[str, tuple[str, str, str, int]]:
@@ -183,7 +180,7 @@ def test_migration_10_rewrites_each_claude_id_into_its_tier_as_the_node_writer_s
             )
     conn = sqlite3.connect(state_db)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == STATE_SCHEMA_VERSION
+        assert applied_through(conn, steps()[-1].name)
     finally:
         conn.close()
 
@@ -203,10 +200,7 @@ def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrat
     assert result.exit_code == 0, result.output
     backup = tm_dir / "state.db.schema9.bak"
     said = " ".join(result.output.split())
-    assert (
-        f"Migrated state.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is {backup}"
-        in said
-    )
+    assert f"Migrated state.db from schema 9; the copy from before is {backup}" in said
     assert _dump(backup) == before
     assert NodeRepository(DatabaseManager(tm_dir)).get_node("EVERY").acceptable_models == [
         "light",
@@ -224,10 +218,7 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(tmp_path: Path) -> None
     assert result.exit_code == 0, result.output
     backup = tmp_path / ".taskmanager" / "archive.db.schema9.bak"
     said = " ".join(result.output.split())
-    assert (
-        f"Migrated archive.db from schema 9 to {STATE_SCHEMA_VERSION}; the schema-9 copy is "
-        f"{backup}" in said
-    )
+    assert f"Migrated archive.db from schema 9; the copy from before is {backup}" in said
     archived = {n.id: n for n in archived_repo(tmp_path).list_nodes()}
     assert {
         node_id: (
@@ -239,19 +230,17 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(tmp_path: Path) -> None
 
 
 def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     schema_9_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
     before = _dump(state_db)
 
-    def failing(conn: sqlite3.Connection) -> None:
-        raise RuntimeError("the next schema failed")
+    def failing(found: int) -> None:
+        raise RuntimeError("the config rewrite failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
-    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
-    with pytest.raises(RuntimeError, match="the next schema failed"):
-        DatabaseManager(tmp_path / ".taskmanager").migrate_state()
+    with pytest.raises(RuntimeError, match="the config rewrite failed"):
+        DatabaseManager(tmp_path / ".taskmanager").migrate_state(before_commit=failing)
 
     assert _dump(state_db) == before
     conn = sqlite3.connect(state_db)

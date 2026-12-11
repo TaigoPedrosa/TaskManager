@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from lifecycle_estate import add, gated, make_estate, on_branch, unsynced  # noqa: F401
-from support.schemas import before_schema_24, before_schema_25
+from support.schemas import holds_every_step, pre_registry
 from typer.testing import CliRunner, Result
 
 from taskmanager.cli.main import app
@@ -22,7 +22,7 @@ from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import Action, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import MIGRATED_PROOF, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import MIGRATED_PROOF
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.selection.holds_after import blocked_reason, unproved_reason
 
@@ -296,19 +296,17 @@ def test_tm_db_migrate_proves_every_existing_row_and_keeps_a_live_lease(tmp_path
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
         conn.execute("DELETE FROM verification_results")
-        before_schema_25(conn)
-        before_schema_24(conn)
-        conn.execute("PRAGMA user_version = 21")
+        pre_registry(conn, 21)
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 21 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 21;" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
     with closing(sqlite3.connect(state_db)) as conn:
         assert conn.execute("SELECT * FROM leases").fetchall() == leases
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (25,)
+        assert holds_every_step(conn)
         stored = conn.execute(
             "SELECT node_id, row_key, commit_sha, on_own_branch, passed, timed_out, ran_by "
             "FROM verification_results ORDER BY id"

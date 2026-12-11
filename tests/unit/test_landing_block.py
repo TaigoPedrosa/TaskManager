@@ -18,8 +18,8 @@ from support.schemas import (
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    migrated_through_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -37,7 +37,7 @@ from taskmanager.core.status import (
     Outcome,
     Status,
 )
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.engine import selection
 from taskmanager.engine.archive import archive_path, archive_spec, unarchive_spec
 from taskmanager.engine.claims import Claims
@@ -568,14 +568,12 @@ def at_schema_13(db: Path, *tables: str) -> None:
     with closing(sqlite3.connect(db)) as conn:
         for table in tables:
             conn.execute(f"ALTER TABLE {table} DROP COLUMN stage")
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 13)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 13")
         conn.commit()
 
 
@@ -601,15 +599,15 @@ def test_tm_db_migrate_from_schema_13_keeps_a_live_lease_and_every_edge_on_its_c
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 13 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 13;" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(state_db)
     assert rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(rows(state_db, "SELECT stage FROM node_relations")) == {("claim",)}
     assert rows(archive_path(root), "SELECT stage FROM external_relations") == [("claim",)]
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE name = 'node_relations'"
         assert rows(state_db, schema) == fresh.execute(schema).fetchall()
     finally:

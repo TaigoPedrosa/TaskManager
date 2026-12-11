@@ -198,9 +198,9 @@ Add new work with `tm import` (an import that names an unknown id, breaks a flag
 |:--|:--|:--|
 | `Invalid value: no .taskmanager at <dir>: pass -C or set TM_ROOT; the owner runs tm init there` | 2 | you are outside the project; pass `-C <project root>` or set `TM_ROOT`, and report an estate that does not exist |
 | `this directory holds a pre-lifecycle estate: the owner moves it with tm init --archive ...; stop and report` | 1 | the estate predates this version, and moving it is the owner's; stop and report |
-| `state.db is schema <n>; run tm db migrate, which copies it to <backup> and then migrates it to schema <N> keeping every lease, then run this command again` | 1 | run `tm db migrate` yourself, then run the refused command again; your lease and token are kept |
+| `state.db lacks the state steps <steps>; run tm db migrate, which copies it to <backup> ... then run this command again`, or `state.db is schema <n>; ...` | 1 | run `tm db migrate` yourself, then run the refused command again; your lease and token are kept |
 | `state.db was not migrated: job <id> (<kind> of <node>, pid <pid>) is still running ... Run tm db migrate again once it ends` | 1 | a job is still running; run `tm db migrate` again once it ends |
-| `state.db moved to schema <n> after this tm process opened it at schema <N>: restart it with the installed tm` | 1 | this process started before a migration; start it again with the installed tm |
+| `state.db took the state steps <steps> after this tm process opened it: restart it with the installed tm` | 1 | this process started before a migration; start it again with the installed tm |
 | `state.db is locked by another writer past db.busy_timeout; nothing was written, retry` | 75 | another command held the write lock for `db.busy_timeout` ({{db.busy_timeout}} s); nothing was written: run it again, and report it when it repeats |
 | `action: blocked` with a `reason` | 3 | nothing was claimed; the reason names the edge, decision, condition, sync or lease |
 | `import refused, nothing written: <file>: unknown ids [...]` | 1 | the document depends on ids that do not exist yet |

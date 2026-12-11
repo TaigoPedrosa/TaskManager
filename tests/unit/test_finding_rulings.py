@@ -20,8 +20,8 @@ from support.owned import owned_args
 from support.schemas import (
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    holds_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -29,7 +29,7 @@ from taskmanager.cli.common import _claims
 from taskmanager.cli.main import app
 from taskmanager.core.models import Finding
 from taskmanager.core.status import Ruling, Severity
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.web.app import create_app
 
 TASK = "S1-P1-a"
@@ -412,26 +412,24 @@ def test_tm_db_migrate_from_schema_19_keeps_a_live_lease_and_rules_no_finding(
     step = claim(root, "fix-1")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 19)
         before_schema_21(conn)
         before_schema_20(conn)
-        conn.execute("PRAGMA user_version = 19")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 19 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 19;" in migrated
     assert f"Kept the lease of {TASK} (fix-1)" in migrated
     schema = "SELECT sql FROM sqlite_master WHERE name = 'node_findings'"
     with closing(sqlite3.connect(":memory:")) as fresh, closing(sqlite3.connect(state_db)) as conn:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         assert conn.execute("SELECT * FROM leases").fetchall() == [
             (*lease, lease[6]) for lease in leases
         ]
         assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (25,)
+        assert holds_every_step(conn)
     assert [f["ruling"] for f in listed(root)] == [None, None]
     assert step["action"] == "fix"
     ok(root, "finding", "dispute", TASK, "1", "--evidence", "the row is never read")

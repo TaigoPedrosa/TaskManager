@@ -15,15 +15,13 @@ from typing import Final, NamedTuple
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.status import DecisionStatus, Status
+from taskmanager.db import state_registry
 from taskmanager.db.connection import DatabaseManager, StateConnection, check_state_schema
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import (
     LEDGER_SCHEMA_SQL,
-    NODE_REV_TRIGGERS_SQL,
     RELATION_STAGE_COLUMN,
-    STATE_SCHEMA_SQL,
-    STATE_SCHEMA_VERSION,
     claude_ids_as_tiers_in_nodes,
 )
 from taskmanager.db.utils import lease_alive, parse_db_datetime
@@ -128,11 +126,9 @@ def _ensure_archive(root: Path) -> None:
     staged.unlink(missing_ok=True)
     conn = sqlite3.connect(staged)
     try:
-        conn.executescript(
-            STATE_SCHEMA_SQL + NODE_REV_TRIGGERS_SQL + LEDGER_SCHEMA_SQL + _EXTERNAL_RELATIONS_SQL
-        )
-        conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION}")
+        state_registry.create(conn)
         conn.commit()
+        conn.executescript(LEDGER_SCHEMA_SQL + _EXTERNAL_RELATIONS_SQL)
     finally:
         conn.close()
     os.replace(staged, path)

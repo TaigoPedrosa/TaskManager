@@ -25,12 +25,14 @@ from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from support.owned import owned_args
 from support.schemas import (
+    NEWER_STEP,
+    TAKE_NEWER_STEP,
     before_schema_18,
     before_schema_19,
     before_schema_20,
     before_schema_21,
-    before_schema_24,
-    before_schema_25,
+    migrated_through_every_step,
+    pre_registry,
 )
 from typer.testing import CliRunner
 
@@ -38,10 +40,9 @@ from taskmanager.cli.common import _claims
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
 from taskmanager.core.status import Action, JobKind, JobState
-from taskmanager.db import connection
+from taskmanager.db import connection, state_registry
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
 from taskmanager.di.container import create_container
 from taskmanager.engine import command as command_module
 from taskmanager.engine.claims import core as claims_core
@@ -364,13 +365,13 @@ def test_a_runner_whose_estate_moved_to_a_newer_schema_stops_the_command(
     root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    newer = f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}"
+    newer = TAKE_NEWER_STEP
     command = running(monkeypatch, lambda: state(root, newer))
 
     assert run(root, job_id, step["token"]) == JobState.EXPIRED
 
     assert command.terminated
-    state(root, f"PRAGMA user_version = {STATE_SCHEMA_VERSION}")
+    state(root, f"DELETE FROM state_steps_applied WHERE name = '{NEWER_STEP}'")
     assert job_of(root, job_id).state == JobState.RUNNING, "a newer tm's sweep ends it"
 
 
@@ -706,13 +707,11 @@ def test_tm_db_migrate_waits_on_a_running_command_job(
         job = job_of(root, job_id)
         assert job.pid is not None
         with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as db:
-            before_schema_25(db)
-            before_schema_24(db)
+            pre_registry(db, 17)
             before_schema_21(db)
             before_schema_20(db)
             before_schema_19(db)
             before_schema_18(db)
-            db.execute("PRAGMA user_version = 17")
             db.commit()
 
         refused = tm(root, "db", "migrate")
@@ -727,7 +726,7 @@ def test_tm_db_migrate_waits_on_a_running_command_job(
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 17 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 17;" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
 
 
@@ -756,8 +755,7 @@ CREATE INDEX idx_jobs_node ON jobs(node_id);
 def at_schema_16(state_db: Path) -> None:
     """`state_db` as schema 16 wrote it, holding two landing jobs out of id order."""
     with closing(sqlite3.connect(state_db)) as conn:
-        before_schema_25(conn)
-        before_schema_24(conn)
+        pre_registry(conn, 16)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -768,7 +766,6 @@ def at_schema_16(state_db: Path) -> None:
             + "INSERT INTO jobs (id, kind, node_id, repo, target, state, heartbeat) VALUES "
             + f"('land-b', 'land', '{TASK}', 'core', 'main', 'succeeded', '2026-12-01'), "
             + f"('land-a', 'sync', '{TASK}', 'core', 'main', 'expired', '2026-12-02');\n"
-            + "PRAGMA user_version = 16;\n"
         )
 
 
@@ -783,16 +780,16 @@ def test_tm_db_migrate_from_schema_16_keeps_every_lease_and_job_and_takes_comman
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 16 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 16;" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
-    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(root / ".taskmanager" / "state.db")
     assert state(root, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == [
         (*job, None, None, "[]") for job in jobs
     ]
     schema = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'jobs' ORDER BY name"
     with closing(sqlite3.connect(":memory:")) as fresh:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         assert state(root, schema) == fresh.execute(schema).fetchall()
     job_id = detached(root, step["token"], "make", "test")
     assert job_of(root, job_id).kind == JobKind.COMMAND

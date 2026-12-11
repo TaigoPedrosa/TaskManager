@@ -3,6 +3,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from taskmanager.core.status import Action
+from taskmanager.db.runtime_repo import keys_overlap
 from taskmanager.engine.selection.candidates import Candidate, _reserved
 from taskmanager.engine.selection.holds_after import _locked_files
 from taskmanager.engine.snapshot import closes_knot, cycle_text
@@ -95,7 +96,14 @@ def select(
             holder = chain_holders[repo].get(node.id)
             if holder is not None:
                 why.append(f"{repo} migration chain held by {holder}")
-        overlapping = list(dict.fromkeys(taken[path] for path in files if path in taken))
+        overlapping = list(
+            dict.fromkeys(
+                owner
+                for path in files
+                for taken_path, owner in taken.items()
+                if keys_overlap(path, taken_path)
+            )
+        )
         if overlapping:
             why.append(f"declared_files overlap {', '.join(overlapping)}")
         if cand.action == Action.IMPLEMENT and starting:

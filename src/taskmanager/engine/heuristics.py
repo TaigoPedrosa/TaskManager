@@ -5,7 +5,7 @@ from taskmanager.core.models import Node
 from taskmanager.core.status import DisplayStatus, Status
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.node_repo import NodeRepository, declared_files_of
-from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.db.runtime_repo import RuntimeRepository, keys_overlap
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, locked_keys
 from taskmanager.engine.stepgraph import Snapshot
 
@@ -236,7 +236,7 @@ class RecommendationEngine:
         for candidate in scored:
             repo = nodes[candidate.task_id].target_repo
             keys = locked_keys(snapshot, repo, candidate.declared_files)
-            if taken.intersection(keys):
+            if any(keys_overlap(k, t) for k in keys for t in taken):
                 continue
             chosen.append(candidate)
             taken.update(keys)

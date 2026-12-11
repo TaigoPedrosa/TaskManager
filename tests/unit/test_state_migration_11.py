@@ -4,13 +4,14 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from support.schemas import migrated_through_every_step
 from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import _LEASE_COLUMNS, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import _LEASE_COLUMNS, STATE_MIGRATIONS
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
@@ -147,7 +148,7 @@ def _migrate(root: Path) -> None:
     result = runner.invoke(app, ["db", "migrate", "--path", str(root)])
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
-    assert f"Migrated state.db from schema 10 to {STATE_SCHEMA_VERSION}" in said
+    assert "Migrated state.db from schema 10;" in said
 
 
 def _migrated_estate(tm_dir: Path) -> None:
@@ -186,7 +187,7 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
 
     _migrate(estate)
 
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(25,)]
+    assert migrated_through_every_step(state_db)
     assert {name: _rows(state_db, query) for name, query in tables.items()} == before
 
 
