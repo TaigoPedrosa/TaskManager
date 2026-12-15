@@ -15,9 +15,14 @@ class VerifyStep(Stops):
         if "own_verify" not in job.result and not self._landed_before(job):
             verified = self._verified(job, self._target_ref(job))
             job.result["own_verify"] = verified.report
+            self._keep_verify(
+                job, gitops.rev_parse(self._dir(job), self._target_ref(job)), verified
+            )
             if not verified.passed and not self._advisory(job.node_id):
                 return self._own_defect(
-                    job, f"own verifications red on the target:\n{verified.report}"
+                    job,
+                    f"own verifications red on the target (full output: {self._log(job)}, run "
+                    f"verify):\n{verified.report}",
                 )
         self._remove_worktree(job)
         return self._succeed(job, str(job.result.get("own_verify", "nothing left to land")))

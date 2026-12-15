@@ -44217,6 +44217,7 @@
     ],
     "LiveHub._cold": [
      "tests/integration/test_web_archive.py",
+     "tests/integration/test_web_closes_descriptors.py",
      "tests/integration/test_web_estate_seam.py",
      "tests/integration/test_web_flows.py",
      "tests/integration/test_web_live.py",

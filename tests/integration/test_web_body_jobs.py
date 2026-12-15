@@ -14,9 +14,14 @@ from integration.flow_estate import copied
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind
+from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.node_repo import NodeRepository
+from taskmanager.di.container import create_container
+from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web.app import create_app
+from taskmanager.web.live import LiveHub
 
 runner = CliRunner()
 NODE = "S1-P1-a"
@@ -91,3 +96,41 @@ def test_a_land_job_is_sent_without_its_result_and_a_command_job_with_only_its_c
         "phases",
     }
     assert sent[command.id]["result"] == {"command": ["pytest", "-q"]}
+
+
+def test_a_live_rebuild_keeps_a_land_job_without_its_result(root: Path) -> None:
+    claim(root)
+    assert tm(root, "task", "complete", NODE).exit_code == 0
+    jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
+    land = jobs.create(
+        Job(
+            kind=JobKind.LAND,
+            node_id=NODE,
+            repo="core",
+            target="main",
+            result={"own_verify": "FAIL x: boom", "finding": "boom"},
+        )
+    )
+    container = create_container(root)
+    try:
+        nodes = container.get(NodeRepository)
+        hub = LiveHub(
+            snapshots=container.get(SnapshotBuilder),
+            cache=container.get(CacheRepository),
+            node_repo=nodes,
+            job_repo=container.get(JobRepository),
+            assets_dir=root / ".taskmanager" / "assets",
+            condition_ttl=lambda: 300,
+            state_db=nodes.db.state_db,
+            cache_db=nodes.db.cache_db,
+        )
+        hub.open()
+        try:
+            built = hub._build({NODE})
+        finally:
+            hub.close()
+    finally:
+        container.close()
+
+    sent = {j["id"]: j for j in built.bodies[NODE]["jobs"]}
+    assert "result" not in sent[land.id]

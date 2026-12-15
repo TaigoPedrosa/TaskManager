@@ -93,3 +93,28 @@ def test_a_landing_that_reaches_verify_with_no_earlier_run_verifies_the_target_a
     assert state == JobState.SUCCEEDED
     ran = [r for r in claims.nodes.get_verification_results("T1") if r.ran_by != MIGRATED_PROOF]
     assert {r.ran_by for r in ran} == {started.job}
+
+
+def test_a_red_verify_on_the_target_keeps_its_report_in_the_verify_run_and_names_the_log(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    reviewed_task(claims)
+    verification(claims, "T1", "api/missing.py")
+    git(claims.root / "api", "push", "-q", "origin", "tm/T1:main")
+    started = claims.start("T1", "merger", "s1")
+    assert started.job is not None
+    job = claims.jobs.get(started.job)
+    assert job is not None
+    job.step = "verify"
+    claims.jobs.update(job)
+
+    assert landing.run(started.job) == JobState.OWN_DEFECT
+
+    stored_job = claims.jobs.get(started.job)
+    assert stored_job is not None
+    log = claims.root / ".taskmanager" / "jobs" / f"{started.job}.log"
+    assert f"full output: {log}, run verify" in str(stored_job.result["finding"])
+    run = landing.read_log(started.job, "verify")
+    assert run.splitlines()[0].endswith(" red ===")
+    assert "FAIL file_exists api/missing.py" in run

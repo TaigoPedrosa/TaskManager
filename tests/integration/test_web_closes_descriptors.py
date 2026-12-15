@@ -30,6 +30,7 @@ from taskmanager.di.container import create_container
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web import app as app_module
+from taskmanager.web import live as live_module
 from taskmanager.web.app import create_app
 from taskmanager.web.archived import ColdStores, Stores, archive_stores
 from taskmanager.web.live import LiveHub
@@ -207,5 +208,49 @@ def test_cold_stores_open_once_and_close_only_what_they_opened(root: Path) -> No
         cold.close()
         assert opened[0][1].node_repo.db._all_conns == []
         cold.close()
+    finally:
+        container.close()
+
+
+def test_a_cold_store_replaced_while_a_reader_holds_it_stays_readable(root: Path) -> None:
+    container = create_container(root)
+    try:
+        hub = hub_over(root, container)
+        hub.open()
+        try:
+            held_view, held_repos = hub._cold()
+            runner.invoke(cli_app, [*owned_args(root, ("spec", "unarchive", OLD)), "-C", str(root)])
+            assert hub._cold()[0] is not held_view
+            with held_repos.node_repo.db.get_state_connection() as conn:
+                conn.execute("SELECT 1 FROM nodes").fetchall()
+        finally:
+            hub.close()
+    finally:
+        container.close()
+
+
+def test_a_cold_store_replaced_twice_closes_the_first_one_only(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[Stores] = []
+    real = live_module.close_stores
+
+    def recording(stores: Stores) -> None:
+        closed.append(stores)
+        real(stores)
+
+    monkeypatch.setattr(live_module, "close_stores", recording)
+    container = create_container(root)
+    try:
+        hub = hub_over(root, container)
+        hub.open()
+        first = hub._cold()
+        runner.invoke(cli_app, [*owned_args(root, ("spec", "unarchive", OLD)), "-C", str(root)])
+        second = hub._cold()
+        assert closed == []
+        runner.invoke(cli_app, [*owned_args(root, ("spec", "archive", OLD)), "-C", str(root)])
+        assert hub._cold() is not second
+        assert closed == [first]
+        hub.close()
     finally:
         container.close()

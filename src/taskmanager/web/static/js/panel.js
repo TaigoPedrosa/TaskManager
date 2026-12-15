@@ -17,7 +17,7 @@ function pnDur(ms) {
 }
 
 // A landing finding is a verify report: its backticks and asterisks are test output, not markup.
-const pnBreaks = (f) => (f.source === 'landing' || f.source === 'merge' ? `<div style="white-space:pre-wrap">${esc(f.breaks)}</div>` : `<div>${pnInl(f.breaks)}</div>`);
+const pnBreaks = (f) => (f.source === 'landing' ? `<div style="white-space:pre-wrap">${esc(f.breaks)}</div>` : `<div>${pnInl(f.breaks)}</div>`);
 const pnInl = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
 const pnTitleCase = (key) => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 const pnDash = '<span class="sec">—</span>';

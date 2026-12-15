@@ -44,6 +44,7 @@ from taskmanager.web.bodies import (
     body_items,
     bulk_jobs,
     bulk_steps,
+    job_body,
     lease_dict,
     refresh_relations,
 )
@@ -85,7 +86,7 @@ def _runtime_parts(
     for node_id in ids:
         parts[node_id] = {
             "lease": lease_dict(data.leases.get(node_id)),
-            "jobs": [j.model_dump(mode="json") for j in jobs.get(node_id, [])],
+            "jobs": [job_body(j) for j in jobs.get(node_id, [])],
             "steps": steps.get(node_id, []),
             "conditions": [
                 {
@@ -278,6 +279,10 @@ class LiveHub:
         # The archive's stores are opened again only when archive.db changes.
         self._archive_conn: sqlite3.Connection | None = None
         self._cold_stores: tuple[int, Stores] | None = None
+        # A build thread and a subscribe thread both call `_cold`, and one may still be reading
+        # the stores another replaces, so a replaced pair is closed only a generation later.
+        self._cold_lock = threading.Lock()
+        self._retired: Stores | None = None
         # Guards the swap, the diff and the send against a subscribe answered meanwhile: both
         # read and write a session's `sent*` fields, and a subscribe must always start from
         # what was last actually sent.
@@ -310,8 +315,10 @@ class LiveHub:
         if archive_conn is not None:
             archive_conn.close()
         cold, self._cold_stores = self._cold_stores, None
-        if cold is not None:
-            close_stores(cold[1])
+        retired, self._retired = self._retired, None
+        for stores in (cold[1] if cold is not None else None, retired):
+            if stores is not None:
+                close_stores(stores)
 
     def _body_repos(self) -> BodyRepos:
         return BodyRepos(
@@ -327,15 +334,17 @@ class LiveHub:
         _logger.warning("spec %s was not archived: %s", spec_id, type(exc).__name__)
 
     def _cold(self) -> Stores:
-        version = self._archive_version()
-        if self._cold_stores is None or self._cold_stores[0] != version:
-            stores = archive_stores(
-                self._root, self._cache, self._condition_ttl(), self._assets_dir
-            )
-            if self._cold_stores is not None:
-                close_stores(self._cold_stores[1])
-            self._cold_stores = (version, stores)
-        return self._cold_stores[1]
+        with self._cold_lock:
+            version = self._archive_version()
+            if self._cold_stores is None or self._cold_stores[0] != version:
+                stores = archive_stores(
+                    self._root, self._cache, self._condition_ttl(), self._assets_dir
+                )
+                if self._retired is not None:
+                    close_stores(self._retired)
+                self._retired = self._cold_stores[1] if self._cold_stores is not None else None
+                self._cold_stores = (version, stores)
+            return self._cold_stores[1]
 
     def _hash(self) -> str:
         assert self.document is not None

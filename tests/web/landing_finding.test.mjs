@@ -32,7 +32,7 @@ async function drawn(source) {
   }
 }
 
-for (const source of ['landing', 'merge']) {
+for (const source of ['landing']) {
   test(`a ${source} finding is escaped plain text with its line breaks kept`, async () => {
     assert.deepEqual(await drawn(source), { text: TEXT, marks: 0, white: 'pre-wrap' });
   });
