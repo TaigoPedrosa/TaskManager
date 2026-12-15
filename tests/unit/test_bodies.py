@@ -419,6 +419,7 @@ def test_body_items_with_no_prior_body_reports_every_section_and_part() -> None:
         "steps",
         "jobs",
         "lease",
+        "wait_cycle",
     }
 
 

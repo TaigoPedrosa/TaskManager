@@ -40,12 +40,12 @@ function attachmentRows(list) {
 const I = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${(window.ICONS || {})[name] || ''}</svg>`;
 
 const STEP_LABEL = { implement: 'Implement', review: 'Review', fix: 'Fix', investigate: 'Investigate', merge: 'Merge', land: 'Land' };
-const STATE_LABEL = { 'wait-merge': 'Queued', waiting: 'Waiting on you', held: 'Held', failed: 'Failed', landed: 'Landed', ready: 'Ready', blocked: 'Blocked' };
+const STATE_LABEL = { 'wait-merge': 'Queued', waiting: 'Waiting on you', held: 'Held', failed: 'Failed', stuck: 'Stuck', landed: 'Landed', ready: 'Ready', blocked: 'Blocked' };
 const STLAB = (s) => (s.startsWith('queued-') ? 'Queued' : STATE_LABEL[s] || STEP_LABEL[s] || s);
 const STATE_ICON = {
   implement: 'play', review: 'eye', fix: 'wrench', investigate: 'search', merge: 'git-branch', 'wait-merge': 'git-pull-request', landed: 'plane-landing',
   done: 'circle-check', ready: 'circle-dashed', pending: 'circle-dashed', blocked: 'lock', held: 'hourglass', waiting: 'circle-help',
-  failed: 'octagon-x', findings: 'flag', withdrawn: 'ban', note: 'message-square-text', edit: 'pencil', running: 'play', queued: 'circle-dashed',
+  failed: 'octagon-x', stuck: 'rotate-ccw', findings: 'flag', withdrawn: 'ban', note: 'message-square-text', edit: 'pencil', running: 'play', queued: 'circle-dashed',
 };
 const TIER_ICON = { light: 'zap', standard: 'sparkles', strong: 'brain' };
 
@@ -298,7 +298,7 @@ code{font-family:JBM,ui-monospace,monospace;font-size:.92em;color:var(--code-fg)
 .st-waiting,.st-findings{color:var(--needs)}
 .st-held{color:var(--held)}
 .st-blocked,.st-ready,.st-pending,.st-withdrawn,.st-note,.st-edit,.st-queued{color:var(--grey)}
-.st-failed{color:var(--red)}
+.st-failed,.st-stuck{color:var(--red)}
 .chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--border);border-radius:12px;background:var(--bg);max-width:240px;font:12px JBM,monospace;white-space:nowrap;flex:none}
 .chip>span{overflow:hidden;text-overflow:ellipsis}
 button.chip:hover{border-color:var(--grey);background:var(--alt)}

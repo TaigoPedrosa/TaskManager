@@ -431,6 +431,14 @@ test('every body part the server sends is drawn in the panel', async () => {
     steps: async () => { await tab('findings'); return text(page, '#pbody .sect h3').then((t) => t.startsWith('Review round 1')); },
     jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('landing succeeded'))`),
     lease: async () => text(page, '.facts .v .chip').then((t) => t.includes('agent-lease')),
+    wait_cycle: async () => {
+      const knot = await open('waitcycle', 'C-P-2');
+      try {
+        return await knot.eval(`(() => { const ids = [...document.querySelectorAll('[data-part="wait_cycle"] .rrow')].map((r) => r.dataset.id); return ids.length > 2 && ids[0] === ids.at(-1) && ids[0] === 'C-P-2' && document.querySelector('[data-part="wait_cycle"] h3').textContent.startsWith('Wait cycle'); })()`);
+      } finally {
+        await knot.close();
+      }
+    },
     // The strip and the header read a node's state from the estate document.
     display: null,
     phase: null,
@@ -439,6 +447,21 @@ test('every body part the server sends is drawn in the panel', async () => {
   try {
     assert.deepEqual(parts.filter((p) => !(p in probes)), [], 'a part with no probe');
     for (const part of parts.filter((p) => probes[p])) assert.ok(await probes[part](), `${part} is drawn`);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a wait cycle link opens its node on Enter and a node outside a cycle has no section', async () => {
+  const page = await open('waitcycle', 'C-P-2');
+  try {
+    const ids = await page.eval(`[...document.querySelectorAll('[data-part="wait_cycle"] .rrow')].map((r) => r.dataset.id)`);
+    await page.eval(`document.querySelectorAll('[data-part="wait_cycle"] .rrow')[1].focus()`);
+    assert.equal(await page.eval(`getComputedStyle(document.activeElement).outlineStyle`), 'solid');
+    await page.key('Enter');
+    await waitFor(() => page.eval(`location.hash.includes('item=${ids[1]}')`), 'the link opens its node');
+    await page.eval(`go({ item: 'A-P-1', tab: null })`);
+    assert.equal(await page.eval(`document.querySelector('[data-part="wait_cycle"]')`), null);
   } finally {
     await page.close();
   }

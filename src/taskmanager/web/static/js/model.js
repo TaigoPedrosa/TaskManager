@@ -138,6 +138,7 @@ function taskState(t, E = store.estate) {
   if (openDecsFor(t.id, E).length) return 'waiting';
   const live = runsOf(t.id, E).find((r) => r.e === null);
   if (live) return live.outcome === 'held' ? 'held' : live.step;
+  if (stuckSched(t)) return 'stuck';
   const next = t.sched.find((x) => x[2] === 'planned');
   if (t.state?.startsWith('BLOCKED_BY_')) return 'blocked';
   if (t.status !== 'READY' && next) return next[1] === 'merge' ? 'wait-merge' : `queued-${next[1]}`;
@@ -162,7 +163,7 @@ function nodeState(n, E = store.estate) {
   const ts = tasksOf(n.id, E).map((t) => taskState(t, E));
   if (!ts.length) return n.archived || n.status === 'COMPLETED' || n.status === 'LANDED' ? 'landed' : 'ready';
   if (ts.every((s) => s === 'landed')) return 'landed';
-  for (const s of ['failed', 'waiting', 'held']) if (ts.includes(s)) return s;
+  for (const s of ['failed', 'waiting', 'held', 'stuck']) if (ts.includes(s)) return s;
   if (ts.some((s) => MDL_RUNNING.includes(s) || s.startsWith('queued'))) return 'implement';
   return ts.includes('ready') ? 'ready' : 'blocked';
 }
@@ -179,10 +180,13 @@ function attention(n, E = store.estate) {
   };
 }
 
+// A node in a wait cycle has no wave: its planned steps read `stuck` and the map draws it one row past the last wave.
+const stuckSched = (t) => t.sched.some((x) => x[2] === 'stuck');
+
 function span(n, E = store.estate) {
   const now = E.meta.wave;
-  const first = (t) => (t.sched.length ? t.sched[0][0] : now);
-  const last = (t) => (t.sched.length ? t.sched[t.sched.length - 1][0] : now);
+  const first = (t) => (stuckSched(t) ? E.meta.total + 1 : t.sched.length ? t.sched[0][0] : now);
+  const last = (t) => (stuckSched(t) ? E.meta.total + 1 : t.sched.length ? t.sched[t.sched.length - 1][0] : now);
   const ts = tasksOf(n.id, E);
   return ts.length ? [Math.min(...ts.map(first)), n.land || Math.max(...ts.map(last))] : [now, now];
 }
@@ -204,6 +208,7 @@ function stripCells(t, E = store.estate) {
     const last = kr[kr.length - 1];
     let s;
     if (last && last.e === null) s = last.outcome === 'held' ? 'held' : k;
+    else if (xs.some((x) => x[2] === 'stuck')) s = 'stuck';
     else if (xs.some((x) => x[2] === 'planned')) s = blocked ? 'blocked' : 'pending';
     else if (k === 'review' && last?.outcome === 'reject') s = 'findings';
     else if (k === 'merge') s = last?.outcome === 'landed' ? 'landed' : last?.outcome === 'own_defect' ? 'failed' : 'done';
@@ -211,7 +216,7 @@ function stripCells(t, E = store.estate) {
     return {
       k,
       s,
-      waves: xs.map((x) => x[0]),
+      waves: xs.map((x) => x[0]).filter((w) => w != null),
       run: last || null,
       rounds: kr.length,
       findings: k === 'review' ? t.findings_open : 0,

@@ -27,7 +27,14 @@ too), `inherited` (an edge of a plan or spec above it), `chain` (its repository'
 holder), `children` (outside work holding every unfinished child of a plan or spec),
 `overlap` (a declared file another unlanded node holds) or `closes` (a READY task that starting
 the node would make wait, closing a wait cycle). A step's wave is placed after the merge of each
-blocker, unless that wait would close a cycle.
+blocker, unless that wait would close a cycle; a file waiter (`overlap` or `closes`) is placed after
+the merge of the node where its code and the holder's meet, which is the holder's plan or spec across
+plans or specs, and the holder itself behind a `merge: spec` holder.
+
+A node carries `sched`, its step instances in order, each `[wave, step, state]`; `state` is `done`,
+`running`, `planned` or `stuck`. A node in a wait cycle has no wave: each step it has not run reads
+`stuck` and its `wave` is `null`, so no view places it. Every other node's planned steps have a
+wave.
 
 ## Events
 
@@ -151,6 +158,8 @@ which is sent one `section` op per key.
   `started_at`, `seconds`, `ok`, `timed_out`, and `served` or `lock` where the part has one). A
   job stored before the record, a sync and a command carry no times and `phases` of `[]`.
 - `lease`: the holder's `agent_id` and `last_heartbeat`, or `null`.
+- `wait_cycle`: the shortest cycle of declared-file waits through the node, as ids each followed by
+  the node it waits on and the first repeated at the end, or `null` outside a wait cycle.
 
 ## Writes
 

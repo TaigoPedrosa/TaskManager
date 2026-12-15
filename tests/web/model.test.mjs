@@ -820,3 +820,22 @@ test('the landing keys read as themselves when the map lacks them', () => {
   const l = m('mdlLanding')(entry('l', 'a', 'succeeded', [mp('rebase', 0, 1, 'succeeded', [['rebase_part', 5]])], { ended_at: at(1) }), T0);
   assert.deepEqual(j([l.active, l.gate, l.lock]), [MIN, null, null]);
 });
+
+test('a stuck planned step reads stuck only after failed, waiting and a live run, and a container ranks stuck last', () => {
+  const stuck = [[null, 'merge', 'stuck']];
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P'], { sched: [[null, 'merge', 'stuck']] }),
+      container('P', 'plan', 'S', ['f', 'w', 'r', 's'], { sched: [[null, 'merge', 'stuck']] }),
+      task('f', 'P', 'FAILED', [[null, 'investigate', 'stuck']]),
+      task('w', 'P', 'READY', stuck),
+      task('r', 'P', 'IMPLEMENTING', [[7, 'implement', 'running'], [null, 'merge', 'stuck']]),
+      task('s', 'P', 'READY', stuck),
+    ],
+    [run('r', 'implement', 1, 100, null, 'running')],
+    [decision('d1', 'open', ['w'], 10, null)],
+  );
+  const ts = (id) => m('taskState')(E.nodes[id], E);
+  assert.deepEqual(['f', 'w', 'r', 's'].map(ts), ['queued-investigate', 'waiting', 'implement', 'stuck']);
+  assert.equal(m('nodeState')(E.nodes.P, E), 'waiting');
+});

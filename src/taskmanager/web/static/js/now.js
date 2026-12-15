@@ -81,9 +81,10 @@ function nwCard(x, col, E, now) {
 }
 
 function nwAhead(E) {
-  const pend = Object.values(E.nodes).filter((t) => !EXITED.includes(t.status) && (t.kind === 'task' ? ['ready', 'blocked', 'waiting'].includes(taskState(t, E)) : !ownState(t, E) && t.sched.some((x) => x[2] === 'planned')));
+  const pend = Object.values(E.nodes).filter((t) => !EXITED.includes(t.status) && (t.kind === 'task' ? ['ready', 'blocked', 'waiting', 'stuck'].includes(taskState(t, E)) : !ownState(t, E) && t.sched.some((x) => x[2] === 'planned')));
   const by = {};
-  for (const t of pend) {
+  const stuck = pend.filter((t) => t.kind === 'task' && taskState(t, E) === 'stuck');
+  for (const t of pend.filter((t) => !stuck.includes(t))) {
     const w = (t.sched.find((x) => x[2] === 'planned') || [E.meta.wave])[0];
     (by[w] ||= []).push(t);
   }
@@ -95,6 +96,7 @@ function nwAhead(E) {
     far.forEach((w) => by[w].forEach((t) => (g[t.parent || t.id] ||= []).push(t)));
     rows.push({ lab: waveLabel([far[0], far.at(-1)]), key: 'far', items: Object.entries(g).map(([p, ts]) => ({ c: E.nodes[p], n: ts.length })) });
   }
+  if (stuck.length) rows.push({ lab: SI('stuck', 's14', 'No wave'), key: 'stuck', items: stuck.map((t) => ({ t })) });
   return { rows, count: pend.length };
 }
 

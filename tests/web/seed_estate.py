@@ -462,7 +462,8 @@ def overflow(s: Seed) -> None:
 
 def waitcycle(s: Seed) -> None:
     """Specs A and B on one target, A1 started: starting B2 would close a wait cycle, so B2
-    waits on A2 as a `closes` blocker."""
+    waits on A2 as a `closes` blocker. Specs C and D hold a wait cycle already: C1 and D2 are
+    started, then C2 takes over D2's file, and E1 depends on C2."""
     base(s)
     for spec in ("A", "B"):
         s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
@@ -480,6 +481,27 @@ def waitcycle(s: Seed) -> None:
             f'declared_files=["{file}"]',
         )
     s.claim("A-P-1")
+    for spec in ("C", "D"):
+        s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
+        s.tm(
+            "plan", "add", f"Plan {spec}", "--spec", spec, "--slug", "P", "--no-review", "--no-fix"
+        )
+    for spec, slug, file in (("C", "1", "p"), ("C", "2", "h"), ("D", "1", "p"), ("D", "2", "q")):
+        s.add(
+            f"{spec}-P",
+            slug,
+            f"{spec}{slug} edits {file}",
+            "--no-review",
+            "--no-fix",
+            "--set",
+            f'declared_files=["{file}"]',
+        )
+    s.claim("C-P-1")
+    s.claim("D-P-2")
+    s.tm("task", "update", "C-P-2", "--set", 'declared_files=["q"]')
+    s.tm("spec", "add", "Spec E", "--slug", "E", "--no-review", "--no-fix")
+    s.tm("plan", "add", "Plan E", "--spec", "E", "--slug", "P", "--no-review", "--no-fix")
+    s.add("E-P", "1", "E1 follows C2", "--no-review", "--no-fix", "--depends-on", "C-P-2")
 
 
 BUILDERS: dict[str, Callable[[Seed], None]] = {

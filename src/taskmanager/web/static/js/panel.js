@@ -66,6 +66,12 @@ function pnEventRow(e, withId) {
 }
 const E_RUN = (id) => store.estate.runs.find((r) => r.id === id);
 
+function pnWaitCycle(b) {
+  const cycle = b.wait_cycle;
+  if (!cycle) return '';
+  return `<div class="sect" data-part="wait_cycle"><h3>Wait cycle<span class="n">${cycle.length - 1}</span></h3>${cycle.map((id) => pnRow(id)).join('')}</div>`;
+}
+
 function pnNotes(notes) {
   if (!notes.length) return '';
   return `<div class="sect"><h3>Notes<span class="n">${notes.length}</span></h3>${notes
@@ -322,7 +328,7 @@ function pnTaskItem(t) {
   else if (cur === 'findings') c = pnFindings(b);
   else if (cur === 'jobs') c = pnJobs(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${pnWaitCycle(b)}${tabs}${c}`;
 }
 
 function pnContainerItem(n) {
@@ -587,6 +593,7 @@ body.docked #scrim{display:block}
 .tabs button.on{color:var(--text);border-color:var(--text)}
 .tabs .n{font:500 11px JBM,monospace;color:var(--sec)}
 .sect{margin-bottom:20px}
+.strip+.sect,.facts+.sect{margin-top:16px;margin-bottom:0}
 .sect h3{font-size:12px;font-weight:500;color:var(--sec);margin:0 0 8px;display:flex;gap:8px;align-items:center}
 .sect h3 .n{font:500 11px JBM,monospace}
 .rrow{display:grid;grid-template-columns:16px minmax(0,max-content) minmax(0,1fr) auto;align-items:center;gap:10px;height:36px;border-bottom:1px solid var(--rule);cursor:pointer;padding:0 4px;width:100%}

@@ -106,7 +106,13 @@ function mapBody(c, E) {
     const land = g.land ?? a;
     out += `<button class="blk tint-${st}${route.item === g.id ? ' sel' : ''}" style="left:${c.x}px;top:${MAP_TOP + (a - 1) * MAP_RH + 2}px;width:${c.w}px;height:${Math.max(1, land - a) * MAP_RH - 4}px" data-act="open" data-id="${esc(g.id)}" aria-label="${esc(g.id)}"></button>`;
     const byWave = {};
-    c.ts.forEach((t) => t.sched.forEach(([w, k]) => (byWave[w] = byWave[w] || new Set()).add(k)));
+    c.ts.forEach((t) => {
+      if (stuckSched(t)) return;
+      t.sched.forEach(([w, k]) => (byWave[w] = byWave[w] || new Set()).add(k));
+    });
+    if (c.ts.some(stuckSched)) {
+      out += `<div class="mapwave" style="left:${c.x + 8}px;top:${MAP_TOP + E.meta.total * MAP_RH + 5}px"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span></div>`;
+    }
     Object.entries(byWave).forEach(([w, ks]) => {
       const colour = (k) => (+w < NOWW ? `var(--s-${k})` : +w === NOWW ? 'var(--blue)' : 'var(--grey)');
       out += `<div class="mapwave" style="left:${c.x + 8}px;top:${MAP_TOP + (w - 1) * MAP_RH + 5}px">${[...ks].map((k) => `<span class="ic" style="color:${colour(k)}">${I(STATE_ICON[k], 's14')}</span>`).join('')}</div>`;
@@ -115,7 +121,7 @@ function mapBody(c, E) {
   }
   for (const b of c.blocks) {
     const t = b.t;
-    const cells = t.sched.map(([w, k, s], i) => `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${i === 0 ? `<span class="mono trunc">${esc(rel(t.id, t.parent))}</span>` : ''}</span>`).join('');
+    const cells = stuckSched(t) ? `<span class="mapcell" style="top:0"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span><span class="mono trunc">${esc(rel(t.id, t.parent))}</span></span>` : t.sched.map(([w, k, s], i) => `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${i === 0 ? `<span class="mono trunc">${esc(rel(t.id, t.parent))}</span>` : ''}</span>`).join('');
     out += `<button class="blk tint-${stateKey(taskState(t, E))}${route.item === t.id ? ' sel' : ''}${mapBlk(t.id, E)}" style="left:${c.x + b.l * MAP_LANE}px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(t.id)}" aria-label="${esc(t.id)}" data-tip="${esc(t.id)}\n${esc(t.title)}">${cells}</button>`;
   }
   return out;
@@ -125,7 +131,8 @@ function mapCanvas(E) {
   const { cols, W } = mapColumns(E);
   if (!cols.length) return mapClear;
   const NOWW = E.meta.wave;
-  const H = MAP_TOP + E.meta.total * MAP_RH + 24;
+  const band = Object.values(E.nodes).some(stuckSched);
+  const H = MAP_TOP + (E.meta.total + (band ? 1 : 0)) * MAP_RH + 24;
   let bg = '';
   let gut = '';
   for (let i = 0; i < E.meta.total; i++) {
@@ -133,6 +140,11 @@ function mapCanvas(E) {
     const fill = w === NOWW ? 'var(--sel)' : w % 2 ? '#fff' : 'var(--alt)';
     bg += `<div class="maprow" style="top:${MAP_TOP + i * MAP_RH}px;width:${W}px;background:${fill}"></div>`;
     gut += `<div class="mono mapwn${w === NOWW ? '' : ' sec'}" style="top:${MAP_TOP + i * MAP_RH}px;background:${fill}">${w === NOWW ? `<b>now ${w}</b>` : w}</div>`;
+  }
+  if (band) {
+    const top = MAP_TOP + E.meta.total * MAP_RH;
+    bg += `<div class="maprow" style="top:${top}px;width:${W}px;background:#FCEDEC"></div>`;
+    gut += `<div class="mono mapwn" style="top:${top}px;background:#FCEDEC" data-tip="no wave"><span class="ic st-stuck" role="img" aria-label="No wave">${I(STATE_ICON.stuck, 's14')}</span></div>`;
   }
   return `<div class="mapcanvas" style="width:${W}px;height:${H}px">${bg}${cols.map((c) => mapBody(c, E)).join('')}
     <div id="mhead" style="width:${W}px">${cols.map((c) => mapHead(c, E)).join('')}</div>
@@ -276,7 +288,7 @@ const MAP_CSS = `
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}
 .tint-landed{background:#E9F5EE}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
-.tint-held{background:#F3EEFB}.tint-waiting{background:#FDF1EA}.tint-fix{background:#FBF1E6}.tint-failed{background:#FCEDEC}.tint-blocked,.tint-ready,.tint-queued{background:#fff;border-color:var(--border)}
+.tint-held{background:#F3EEFB}.tint-stuck{background:repeating-linear-gradient(135deg,#fff 0 6px,#FCEDEC 6px 12px);border-color:var(--red)}.tint-waiting{background:#FDF1EA}.tint-fix{background:#FBF1E6}.tint-failed{background:#FCEDEC}.tint-blocked,.tint-ready,.tint-queued{background:#fff;border-color:var(--border)}
 `;
 if (document.head) {
   const style = document.createElement('style');

@@ -34,7 +34,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive, parse_db_datetime
 from taskmanager.engine.archive import FINISHED
-from taskmanager.engine.chains import landing_chain
+from taskmanager.engine.chains import landing_chain, meeting
 from taskmanager.engine.claims import squash_lines
 from taskmanager.engine.config import TIERS, ConfigStore, ProjectConfig, project_name
 from taskmanager.engine.decisions import read_decision
@@ -47,6 +47,7 @@ from taskmanager.engine.snapshot import (
     closes_knot,
     cycle_in,
     stored_status,
+    wait_knots,
     waits_on,
 )
 from taskmanager.engine.stepgraph import Snapshot
@@ -77,6 +78,7 @@ _IN_STEP_ACTION: Final = {
 }
 # Simulation starts this many waves deep and doubles until it settles.
 _FIRST_DEPTH: Final = 8
+_FILE_WAITS: Final = frozenset({"overlap", "closes"})
 # A bound on the lifecycle walk of one node's remaining steps; a full cycle takes at most six.
 _MAX_PLANNED: Final = 12
 
@@ -114,6 +116,11 @@ class _Instance:
     k: int = 0
 
 
+def _strand(insts: list[_Instance]) -> None:
+    for inst in (i for i in insts if i.state == "planned"):
+        inst.state, inst.k = "stuck", 0
+
+
 def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
     root = hot[1].node_repo.db.taskmanager_dir.parent
     project = ConfigStore(root).project()
@@ -142,6 +149,8 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         i: _instances(runs[i], nodes[i].status in IN_STEP, plans[i], simulated.get(i, []))
         for i in work
     }
+    for node_id in set().union(*wait_knots(hot[0].snapshot)) & instances.keys():
+        _strand(instances[node_id])
     hist_max, total, lands = _place(
         instances,
         nodes,
@@ -561,8 +570,21 @@ def _place(
         for dep in (d for owner in owners for d in deps.get(owner, [])):
             for target in tasks_under(dep):
                 wait(node_id, target)
-        for blocker, _ in blocked[node_id]:
-            wait(node_id, blocker)
+        for blocker, kind in blocked[node_id]:
+            # A file wait ends when the code lands on a branch the waiter builds on, which is
+            # the landing of the node where the two lines of work meet, not the holder's own.
+            wait(
+                node_id,
+                meeting(snap(node_id), node_id, blocker) if kind in _FILE_WAITS else blocker,
+            )
+
+    def has_stuck(node_id: str) -> bool:
+        return any(i.state == "stuck" for i in instances[node_id])
+
+    # A node that waits on one with no wave has none either: its holder's merge is not a wave.
+    for node_id in TopologicalSorter(waits).static_order():
+        if not has_stuck(node_id) and any(has_stuck(d) for d in waits[node_id]):
+            _strand(instances[node_id])
 
     def merged(node_id: str) -> int:
         return max((i.wave for i in instances[node_id] if i.step == Action.MERGE), default=0)
@@ -610,8 +632,9 @@ def _place(
     lands: dict[str, int | None] = {}
     for node_id, node in nodes.items():
         if node.kind in CONTAINERS:
-            landed = max((merged(c) for c in snap(node_id).children(node_id)), default=0)
-            lands[node_id] = landed + 1 if landed else None
+            kids = snap(node_id).children(node_id)
+            landed = max((merged(c) for c in kids), default=0)
+            lands[node_id] = landed + 1 if landed and not any(has_stuck(c) for c in kids) else None
     total = max([hist_max + 1, *(i.wave for insts in instances.values() for i in insts)])
     return hist_max, total, lands
 
@@ -650,7 +673,7 @@ def _node(
         "target": snap.top(node.id),
         "branch": node.branch or f"tm/{node.id}",
         "land": land,
-        "sched": [[i.wave, i.step, i.state] for i in instances],
+        "sched": [[None if i.state == "stuck" else i.wave, i.step, i.state] for i in instances],
         "files": files,
         "findings_open": sum(
             1 for f in data.findings.get(node.id, []) if f.state == FindingState.OPEN

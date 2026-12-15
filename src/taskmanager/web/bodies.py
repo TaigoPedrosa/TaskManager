@@ -24,6 +24,7 @@ from taskmanager.engine.decisions.model import answered_decisions
 from taskmanager.engine.snapshot import (
     DisplayView,
     chain_holder,
+    knot_cycle,
     phase_of,
     stored_status,
     waits_on,
@@ -46,6 +47,7 @@ _BODY_PARTS = (
     "steps",
     "jobs",
     "lease",
+    "wait_cycle",
 )
 
 
@@ -415,6 +417,7 @@ def build_bodies(
             "steps": steps.get(node_id, []),
             "jobs": [job_body(j) for j in jobs.get(node_id, [])],
             "lease": lease_dict(data.leases.get(node_id)),
+            "wait_cycle": knot_cycle(view.snapshot, node_id),
         }
     return bodies
 
