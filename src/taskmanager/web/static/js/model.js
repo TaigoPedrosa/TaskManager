@@ -183,12 +183,27 @@ function attention(n, E = store.estate) {
 // A node in a wait cycle has no wave: its planned steps read `stuck` and the map draws it one row past the last wave.
 const stuckSched = (t) => t.sched.some((x) => x[2] === 'stuck');
 
+const schedWaves = (t) => t.sched.map((x) => x[0]).filter((w) => w != null);
+
+// The waves a node runs on, or null while none of its tasks has a wave.
 function span(n, E = store.estate) {
   const now = E.meta.wave;
-  const first = (t) => (stuckSched(t) ? E.meta.total + 1 : t.sched.length ? t.sched[0][0] : now);
-  const last = (t) => (stuckSched(t) ? E.meta.total + 1 : t.sched.length ? t.sched[t.sched.length - 1][0] : now);
   const ts = tasksOf(n.id, E);
-  return ts.length ? [Math.min(...ts.map(first)), n.land || Math.max(...ts.map(last))] : [now, now];
+  if (!ts.length) return [now, now];
+  const ws = ts.map((t) => (t.sched.length ? schedWaves(t) : [now])).filter((w) => w.length);
+  if (!ws.length) return null;
+  return [Math.min(...ws.map((w) => w[0])), n.land || Math.max(...ws.map((w) => w[w.length - 1]))];
+}
+
+// The map's rows: a node in a wait cycle ends in the row past the last wave.
+function mapSpan(n, E = store.estate) {
+  const now = E.meta.wave;
+  const band = E.meta.total + 1;
+  const ts = tasksOf(n.id, E);
+  if (!ts.length) return [now, now];
+  const first = (t) => (t.sched.length ? schedWaves(t)[0] ?? band : now);
+  const last = (t) => (stuckSched(t) ? band : t.sched.length ? schedWaves(t).at(-1) : now);
+  return [Math.min(...ts.map(first)), n.land || Math.max(...ts.map(last))];
 }
 
 const rel = (id, ctx) => (ctx && id.startsWith(`${ctx}-`) ? id.slice(ctx.length + 1) : id);

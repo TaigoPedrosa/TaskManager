@@ -22,7 +22,8 @@ const pnInl = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*
 const pnTitleCase = (key) => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 const pnDash = '<span class="sec">—</span>';
 
-const pnWspan = ([a, b]) => `<span class="wv" data-tip="waves ${a === b ? a : `${a} to ${b}`}">${I('waves')}${a === b ? a : `${a}–${b}`}</span>`;
+const pnWspan = (sp) => (sp ? pnWavesChip(sp) : '');
+const pnWavesChip = ([a, b]) => `<span class="wv" data-tip="waves ${a === b ? a : `${a} to ${b}`}">${I('waves')}${a === b ? a : `${a}–${b}`}</span>`;
 const pnSegbar = (f, n = 16) => `<span class="segs">${Array.from({ length: n }, (_, i) => `<i class="${i < Math.round(f * n) ? 'g' : ''}"></i>`).join('')}</span>`;
 const pnDecIcon = (d) => (d.state === 'open' ? 'waiting' : d.state === 'withdrawn' ? 'withdrawn' : 'done');
 

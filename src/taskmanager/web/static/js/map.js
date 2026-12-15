@@ -3,7 +3,7 @@ const MAP_TOP = 64;
 const MAP_GUT = 64;
 const MAP_LANE = 112;
 const MAP_BW = 104;
-const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['landed', 'Landed']];
+const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['stuck', 'No wave'], ['landed', 'Landed']];
 
 // The view's own state outlives a redraw: `f` maps a filter key (`sp:`, `pl:`, `st:` plus a value)
 // to true, `open` the landed specs shown expanded, `scroll` the map's [left, top].
@@ -55,8 +55,8 @@ function mapColumns(E) {
       const blocks = [];
       if (MAP.depth === 'tasks') {
         const ends = [];
-        [...ts].sort((p, q) => span(p, E)[0] - span(q, E)[0] || span(q, E)[1] - span(p, E)[1]).forEach((t) => {
-          const [a, b] = span(t, E);
+        [...ts].sort((p, q) => mapSpan(p, E)[0] - mapSpan(q, E)[0] || mapSpan(q, E)[1] - mapSpan(p, E)[1]).forEach((t) => {
+          const [a, b] = mapSpan(t, E);
           let l = ends.findIndex((e) => e < a);
           if (l < 0) {
             l = ends.length;
@@ -96,7 +96,7 @@ function mapBody(c, E) {
   if (c.collapsed) return '';
   const g = c.g;
   const NOWW = E.meta.wave;
-  const [a] = span(g, E);
+  const [a] = mapSpan(g, E);
   let out = '';
   if (g.land) {
     out += `<div class="mapland" style="left:${c.x}px;top:${MAP_TOP + (g.land - 1) * MAP_RH}px;width:${c.w}px" data-tip="lands at wave ${g.land}">${I('plane-landing', 's14')}<span class="mono">${g.land}</span></div>`;
@@ -121,7 +121,16 @@ function mapBody(c, E) {
   }
   for (const b of c.blocks) {
     const t = b.t;
-    const cells = stuckSched(t) ? `<span class="mapcell" style="top:0"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span><span class="mono trunc">${esc(rel(t.id, t.parent))}</span></span>` : t.sched.map(([w, k, s], i) => `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${i === 0 ? `<span class="mono trunc">${esc(rel(t.id, t.parent))}</span>` : ''}</span>`).join('');
+    let band = false;
+    const cells = t.sched.map(([w, k, s], i) => {
+      const id = i === 0 ? `<span class="mono trunc">${esc(rel(t.id, t.parent))}</span>` : '';
+      if (w == null) {
+        if (band) return '';
+        band = true;
+        return `<span class="mapcell" style="top:${(E.meta.total + 1 - b.a) * MAP_RH}px"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span>${id}</span>`;
+      }
+      return `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${id}</span>`;
+    }).join('');
     out += `<button class="blk tint-${stateKey(taskState(t, E))}${route.item === t.id ? ' sel' : ''}${mapBlk(t.id, E)}" style="left:${c.x + b.l * MAP_LANE}px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(t.id)}" aria-label="${esc(t.id)}" data-tip="${esc(t.id)}\n${esc(t.title)}">${cells}</button>`;
   }
   return out;

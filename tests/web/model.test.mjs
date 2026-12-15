@@ -827,15 +827,41 @@ test('a stuck planned step reads stuck only after failed, waiting and a live run
     [
       container('S', 'spec', null, ['P'], { sched: [[null, 'merge', 'stuck']] }),
       container('P', 'plan', 'S', ['f', 'w', 'r', 's'], { sched: [[null, 'merge', 'stuck']] }),
+      container('Q', 'plan', 'S', ['r2', 's2'], { sched: [[null, 'merge', 'stuck']] }),
+      task('r2', 'Q', 'IMPLEMENTING', [[7, 'implement', 'running']]),
+      task('s2', 'Q', 'READY', stuck),
       task('f', 'P', 'FAILED', [[null, 'investigate', 'stuck']]),
       task('w', 'P', 'READY', stuck),
       task('r', 'P', 'IMPLEMENTING', [[7, 'implement', 'running'], [null, 'merge', 'stuck']]),
       task('s', 'P', 'READY', stuck),
     ],
-    [run('r', 'implement', 1, 100, null, 'running')],
+    [run('r', 'implement', 1, 100, null, 'running'), run('r2', 'implement', 1, 100, null, 'running')],
     [decision('d1', 'open', ['w'], 10, null)],
   );
   const ts = (id) => m('taskState')(E.nodes[id], E);
   assert.deepEqual(['f', 'w', 'r', 's'].map(ts), ['queued-investigate', 'waiting', 'implement', 'stuck']);
   assert.equal(m('nodeState')(E.nodes.P, E), 'waiting');
+  assert.equal(m('nodeState')(E.nodes.Q, E), 'stuck');
+});
+
+test('span skips a node with no wave and mapSpan puts it in the row past the last wave', () => {
+  const stuck = [[null, 'merge', 'stuck']];
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P', 'Q'], {}),
+      container('P', 'plan', 'S', ['a', 'b'], {}),
+      container('Q', 'plan', 'S', ['c'], {}),
+      task('a', 'P', 'READY', [[2, 'implement', 'done'], [null, 'merge', 'stuck']]),
+      task('b', 'P', 'READY', [[3, 'implement', 'planned']]),
+      task('c', 'Q', 'READY', stuck),
+    ],
+    [],
+    [],
+  );
+  E.meta.total = 4;
+  assert.deepEqual(j(m('span')(E.nodes.P, E)), [2, 3]);
+  assert.equal(m('span')(E.nodes.c, E), null);
+  assert.equal(m('span')(E.nodes.Q, E), null);
+  assert.deepEqual(j(m('mapSpan')(E.nodes.a, E)), [2, 5]);
+  assert.deepEqual(j(m('mapSpan')(E.nodes.c, E)), [5, 5]);
 });

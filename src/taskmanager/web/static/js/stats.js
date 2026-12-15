@@ -132,8 +132,8 @@ function stSpecTable(E, F) {
     const [d, t] = progress(n, E);
     const at = F.rs.filter((x) => specOf(x.r.node, E) === s).reduce((a, x) => a + x.e - x.s, 0);
     const ll = mdlMedian(F.lead.filter((x) => x.kind === 'task' && specOf(x.id, E) === s).map((x) => x.v));
-    const [w0, w1] = span(n, E);
-    return `<tr class="click" ${stOpen(s)}><td><span class="spname">${SI(nodeState(n, E), 's14')}<span class="trunc">${esc(s)}</span></span></td><td>${stSegbar(t ? d / t : 0)}</td><td>${d} / ${t}</td><td>${at ? pnDur(at) : '—'}</td><td>${ll !== null ? pnDur(ll) : '—'}</td><td>${w0 === w1 ? w0 : `${w0}–${w1}`}</td></tr>`;
+    const sp = span(n, E);
+    return `<tr class="click" ${stOpen(s)}><td><span class="spname">${SI(nodeState(n, E), 's14')}<span class="trunc">${esc(s)}</span></span></td><td>${stSegbar(t ? d / t : 0)}</td><td>${d} / ${t}</td><td>${at ? pnDur(at) : '—'}</td><td>${ll !== null ? pnDur(ll) : '—'}</td><td>${sp ? (sp[0] === sp[1] ? sp[0] : `${sp[0]}–${sp[1]}`) : '—'}</td></tr>`;
   }).join('');
   return `<div class="chart"><h3>By spec</h3><table class="tbl"><colgroup><col style="width:30%"><col style="width:100px"><col><col><col><col></colgroup><tr><th></th><th></th><th>${LANDK.lab.landed}</th><th>Agent time</th><th>Lead time</th><th>Waves</th></tr>${rows}</table></div>`;
 }

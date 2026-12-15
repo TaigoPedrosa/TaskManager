@@ -83,7 +83,7 @@ function nwCard(x, col, E, now) {
 function nwAhead(E) {
   const pend = Object.values(E.nodes).filter((t) => !EXITED.includes(t.status) && (t.kind === 'task' ? ['ready', 'blocked', 'waiting', 'stuck'].includes(taskState(t, E)) : !ownState(t, E) && t.sched.some((x) => x[2] === 'planned')));
   const by = {};
-  const stuck = pend.filter((t) => t.kind === 'task' && taskState(t, E) === 'stuck');
+  const stuck = pend.filter((t) => t.kind === 'task' && stuckSched(t));
   for (const t of pend.filter((t) => !stuck.includes(t))) {
     const w = (t.sched.find((x) => x[2] === 'planned') || [E.meta.wave])[0];
     (by[w] ||= []).push(t);
