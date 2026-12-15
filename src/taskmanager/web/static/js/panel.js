@@ -163,7 +163,7 @@ function pnHeld(t) {
 function pnBlockers(n) {
   const list = n.blocked_by || [];
   if (!list.length) return '';
-  const chips = list.map(([id, kind]) => `<button class="chip" data-act="open" data-id="${esc(id)}" data-blocker="${esc(kind)}">${store.estate.nodes[id] ? SI(nodeState(store.estate.nodes[id]), 's14', '') : ''}<span>${esc(id)}</span><span class="tag">${esc(kind)}</span></button>`);
+  const chips = list.map(([id, kind, title]) => `<button class="chip" data-act="open" data-id="${esc(id)}" data-blocker="${esc(kind)}"${title ? ` data-tip="${esc(title)}"` : ''}>${store.estate.nodes[id] ? SI(nodeState(store.estate.nodes[id]), 's14', '') : ''}<span>${esc(id)}</span><span class="tag">${esc(kind)}</span></button>`);
   return `<div class="facts"><span class="k">Blocked by</span><span class="v">${chips.join('')}</span></div>`;
 }
 
@@ -217,18 +217,29 @@ function pnFindings(b) {
   );
 }
 
+// A key's mode: a lock for exclusive, layers for shared, which only adds children to its scope.
+const pnMode = (mode) => `<span class="ic sec mode" data-tip="${esc(mode)}">${I(mode === 'shared' ? 'layers' : 'lock', 's14')}</span>`;
+
+// A row is [path, fresh, [[scope, mode], ...]]; only the path is split, since a heading may hold '/'.
 function pnFiles(t) {
   const files = t.files || [];
   const dirs = {};
-  files.forEach(([p, fresh]) => {
+  files.forEach(([p, fresh, scopes]) => {
     const i = p.lastIndexOf('/');
-    (dirs[p.slice(0, i + 1) || './'] ??= []).push([p.slice(i + 1), fresh]);
+    (dirs[p.slice(0, i + 1) || './'] ??= []).push([p.slice(i + 1), fresh, scopes]);
   });
   const fresh = files.filter((f) => f[1]).length;
   const head = `<div class="frow">${t.repo ? `<span class="mono" data-tip="repository">${esc(t.repo)}</span><span class="ic sec">${I('chevron-right', 's12')}</span>` : ''}${I('git-branch', 's14')}<span class="mono trunc">${esc(t.branch)}</span><button class="iconbtn" data-act="copy" data-v="${esc(t.branch)}" aria-label="Copy branch">${I('copy', 's14')}</button><span style="flex:1"></span>${fresh ? `<span class="mono st-done ic" style="gap:3px;align-items:center" data-tip="new">${I('file-plus', 's14')}${fresh}</span>` : ''}${files.length - fresh ? `<span class="mono sec ic" style="gap:3px;align-items:center;margin-left:8px" data-tip="changed">${I('file', 's14')}${files.length - fresh}</span>` : ''}</div>`;
+  const scopeRows = (scopes) => scopes
+    .filter(([scope]) => scope)
+    .map(([scope, mode]) => `<div class="frow scope">${pnMode(mode)}<span class="mono trunc">${esc(scope)}</span></div>`)
+    .join('');
   const tree = Object.entries(dirs)
     .map(([d, fs]) => `<div class="frow dir">${I('folder', 's14')}<span class="mono trunc">${esc(d)}</span></div>${fs
-      .map(([n, isNew]) => `<div class="frow file">${isNew ? `<span class="ic st-done" data-tip="new">${I('file-plus', 's14')}</span>` : `<span class="ic sec" data-tip="changed">${I('file', 's14')}</span>`}<span class="mono trunc">${esc(n)}</span></div>`)
+      .map(([n, isNew, scopes]) => {
+        const whole = scopes.find(([scope]) => !scope);
+        return `<div class="frow file">${isNew ? `<span class="ic st-done" data-tip="new">${I('file-plus', 's14')}</span>` : `<span class="ic sec" data-tip="changed">${I('file', 's14')}</span>`}<span class="mono trunc">${esc(n)}</span>${whole ? pnMode(whole[1]) : ''}</div>${scopeRows(scopes)}`;
+      })
       .join('')}`)
     .join('');
   const att = pnAttachments(t.id);
@@ -603,6 +614,7 @@ body.docked #scrim{display:block}
 .frow{display:flex;align-items:center;gap:8px;height:28px;min-width:0}
 .frow.dir{color:var(--sec);margin-top:6px}
 .frow.file{padding-left:24px}
+.frow.scope{padding-left:48px}
 .crow{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:10px;align-items:center;min-height:36px;border-bottom:1px solid var(--rule);padding:6px 0}
 .crow .ans{margin-top:6px;padding-left:10px;border-left:2px solid var(--rule)}
 .erow{display:grid;grid-template-columns:44px 16px minmax(0,max-content) minmax(0,1fr) auto;gap:10px;align-items:center;height:32px;border-bottom:1px solid var(--rule);cursor:pointer;padding:0 4px;width:100%}

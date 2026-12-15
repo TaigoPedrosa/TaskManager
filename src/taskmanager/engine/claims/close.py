@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+from dataclasses import replace
 
-from taskmanager.core.enums import LedgerCommand
+from taskmanager.core.enums import LedgerCommand, LockType
+from taskmanager.core.lockscope import LockKey, Refusal, check_diff, declared_paths
 from taskmanager.core.models import Finding, Lease, Node
 from taskmanager.core.status import IN_STEP, Event, FindingState, Severity, Status
-from taskmanager.db.node_repo import NodeRepository, declared_files_of, is_locked_path
+from taskmanager.db.node_repo import NodeRepository, is_locked_path, locked_key, node_keys
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.core import LIVE_JOBS, Blocker
 from taskmanager.engine.claims.findings import _hash_of
@@ -18,6 +20,21 @@ from taskmanager.engine.snapshot import writes_migration
 
 def _numbers(numbers: list[int]) -> str:
     return ", ".join(f"#{n}" for n in numbers)
+
+
+def _scope_refusal(node_id: str, refusal: Refusal) -> str:
+    if refusal.parse_error:
+        return (
+            f"{node_id}'s branch changes {refusal.path}, which does not parse "
+            f"({refusal.parse_error}): declare the whole file with "
+            f"`tm task declare {node_id} --add {refusal.path}`, or remove the change"
+        )
+    scope = refusal.key.removeprefix(refusal.path) or "the whole file"
+    return (
+        f"{node_id}'s branch changes {refusal.path} lines {refusal.first}-{refusal.last} in "
+        f"{scope} outside its exclusive keys: declare it with `tm task declare {node_id} --add "
+        f"{refusal.key}`, or remove the change"
+    )
 
 
 def _verdict(open_: list[Finding]) -> str:
@@ -249,13 +266,27 @@ class ClaimsClose(ClaimsSweep):
         step that writes a migration makes the node a migration writer from then on, so it is
         reviewed and fixed, its fix is re-reviewed and it holds its repository's migration chain. Any other changed file the
         node does not declare, bar the repository's `unlocked_files`, refuses the close: no claim
-        locked it, so another node may be writing it."""
+        locked it, so another node may be writing it. A line the node's keys and modes do not
+        allow refuses it too, for a container's fix against the lock set its claim took."""
         repo = node.target_repo
         if self.is_container(node) or repo is None:
+            locked = self.snapshots.lock_set(node.id, self.snapshots.build())
+            for member in self.repos_of(node.id):
+                prefix = locked_key(member, "")
+                self._require_scope(
+                    node,
+                    member,
+                    [
+                        LockKey(replace(k.key, path=k.key.path.removeprefix(prefix)), k.mode)
+                        for k in locked
+                        if k.key.path.startswith(prefix)
+                    ],
+                )
             return node
         repo_dir = self.root / repo
         base = self._step_diff_base(node, repo)
-        declared = declared_files_of(node, self.nodes.get_verifications(node.id))
+        keys = node_keys(node, self.nodes.get_verifications(node.id))
+        declared = declared_paths(keys)
         repo_config = self.config.repo(repo)
         written = []
         undeclared = []
@@ -273,10 +304,32 @@ class ClaimsClose(ClaimsSweep):
                 f"`tm task update {node.id} --set declared_files=[...]`",
                 409,
             )
+        self._require_scope(node, repo, keys)
         if not written:
             return node
-        frontmatter = {**node.frontmatter, "declared_files": [*declared, *written]}
+        listed = list(node.frontmatter.get("declared_files") or [])
+        frontmatter = {**node.frontmatter, "declared_files": [*listed, *written]}
         return node.model_copy(update={"frontmatter": frontmatter, "review": True, "fix": True})
+
+    def _require_scope(self, node: Node, repo: str, held: list[LockKey]) -> None:
+        """Refuses the close when `node`'s branch changes a line of `repo` that `held`, its keys
+        there, do not allow. A file a whole-file exclusive key covers is never read."""
+        whole = {k.key.path for k in held if k.mode == LockType.EXCLUSIVE and k.key.kind == "file"}
+        paths = {k.key.path for k in held} - whole
+        branch = self.branch_of(node.id)
+        repo_dir = self.root / repo
+        if not paths or not gitops.rev_parse(repo_dir, branch):
+            return
+        base = self._step_diff_base(node, repo)
+        origin = gitops.merge_base(repo_dir, base, branch)
+        refusals = check_diff(
+            held,
+            gitops.unified_diff(repo_dir, base, branch),
+            {path: gitops.show(repo_dir, origin, path) for path in paths},
+            {path: gitops.show(repo_dir, branch, path) for path in paths},
+        )
+        if refusals:
+            raise OperationError(_scope_refusal(node.id, refusals[0]), 409)
 
     def review(
         self,

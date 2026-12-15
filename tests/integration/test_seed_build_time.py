@@ -12,7 +12,7 @@ TESTS = Path(__file__).parents[1]
 # Calibrations (calibration_seconds(), 0.39 CPU seconds here), each about twice the idle cost
 # here divided by it: empty 0.99, waitcycle 1.4, full 3.64, overflow 9.37 and record_frames 6.39 CPU seconds.
 # The runner spends about 2.3 times the CPU on the same work and scales its calibration alike.
-BUDGET = {"empty": 5, "waitcycle": 7, "full": 19, "overflow": 48}
+BUDGET = {"empty": 5, "waitcycle": 7, "released": 7, "full": 19, "overflow": 48}
 RECORD_BUDGET = 33
 
 

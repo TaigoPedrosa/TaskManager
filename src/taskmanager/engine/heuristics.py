@@ -1,12 +1,13 @@
 from dataclasses import dataclass
 
 from taskmanager.core.enums import NodeKind, RecommendationStrategy
+from taskmanager.core.lockscope import LockKey, conflicts, lock_domain
 from taskmanager.core.models import Node
-from taskmanager.core.status import DisplayStatus, Status
+from taskmanager.core.status import Action, DisplayStatus, Status
 from taskmanager.db.cache_repo import CacheRepository
-from taskmanager.db.node_repo import NodeRepository, declared_files_of
-from taskmanager.db.runtime_repo import RuntimeRepository, keys_overlap
-from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, locked_keys
+from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.engine.stepgraph import Snapshot
 
 
@@ -20,6 +21,9 @@ class ScoredTask:
     acceptable_models: list[str]
     unblocking_count: int
     declared_files: list[str]
+    shared_files: list[str]
+    locks: list[LockKey]
+    lock_domain: str
 
 
 _STRATEGY_WEIGHTS: dict[RecommendationStrategy, tuple[float, float, float, float]] = {
@@ -197,11 +201,6 @@ class RecommendationEngine:
             ):
                 continue
 
-            # A file-lock conflict already reads as BLOCKED_BY_LEASE, not READY, so the check
-            # above already excludes it; declared_files is still needed below, for the batch's
-            # own same-file collision guard.
-            declared_files = declared_files_of(task, data.verifications.get(task_id, []))
-
             parent_plan_id = parent_of.get(task_id)
 
             if plan_id is not None and parent_plan_id != plan_id:
@@ -223,23 +222,28 @@ class RecommendationEngine:
                     priority=task.priority,
                     acceptable_models=task.acceptable_models,
                     unblocking_count=unblocking_count,
-                    declared_files=declared_files,
+                    declared_files=list(task.frontmatter.get("declared_files") or []),
+                    shared_files=list(task.frontmatter.get("shared_files") or []),
+                    # A live lock conflict already reads as BLOCKED_BY_LEASE, not READY, so the
+                    # check above excludes it; the keys still guard the batch below.
+                    locks=SnapshotBuilder.lock_set(task_id, snapshot),
+                    lock_domain=lock_domain(snapshot, task_id, Action.IMPLEMENT),
                 )
             )
 
         scored.sort(key=lambda x: x.score, reverse=True)
-        # A batch is started together, so no two of its tasks may claim one file -- keyed to
-        # each task's own target_repo, so the same repo-relative path in two repositories
-        # never collides.
+        # A batch is started together, so no two of its tasks landing on one branch may hold conflicting keys.
         chosen: list[ScoredTask] = []
-        taken: set[str] = set()
+        taken: list[tuple[str, LockKey]] = []
         for candidate in scored:
-            repo = nodes[candidate.task_id].target_repo
-            keys = locked_keys(snapshot, repo, candidate.declared_files)
-            if any(keys_overlap(k, t) for k in keys for t in taken):
+            if any(
+                d == candidate.lock_domain and conflicts(k, t)
+                for k in candidate.locks
+                for d, t in taken
+            ):
                 continue
             chosen.append(candidate)
-            taken.update(keys)
+            taken += [(candidate.lock_domain, k) for k in candidate.locks]
             if len(chosen) >= limit:
                 break
         return chosen

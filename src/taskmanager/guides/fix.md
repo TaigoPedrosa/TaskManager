@@ -6,7 +6,7 @@ For the agent holding a node's `fix` step, which is done when every open finding
 
 Without a claim in your prompt, `tm task start <node-id> --agent <name> --session <id>` prints one; edit only in its worktree, and read a `base` outside `tm/` as `<remote>/<base>` where `remotes` names a remote. A plan or spec whose review ran on its landed target continues its own branch with its target merged in, on top of what landed, and the `:merge` note names the commit it continued from; the minor findings of an approved node are fixed the same way.
 
-A fix waits on a started node's declared files as an implement does.
+A fix waits on conflicting keys as an implement does.
 
 The worktree may be sparse: `git sparse-checkout list` prints the cone `sparse` names. Before touching a path outside it, run `git sparse-checkout add <dir>`; never `set` or `disable`.
 
@@ -36,7 +36,7 @@ A fix lands unread, except a sensitive node's, and any node's that disputes a bl
 
 Every behaviour a fix changes is held by a test that runs the code (reading source text is no test) and that you saw fail for the finding's reason without the fix and pass with it: what a failed landing left red, else one written first. A fix that changes no behaviour (a name, a comment, dead code) needs none. A test or a verification itself changes only when a finding is about it, or it asserts the old state of what the brief or a finding you close changes, and is proved likewise, seen red with its behaviour broken. Replace a verification with `tm verify replace <node-id> <id> --finding <n> --type <type> --target <target> --pattern <pattern> --agent <name> --token <token>` (the id `tm verify list <node-id>` prints).
 
-A fix changes only paths in its node's `declared_files`: declare another before editing it with `tm task declare <node-id> --add <path> --agent <name> --token <token>`, refused naming a task that declares it (release on that node, §6).
+A fix changes only what its keys allow: declare another before editing with `tm task declare <node-id> --add <key> [--shared] --agent <name> --token <token>`, refused naming its holder (release on it, §6). tm checks a container's fix against its lock set at close.
 
 The claim's `uncommitted:` lists paths an earlier step left changed: commit one only when a finding needs it. Never rewrite, push or merge the branch into another: answers name its commits, and tm lands it.
 

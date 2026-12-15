@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -9,17 +9,24 @@ from taskmanager.core.enums import (
     RelationType,
     TransferMode,
 )
+from taskmanager.core.lockscope import (
+    LockKey,
+    LockKeyError,
+    declared_keys,
+    lock_domain,
+    parse_key,
+)
 from taskmanager.core.models import (
     Node,
     NodeRelation,
+    NodeVerification,
 )
 from taskmanager.core.status import (
-    IN_STEP,
     Action,
     Merge,
     Status,
 )
-from taskmanager.db.runtime_repo import keys_overlap
+from taskmanager.db.runtime_repo import describe_conflicts, lock_row
 from taskmanager.engine.operations.core import (
     OperationError,
     OperationsCore,
@@ -30,18 +37,26 @@ from taskmanager.engine.operations.core import (
 )
 from taskmanager.engine.snapshot import (
     SnapshotBuilder,
-    locked_keys,
+    key_holders,
     roll_up_ancestors,
     sensitive_areas,
 )
-from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.validation import retired_key_refusal
 
 if TYPE_CHECKING:
     from taskmanager.engine.operations import Operations
 
 # A task whose branch holds work that has not reached its landing target.
-_STARTED = IN_STEP | {Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.FAILED}
+_KEY_LISTS = frozenset({"declared_files", "shared_files"})
+
+
+def checked_keys(frontmatter: dict[str, Any], verifications: Sequence[NodeVerification]) -> None:
+    """Refuses, before anything is stored, frontmatter whose lock keys `declared_keys` does not
+    read."""
+    try:
+        declared_keys(frontmatter, verifications)
+    except LockKeyError as exc:
+        raise OperationError(str(exc), 400) from None
 
 
 class NodeWrites(OperationsCore):
@@ -179,6 +194,7 @@ class NodeWrites(OperationsCore):
         if slug:
             check_slug(slug)
         parsed_merge = None if merge is None else parse_merge(merge)
+        checked_keys(frontmatter or {}, ())
         touched: set[str] = set()
         with self._checked(touched):
             task_id = self._new_id(f"{plan}-{slug}" if slug else None, f"{plan}-T")
@@ -258,6 +274,7 @@ class NodeWrites(OperationsCore):
             if repo is not None:
                 node.target_repo = repo
                 changed["target_repo"] = repo
+            before = self._declared_before(node_id, frontmatter_set)
             for key, value in (frontmatter_set or {}).items():
                 if (retired := retired_key_refusal(key)) is not None:
                     raise OperationError(retired, 400)
@@ -266,6 +283,12 @@ class NodeWrites(OperationsCore):
             for key in frontmatter_unset or []:
                 node.frontmatter.pop(key, None)
                 changed[f"frontmatter.{key}"] = None
+            rekeyed = {*(frontmatter_set or {}), *(frontmatter_unset or [])} & {
+                *_KEY_LISTS,
+                "files",
+            }
+            if rekeyed:
+                checked_keys(node.frontmatter, self.node_repo.get_verifications(node_id))
             # A node that turns sensitive gains its review and fix, unless the same call writes
             # a flag itself.
             if sensitive_areas(node) and "sensitive" in (frontmatter_set or {}):
@@ -301,73 +324,79 @@ class NodeWrites(OperationsCore):
             self._refuse_fix_without_review(node)
             node.updated_at = datetime.now(tz=UTC)
             self.node_repo.save_node(node, keep_cycle=True)
-            if "declared_files" in (frontmatter_set or {}):
-                self._lock_declared_files(node_id)
+            if _KEY_LISTS & set(frontmatter_set or {}):
+                self._lock_declared_files(node_id, before)
         self._ledger(LedgerCommand.TASK_UPDATE, target_id=node_id, payload=changed)
         return changed
 
-    def declare_files(self, node_id: str, paths: list[str]) -> list[str]:
-        """Appends `paths` to the files `node_id` declares and locks them under its live lease;
-        nothing is written when a started task whose code has not landed declares one."""
+    def _declared_before(
+        self, node_id: str, frontmatter_set: dict[str, Any] | None
+    ) -> list[LockKey]:
+        """The keys a node declares before an update that rewrites a key list, to tell the added
+        ones."""
+        if not _KEY_LISTS & set(frontmatter_set or {}):
+            return []
+        return self.node_repo.declared_keys(node_id)
+
+    def declare_files(self, node_id: str, paths: list[str], shared: bool = False) -> list[str]:
+        """Adds the keys `paths` write to the ones `node_id` declares, exclusive or `shared`, and
+        locks them under its live lease. Without `shared` a key already shared becomes exclusive.
+        Nothing is written when a lock row or a started task whose code has not landed in the
+        step's domain holds a key that conflicts; returns every key the node now declares."""
         node = self.node_repo.get_node(node_id)
         if node is None:
             raise OperationError(f"task '{node_id}' not found", 404)
-        wanted = list(dict.fromkeys(p.strip() for p in paths if p.strip()))
+        try:
+            wanted = list(dict.fromkeys(str(parse_key(p.strip())) for p in paths if p.strip()))
+        except LockKeyError as exc:
+            raise OperationError(str(exc), 400) from None
         if not wanted:
             raise OperationError("give at least one path to declare", 400)
-        held = self._declared_by_started_tasks(self.snapshots.build(), node_id, wanted)
-        if held:
-            raise OperationError(
-                "Nothing changed: "
-                + "; ".join(f"{path} is declared by {who}" for path, who in held.items()),
-                409,
-            )
-        current = list(node.frontmatter.get("declared_files") or [])
-        merged = [*current, *(p for p in wanted if p not in current)]
-        self.update_node(node_id, frontmatter_set={"declared_files": merged})
-        return merged
+        exclusive = list(node.frontmatter.get("declared_files") or [])
+        held_shared = list(node.frontmatter.get("shared_files") or [])
+        if shared:
+            if clash := [k for k in wanted if k in exclusive]:
+                raise OperationError(
+                    f"Nothing changed: {', '.join(clash)} already declared exclusive", 409
+                )
+            held_shared += [k for k in wanted if k not in held_shared]
+            changed = {"shared_files": held_shared}
+        else:
+            exclusive += [k for k in wanted if k not in exclusive]
+            held_shared = [k for k in held_shared if k not in wanted]
+            changed = {"declared_files": exclusive}
+            if "shared_files" in node.frontmatter:
+                changed["shared_files"] = held_shared
+        self.update_node(node_id, frontmatter_set=changed)
+        return [*exclusive, *held_shared]
 
-    @staticmethod
-    def _declared_by_started_tasks(
-        snapshot: Snapshot, node_id: str, wanted: list[str]
-    ) -> dict[str, str]:
-        """Each of `wanted` that another task declares in the same repository while its work is
-        under way or awaits landing, mapped to that task."""
-        data = snapshot.graph_data()
-        repo = snapshot.nodes[node_id].repo
-        keys = {key: path for path in wanted for key in locked_keys(snapshot, repo, [path])}
-        found: dict[str, str] = {}
-        for other_id, other in snapshot.nodes.items():
-            if (
-                other_id == node_id
-                or other.kind in CONTAINERS
-                or other.repo != repo
-                or snapshot.on_target(other_id)
-                or other.status not in _STARTED
-            ):
-                continue
-            theirs = SnapshotBuilder._declared_files(other_id, data)
-            for key in locked_keys(snapshot, repo, theirs):
-                for mine, path in keys.items():
-                    if keys_overlap(mine, key):
-                        found.setdefault(path, other_id)
-        return found
-
-    def _lock_declared_files(self, node_id: str) -> None:
-        """A claim locks the files its node declares when it starts, so a file declared on a
-        node that already holds a lease is locked here, in the same write, or refused."""
+    def _lock_declared_files(self, node_id: str, before: Sequence[LockKey]) -> None:
+        """A claim locks the files its node declares when it starts, so a key declared on a node
+        that already holds a lease is locked here, in the same write, or refused: by a live row,
+        or by a started task of the step's domain whose code has not landed there."""
         lease = self.runtime_repo.get_lease(node_id)
         if lease is None or lease.action not in (Action.IMPLEMENT, Action.FIX):
             return
-        held = self.runtime_repo.lock_more(
-            node_id, SnapshotBuilder.lock_set(node_id, self.snapshots.build())
-        )
-        if held:
+        snapshot = self.snapshots.build()
+        domain = lock_domain(snapshot, node_id, lease.action)
+        added = [k for k in self.node_repo.declared_keys(node_id) if k not in before]
+        meets = key_holders(snapshot, node_id, domain, added)
+        if meets:
             raise OperationError(
                 "Nothing changed: "
-                + "; ".join(f"{path} is held by {who}" for path, who in held.items()),
+                + "; ".join(
+                    f"{key.key} ({key.mode}) conflicts with {holder}'s {theirs.key} "
+                    f"({theirs.mode}) in {domain}"
+                    for key, holder, theirs in meets
+                ),
                 409,
             )
+        locks = [
+            lock_row(domain, key, node_id) for key in SnapshotBuilder.lock_set(node_id, snapshot)
+        ]
+        held = self.runtime_repo.lock_more(node_id, locks)
+        if held:
+            raise OperationError(f"Nothing changed: {describe_conflicts(locks, held)}", 409)
 
     def set_dependencies(self, node_id: str, add: list[str], remove: list[str]) -> list[str]:
         if self.node_repo.get_node(node_id) is None:

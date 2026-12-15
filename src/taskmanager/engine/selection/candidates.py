@@ -4,6 +4,7 @@ from functools import partial
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import LifecycleError, claim, fix_round, next_action
+from taskmanager.core.lockscope import LockKey, lock_domain
 from taskmanager.core.models import Node
 from taskmanager.core.status import IN_STEP, Action, JobKind, JobState, Status
 from taskmanager.engine.config import ModelsConfig
@@ -170,14 +171,14 @@ def _awaiting_decision(snap: Snapshot, node_id: str) -> bool:
 
 def _reserved(
     ids: Sequence[str], snap: Snapshot, *, only_claimable: bool = False
-) -> dict[str, str]:
-    """Each file the nodes' next claims lock, with the node that locks it. A node here is one a
+) -> dict[tuple[str, LockKey], str]:
+    """Each key the nodes' next claims lock in its domain, with the node that locks it. A node here is one a
     concurrent run of the same tick is about to claim, and that run may be scoped to another spec,
     so each is read from `snap` whether or not it is a candidate here. With `only_claimable`, a
     node that could not be claimed now (held on a dependency, a decision or a lock) locks
     nothing, since it will not run this wave."""
     nodes = snap.graph_data().nodes
-    taken: dict[str, str] = {}
+    taken: dict[tuple[str, LockKey], str] = {}
     for node_id in ids:
         node = nodes.get(node_id)
         if node is None:
@@ -189,6 +190,8 @@ def _reserved(
             continue
         if only_claimable and blocked_reason(node, snap, action) is not None:
             continue
-        for path in _locked_files(node.id, action, snap):
-            taken.setdefault(path, node.id)
+        keys = _locked_files(node.id, action, snap)
+        domain = lock_domain(snap, node.id, action) if keys and action else ""
+        for key in keys:
+            taken.setdefault((domain, key), node.id)
     return taken

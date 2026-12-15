@@ -201,8 +201,9 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 - `state.db` and `archive.db` move to schema 11, which counts each node's investigations. Run
   `tm db migrate` once in each existing project, with no lease live; until then every command that
   opens the estate refuses, naming `tm db migrate`.
-- `tm task complete` refuses a step whose commits touch a path outside `declared_files`: declare
-  the path with `tm task update <task> --set declared_files=[...]`, or take it off the branch.
+- `tm task complete` refuses a step whose commits change a line outside its keys (`declared_files`
+  exclusive, `shared_files` adding children only), a container's fix included: add the key with
+  `tm task declare <task> --add <key> [--shared]`, or take the change off the branch.
 
 ## Upgrading to 0.3.28
 

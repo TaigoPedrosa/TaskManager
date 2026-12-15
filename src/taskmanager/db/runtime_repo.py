@@ -1,12 +1,16 @@
 import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from taskmanager.core.enums import LockType
 from taskmanager.core.lockscope import (
+    Holder,
+    LockKey,
     LockKeyError,
     ScopeKey,
-    canonical_element,
+    conflicts,
     lock_relation,
     parse_key,
 )
@@ -37,33 +41,9 @@ def _split_key(key: str) -> tuple[str, ScopeKey]:
     return repo, ScopeKey(rest.rstrip("/"), "file", ())
 
 
-def _key_text(repo: str, parsed: ScopeKey) -> str:
-    scope = tuple(map(canonical_element, parsed.scope))
-    return f"{repo}:{ScopeKey(parsed.path, parsed.kind, scope)}"
-
-
 def _directories_above(path: str) -> list[str]:
     parts = path.split("/")
     return ["/".join(parts[:n]) for n in range(len(parts) - 1, 0, -1)]
-
-
-def lock_ancestors(key: str) -> list[str]:
-    """The keys that hold `key`: each enclosing scope of a scoped key, the whole file, then each
-    directory above its path, nearest first. A directory holds a path only at a `/` boundary, so
-    `tests/unit` never holds `tests/unit_helpers.py`."""
-    repo, parsed = _split_key(key)
-    found = []
-    for n in range(len(parsed.scope) - 1, 0, -1):
-        found.append(_key_text(repo, ScopeKey(parsed.path, parsed.kind, parsed.scope[:n])))
-    if parsed.scope:
-        found.append(f"{repo}:{ScopeKey(parsed.path, 'file', ())}")
-    found += [f"{repo}:{d}" for d in _directories_above(parsed.path)]
-    return found
-
-
-def normal_key(key: str) -> str:
-    repo, parsed = _split_key(key)
-    return _key_text(repo, parsed)
 
 
 def keys_overlap(a: str, b: str) -> bool:
@@ -78,6 +58,106 @@ def keys_overlap(a: str, b: str) -> bool:
     return key_a.path in _directories_above(key_b.path) or key_b.path in _directories_above(
         key_a.path
     )
+
+
+def lock_row(domain: str, key: LockKey, task_id: str) -> FileLock:
+    """The row locking `key` in its mode, its path `<repo>:<path>` as a lock set keys it:
+    `file_path` the repository and file, `scope` the `::<symbol>` or `#<heading>` text after it,
+    so `FileLock.key` reads back `str(key.key)`."""
+    path = str(ScopeKey(key.key.path, "file", ()))
+    return FileLock(
+        domain=domain,
+        file_path=path,
+        scope=str(key.key)[len(path) :],
+        task_id=task_id,
+        lock_type=key.mode,
+    )
+
+
+def row_key(lock: FileLock) -> LockKey:
+    """The key `lock` holds in its mode, its path `<repo>:<path>` as a lock set keys it."""
+    repo, key = _split_key(lock.key)
+    return LockKey(replace(key, path=f"{repo}:{key.path}"), lock.lock_type)
+
+
+def locks_conflict(a: FileLock, b: FileLock) -> bool:
+    """Whether two rows of one domain hold each other, by `conflicts`' matrix."""
+    return conflicts(row_key(a), row_key(b))
+
+
+def _holder(row: FileLock) -> Holder:
+    _, key = _split_key(row.key)
+    return Holder(row.task_id, LockKey(key, row.lock_type), row.lock_type)
+
+
+def describe_conflicts(locks: Iterable[FileLock], held: Mapping[str, Holder]) -> str:
+    """`<repo>:<key> (<mode>) conflicts with <holder>'s <repo>:<key> (<mode>) in <domain>` for
+    each of `locks` that `held` names, joined by `; `. A conflict is only ever within one
+    repository, so the holder's key takes the wanted key's."""
+    mine = {lock.key: lock for lock in locks}
+    return "; ".join(
+        f"{key} ({mine[key].lock_type}) conflicts with {holder.task_id}'s "
+        f"{_split_key(key)[0]}:{holder.key.key} ({holder.mode}) in {mine[key].domain}"
+        for key, holder in held.items()
+    )
+
+
+def _conflicting(
+    conn: sqlite3.Connection,
+    locks: Iterable[FileLock],
+    task_id: str,
+    now: datetime | None = None,
+) -> dict[str, Holder]:
+    """Each of `locks` that a row of another task in its domain holds, with that row's holder.
+    With `now`, only a live lease's rows count."""
+    wanted = list(locks)
+    domains = sorted({lock.domain for lock in wanted})
+    if not domains:
+        return {}
+    rows = conn.execute(
+        f"""
+        SELECT f.domain, f.file_path, f.scope, f.task_id, f.lock_type, l.ttl_seconds,
+            l.last_heartbeat
+        FROM file_locks f LEFT JOIN leases l ON l.task_id = f.task_id
+        WHERE f.task_id IS NOT ? AND f.domain IN ({", ".join("?" * len(domains))})
+        ORDER BY f.domain, f.file_path, f.scope, f.task_id
+        """,
+        (task_id, *domains),
+    ).fetchall()
+    held = [
+        FileLock(domain=r[0], file_path=r[1], scope=r[2], task_id=r[3], lock_type=LockType(r[4]))
+        for r in rows
+        if now is None or (r[6] is not None and lease_alive(r[5], parse_db_datetime(r[6]), now))
+    ]
+    found: dict[str, Holder] = {}
+    for lock in wanted:
+        row = next((h for h in held if h.domain == lock.domain and locks_conflict(lock, h)), None)
+        if row is not None:
+            found.setdefault(lock.key, _holder(row))
+    return found
+
+
+def _insert_locks(conn: sqlite3.Connection, locks: Iterable[FileLock]) -> None:
+    conn.executemany(
+        "INSERT INTO file_locks (domain, file_path, scope, task_id, lock_type) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [
+            (lock.domain, lock.file_path, lock.scope, lock.task_id, lock.lock_type.value)
+            for lock in locks
+        ],
+    )
+
+
+@dataclass(frozen=True)
+class Claimed:
+    """A claim's outcome: true when it took the node. A refused one names, in `held`, each of its
+    locks another task's row holds; empty when the stored status moved or a lease row was there."""
+
+    taken: bool
+    held: Mapping[str, Holder] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return self.taken
 
 
 def _lease_row(lease: Lease) -> tuple[object, ...]:
@@ -121,12 +201,28 @@ def _row_to_lease(row: tuple[Any, ...]) -> Lease:
     )
 
 
+LOCK_COLUMNS = "domain, file_path, scope, task_id, lock_type"
+LOCK_ORDER = "ORDER BY domain, file_path, scope, task_id"
+
+
+def row_to_lock(row: tuple[Any, ...]) -> FileLock:
+    return FileLock(
+        domain=row[0], file_path=row[1], scope=row[2], task_id=row[3], lock_type=LockType(row[4])
+    )
+
+
 class RuntimeRepository:
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr
 
-    def acquire_lease(self, lease: Lease, locks: list[FileLock]) -> None:
-        with self.db.get_state_connection() as conn:
+    def acquire_lease(self, lease: Lease, locks: list[FileLock]) -> dict[str, Holder]:
+        """`lease` written or renewed with `locks` in place of the rows it held, through the
+        claim's check: when another task's row holds one of them, nothing is written and the
+        holders are returned."""
+        with self.db.spec_transaction() as conn:
+            held = _conflicting(conn, locks, lease.task_id)
+            if held:
+                return held
             conn.execute(
                 f"""
                 {_INSERT_LEASE}
@@ -148,29 +244,19 @@ class RuntimeRepository:
                 _lease_row(lease),
             )
             conn.execute("DELETE FROM file_locks WHERE task_id = ?", (lease.task_id,))
-            for lock in locks:
-                conn.execute(
-                    """
-                    INSERT INTO file_locks (file_path, task_id, lock_type)
-                    VALUES (?, ?, ?)
-                    ON CONFLICT(file_path) DO UPDATE SET
-                        task_id=excluded.task_id,
-                        lock_type=excluded.lock_type;
-                    """,
-                    (lock.file_path, lock.task_id, lock.lock_type),
-                )
-            self.db.spec_commit(conn)
+            _insert_locks(conn, locks)
+        return {}
 
     def claim(
         self, lease: Lease, locks: list[FileLock], node: Node, expected: Status | None = None
-    ) -> bool:
+    ) -> Claimed:
         """Take `node` from the stored status `expected` (by default its `claimed_from`) to the
         status it carries, with its lease and file locks, in one `BEGIN IMMEDIATE` transaction.
         A hold that leaves the node where it is names its own status as `expected`.
 
-        False, with nothing written, when the stored status moved, a lease row exists for the
-        node, or a lock row exists for one of the files. An expired lease still holds its rows
-        until a sweep removes them, so callers sweep first.
+        Refused, with nothing written, when the stored status moved, a lease row exists for the
+        node, or another task's row in a lock's domain conflicts with it, which `held` names. An
+        expired lease still holds its rows until a sweep removes them, so callers sweep first.
         """
         expected = expected or node.claimed_from
         if expected is None:
@@ -184,16 +270,13 @@ class RuntimeRepository:
                 row = conn.execute("SELECT status FROM nodes WHERE id = ?", (node.id,)).fetchone()
                 if row is None or row[0] != expected.value:
                     conn.rollback()
-                    return False
-                held = [r[0] for r in conn.execute("SELECT file_path FROM file_locks").fetchall()]
-                if any(keys_overlap(lock.file_path, h) for lock in locks for h in held):
+                    return Claimed(False)
+                held = _conflicting(conn, locks, node.id)
+                if held:
                     conn.rollback()
-                    return False
+                    return Claimed(False, held)
                 conn.execute(_INSERT_LEASE, _lease_row(lease))
-                conn.executemany(
-                    "INSERT INTO file_locks (file_path, task_id, lock_type) VALUES (?, ?, ?)",
-                    [(lock.file_path, lock.task_id, lock.lock_type.value) for lock in locks],
-                )
+                _insert_locks(conn, locks)
                 conn.execute(
                     """
                     UPDATE nodes SET status = ?, claimed_from = ?, outcome = ?, fix_for = ?,
@@ -217,31 +300,40 @@ class RuntimeRepository:
                 )
             except sqlite3.IntegrityError:
                 conn.rollback()
-                return False
+                return Claimed(False)
             except BaseException:
                 conn.rollback()
                 raise
             conn.commit()
-            return True
+            return Claimed(True)
 
-    def lock_more(self, task_id: str, file_paths: list[str]) -> dict[str, str]:
-        """Add `file_paths` to the locks `task_id`'s lease holds. When a live lease of another
-        task holds any of them, nothing is written and those files are returned with their
-        holders; an expired holder's row is taken over, as a claim's sweep would free it."""
-        own = {lock.file_path for lock in self.list_locks() if lock.task_id == task_id}
-        wanted = [f for f in file_paths if f not in own]
-        held = self.get_conflicting_tasks(wanted, excluding=task_id)
-        if held:
-            return held
-        with self.db.get_state_connection() as conn:
+    def lock_more(self, task_id: str, locks: list[FileLock]) -> dict[str, Holder]:
+        """Add `locks` to the rows `task_id`'s lease holds, through the claim's check. When a live
+        lease of another task holds any of them in its domain, nothing is written and those keys
+        are returned with their holders; an expired holder's row counts for nothing, as a claim's
+        sweep would free it. A key the step holds in the other mode takes the new mode."""
+        with self.db.spec_transaction() as conn:
+            own = {
+                (r[0], r[1], r[2]): LockType(r[3])
+                for r in conn.execute(
+                    "SELECT domain, file_path, scope, lock_type FROM file_locks WHERE task_id = ?",
+                    (task_id,),
+                )
+            }
+            wanted = [
+                lock
+                for lock in locks
+                if own.get((lock.domain, lock.file_path, lock.scope)) != lock.lock_type
+            ]
+            held = _conflicting(conn, wanted, task_id, datetime.now(tz=UTC))
+            if held:
+                return held
             conn.executemany(
-                """
-                INSERT INTO file_locks (file_path, task_id, lock_type) VALUES (?, ?, ?)
-                ON CONFLICT(file_path) DO UPDATE SET task_id=excluded.task_id
-                """,
-                [(f, task_id, LockType.WRITE.value) for f in wanted],
+                "DELETE FROM file_locks WHERE task_id = ? AND domain = ? AND file_path = ? "
+                "AND scope = ?",
+                [(task_id, lock.domain, lock.file_path, lock.scope) for lock in wanted],
             )
-            self.db.spec_commit(conn)
+            _insert_locks(conn, wanted)
         return {}
 
     def set_worktree(self, task_id: str, token: str, path: str) -> None:
@@ -279,10 +371,8 @@ class RuntimeRepository:
 
     def list_locks(self) -> list[FileLock]:
         with self.db.get_state_connection() as conn:
-            rows = conn.execute(
-                "SELECT file_path, task_id, lock_type FROM file_locks ORDER BY file_path"
-            ).fetchall()
-        return [FileLock(file_path=r[0], task_id=r[1], lock_type=LockType(r[2])) for r in rows]
+            rows = conn.execute(f"SELECT {LOCK_COLUMNS} FROM file_locks {LOCK_ORDER}").fetchall()
+        return [row_to_lock(r) for r in rows]
 
     def park(self, node_id: str) -> None:
         """A job stopped for an agent keeps its lease and locks with no TTL, so no sweep frees
@@ -390,7 +480,8 @@ class RuntimeRepository:
         with self.db.get_state_connection() as conn:
             rows = conn.execute(
                 """
-                SELECT f.file_path, f.task_id, l.agent_id, l.ttl_seconds, l.last_heartbeat
+                SELECT f.file_path || f.scope, f.task_id, l.agent_id, l.ttl_seconds,
+                    l.last_heartbeat
                 FROM file_locks f
                 JOIN leases l ON l.task_id = f.task_id
                 WHERE f.task_id IS NOT ?

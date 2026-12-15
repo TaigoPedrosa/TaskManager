@@ -64,6 +64,9 @@ def next_tasks(
                 "acceptable_models": t.acceptable_models,
                 "unblocking_count": t.unblocking_count,
                 "declared_files": t.declared_files,
+                "shared_files": t.shared_files,
+                "locks": [{"key": str(k.key), "mode": k.mode.value} for k in t.locks],
+                "lock_domain": t.lock_domain,
             }
             for t in ranked
         ]

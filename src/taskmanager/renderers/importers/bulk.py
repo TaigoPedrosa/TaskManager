@@ -4,6 +4,7 @@ from functools import partial
 from typing import Any
 
 from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType
+from taskmanager.core.lockscope import LockKey, LockKeyError, declared_keys, unlocated_keys
 from taskmanager.core.models import (
     Condition,
     Finding,
@@ -18,6 +19,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine import git as gitops
 from taskmanager.engine.decisions.model import read_decision
 from taskmanager.engine.operations import (
     OperationError,
@@ -305,6 +307,25 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 "change those nodes with their own commands"
             )
 
+    def _unlocated_keys(
+        self, node: Node, parent: Node | None, spec: Node | None, keys: list[LockKey]
+    ) -> list[str]:
+        """The refusals of `unlocated_keys` read at the head of the branch the task lands on, none
+        for a task whose repository is not cloned here or whose head cannot be read."""
+        repo = node.target_repo or (parent.target_repo if parent else None)
+        if repo is None or all(k.key.kind == "file" for k in keys):
+            return []
+        repo_dir = self.node_repo.db.taskmanager_dir.parent / repo
+        if not (repo_dir / ".git").exists():
+            return []
+        land_on = spec.frontmatter.get("land_on") if spec else None
+        top = str(land_on or self.ops.landing_branch(node.id, repo))
+        refs = (self.ops.top_ref(repo, top), self.ops.top_ref(repo, self.ops.default_branch(repo)))
+        ref = next((r for r in refs if gitops.rev_parse(repo_dir, r)), None)
+        if ref is None:
+            return []
+        return unlocated_keys(node.id, keys, lambda path: gitops.show(repo_dir, ref, path))
+
     def _stage(
         self,
         data: dict[str, Any],
@@ -330,6 +351,7 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
         imported = Imported()
         moves: list[tuple[Node, Node]] = []
         config = self.ops.rules()
+        spec: Node | None = None
 
         def take(
             raw: dict[str, Any],
@@ -359,16 +381,30 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                     )
             elif parent is not None and not self._reparents(existing, parent, move):
                 self._refuse_reparent(existing, parent)
-            node = self._parse_node(
-                raw,
-                kind,
-                config,
-                existing,
-                reviewed,
-                stated or (),
-                parentless=parent is None,
-                restoring=restoring,
-            )
+            try:
+                node = self._parse_node(
+                    raw,
+                    kind,
+                    config,
+                    existing,
+                    reviewed,
+                    stated or (),
+                    parentless=parent is None,
+                    restoring=restoring,
+                )
+                keys = declared_keys(
+                    node.frontmatter,
+                    stated if stated is not None else self.node_repo.get_verifications(node.id),
+                )
+            except LockKeyError as exc:
+                raise ValueError(f"{REFUSED}{raw['id']}: {exc}") from None
+            if (
+                not restoring
+                and kind == NodeKind.TASK
+                and (existing is None or existing.status in self.UNSTARTED)
+                and (problems := self._unlocated_keys(node, parent, spec, keys))
+            ):
+                raise ValueError(f"{REFUSED}{'; '.join(problems)}")
             nodes.append(node)
             (imported.created if existing is None else imported.updated).append(node.id)
             sections.extend(self._parse_sections(node.id, raw.get("sections")))

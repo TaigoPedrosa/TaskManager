@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 
-test('selecting a task held by an avoided start outlines the task it would make wait as closes', async () => {
+test('selecting a task whose row names a closes blocker outlines that blocker as closes', async () => {
   const page = await openPage({ variant: 'waitcycle', path: '/#/map' });
   try {
+    await page.eval(`store.estate.nodes['B-P-2'].blocked_by = [['A-P-2', 'closes']]`);
     await page.eval(`go({ item: 'B-P-2' })`);
     await waitFor(() => page.eval(`!!document.querySelector('#map .blk.bk[data-id="A-P-2"]')`), 'A-P-2 outlined');
     const style = JSON.parse(await page.eval(`(() => {

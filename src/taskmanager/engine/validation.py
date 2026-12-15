@@ -11,8 +11,9 @@ from typing import Final, Protocol
 
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.lifecycle import REOPENABLE
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.status import EXITS, IN_STEP, ON_TARGET, Merge, Status
-from taskmanager.db.node_repo import NodeRepository, declared_files_of
+from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.engine.chains import TOP, landing_target, target
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.git import tracking, valid_branch
@@ -388,8 +389,10 @@ def _new_verifications(
             refusal = row_refusal(
                 v.target_path,
                 v.expected_pattern or v.target_path,
-                declared_files_of(
-                    after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
+                declared_paths(
+                    node_keys(
+                        after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
+                    )
                 ),
             )
             if refusal is not None:

@@ -423,7 +423,6 @@ def test_a_scoped_monitor_prints_another_specs_move_only_when_one_of_its_nodes_w
     done = "task complete {} event=complete from=IMPLEMENTING to=IMPLEMENTED"
     assert scoped(estate, before, "--spec", "S1") == [
         done.format("S2-P1-Y1"),
-        done.format("S2-P1-Y2"),
         done.format("S1-P1-X3"),
     ]
     assert scoped(estate, before, "--spec", "S2") == [

@@ -145,10 +145,10 @@ def test_foreign_key_cascade_deletion(memory_estate: DatabaseManager) -> None:
         )
         conn.execute(
             """
-            INSERT INTO file_locks (file_path, task_id, lock_type)
-            VALUES (?, ?, ?)
+            INSERT INTO file_locks (domain, file_path, task_id, lock_type)
+            VALUES (?, ?, ?, ?)
             """,
-            ("src/auth.py", "TASK-01", "write"),
+            ("AUTH", "src/auth.py", "TASK-01", "exclusive"),
         )
         conn.commit()
 

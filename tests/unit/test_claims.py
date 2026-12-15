@@ -85,7 +85,7 @@ def test_a_containers_locked_files_are_the_same_set_the_display_builds_from_its_
 
     locked = claims._locked_files(node, Action.FIX, snap)
 
-    assert locked == ["api:api/a.py"]
+    assert [str(k.key) for k in locked] == ["api:api/a.py"]
     assert locked == claims.snapshots.lock_set("P1", snap)
 
 

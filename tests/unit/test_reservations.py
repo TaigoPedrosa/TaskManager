@@ -63,6 +63,17 @@ def ahead(seconds: int = 300) -> datetime:
     return datetime.now(tz=UTC) + timedelta(seconds=seconds)
 
 
+def test_a_reserve_limit_caps_the_width_below_the_free_slots(estate: Path) -> None:
+    claims = make_estate(estate)
+    add(claims, "T1", priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, slots=2, reserve="r1", reserve_limit=1)
+
+    assert chosen(data) == ["T1"]
+    assert sorted(reservations(claims)) == ["T1"]
+
+
 def test_a_reserving_discover_holds_each_chosen_id_for_its_session_600_seconds_ahead(
     estate: Path,
 ) -> None:

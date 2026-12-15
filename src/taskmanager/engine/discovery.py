@@ -14,13 +14,12 @@ from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
-from taskmanager.core.enums import NodeKind
+from taskmanager.core.enums import CONTAINERS, NodeKind
 from taskmanager.core.lifecycle import LifecycleError
 from taskmanager.core.models import Node
-from taskmanager.core.status import DecisionEffect, DecisionStatus
+from taskmanager.core.status import DecisionEffect, DecisionStatus, Status
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
-from taskmanager.engine.chains import meeting
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.decisions import DecisionOption, read_decision
 from taskmanager.engine.operations import OperationError
@@ -28,9 +27,10 @@ from taskmanager.engine.routing import resolve
 from taskmanager.engine.selection.select import tier_caps
 from taskmanager.engine.snapshot import (
     cycle_text,
-    file_holders,
     knot_cycle,
     knot_hash,
+    released_waits,
+    wait_graph,
     wait_knots,
 )
 from taskmanager.engine.stepgraph import Snapshot
@@ -68,16 +68,15 @@ def _knot_decisions(claims: Claims, h: str) -> list[tuple[int, Node]]:
 
 
 def _proposed(snap: Snapshot, knot: frozenset[str]) -> tuple[str, str] | None:
-    """The knot's file waiter of lowest priority, then smallest id, and the node it waits on
-    inside the knot; None when no file wait runs through the knot."""
+    """The knot's READY task of lowest priority, then smallest id, that waits on a node inside
+    the knot, and that node; None when no such task is in it."""
     nodes = snap.graph_data().nodes
+    waits = wait_graph(snap)
     edges: list[tuple[int, str, str]] = []
     for nid in knot:
         node = nodes[nid]
-        met = next(
-            (m for h in file_holders(snap, node) if (m := meeting(snap, nid, h)) in knot), None
-        )
-        if met is not None:
+        met = min(waits[nid] & knot, default=None)
+        if node.status == Status.READY and node.kind not in CONTAINERS and met is not None:
             edges.append((node.priority, nid, met))
     if not edges:
         return None
@@ -96,9 +95,12 @@ def _spec_of(snap: Snapshot, node_id: str) -> str:
 def escalate_wait_knots(claims: Claims, snap: Snapshot) -> list[str]:
     """One open decision per wait cycle that formed, withdrawn once its cycle is gone. A refusal
     is logged and tried again by the next discovery, which must still answer."""
+    released = released_waits(snap)
     knots = {knot_hash(k): k for k in wait_knots(snap)}
     raised: list[str] = []
     for h, knot in sorted(knots.items()):
+        if released.keys() & knot:
+            continue
         try:
             decisions = _knot_decisions(claims, h)
             if any(d.status == DecisionStatus.OPEN for _, d in decisions):

@@ -13,7 +13,8 @@ from urllib.parse import quote
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Cycle
-from taskmanager.core.models import FileLock, Lease, LeaseAction, Node
+from taskmanager.core.lockscope import LockKey, declared_paths, lock_domain, unlocated_keys
+from taskmanager.core.models import Lease, LeaseAction, Node
 from taskmanager.core.status import (
     IN_STEP,
     Action,
@@ -24,6 +25,7 @@ from taskmanager.core.status import (
     Status,
 )
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.runtime_repo import describe_conflicts, lock_row, row_key
 from taskmanager.engine import gates, selection
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.close import reads_hash
@@ -38,13 +40,18 @@ from taskmanager.engine.decisions import open_failed_decision
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.routing import model_for, resolve
 from taskmanager.engine.selection.holds_before import parked_job_decisions
-from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors, with_cycle
+from taskmanager.engine.snapshot import (
+    apply_cycle,
+    released_waits,
+    roll_up_ancestors,
+    with_cycle,
+)
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.verification import TreeIndexError, indexed_tree
 
 
 class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
-    def _locked_files(self, node: Node, action: Action | None, snap: Snapshot) -> list[str]:
+    def _locked_files(self, node: Node, action: Action | None, snap: Snapshot) -> list[LockKey]:
         """The same union a claim locks and the display's `files_conflict` reads: one walk over
         the snapshot, through `SnapshotBuilder.lock_set`, so the two can never drift apart."""
         if action not in (Action.IMPLEMENT, Action.FIX):
@@ -325,11 +332,17 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                 reads_hash(self.nodes, node) if action == Action.INVESTIGATE else None
             ),
         )
-        locks = [
-            FileLock(file_path=f, task_id=node.id) for f in self._locked_files(node, action, snap)
-        ]
-        if not self.runtime.claim(lease, locks, after):
-            return ClaimResult(Action.BLOCKED, "claimed by another session at the same instant")
+        self._refuse_unlocated_keys(node, action)
+        files = self._locked_files(node, action, snap)
+        domain = lock_domain(snap, node.id, action) if files else ""
+        locks = [lock_row(domain, key, node.id) for key in files]
+        outcome = self.runtime.claim(lease, locks, after)
+        if not outcome:
+            why = describe_conflicts(locks, outcome.held) or "another claim moved it first"
+            return ClaimResult(Action.BLOCKED, f"{node.id} not started: {why}")
+        freed = (
+            released_waits(snap).get(node.id) if action in (Action.IMPLEMENT, Action.FIX) else None
+        )
         self._ledger(
             "task start",
             node.id,
@@ -340,6 +353,15 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                 "route": route,
                 "model": model,
                 "harness": harness,
+                **(
+                    {
+                        "released_holds": [
+                            {"holder": freed.holder, "key": freed.key, "cycle": list(freed.cycle)}
+                        ]
+                    }
+                    if freed is not None
+                    else {}
+                ),
             },
         )
         try:
@@ -372,11 +394,11 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                     409,
                 ) from exc
             raise OperationError(message, 409) from exc
-        own = [lock.file_path for lock in locks]
+        own = declared_paths(files)
         if action == Action.REVIEW:
             lines = self._review_index(begun)
         else:
-            lines = self._codegraph(own, begun.worktrees, snap)
+            lines = self._codegraph(own, begun.worktrees, snap, domain)
         return replace(
             begun,
             model=model,
@@ -386,6 +408,36 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             codegraph=lines,
             uncommitted=self._uncommitted(begun.worktrees),
         )
+
+    def _refuse_unlocated_keys(self, node: Node, action: Action) -> None:
+        """Before any row or branch is written: a key of the task's own that names nothing in its
+        file at the branch's base, and is no new name its parent allows, refuses the claim."""
+        if action not in (Action.IMPLEMENT, Action.FIX) or self.is_container(node):
+            return
+        held = self.nodes.declared_keys(node.id)
+        if all(k.key.kind == "file" for k in held):
+            return
+        repo = self.repos_of(node.id)[0]
+        ref = self._base_text_ref(node.id, repo)
+        repo_dir = self.root / repo
+        problems = unlocated_keys(node.id, held, lambda path: gitops.show(repo_dir, ref, path))
+        if problems:
+            raise OperationError("; ".join(problems), 409)
+
+    def _base_text_ref(self, node_id: str, repo: str) -> str:
+        """The ref the node's branch is cut from, read without creating it: the nearest container
+        branch it lands on that exists, else its top, else the repository's default branch."""
+        repo_dir = self.root / repo
+        top, parent = node_id, self.ops.landing_parent(node_id)
+        while parent:
+            ref = f"refs/heads/{self.branch_of(parent)}"
+            if gitops.rev_parse(repo_dir, ref):
+                return ref
+            top, parent = parent, self.ops.landing_parent(parent)
+        ref = self.ops.target_ref(top, repo)
+        if gitops.rev_parse(repo_dir, ref):
+            return ref
+        return self.ops.top_ref(repo, self.ops.default_branch(repo))
 
     @staticmethod
     def _model_note(route: str, model: str | None, harness: str) -> str | None:
@@ -401,7 +453,9 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             found[repo] = [*found[repo], *paths]
         return {repo: paths for repo, paths in found.items() if paths}
 
-    def _codegraph(self, own: list[str], worktrees: dict[str, str], snap: Snapshot) -> list[str]:
+    def _codegraph(
+        self, own: list[str], worktrees: dict[str, str], snap: Snapshot, domain: str
+    ) -> list[str]:
         # `start` swept expired leases before building `snap`, so every lock in it is live.
         locks = snap.graph_data().file_locks
         lines: list[str] = []
@@ -411,7 +465,13 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             prefix = f"{repo}:"
             # Another repository's key keeps its prefix, so it never equals a path codegraph
             # prints for this one.
-            held = {lock.file_path.removeprefix(prefix): lock.task_id for lock in locks}
+            held: dict[str, dict[str, str]] = {}
+            for lock in locks:
+                if lock.domain == domain:
+                    key = row_key(lock).key
+                    held.setdefault(key.path.removeprefix(prefix), {}).setdefault(
+                        lock.task_id, str(key).removeprefix(prefix)
+                    )
             lines += codegraph_lines(
                 self.root / repo,
                 Path(worktree),

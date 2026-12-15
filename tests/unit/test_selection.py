@@ -10,6 +10,7 @@ from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import LifecycleError
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import Condition, FileLock, Job, Lease, Node, NodeRelation
 from taskmanager.core.status import (
     Action,
@@ -75,7 +76,8 @@ class Estate:
     def lease(
         self, node_id: str, files: tuple[str, ...] = (), age: timedelta = timedelta(0)
     ) -> None:
-        self.runtime.acquire_lease(
+        domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
+        assert not self.runtime.acquire_lease(
             Lease(
                 task_id=node_id,
                 agent_id=f"agent-{node_id}",
@@ -84,7 +86,7 @@ class Estate:
                 ttl_seconds=60,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
-            [FileLock(file_path=f, task_id=node_id) for f in files],
+            [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files],
         )
 
     def job(self, node_id: str, kind: JobKind, state: JobState, repo: str = "api") -> str:
@@ -212,6 +214,7 @@ def test_blocked_reason_needs_a_target_repo_to_implement(world: Estate) -> None:
 
 def test_blocked_reason_sees_declared_files_another_lease_locks(world: Estate) -> None:
     node = world.add("T", frontmatter={"declared_files": ["api/app.py"]})
+    world.add("OTHER", status=Status.IMPLEMENTING, claimed_from=Status.READY)
     world.lease("OTHER", files=("api:api/app.py",))
     reason = selection.blocked_reason(node, world.snap(), Action.IMPLEMENT)
     assert reason is not None and "declared files locked" in reason

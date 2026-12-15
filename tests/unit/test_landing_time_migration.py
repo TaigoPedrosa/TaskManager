@@ -11,7 +11,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
-from taskmanager.db.state_registry import applied_through
+from taskmanager.db.state_registry import applied_through, steps
 
 JOB_COLUMNS = {"started_at", "ended_at", "phases_json"}
 RESULT_COLUMNS = {"started_at", "seconds"}
@@ -35,7 +35,8 @@ def stored_estate(estate: Path, version: int | None) -> sqlite3.Connection:
         (STORED_AT, datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M:%S")),
     )
     conn.execute(
-        "INSERT INTO file_locks (file_path, task_id) VALUES ('src/a.py', 'T')",
+        "INSERT INTO file_locks (domain, file_path, task_id, lock_type) "
+        "VALUES ('TOP:main', 'src/a.py', 'T', 'exclusive')",
     )
     conn.execute("DELETE FROM jobs")
     if version is None:
@@ -71,7 +72,7 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
 ) -> None:
     conn = stored_estate(estate, version)
     lease = conn.execute("SELECT * FROM leases").fetchall()
-    locks = conn.execute("SELECT * FROM file_locks").fetchall()
+    locks = conn.execute("SELECT file_path, task_id FROM file_locks").fetchall()
     assert JOB_COLUMNS.isdisjoint(columns(conn, "jobs"))
     assert RESULT_COLUMNS.isdisjoint(columns(conn, "verification_results")) == (version == 23)
     conn.close()
@@ -80,18 +81,20 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
 
     assert done.exit_code == 0, done.output
     took = [line for line in done.output.splitlines() if "took the state step" in line]
-    assert took == [
-        f"state.db took the state step {name}"
-        for name in ("0001_job_times", "0001_result_timing")
-        if name == "0001_job_times" or version == 23
+    lacked = [
+        s.name
+        for s in steps()
+        if s.name == "0001_job_times"
+        or (version is not None and (s.legacy_version is None or s.legacy_version > version))
     ]
+    assert took == [f"state.db took the state step {name}" for name in lacked]
     state = estate / ".taskmanager" / "state.db"
     conn = sqlite3.connect(state)
     try:
         assert applied_through(conn, "0001_job_times")
         assert applied_through(conn, "0001_result_timing")
         assert conn.execute("SELECT * FROM leases").fetchall() == lease
-        assert conn.execute("SELECT * FROM file_locks").fetchall() == locks
+        assert conn.execute("SELECT file_path, task_id FROM file_locks").fetchall() == locks
         assert JOB_COLUMNS <= columns(conn, "jobs")
         assert RESULT_COLUMNS <= columns(conn, "verification_results")
         result = conn.execute(

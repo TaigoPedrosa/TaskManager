@@ -7,6 +7,7 @@ from taskmanager.core import lifecycle
 from taskmanager.core.display import Facts
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.lifecycle import Cycle
+from taskmanager.core.lockscope import LockKey, lock_domain
 from taskmanager.core.models import (
     FileLock,
     Finding,
@@ -17,6 +18,7 @@ from taskmanager.core.models import (
     NodeVerification,
 )
 from taskmanager.core.status import (
+    Action,
     DecisionStatus,
     FindingState,
     JobKind,
@@ -73,7 +75,8 @@ class Estate:
     def lease(
         self, node_id: str, age: timedelta = timedelta(0), files: tuple[str, ...] = ()
     ) -> None:
-        self.runtime.acquire_lease(
+        domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
+        assert not self.runtime.acquire_lease(
             Lease(
                 task_id=node_id,
                 agent_id="a",
@@ -82,7 +85,7 @@ class Estate:
                 ttl_seconds=60,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
-            [FileLock(file_path=f, task_id=node_id) for f in files],
+            [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files],
         )
 
     def job(self, node_id: str, kind: JobKind, state: JobState) -> None:
@@ -540,14 +543,18 @@ def test_facts_see_a_declared_file_locked_only_when_the_next_action_locks_files(
     assert world.facts("T").files_locked is locked
 
 
+def keys(locked: list[LockKey]) -> list[str]:
+    return [str(k.key) for k in locked]
+
+
 def test_a_container_declaring_no_files_locks_its_descendants_files(world: Estate) -> None:
     world.add("P", NodeKind.PLAN, status=Status.READY)
     world.add("T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py", "b.py"]})
     world.add("T2", parent="P", target_repo="api", frontmatter={"declared_files": ["b.py", "c.py"]})
     snap = world.builder.build()
-    assert world.builder.lock_set("P", snap) == ["api:a.py", "api:b.py", "api:c.py"]
+    assert keys(world.builder.lock_set("P", snap)) == ["api:a.py", "api:b.py", "api:c.py"]
     world.add("Q", NodeKind.PLAN, status=Status.READY, frontmatter={"declared_files": ["q.py"]})
-    assert world.builder.lock_set("Q", world.builder.build()) == [":q.py"]
+    assert keys(world.builder.lock_set("Q", world.builder.build())) == [":q.py"]
 
 
 def test_a_container_locks_each_descendants_files_under_its_own_repository(
@@ -565,7 +572,7 @@ def test_a_container_locks_each_descendants_files_under_its_own_repository(
         frontmatter={"declared_files": ["src/app.py"]},
     )
     snap = world.builder.build()
-    assert world.builder.lock_set("P", snap) == [
+    assert keys(world.builder.lock_set("P", snap)) == [
         "workers:src/app.py",
         "scheduler:src/app.py",
     ]
@@ -583,7 +590,7 @@ def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(world: Es
     )
     world.add("Q", NodeKind.PLAN, parent="P", status=Status.DEFERRED)
     world.add("T3", parent="Q", target_repo="api", frontmatter={"declared_files": ["c.py"]})
-    assert world.builder.lock_set("P", world.builder.build()) == ["api:a.py"]
+    assert keys(world.builder.lock_set("P", world.builder.build())) == ["api:a.py"]
 
 
 @pytest.mark.parametrize(

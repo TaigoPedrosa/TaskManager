@@ -370,9 +370,24 @@ def test_a_file_held_by_another_live_node_is_refused_and_not_declared(kit: Kit) 
     with pytest.raises(OperationError) as refused:
         _declare(kit, task, "src/y.py", "src/x.py")
     assert refused.value.status_code == 409
-    assert "src/x.py" in str(refused.value)
+    assert str(refused.value) == (
+        f"Nothing changed: :src/x.py (exclusive) conflicts with {holder}'s :src/x.py (exclusive) "
+        "in S1-P1"
+    )
     assert _held(kit) == {":src/x.py": holder}
     assert "declared_files" not in kit.nodes.get_node(task).frontmatter
+
+
+def test_a_scoped_key_declared_mid_step_is_locked_with_its_scope_beside_its_file(
+    kit: Kit,
+) -> None:
+    task = kit.ops.add_task("t", "S1-P1")
+    kit.runtime.acquire_lease(_lease(task, Action.IMPLEMENT), [])
+    _declare(kit, task, "src/x.py::Config.load", "g.md#Reasons#Push")
+    assert sorted((lock.file_path, lock.scope) for lock in kit.runtime.list_locks()) == [
+        (":g.md", "#Reasons#Push"),
+        (":src/x.py", "::Config.load"),
+    ]
 
 
 def test_declaring_more_files_keeps_the_ones_the_node_already_holds(kit: Kit) -> None:

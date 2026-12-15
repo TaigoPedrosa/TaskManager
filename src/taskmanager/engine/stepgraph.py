@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 
 from taskmanager.core.enums import CONTAINERS, NodeKind
+from taskmanager.core.lockscope import LockKey, Release
 from taskmanager.core.status import EXITS, ON_TARGET, SET_ASIDE, DecisionStatus, Merge, Status
 from taskmanager.db.graph_reader import GraphData
 from taskmanager.engine.chains import base_chain, landing_chain, meet, meeting, satisfied
@@ -65,11 +66,12 @@ class Snapshot:
     _descendants_cache: dict[str, list[str]] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
-    # Each node's lock set and the nodes holding each file, read together so one pass fills both.
-    _lock_sets: dict[str, frozenset[str]] | None = field(
+    # Each node's lock set and the nodes holding a key meeting each key, read together so one pass
+    # fills both.
+    _lock_sets: dict[str, frozenset[LockKey]] | None = field(
         init=False, repr=False, compare=False, default=None
     )
-    _file_index: dict[str, list[str]] = field(
+    _file_index: dict[LockKey, list[str]] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
 
@@ -79,6 +81,10 @@ class Snapshot:
         init=False, repr=False, compare=False, default_factory=list
     )
     _cycles: dict[str, list[str]] = field(
+        init=False, repr=False, compare=False, default_factory=dict
+    )
+    # The hold each knot lets go of to break its cycle, by the waiter it frees.
+    _released: dict[str, Release] = field(
         init=False, repr=False, compare=False, default_factory=dict
     )
 

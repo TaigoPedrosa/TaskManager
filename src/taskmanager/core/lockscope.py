@@ -3,7 +3,7 @@ which branch a step's edits land on. Pure: it reads neither the disk nor the dat
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -61,6 +61,31 @@ class ScopeKey:
 class LockKey:
     key: ScopeKey
     mode: LockType
+
+
+WaitKind = Literal["hold", "edge", "chain", "children"]
+
+
+@dataclass(frozen=True)
+class Wait:
+    """One wait of a node on `holder`, the node whose landing ends it. A `hold` is a file hold on
+    `key`; an `edge` an unsatisfied dependency, a `chain` a migration writer ahead of it and
+    `children` a container's unfinished child."""
+
+    holder: str
+    kind: WaitKind
+    key: str = ""
+
+
+@dataclass(frozen=True)
+class Release:
+    """The hold of `waiter` on `holder`'s `key` that `released_holds` lets go, and the wait cycle
+    it closed: each id followed by the node it waits on, the first repeated at the end."""
+
+    waiter: str
+    holder: str
+    key: str
+    cycle: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -176,6 +201,9 @@ def parse_key(text: str) -> ScopeKey:
         return _parse_python(text, pieces[0], symbol)
     pieces = _split_unescaped(text, text)
     path, headings = pieces[0], pieces[1:]
+    if not headings:
+        # A directory may be written with its trailing `/`; it names the same key without it.
+        path = path.removesuffix("/")
     _check_path(path, text)
     if "::" in path and not path.endswith(_PYTHON):
         raise _refuse(text, "'::' is valid only after a .py or .pyi path")
@@ -229,10 +257,13 @@ def declared_keys(
     whole_exclusive = {k.key.path for k in exclusive if k.key.kind == "file"}
     for k in shared:
         if k.key in exclusive_scopes:
-            raise LockKeyError(f"{k.key} is in both declared_files and shared_files")
+            raise LockKeyError(
+                f"{k.key} is in both declared_files and shared_files: list it in one of them"
+            )
         if k.key.path in whole_exclusive:
             raise LockKeyError(
-                f"{k.key} is shared while {k.key.path} is declared whole and exclusive"
+                f"{k.key} is shared while {k.key.path} is declared whole and exclusive: drop the "
+                "shared key, which the whole file already covers"
             )
     keys = [*exclusive, *shared]
     named = {k.key.path for k in keys}
@@ -274,8 +305,19 @@ def lock_relation(a: tuple[str, ...], b: tuple[str, ...]) -> Literal["same", "a"
     return "a" if len(a) < len(b) else "b"
 
 
+def _holds_below(directory: ScopeKey, path: str) -> bool:
+    """Whether the whole-path key `directory` names a directory above `path`, at a `/` boundary
+    only, so `tests/unit` never holds `tests/unit_helpers.py`."""
+    return directory.kind == "file" and path.startswith(directory.path + "/")
+
+
 def conflicts(a: LockKey, b: LockKey) -> bool:
+    """The matrix, with a directory key the ancestor of every key under it."""
     if a.key.path != b.key.path:
+        if _holds_below(a.key, b.key.path):
+            return a.mode == LockType.EXCLUSIVE
+        if _holds_below(b.key, a.key.path):
+            return b.mode == LockType.EXCLUSIVE
         return False
     relation = lock_relation(a.key.scope, b.key.scope)
     if relation is None:
@@ -292,6 +334,54 @@ def lock_domain(t: DomainTree, node_id: str, action: Action) -> str:
     if action in (Action.IMPLEMENT, Action.FIX):
         return landing_target(t, node_id)
     raise ValueError(f"a {action} step holds no lock domain")
+
+
+def _path_between(graph: Mapping[str, Sequence[str]], start: str, goal: str) -> list[str] | None:
+    came: dict[str, str | None] = {start: None}
+    frontier = [start]
+    while frontier:
+        following: list[str] = []
+        for current in frontier:
+            if current == goal:
+                path = [current]
+                while (previous := came[path[-1]]) is not None:
+                    path.append(previous)
+                return path[::-1]
+            for succ in graph.get(current, ()):
+                if succ not in came:
+                    came[succ] = current
+                    following.append(succ)
+        frontier = following
+    return None
+
+
+def released_holds(
+    knots: Sequence[frozenset[str]], waits: Mapping[str, Sequence[Wait]], order: Sequence[str]
+) -> list[Release]:
+    """For each knot with a file hold on a cycle, the one hold to let go: the hold whose waiter
+    comes first in `order`, discovery's offer order. Only a hold that is its waiter's sole wait on
+    that holder can go, since another wait on the same node would keep the cycle closed."""
+    rank = {node: i for i, node in enumerate(order)}
+    released: list[Release] = []
+    for knot in sorted(knots, key=min):
+        inside = {
+            node: sorted({w.holder for w in waits.get(node, ()) if w.holder in knot})
+            for node in sorted(knot)
+        }
+        holds = [
+            (rank.get(node, len(rank)), node, w.holder, w.key)
+            for node in sorted(knot)
+            for w in waits.get(node, ())
+            if w.kind == "hold"
+            and w.holder in knot
+            and all(o.kind == "hold" for o in waits.get(node, ()) if o.holder == w.holder)
+        ]
+        for _, waiter, holder, key in sorted(holds):
+            back = _path_between(inside, holder, waiter)
+            if back is not None:
+                released.append(Release(waiter, holder, key, (waiter, *back)))
+                break
+    return released
 
 
 Scope = tuple[str, ...]
@@ -746,3 +836,134 @@ def _check_new(
             if not _new_child_allowed(shared, base, inner):
                 found.append((line, inner[0] if inner else ()))
     return _group(path or "", "new", found)
+
+
+def _canon(scope: Scope) -> Scope:
+    return tuple(map(canonical_element, scope))
+
+
+def _scope_key(path: str, scope: Scope) -> str:
+    if not scope:
+        return _escape(path)
+    if path.endswith(_MARKDOWN):
+        return str(ScopeKey(path, "pseudo" if scope == (PREAMBLE,) else "heading", scope))
+    return str(ScopeKey(path, "pseudo" if scope[0].startswith("<") else "symbol", scope))
+
+
+def _duplicates(scope: Scope, located: Iterable[Scope]) -> list[str]:
+    """The indexed forms of the first bare heading element of `scope` that names several
+    siblings, `[1]` to `[n]`, or none."""
+    for depth, element in enumerate(scope):
+        if heading_index(element)[1] is not None:
+            continue
+        indexes = [
+            index
+            for other in located
+            if len(other) > depth
+            and _canon(other[:depth]) == _canon(scope[:depth])
+            and (parts := heading_index(other[depth]))[0] == element
+            and (index := parts[1]) is not None
+        ]
+        if indexes:
+            return [f"{element}[{k}]" for k in range(1, max(indexes) + 1)]
+    return []
+
+
+def _may_add_children(path: str, held: Sequence[LockKey], parent: Scope) -> bool:
+    """Whether `held` lets its task add a child to `parent`: a key of either mode on `parent`
+    itself, or an exclusive one on `parent` or above it."""
+    wanted = _canon(parent)
+    for k in held:
+        if k.key.path != path:
+            continue
+        scope = _canon(k.key.scope)
+        if scope == wanted or (k.mode == LockType.EXCLUSIVE and wanted[: len(scope)] == scope):
+            return True
+    return False
+
+
+def _declares(path: str, held: Sequence[LockKey], scope: Scope) -> bool:
+    return any(
+        k.key.path == path and k.mode == LockType.EXCLUSIVE and _canon(k.key.scope) == _canon(scope)
+        for k in held
+    )
+
+
+def unlocated_keys(
+    task_id: str, held: Sequence[LockKey], text_of: Callable[[str], str]
+) -> list[str]:
+    """One refusal per key of `held` that names nothing in the code. `text_of` gives a file's
+    text at the branch's base, `""` for a file that is not there. A scope that is absent passes
+    as a new name when its parent exists and the task holds a key that lets it add there, or
+    when the same task declares that parent exclusive as new itself."""
+    refusals: list[str] = []
+    for path in dict.fromkeys(k.key.path for k in held if k.key.kind != "file"):
+        keys = [k for k in held if k.key.path == path and k.key.kind != "file"]
+        text = text_of(path)
+        if not text:
+            if not _declares(path, held, ()):
+                refusals.append(
+                    f"{task_id}: {path} is not there at its branch's base: declare "
+                    f"{_escape(path)} whole with tm task update {task_id} --set declared_files=[...]"
+                )
+            continue
+        try:
+            located = {
+                span.scope
+                for span in (
+                    locate_markdown(text) if path.endswith(_MARKDOWN) else locate_python(text)
+                )
+            }
+        except SyntaxError as exc:
+            refusals.append(
+                f"{task_id}: {path} does not parse at its branch's base ({exc.msg}, line "
+                f"{exc.lineno}): declare {_escape(path)} whole with tm task update {task_id} "
+                "--set declared_files=[...]"
+            )
+            continue
+        present = {_canon(scope) for scope in located}
+        for k in keys:
+            refusals += _unlocated(task_id, path, k, held, located, present)
+    return refusals
+
+
+def _unlocated(
+    task_id: str,
+    path: str,
+    held_key: LockKey,
+    held: Sequence[LockKey],
+    located: set[Scope],
+    present: set[Scope],
+) -> list[str]:
+    key = held_key.key
+    if duplicated := _duplicates(key.scope, located):
+        return [
+            (
+                f"{task_id}: {key} names {len(duplicated)} headings of one text in {path}: write "
+                f"one of {', '.join(duplicated)}"
+            )
+        ]
+    if _canon(key.scope) in present:
+        return []
+    parent = key.scope[:-1]
+    if not parent or _canon(parent) in present:
+        if _may_add_children(path, held, parent):
+            return []
+        return [
+            (
+                f"{task_id}: {key} is new in {path} and its parent is not declared: add "
+                f"{_scope_key(path, parent)} to shared_files"
+            )
+        ]
+    if _declares(path, held, parent):
+        return []
+    nearest = parent
+    while nearest and _canon(nearest) not in present:
+        nearest = nearest[:-1]
+    return [
+        (
+            f"{task_id}: {key} names nothing in {path}: its nearest existing ancestor is "
+            f"{_scope_key(path, nearest)}; declare the missing scopes with tm task update "
+            f"{task_id} --set declared_files=[...]"
+        )
+    ]

@@ -4,6 +4,7 @@ from typing import Annotated
 import typer
 from rich import print
 from rich.table import Table
+from rich.text import Text
 
 from taskmanager.cli.app import run_app
 from taskmanager.cli.common import (
@@ -59,11 +60,20 @@ def run_list(
     print(table_leases)
 
     table_locks = Table(title="Locked Files")
+    table_locks.add_column("Domain")
     table_locks.add_column("File Path", style="green")
+    table_locks.add_column("Scope")
     table_locks.add_column("Node ID", style="cyan")
-    table_locks.add_column("Lock Type")
+    table_locks.add_column("Mode")
     for lock in locks:
-        table_locks.add_row(lock.file_path, lock.task_id, lock.lock_type.value)
+        table_locks.add_row(
+            lock.domain,
+            Text(lock.file_path),
+            # A heading may hold `[...]`, which a plain string would read as markup.
+            Text(lock.scope),
+            lock.task_id,
+            lock.lock_type.value,
+        )
     print(table_locks)
     _print_jobs("Live Jobs", jobs)
 

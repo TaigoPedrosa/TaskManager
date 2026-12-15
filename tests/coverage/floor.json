@@ -4156,10 +4156,6 @@
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_locate.py"
     ],
-    "canonical_element": [
-     "tests/unit/test_lockscope_diff.py",
-     "tests/unit/test_lockscope_matrix.py"
-    ],
     "_canonical_scope": [
      "tests/unit/test_lockscope_diff.py"
     ],
@@ -4235,9 +4231,6 @@
     "_refuse": [
      "tests/unit/test_lockscope_keys.py"
     ],
-    "lock_relation": [
-     "tests/unit/test_lockscope_matrix.py"
-    ],
     "_resolved": [
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_keys.py",
@@ -4254,6 +4247,10 @@
     "_split_unescaped": [
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_keys.py",
+     "tests/unit/test_lockscope_matrix.py"
+    ],
+    "canonical_element": [
+     "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_matrix.py"
     ],
     "check_diff": [
@@ -4291,6 +4288,9 @@
     ],
     "lock_domain": [
      "tests/unit/test_lock_domains.py"
+    ],
+    "lock_relation": [
+     "tests/unit/test_lockscope_matrix.py"
     ],
     "parse_key": [
      "tests/unit/test_lockscope_diff.py",
@@ -5097,7 +5097,17 @@
   },
   "taskmanager.core.models.runtime": {
    "branches": 1.0,
-   "functions": {}
+   "functions": {
+    "FileLock.key": [
+     "tests/unit/test_claims.py",
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_models.py",
+     "tests/unit/test_operations_writes.py",
+     "tests/unit/test_repo_scoped_locks.py"
+    ]
+   }
   },
   "taskmanager.core.models.verification": {
    "branches": 1.0,
@@ -12685,6 +12695,18 @@
   "taskmanager.db.runtime_repo": {
    "branches": 0.9286,
    "functions": {
+    "Claimed.__bool__": [
+     "tests/integration/test_web.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_claims_investigate.py",
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_heuristics.py",
+     "tests/unit/test_landing.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_repo_scoped_locks.py",
+     "tests/unit/test_snapshot.py"
+    ],
     "RuntimeRepository.__init__": [
      "tests/integration/test_cli.py",
      "tests/integration/test_cli_errors.py",
@@ -13509,6 +13531,60 @@
      "tests/integration/test_wave_parity.py",
      "tests/unit/test_reservations.py"
     ],
+    "_conflicting": [
+     "tests/integration/test_cli_machine_output.py",
+     "tests/integration/test_web.py",
+     "tests/integration/test_web_live.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_claims_investigate.py",
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_decision_effects.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_heuristics.py",
+     "tests/unit/test_import_move.py",
+     "tests/unit/test_landing.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_monitor.py",
+     "tests/unit/test_operations_writes.py",
+     "tests/unit/test_repo_scoped_locks.py",
+     "tests/unit/test_repos.py",
+     "tests/unit/test_selection.py",
+     "tests/unit/test_simulate.py",
+     "tests/unit/test_snapshot.py",
+     "tests/unit/test_storage.py"
+    ],
+    "_holder": [
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_operations_writes.py"
+    ],
+    "_insert_locks": [
+     "tests/integration/test_cli_machine_output.py",
+     "tests/integration/test_web.py",
+     "tests/integration/test_web_live.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_claims_investigate.py",
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_decision_effects.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_heuristics.py",
+     "tests/unit/test_import_move.py",
+     "tests/unit/test_landing.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_monitor.py",
+     "tests/unit/test_operations_writes.py",
+     "tests/unit/test_repo_scoped_locks.py",
+     "tests/unit/test_repos.py",
+     "tests/unit/test_selection.py",
+     "tests/unit/test_simulate.py",
+     "tests/unit/test_snapshot.py",
+     "tests/unit/test_storage.py"
+    ],
     "_lease_row": [
      "tests/integration/test_cli_errors.py",
      "tests/integration/test_cli_lifecycle.py",
@@ -13676,6 +13752,38 @@
      "tests/unit/test_snapshot.py",
      "tests/unit/test_support.py",
      "tests/unit/test_sync_landing.py"
+    ],
+    "describe_conflicts": [
+     "tests/unit/test_claims.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_operations_writes.py"
+    ],
+    "lock_row": [
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_operations_writes.py"
+    ],
+    "locks_conflict": [
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_operations_writes.py",
+     "tests/unit/test_repo_scoped_locks.py"
+    ],
+    "row_to_lock": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_web.py",
+     "tests/integration/test_web_live.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_coordination.py",
+     "tests/unit/test_directory_lock.py",
+     "tests/unit/test_heuristics.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_operations_writes.py",
+     "tests/unit/test_repo_scoped_locks.py",
+     "tests/unit/test_selection.py",
+     "tests/unit/test_snapshot.py",
+     "tests/unit/test_state_migration_11.py"
     ]
    }
   },
@@ -14105,6 +14213,74 @@
      "tests/unit/test_state_registry.py",
      "tests/unit/test_storage.py",
      "tests/unit/test_verification_results.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0002_lock_rows": {
+   "branches": 1.0,
+   "functions": {
+    "_estate_root": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_db_schema.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py"
+    ],
+    "_stored_tree": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_db_schema.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py"
+    ],
+    "apply": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_db_schema.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0003_declared_files_lists": {
+   "branches": 1.0,
+   "functions": {
+    "_as_list": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "apply": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_bodies.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_db_schema.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_lock_rows.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_registry.py",
+     "tests/unit/test_storage.py"
+    ],
+    "rewritten": [
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_registry.py"
     ]
    }
   },

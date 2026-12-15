@@ -1126,6 +1126,13 @@ def test_a_step_held_by_an_open_decision_is_placed_past_the_last_simulated_wave(
 
 # -- files ------------------------------------------------------------------------------------
 
+# A whole-file exclusive key's scopes, as each row lists them.
+WHOLE = [["", "exclusive"]]
+
+
+def row(path: str, fresh: bool) -> list[Any]:
+    return [path, fresh, WHOLE]
+
 
 @pytest.mark.parametrize("push", [True, False])
 def test_before_its_code_is_on_its_target_a_file_is_new_when_the_target_tip_lacks_it(
@@ -1143,10 +1150,14 @@ def test_before_its_code_is_on_its_target_a_file_is_new_when_the_target_tip_lack
 
     doc = e.build()
 
-    assert doc["nodes"]["T"]["files"] == [["landed.txt", False], ["fresh.txt", True]]
+    assert doc["nodes"]["T"]["files"] == [
+        row("landed.txt", False),
+        row("fresh.txt", True),
+        row("T.absent", True),
+    ]
     assert doc["nodes"]["C"]["files"] == []
     assert doc["nodes"]["C"]["land"] is None
-    assert doc["nodes"]["NO-REPO"]["files"] == [["a", False]]
+    assert doc["nodes"]["NO-REPO"]["files"] == [row("a", False), row("NO-REPO.absent", False)]
 
 
 def test_once_landed_a_file_is_new_when_the_nearest_squash_line_added_it(
@@ -1171,21 +1182,24 @@ def test_once_landed_a_file_is_new_when_the_nearest_squash_line_added_it(
     doc = e.build()
 
     assert doc["nodes"]["ON-P1"]["files"] == [
-        ["x.txt", True],
-        ["y.txt", False],
-        ["README.md", False],
+        row("x.txt", True),
+        row("y.txt", False),
+        row("README.md", False),
+        row("ON-P1.absent", False),
     ]
     # Its plan's line names another repository, so its spec's is the nearest for this one.
     assert doc["nodes"]["ON-P2"]["files"] == [
-        ["x.txt", False],
-        ["y.txt", True],
-        ["README.md", False],
+        row("x.txt", False),
+        row("y.txt", True),
+        row("README.md", False),
+        row("ON-P2.absent", False),
     ]
     # No squash line on its chain: nothing tells what its landing added.
     assert doc["nodes"]["ON-BARE"]["files"] == [
-        ["x.txt", False],
-        ["y.txt", False],
-        ["README.md", False],
+        row("x.txt", False),
+        row("y.txt", False),
+        row("README.md", False),
+        row("ON-BARE.absent", False),
     ]
 
 
@@ -1197,7 +1211,7 @@ def test_a_task_landed_on_its_plan_alone_reads_its_files_at_the_target_tip(
     e.node("P", NodeKind.PLAN, parent="S", status=Status.READY)
     e.node("T", parent="P", merge=Merge.PARENT, frontmatter={"declared_files": ["fresh.txt"]})
 
-    assert e.build()["nodes"]["T"]["files"] == [["fresh.txt", True]]
+    assert e.build()["nodes"]["T"]["files"] == [row("fresh.txt", True), row("T.absent", True)]
 
 
 def _counting(monkeypatch: pytest.MonkeyPatch, fail: bool = False) -> list[dict[str, Any]]:
@@ -1233,8 +1247,10 @@ def test_a_second_build_at_the_same_head_runs_no_git_command(
     assert ran == 2
     assert all(call["timeout"] == estate.GIT_TIMEOUT == 10 for call in calls)
     assert len(calls) == ran
-    assert first["nodes"]["ON"]["files"] == second["nodes"]["ON"]["files"] == [["x.txt", True]]
-    assert first["nodes"]["OFF"]["files"] == second["nodes"]["OFF"]["files"] == [["y.txt", True]]
+    assert first["nodes"]["ON"]["files"] == second["nodes"]["ON"]["files"]
+    assert first["nodes"]["ON"]["files"] == [row("x.txt", True), row("ON.absent", False)]
+    assert first["nodes"]["OFF"]["files"] == second["nodes"]["OFF"]["files"]
+    assert first["nodes"]["OFF"]["files"] == [row("y.txt", True), row("OFF.absent", True)]
 
 
 def test_a_failed_git_read_marks_the_files_changed_stops_that_build_and_is_tried_again_next_build(
@@ -1255,7 +1271,13 @@ def test_a_failed_git_read_marks_the_files_changed_stops_that_build_and_is_tried
         calls = _counting(monkeypatch)
         again = e.build()
 
-    assert files == [["a.txt", False], ["b.txt", False], ["c.txt", False]]
+    assert files == [
+        row("a.txt", False),
+        row("b.txt", False),
+        row("T.absent", False),
+        row("c.txt", False),
+        row("ON.absent", False),
+    ]
     assert ran == 1
     assert len(calls) >= 1
     assert again["nodes"]["T"]["files"][0][0] == "a.txt"
@@ -1269,10 +1291,10 @@ def test_a_node_declaring_no_files_reads_no_git(
     make: Callable[..., Estate], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = make()
-    e.node("T", status=Status.READY)
+    e.node("P", NodeKind.PLAN, status=Status.READY)
     calls = _counting(monkeypatch)
 
-    assert e.build()["nodes"]["T"]["files"] == []
+    assert e.build()["nodes"]["P"]["files"] == []
     assert calls == []
 
 
@@ -1287,7 +1309,7 @@ def test_a_tip_its_files_do_not_hold_is_read_by_git_on_every_build(
 
     files = [e.build()["nodes"]["T"]["files"] for _ in range(2)]
 
-    assert files == [[["README.md", False], ["new.txt", True]]] * 2
+    assert files == [[row("README.md", False), row("new.txt", True), row("T.absent", True)]] * 2
     assert len(calls) == 2
 
 
@@ -1319,7 +1341,7 @@ def test_a_repository_checked_out_as_a_worktree_is_read_from_its_common_director
     calls = _counting(monkeypatch)
     e.build()
 
-    assert first == second == [["README.md", False], ["n", True]]
+    assert first == second == [row("README.md", False), row("n", True), row("T.absent", True)]
     assert (ran, again) == (1, 1)
     # Its own HEAD moved, so what it read before is read again.
     assert len(calls) == 1
@@ -1336,7 +1358,11 @@ def test_a_ref_file_it_cannot_read_leaves_the_tip_to_git(
 
     monkeypatch.setattr(estate, "_ref_value", replaced)
 
-    assert e.build()["nodes"]["T"]["files"] == [["README.md", False], ["new.txt", True]]
+    assert e.build()["nodes"]["T"]["files"] == [
+        row("README.md", False),
+        row("new.txt", True),
+        row("T.absent", True),
+    ]
 
 
 # -- decisions --------------------------------------------------------------------------------

@@ -28,6 +28,7 @@ from websockets.extensions.permessage_deflate import (
 from websockets.uri import parse_uri
 
 from taskmanager.core.enums import NodeKind, RelationType
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import (
     FileLock,
     Lease,
@@ -140,7 +141,11 @@ class Estate:
     def lease(
         self, node_id: str, ttl_seconds: int | None = 300, last_heartbeat: datetime | None = None
     ) -> None:
-        self.runtime_repo.acquire_lease(
+        snapshot = SnapshotBuilder(
+            self.node_repo, self.runtime_repo, JobRepository(self.db)
+        ).build()
+        domain = lock_domain(snapshot, node_id, Action.IMPLEMENT)
+        assert not self.runtime_repo.acquire_lease(
             Lease(
                 task_id=node_id,
                 agent_id="agent-1",
@@ -150,7 +155,7 @@ class Estate:
                 ttl_seconds=ttl_seconds,
                 last_heartbeat=last_heartbeat or START,
             ),
-            [FileLock(file_path=f"src/{node_id}.py", task_id=node_id)],
+            [FileLock(domain=domain, file_path=f"src/{node_id}.py", task_id=node_id)],
         )
 
     def hub(self, clock: Any = None, stop: Callable[[], None] | None = None) -> LiveHub:

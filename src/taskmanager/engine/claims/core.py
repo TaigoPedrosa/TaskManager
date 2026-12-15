@@ -305,12 +305,17 @@ class ClaimsCore:
         self.ops.append_entry(node_id, key, text)
 
     def declare(
-        self, node_id: str, paths: list[str], agent: str | None = None, token: str | None = None
+        self,
+        node_id: str,
+        paths: list[str],
+        agent: str | None = None,
+        token: str | None = None,
+        shared: bool = False,
     ) -> list[str]:
-        """Adds `paths` to the files the implement or fix step holding `node_id` declares, locking
-        them; returns every file the node now declares."""
+        """Adds the keys `paths` write to those the implement or fix step holding `node_id`
+        declares, locking them, shared when `shared`; returns every key the node now declares."""
         self._held(node_id, (Status.IMPLEMENTING, Status.FIXING), agent, token)
-        return self.ops.declare_files(node_id, paths)
+        return self.ops.declare_files(node_id, paths, shared)
 
     def known_repos(self) -> list[str]:
         """Every repository the estate names that is cloned under the root."""

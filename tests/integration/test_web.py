@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 from taskmanager.cli.commands.web import _find_available_port
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import (
     FileLock,
     Lease,
@@ -29,8 +30,10 @@ from taskmanager.core.models import (
 )
 from taskmanager.core.status import Action, DecisionStatus, Outcome, Status
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository, locked_key
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web.app import create_app
 from taskmanager.web.static_export import export_static_html
 
@@ -377,10 +380,13 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         last_heartbeat=datetime.now(tz=UTC),
         ttl_seconds=86400,
     )
-    assert RuntimeRepository(db_mgr).claim(
+    runtime = RuntimeRepository(db_mgr)
+    snapshot = SnapshotBuilder(node_repo, runtime, JobRepository(db_mgr)).build()
+    domain = lock_domain(snapshot, "T-IMPLEMENTING", Action.IMPLEMENT)
+    assert runtime.claim(
         lease,
         [
-            FileLock(file_path=locked_key("web", path), task_id="T-IMPLEMENTING")
+            FileLock(domain=domain, file_path=locked_key("web", path), task_id="T-IMPLEMENTING")
             for path in (shared_path, leased_only_path)
         ],
         claimed,

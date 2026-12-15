@@ -1,6 +1,6 @@
 """Each variant of `tests/web/seed_estate.py`, built once per run and shared by pytest and node.
 
-    uv run python tests/support/seeds.py <empty|full|overflow|waitcycle>
+    uv run python tests/support/seeds.py <empty|full|overflow|waitcycle|released>
 
 prints the path of the variant's `seed.json`, building the variant first when it is not there.
 A variant lives in `$TM_SEED_CACHE/<hash>/<variant>/` as `estate/`, `seed.json` and `root`, the
@@ -30,7 +30,7 @@ from support.durations import shared
 
 TESTS = Path(__file__).resolve().parents[1]
 SEED_SCRIPT = TESTS / "web" / "seed_estate.py"
-VARIANTS = ("empty", "full", "overflow", "waitcycle")
+VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 SCRATCH_PREFIX = "tm-seed-"
 
 Build = Callable[[str, Path], str]

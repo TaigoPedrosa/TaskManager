@@ -9,7 +9,7 @@ from test_selection import Estate, chosen, wave
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import LifecycleError
 from taskmanager.core.models import Node
-from taskmanager.core.status import Action, Outcome, Status
+from taskmanager.core.status import Action, Merge, Outcome, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine import selection
 from taskmanager.engine.stepgraph import Snapshot
@@ -136,22 +136,40 @@ def container_fix_estate(memory_estate: DatabaseManager) -> Estate:
     return world
 
 
-def test_select_holds_a_node_sharing_a_file_with_a_container_fix_chosen_this_wave(
+def test_select_leaves_a_node_landing_elsewhere_free_of_a_container_fix_chosen_this_wave(
     memory_estate: DatabaseManager,
 ) -> None:
     w = wave(container_fix_estate(memory_estate))
 
-    assert chosen(w) == [("P", "fix")]
-    assert w.held == ["OTHER: declared_files overlap P"]
+    assert chosen(w) == [("P", "fix"), ("OTHER", "implement")]
+    assert w.held == []
 
 
-def test_select_holds_a_node_sharing_a_file_with_an_excluded_container_fix(
+def test_select_leaves_a_node_landing_elsewhere_free_of_an_excluded_container_fix(
     memory_estate: DatabaseManager,
 ) -> None:
     w = wave(container_fix_estate(memory_estate), exclude=("P",))
 
-    assert chosen(w) == []
-    assert w.held == ["P: excluded by args", "OTHER: declared_files overlap P"]
+    assert chosen(w) == [("OTHER", "implement")]
+    assert w.held == ["P: excluded by args"]
+
+
+def test_select_holds_a_node_of_the_container_sharing_a_file_with_its_fix_chosen_this_wave(
+    memory_estate: DatabaseManager,
+) -> None:
+    world = container_fix_estate(memory_estate)
+    world.add(
+        "INSIDE",
+        parent="P",
+        merge=Merge.PARENT,
+        frontmatter={"declared_files": ["api/shared.py"]},
+        priority=1,
+    )
+
+    w = wave(world)
+
+    assert ("P", "fix") in chosen(w)
+    assert "INSIDE: declared_files overlap P" in w.held
 
 
 def waiting_estate(memory_estate: DatabaseManager) -> Estate:

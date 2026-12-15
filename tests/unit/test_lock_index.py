@@ -2,6 +2,7 @@ import pytest
 from test_snapshot import Estate
 
 from taskmanager.core.enums import NodeKind
+from taskmanager.core.lockscope import conflicts
 from taskmanager.core.status import Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.snapshot import SnapshotBuilder, file_holders
@@ -79,8 +80,10 @@ def test_the_index_answers_what_a_scan_of_every_node_answers(estate: Estate) -> 
     snap = estate.builder.build()
     waiter = estate.nodes.get_node("W")
     assert waiter is not None
-    mine = set(SnapshotBuilder.lock_set("W", snap))
+    mine = SnapshotBuilder.lock_set("W", snap)
     scanned = [
-        other for other in ("H1", "H2", "H3") if mine & set(SnapshotBuilder.lock_set(other, snap))
+        other
+        for other in ("H1", "H2", "H3")
+        if any(conflicts(a, b) for a in mine for b in SnapshotBuilder.lock_set(other, snap))
     ]
     assert file_holders(snap, waiter) == scanned == ["H1", "H2"]

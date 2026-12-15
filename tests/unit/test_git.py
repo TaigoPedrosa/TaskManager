@@ -64,3 +64,15 @@ def test_merge_no_ff_of_unrelated_histories_raises_instead_of_reading_as_a_confl
 
     with pytest.raises(subprocess.CalledProcessError):
         gitops.merge_no_ff(repo, "orphan", "merge")
+
+
+def test_merge_base_is_the_commit_the_branch_left_and_empty_when_none_is_shared(
+    tmp_path: Path,
+) -> None:
+    repo = repository(tmp_path)
+    fork = git(repo, "rev-parse", "origin/main")
+    git(repo, "checkout", "-q", "-b", "work", "origin/main")
+    commit(repo, "w.txt", "w\n", "work")
+
+    assert gitops.merge_base(repo, "origin/main", "work") == fork
+    assert gitops.merge_base(repo, "origin/main", "missing") == ""

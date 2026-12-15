@@ -25,11 +25,17 @@ also carries `blocked_by`, a list of `[id, kind]` in the order `tm task get --js
 `blocked_by`. `kind` is `edge` (the node's own dependency; a dependency naming a node that is gone
 too), `inherited` (an edge of a plan or spec above it), `chain` (its repository's migration chain
 holder), `children` (outside work holding every unfinished child of a plan or spec),
-`overlap` (a declared file another unlanded node holds) or `closes` (a READY task that starting
-the node would make wait, closing a wait cycle). A step's wave is placed after the merge of each
+`overlap` (a started node in the same lock domain holds a key conflicting with one of this node's), `closes` (a READY task that starting
+the node would make wait, closing a wait cycle) or `released` (a started node whose hold on this node's key discovery let go to break a wait cycle; a third entry names the cycle, and the hold ends no wait). A step's wave is placed after the merge of each
 blocker, unless that wait would close a cycle; a file waiter (`overlap` or `closes`) is placed after
-the merge of the node where its code and the holder's meet, which is the holder's plan or spec across
-plans or specs, and the holder itself behind a `merge: spec` holder.
+the merge of the holder, since both land on one branch: a key held in another plan or spec holds
+nothing.
+
+A node carries `files`, one row per file its keys name (`declared_files`, `shared_files` and the
+paths of its `file_exists`, `file_absent` and `file_contains` checks), as `[path, fresh, scopes]`.
+`fresh` is true when the file is new on the node's target. `scopes` lists `[scope, mode]` for each
+key on that file: `scope` is the `::<symbol>` or `#<heading>` text after the path, `""` for the
+whole file, and `mode` is `exclusive` or `shared`.
 
 A node carries `sched`, its step instances in order, each `[wave, step, state]`; `state` is `done`,
 `running`, `planned` or `stuck`. A node in a wait cycle has no wave: each step it has not run reads

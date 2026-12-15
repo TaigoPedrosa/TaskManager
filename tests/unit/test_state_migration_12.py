@@ -415,7 +415,14 @@ def test_each_migration_run_holds_only_the_row_timeouts_it_took_out(tmp_path: Pa
     schema_11_estate(tmp_path)
     db = DatabaseManager(tmp_path / ".taskmanager")
 
-    first = (db.migrate_state(), db.row_timeouts)
+    config = ConfigStore(tmp_path)
+    # The named steps read the config, so the stored one is migrated first, as `tm db migrate` does.
+    first = (
+        db.migrate_state(
+            before_commit=lambda _: config.migrate_stored(db.wrappers, db.row_timeouts)
+        ),
+        db.row_timeouts,
+    )
     second = (db.migrate_state(), db.row_timeouts)
     db.close()
 

@@ -3,15 +3,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from lifecycle_estate import add, gated
+from lifecycle_estate import add, gated, push_main
 from test_estate import fast_templates, make_estate  # noqa: F401
 
-from taskmanager.core.enums import NodeKind
+from taskmanager.core.enums import LockType, NodeKind
+from taskmanager.core.lockscope import LockKey, lock_domain, parse_key
 from taskmanager.core.models import FileLock, Lease, Node
 from taskmanager.core.status import Action, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.runtime_repo import RuntimeRepository, keys_overlap, lock_ancestors
+from taskmanager.db.runtime_repo import RuntimeRepository, keys_overlap
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.heuristics import RecommendationEngine
@@ -29,8 +30,21 @@ def recommended_ids(claims: Claims) -> set[str]:
     return {t.task_id for t in engine.get_next_tasks(limit=10)}
 
 
+def lock_more(claims: Claims, task: str, key: str) -> dict[str, str]:
+    """What `task`'s lease adding `key` mid-step is refused on: each key with its holder's."""
+    domain = lock_domain(claims.snapshots.build(), task, Action.IMPLEMENT)
+    held = claims.runtime.lock_more(task, [FileLock(domain=domain, file_path=key, task_id=task)])
+    return {mine: f"{h.task_id}'s {h.key.key} ({h.mode})" for mine, h in held.items()}
+
+
+def exclusive(key: str) -> LockKey:
+    """`key` as a lock set in the `workers` repository holds it."""
+    return LockKey(parse_key(f"workers:{key}"), LockType.EXCLUSIVE)
+
+
 def estate(tmp_path: Path, held: list[str], wanted: list[str]) -> Claims:
     claims = make_estate(tmp_path, repos=("workers",), config=gated("workers"))
+    push_main(claims.root / "workers", "src/a.py", "def f() -> None:\n    return None\n")
     add(claims, "HOLDER", repo="workers", files=held, priority=90)
     add(claims, "WANTER", repo="workers", files=wanted, priority=80)
     return claims
@@ -56,8 +70,9 @@ def test_a_claim_is_refused_naming_the_holder_when_one_key_holds_the_other(
     result = claims.start("WANTER", "agent-2", "s1")
 
     assert result.action == Action.BLOCKED
-    assert "declared files locked" in (result.reason or "")
-    assert "Task: HOLDER" in (result.reason or "")
+    assert (result.reason or "").startswith(
+        f"declared files locked: workers:{wanted.removesuffix('/')} (exclusive, HOLDER)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -93,9 +108,9 @@ def test_declaring_a_path_mid_step_is_refused_naming_a_holder_across_the_directo
     claims.start("HOLDER", "agent-1", "s1")
     claims.start("WANTER", "agent-2", "s1")
 
-    held = claims.runtime.lock_more("WANTER", ["workers:tests/unit/test_x.py"])
-    assert held == {"workers:tests/unit/test_x.py": "Task: HOLDER, Agent: agent-1"}
-    assert claims.runtime.lock_more("WANTER", ["workers:tests/other/test_x.py"]) == {}
+    held = lock_more(claims, "WANTER", "workers:tests/unit/test_x.py")
+    assert held == {"workers:tests/unit/test_x.py": "HOLDER's tests/unit (exclusive)"}
+    assert lock_more(claims, "WANTER", "workers:tests/other/test_x.py") == {}
 
 
 def test_declaring_a_directory_mid_step_is_refused_over_a_live_file(tmp_path: Path) -> None:
@@ -103,15 +118,15 @@ def test_declaring_a_directory_mid_step_is_refused_over_a_live_file(tmp_path: Pa
     claims.start("HOLDER", "agent-1", "s1")
     claims.start("WANTER", "agent-2", "s1")
 
-    held = claims.runtime.lock_more("WANTER", ["workers:tests/unit"])
-    assert held == {"workers:tests/unit": "Task: HOLDER, Agent: agent-1"}
+    held = lock_more(claims, "WANTER", "workers:tests/unit")
+    assert held == {"workers:tests/unit": "HOLDER's tests/unit/test_x.py (exclusive)"}
 
 
 def test_a_task_may_declare_a_file_under_a_directory_it_holds_itself(tmp_path: Path) -> None:
     claims = estate(tmp_path, ["tests/unit"], ["src/b.py"])
     claims.start("HOLDER", "agent-1", "s1")
 
-    assert claims.runtime.lock_more("HOLDER", ["workers:tests/unit/test_x.py"]) == {}
+    assert lock_more(claims, "HOLDER", "workers:tests/unit/test_x.py") == {}
 
 
 def test_a_claim_row_write_is_refused_under_a_directory_another_task_holds(
@@ -137,7 +152,8 @@ def test_a_claim_row_write_is_refused_under_a_directory_another_task_holds(
             status=Status.IMPLEMENTING,
             claimed_from=Status.READY,
         )
-        return runtime.claim(lease, [FileLock(file_path=path, task_id=node_id)], claimed)
+        lock = FileLock(domain="P", file_path=path, task_id=node_id)
+        return bool(runtime.claim(lease, [lock], claimed))
 
     assert claim("T1", "w:tests/unit")
     assert not claim("T2", "w:tests/unit/test_x.py")
@@ -189,9 +205,9 @@ def test_the_lock_index_lists_each_task_under_every_key_it_overlaps(
 
     _, index = lock_index(claims.snapshots.build())
 
-    assert "HOLDER" in index[f"workers:{wanted}"]
-    assert "WANTER" in index[f"workers:{held}"]
-    assert "WANTER" not in index.get("workers:src/b.py", [])
+    assert "HOLDER" in index[exclusive(wanted)]
+    assert "WANTER" in index[exclusive(held)]
+    assert "WANTER" not in index.get(exclusive("src/b.py"), [])
 
 
 def test_the_lock_index_keeps_a_sibling_sharing_a_prefix_apart(tmp_path: Path) -> None:
@@ -199,15 +215,4 @@ def test_the_lock_index_keeps_a_sibling_sharing_a_prefix_apart(tmp_path: Path) -
 
     _, index = lock_index(claims.snapshots.build())
 
-    assert "WANTER" not in index["workers:tests/unit"]
-
-
-def test_lock_ancestors_run_from_the_enclosing_scope_out_to_the_directories() -> None:
-    assert lock_ancestors("w:src/a/b.py::Cls.m.inner") == [
-        "w:src/a/b.py::Cls.m",
-        "w:src/a/b.py::Cls",
-        "w:src/a/b.py",
-        "w:src/a",
-        "w:src",
-    ]
-    assert lock_ancestors("w:docs/d.md#A[1]#B") == ["w:docs/d.md#A", "w:docs/d.md", "w:docs"]
+    assert "WANTER" not in index[exclusive("tests/unit")]

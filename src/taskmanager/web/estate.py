@@ -23,6 +23,7 @@ from pydantic import TypeAdapter
 
 from taskmanager.core.enums import CONTAINERS, LedgerCommand, NodeKind, RelationType
 from taskmanager.core.lifecycle import Caps, advance, claim, next_action
+from taskmanager.core.lockscope import ScopeKey
 from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import IN_STEP, Action, ConditionStage, Event, FindingState, Status
@@ -30,7 +31,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
 from taskmanager.db.job_repo import _row_to_job
 from taskmanager.db.ledger_repo import LedgerRepository
-from taskmanager.db.node_repo import NodeRepository
+from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive, parse_db_datetime
 from taskmanager.engine.archive import FINISHED
@@ -46,6 +47,8 @@ from taskmanager.engine.snapshot import (
     children_holders,
     closes_knot,
     cycle_in,
+    release_text,
+    released_waits,
     stored_status,
     wait_knots,
     waits_on,
@@ -149,8 +152,12 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         i: _instances(runs[i], nodes[i].status in IN_STEP, plans[i], simulated.get(i, []))
         for i in work
     }
-    for node_id in set().union(*wait_knots(hot[0].snapshot)) & instances.keys():
-        _strand(instances[node_id])
+    freed = released_waits(hot[0].snapshot).keys()
+    for knot in wait_knots(hot[0].snapshot):
+        # A knot whose hold discovery releases is not stuck: its waiter starts and the rest follow.
+        if not freed & knot:
+            for node_id in knot & instances.keys():
+                _strand(instances[node_id])
     hist_max, total, lands = _place(
         instances,
         nodes,
@@ -261,8 +268,9 @@ def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
     """What `node` waits on as `[id, kind]`, in the order `tm task get` prints `blocked_by`:
     `edge` its own dependency (a missing one first), `inherited` one of a container above it,
     `chain` its repository's migration holder, `children` outside work holding every unfinished
-    child of a container, `overlap` a holder of a file it declares, `closes` a READY task that
-    starting the node would make wait on it, closing a wait cycle."""
+    child of a container, `overlap` a started node in its lock domain holding a conflicting key, `closes` a READY task that
+    starting the node would make wait on it, closing a wait cycle, `released` the hold discovery
+    lets the node start past to break a wait cycle, with the cycle in a third entry."""
     snap = store.snap
     work, _ = waits_on(snap, node)
     closing = closes_knot(snap, node)
@@ -280,7 +288,9 @@ def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
             return "chain"
         return "children" if dep in held_children else "overlap"
 
-    return [[d, "edge"] for d in missing] + [[d, kind(d)] for d in work]
+    freed = released_waits(snap).get(node.id)
+    released = [] if freed is None else [[freed.holder, "released", release_text(freed)]]
+    return [[d, "edge"] for d in missing] + [[d, kind(d)] for d in work] + released
 
 
 def _sections(store: _Store) -> dict[tuple[str, str], str]:
@@ -570,7 +580,7 @@ def _place(
         for dep in (d for owner in owners for d in deps.get(owner, [])):
             for target in tasks_under(dep):
                 wait(node_id, target)
-        for blocker, kind in blocked[node_id]:
+        for blocker, kind, *_ in blocked[node_id]:
             # A file wait ends when the code lands on a branch the waiter builds on, which is
             # the landing of the node where the two lines of work meet, not the holder's own.
             wait(
@@ -760,19 +770,24 @@ def _files(
     sections: Mapping[tuple[str, str], str],
     git: _GitReads,
 ) -> list[list[Any]]:
-    paths = [str(p) for p in node.frontmatter.get("declared_files") or []]
+    """One row per file the node's keys name, `[path, fresh, [[scope, mode], ...]]`: `scope` is
+    the `::<symbol>` or `#<heading>` text after the path, empty for the whole file."""
+    snap = home[node.id].snap
+    scopes: dict[str, list[list[str]]] = {}
+    for k in node_keys(node, snap.graph_data().verifications.get(node.id, [])):
+        whole = str(ScopeKey(k.key.path, "file", ()))
+        scopes.setdefault(k.key.path, []).append([str(k.key)[len(whole) :], k.mode.value])
     repo = node.target_repo
-    if not paths:
+    if not scopes:
         return []
     if repo is None:
-        return [[p, False] for p in paths]
-    snap = home[node.id].snap
+        return [[p, False, s] for p, s in scopes.items()]
     if snap.on_target(landing_chain(snap, node.id)[-1]):
         found = _nearest_squash(node.id, repo, home, sections)
         added = git.added(repo, found) if found else frozenset()
-        return [[p, added is not None and p in added] for p in paths]
+        return [[p, added is not None and p in added, s] for p, s in scopes.items()]
     tree = git.tree(repo, snap.top(node.id))
-    return [[p, tree is not None and p not in tree] for p in paths]
+    return [[p, tree is not None and p not in tree, s] for p, s in scopes.items()]
 
 
 def _nearest_squash(

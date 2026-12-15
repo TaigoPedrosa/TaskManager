@@ -43,7 +43,7 @@ def test_a_rejected_tasks_fix_is_claimable_once_the_holder_has_landed(world: Est
     assert selection.blocked_reason(node, world.snap(), Action.FIX) is None
 
 
-def test_a_landed_containers_fix_waits_on_a_holder_of_a_descendants_file(world: Estate) -> None:
+def test_a_landed_containers_fix_waits_on_no_holder_outside_its_own_branch(world: Estate) -> None:
     node = world.add(
         "P",
         kind=NodeKind.PLAN,
@@ -55,8 +55,8 @@ def test_a_landed_containers_fix_waits_on_a_holder_of_a_descendants_file(world: 
     world.add("C", parent="P", status=Status.LANDED, frontmatter=APP)
     world.add("U", status=Status.IMPLEMENTED, frontmatter=APP)
     snap = world.snap()
-    assert selection.blocked_reason(node, snap, Action.FIX) == "declared files wait on U to land"
-    assert waits_on(snap, node) == (["U"], [])
+    assert selection.blocked_reason(node, snap, Action.FIX) is None
+    assert waits_on(snap, node) == ([], [])
 
 
 def test_a_wave_holds_a_fix_behind_the_file_holder(world: Estate) -> None:

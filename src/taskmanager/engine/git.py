@@ -209,6 +209,12 @@ def unified_diff(repo: Path, base: str, branch: str) -> str:
     ).stdout
 
 
+def merge_base(repo: Path, a: str, b: str) -> str:
+    """The commit `a...b` diffs from, or "" when the two share none or either names no commit."""
+    res = _git(repo, "merge-base", a, b)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
 def show(repo: Path, ref: str, path: str) -> str:
     """`path`'s content at `ref`, or "" when `ref` holds no such file (a submodule's path)."""
     return _git(repo, "show", f"{ref}:{path}").stdout

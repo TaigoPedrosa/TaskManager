@@ -1,3 +1,4 @@
+import json
 import re
 import sqlite3
 import sys
@@ -7,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from taskmanager.core.enums import LockType
 from taskmanager.core.status import (
     ConditionStage,
     DecisionStatus,
@@ -48,6 +50,7 @@ ENUM_CHECKS: list[tuple[str, str, type[StrEnum]]] = [
     ("node_findings", "ruling", Ruling),
     ("jobs", "kind", JobKind),
     ("jobs", "state", JobState),
+    ("file_locks", "lock_type", LockType),
 ]
 
 
@@ -332,3 +335,44 @@ def test_rebuild_table_stores_a_new_value_for_an_integer_key_over_its_rowid(
     )
 
     assert conn.execute("SELECT rowid, * FROM results").fetchall() == [(104, 104, "k", None)]
+
+
+def test_the_declared_files_rewrite_turns_a_string_and_a_files_value_into_lists(
+    conn: sqlite3.Connection,
+) -> None:
+    rewrite = next(s for s in steps() if s.name.endswith("_declared_files_lists"))
+    state_registry.run_script(conn, BASELINE_SQL)
+    stored = {
+        "STRING": {"declared_files": "src/a.py", "land_on": "main"},
+        "FILES": {"files": ["docs/g.md", "src/a.py"]},
+        "BOTH": {"declared_files": ["src/a.py"], "files": "src/a.py"},
+        "LIST": {"declared_files": ["src/a.py"]},
+        "NONE": {},
+    }
+    for node_id, frontmatter in stored.items():
+        conn.execute(
+            "INSERT INTO nodes (id, kind, title, frontmatter_json) VALUES (?, 'task', ?, ?)",
+            (node_id, node_id, json.dumps(frontmatter)),
+        )
+        conn.execute(
+            "INSERT INTO nodes_fts (node_id, title, frontmatter_text, content_text) "
+            "VALUES (?, ?, ?, '')",
+            (node_id, node_id, json.dumps(frontmatter)),
+        )
+
+    rewrite.apply(conn)
+
+    expected = {
+        "STRING": {"declared_files": ["src/a.py"], "land_on": "main"},
+        "FILES": {"declared_files": ["docs/g.md", "src/a.py"]},
+        "BOTH": {"declared_files": ["src/a.py"]},
+        "LIST": {"declared_files": ["src/a.py"]},
+        "NONE": {},
+    }
+    assert rewrite.kind == "rewrite"
+    for table, key, column in (
+        ("nodes", "id", "frontmatter_json"),
+        ("nodes_fts", "node_id", "frontmatter_text"),
+    ):
+        found = conn.execute(f"SELECT {key}, {column} FROM {table}").fetchall()
+        assert {node_id: json.loads(raw) for node_id, raw in found} == expected, table

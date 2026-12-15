@@ -1,6 +1,6 @@
 """A seeded estate for the web client's tests and design reviews.
 
-    uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
+    uv run python tests/web/seed_estate.py <empty|full|overflow|waitcycle|released> [--root DIR]
 
 Everything is written through the real CLI; the only other writers are `Seed._write_declared`,
 `Seed.prove` and `ConfigStore.set` (straight through the store, so the seeded history holds no
@@ -55,7 +55,7 @@ from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
 
-VARIANTS = ("empty", "full", "overflow", "waitcycle")
+VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 # The implement lease the held run's backdated heartbeat outlives; long enough that the one
 # still implementing outlasts any seed and read.
 LEASE_SECONDS = 600
@@ -461,47 +461,56 @@ def overflow(s: Seed) -> None:
 
 
 def waitcycle(s: Seed) -> None:
-    """Specs A and B on one target, A1 started: starting B2 would close a wait cycle, so B2
-    waits on A2 as a `closes` blocker. Specs C and D hold a wait cycle already: C1 and D2 are
-    started, then C2 takes over D2's file, and E1 depends on C2."""
+    """Plan A-P holds one file in two tasks, A1 started, so A2 waits on it as an `overlap`
+    blocker; plan B-P declares the same file and holds nothing, since its edits land on another
+    branch. Plan C-P holds a wait cycle: C1 is implemented and depends on C2, which declares the
+    file C1 holds, and E1 depends on C2."""
     base(s)
-    for spec in ("A", "B"):
+    for spec in ("A", "B", "C"):
         s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
         s.tm(
             "plan", "add", f"Plan {spec}", "--spec", spec, "--slug", "P", "--no-review", "--no-fix"
         )
-    for spec, slug, file in (("A", "1", "f"), ("A", "2", "g"), ("B", "1", "f"), ("B", "2", "g")):
+    for plan, slug, file in (
+        ("A", "1", "f"),
+        ("A", "2", "f"),
+        ("B", "1", "f"),
+        ("B", "2", "g"),
+        ("C", "1", "p"),
+        ("C", "2", "p"),
+    ):
         s.add(
-            f"{spec}-P",
+            f"{plan}-P",
             slug,
-            f"{spec}{slug} edits {file}",
+            f"{plan}{slug} edits {file}",
             "--no-review",
             "--no-fix",
             "--set",
             f'declared_files=["{file}"]',
         )
     s.claim("A-P-1")
-    for spec in ("C", "D"):
-        s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
-        s.tm(
-            "plan", "add", f"Plan {spec}", "--spec", spec, "--slug", "P", "--no-review", "--no-fix"
-        )
-    for spec, slug, file in (("C", "1", "p"), ("C", "2", "h"), ("D", "1", "p"), ("D", "2", "q")):
-        s.add(
-            f"{spec}-P",
-            slug,
-            f"{spec}{slug} edits {file}",
-            "--no-review",
-            "--no-fix",
-            "--set",
-            f'declared_files=["{file}"]',
-        )
-    s.claim("C-P-1")
-    s.claim("D-P-2")
-    s.tm("task", "update", "C-P-2", "--set", 'declared_files=["q"]')
+    s.implemented("C-P-1")
+    s.tm("task", "depends", "C-P-1", "--add", "C-P-2")
     s.tm("spec", "add", "Spec E", "--slug", "E", "--no-review", "--no-fix")
     s.tm("plan", "add", "Plan E", "--spec", "E", "--slug", "P", "--no-review", "--no-fix")
     s.add("E-P", "1", "E1 follows C2", "--no-review", "--no-fix", "--depends-on", "C-P-2")
+
+
+def released(s: Seed) -> None:
+    """Two tasks of one plan declare report.py. The first is implemented and rejected, and its fix
+    is released blocked on the second, which the first's hold would keep waiting: discovery lets
+    the second start past that hold."""
+    base(s)
+    plan = "S1-P1"
+    first = s.add(plan, "first", "Edits the report", "--review", "--fix")
+    second = s.add(plan, "second", "Also edits the report")
+    for node in (first, second):
+        s.tm("task", "update", node, "--set", 'declared_files=["report.py"]')
+    s.implemented(first, path="report.py")
+    s.tm("task", "update", first, "--set", 'declared_files=["report.py"]')
+    s.rejected(first, "the totals are wrong")
+    s.claim(first, "fixer")
+    s.tm("task", "release", first, "--blocked", "--depends", second)
 
 
 BUILDERS: dict[str, Callable[[Seed], None]] = {
@@ -509,6 +518,7 @@ BUILDERS: dict[str, Callable[[Seed], None]] = {
     "full": full,
     "overflow": overflow,
     "waitcycle": waitcycle,
+    "released": released,
 }
 
 
@@ -539,9 +549,20 @@ def lapse(root: Path, node: str, seconds: int) -> None:
             db.spec_commit(conn)
 
 
-def document(root: Path) -> dict[str, Any]:
-    """The estate, every event and the body of every node in both stores, as `STATIC_DATA`."""
-    with store(root) as container:
+@contextmanager
+def _releasing(released: bool) -> Iterator[None]:
+    if released:
+        yield
+        return
+    with patch("taskmanager.web.estate.released_waits", lambda _: {}):
+        yield
+
+
+def document(root: Path, *, released: bool = True) -> dict[str, Any]:
+    """The estate, every event and the body of every node in both stores, as `STATIC_DATA`.
+    With `released` false discovery lets go of no hold, so a wait cycle stays a knot: the CLI
+    writes none a hold can not break, and the schedule of one reads stuck."""
+    with store(root) as container, _releasing(released):
         nodes = container.get(NodeRepository)
         jobs = container.get(JobRepository)
         cache = container.get(CacheRepository)
@@ -578,7 +599,7 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     try:
         seed(root, args.variant)
-        json.dump(document(root), sys.stdout)
+        json.dump(document(root, released=args.variant != "waitcycle"), sys.stdout)
     finally:
         if args.root is None:
             shutil.rmtree(root, ignore_errors=True)

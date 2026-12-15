@@ -393,12 +393,13 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         ),
     ),
     "task declare": (
-        "Declare and lock more paths from the implement or fix step holding the node.",
+        "Declare and lock more keys from the implement or fix step holding the node.",
         False,
         (),
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"node_id","nargs":1,"opts":["node_id"],"required":true,"secondary":[],"type":"str"}',
-            '{"default":"None","help":"A path the step now edits, repeatable","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":true,"name":"add","nargs":1,"opts":["--add"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"A lock key the step now edits, repeatable","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":true,"name":"add","nargs":1,"opts":["--add"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"False","help":"Add the keys shared: new children only, no edit in place","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"shared","nargs":1,"opts":["--shared"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this agent\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"agent","nargs":1,"opts":["--agent"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this claim\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"token","nargs":1,"opts":["--token"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',

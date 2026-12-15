@@ -1,4 +1,4 @@
-"""A start that would close a wait cycle reads in the estate document as a `closes` blocker."""
+"""A started task holds a task of its own plan as `overlap` and a task of another plan as nothing."""
 
 import importlib.util
 from pathlib import Path
@@ -6,7 +6,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 
 
-def test_the_estate_lists_the_task_an_avoided_start_would_make_wait_as_kind_closes(
+def test_the_estate_lists_an_overlap_blocker_only_for_a_holder_of_the_same_plan(
     tmp_path: Path,
 ) -> None:
     spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
@@ -17,5 +17,5 @@ def test_the_estate_lists_the_task_an_avoided_start_would_make_wait_as_kind_clos
 
     nodes = seed_estate.document(tmp_path)["estate"]["nodes"]
 
-    assert nodes["B-P-2"]["blocked_by"] == [["A-P-2", "closes"]]
-    assert nodes["B-P-1"]["blocked_by"] == [["A-P-1", "overlap"]]
+    assert nodes["A-P-2"]["blocked_by"] == [["A-P-1", "overlap"]]
+    assert nodes["B-P-1"]["blocked_by"] == []

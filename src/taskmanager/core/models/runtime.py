@@ -169,8 +169,18 @@ class GateRun:
 
 
 class FileLock(BaseModel):
+    """One lock row: `file_path` is `<repo>:<path>` and `scope` the `::<symbol>` or `#<heading>`
+    text after it, empty for the whole file. `domain` is the branch the holder's edits land on,
+    as `lock_domain` names it; rows of two domains never hold each other."""
+
     model_config = ConfigDict(extra="forbid")
 
+    domain: str
     file_path: str
+    scope: str = ""
     task_id: str
-    lock_type: LockType = LockType.WRITE
+    lock_type: LockType = LockType.EXCLUSIVE
+
+    @property
+    def key(self) -> str:
+        return self.file_path + self.scope

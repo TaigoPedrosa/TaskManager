@@ -129,7 +129,12 @@ def _started(c: _Ctx) -> Reading:
     )
     title = f"{action.capitalize()} started" + (f", round {rounds}" if rounds > 1 else "")
     model = c.p.get("model")
-    return state, title, [f"Claimed by `{c.p['agent']}`" + (f" on {model}." if model else ".")]
+    lines = [f"Claimed by `{c.p['agent']}`" + (f" on {model}." if model else ".")]
+    lines += [
+        f"Started past {r['holder']}'s hold to break wait cycle {' -> '.join(r['cycle'])}."
+        for r in c.p.get("released_holds", [])
+    ]
+    return state, title, lines
 
 
 def _reviewed(c: _Ctx) -> Reading:

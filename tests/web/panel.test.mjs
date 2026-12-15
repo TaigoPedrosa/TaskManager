@@ -44,7 +44,7 @@ function filled() {
   b.dependency_details = [{ id: 'S1-P1-blocked', title: 'x', kind: 'task', status: 'READY', finished: false, inherited_from: 'S1-P1' }];
   b.dependent_details = [{ id: 'S1-P1-ready', title: 'x', kind: 'task', status: 'READY', finished: false }, { id: 'S1-P1-reviewing', title: 'y', kind: 'task', status: 'REVIEWING', finished: false }];
   b.node.frontmatter = { attachments: [{ asset: 'a.txt', name: 'figures.txt', caption: 'Figures', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
-  d.estate.nodes[id].files = [['src/pkg/new.py', true], ['README.md', false]];
+  d.estate.nodes[id].files = [['src/pkg/new.py', true, [['', 'exclusive']]], ['README.md', false, [['', 'shared']]]];
   for (const c of ['S1', 'S1-P1']) {
     d.bodies[c].sections = [{ key: 'objective', header: '## Objective', content: `${c} objective.`, ordinal: 1 }, { key: 'extra', header: '## Extra', content: `${c} extra.`, ordinal: 2 }];
     d.bodies[c].conditions = [{ idx: 1, needs: `${c} waits`, command: 'false', stage: 'claim', last_result: null }];
@@ -280,7 +280,7 @@ test('a task with every tab filled draws Overview, Relations, Files, Checks, Fin
 
     await page.click('[data-k="files"]');
     assert.deepEqual(await texts(page, '#pbody .frow .mono'), ['core', 'tm/S1-P1-landed', '1', '1', 'src/pkg/', 'new.py', './', 'README.md']);
-    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .frow.file .ic')].map((e) => e.dataset.tip)`), ['new', 'changed']);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .frow.file .ic')].map((e) => e.dataset.tip)`), ['new', 'exclusive', 'changed', 'shared']);
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Attachments1']);
 
     await page.click('[data-k="checks"]');
@@ -462,6 +462,16 @@ test('a wait cycle link opens its node on Enter and a node outside a cycle has n
     await waitFor(() => page.eval(`location.hash.includes('item=${ids[1]}')`), 'the link opens its node');
     await page.eval(`go({ item: 'A-P-1', tab: null })`);
     assert.equal(await page.eval(`document.querySelector('[data-part="wait_cycle"]')`), null);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a node that starts past a released hold lists the holder as a released blocker naming the cycle', async () => {
+  const page = await open('released', 'S1-P1-second');
+  try {
+    const chips = await page.eval(`[...document.querySelectorAll('.facts .chip[data-blocker]')].map((c) => [c.dataset.id, c.dataset.blocker, c.dataset.tip])`);
+    assert.deepEqual(chips, [['S1-P1-first', 'released', 'hold on S1-P1-first (core:report.py) released: wait cycle S1-P1-second -> S1-P1-first -> S1-P1-second']]);
   } finally {
     await page.close();
   }

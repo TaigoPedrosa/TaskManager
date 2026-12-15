@@ -361,8 +361,10 @@ def test_runtime_repo_leases_and_locks(memory_estate: DatabaseManager) -> None:
         branch_name="tm/AUTH-T01",
         ttl_seconds=300,
     )
-    lock1 = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
-    lock2 = FileLock(file_path="src/auth/utils.py", task_id="AUTH-T01", lock_type=LockType.READ)
+    lock1 = FileLock(domain="AUTH", file_path="src/auth/jwt.py", task_id="AUTH-T01")
+    lock2 = FileLock(
+        domain="AUTH", file_path="src/auth/utils.py", task_id="AUTH-T01", lock_type=LockType.SHARED
+    )
     repo.acquire_lease(lease, [lock1, lock2])
 
     loaded = repo.get_lease("AUTH-T01")
@@ -407,7 +409,7 @@ def test_runtime_repo_sweep_expired_leases(
         last_heartbeat=clock.now(),
         ttl_seconds=1,
     )
-    lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
+    lock = FileLock(domain="AUTH", file_path="src/auth/jwt.py", task_id="AUTH-T01")
     repo.acquire_lease(lease, [lock])
 
     assert repo.get_lease("AUTH-T01") is not None

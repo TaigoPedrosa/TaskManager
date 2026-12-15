@@ -178,7 +178,7 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
         "nodes": f"SELECT {_COLUMNS_V10} FROM nodes ORDER BY id",
         "nodes_fts": "SELECT rowid, * FROM nodes_fts ORDER BY rowid",
         "leases": f"SELECT {_LEASE_COLUMNS} FROM leases",
-        "file_locks": "SELECT * FROM file_locks",
+        "file_locks": "SELECT file_path, task_id FROM file_locks",
         "node_sections": "SELECT * FROM node_sections",
     }
     before = {name: _rows(state_db, query) for name, query in tables.items()}

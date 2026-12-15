@@ -14,6 +14,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   step. It still backs the database up first, keeps every lease and refuses while a job runs. An
   estate lacking a step is refused with `run tm db migrate`; one holding a step this tm does not
   know is refused as newer, naming the step. A pre-step tm refuses a migrated estate as newer.
+- `declared_files` and the new `shared_files` list lock keys, not bare paths. A key names a whole
+  file (`path`), a Python symbol (`path::Class.method`), a module's imports (`path::<imports>`),
+  the module-level lines no symbol owns (`path::<module>`), or a Markdown heading
+  (`path#Heading`, `path#<preamble>`). An exclusive key lets the step change the lines it names; a
+  shared key, in `shared_files`, lets it only add children. A string `declared_files` and a
+  `files` key are refused by the parser.
+- Two steps conflict only over keys in one lock domain: the branch their edits land on. A hold
+  lasts until its holder lands there, so a task waits on another spec's task only when both edit
+  the same key on the same branch.
+- Discovery releases a hold that would close a wait cycle and names the cycle, so the step that
+  would close it stays claimable.
+- `tm task declare <node> --add <key>` adds a key the implement or fix step holding the node now
+  edits, and locks it; `--shared` adds it as a shared key. A key another started task holds in the
+  same domain is refused, naming the holder.
+- `tm task complete` of an implement or a fix refuses a change outside the node's exclusive keys,
+  naming the lines and the `tm task declare` that adds the key. A container's fix is checked
+  against the lock set its claim took.
+- `tm db migrate` rewrites a stored string `declared_files` and a `files` key into lists of keys,
+  and maps each lock row to an exclusive key over its whole file in its domain.
 
 ### Fixed
 

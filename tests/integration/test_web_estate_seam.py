@@ -266,9 +266,11 @@ def test_decisions_come_back_open_answered_and_withdrawn(built: Built) -> None:
 
 
 def test_a_declared_file_is_new_on_its_target_or_already_there(built: Built) -> None:
+    whole = [["", "exclusive"]]
     assert built.estate["nodes"][LATE]["files"] == [
-        ["existing.txt", False],
-        ["brand-new.txt", True],
+        ["existing.txt", False, whole],
+        ["brand-new.txt", True, whole],
+        [f"{LATE}.absent", True, whole],
     ]
 
 

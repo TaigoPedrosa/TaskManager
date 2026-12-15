@@ -14,6 +14,7 @@ from taskmanager.core.enums import (
     LedgerCommand,
     NodeKind,
 )
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.models import (
     Lease,
     LedgerEvent,
@@ -31,7 +32,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
-from taskmanager.db.node_repo import NodeRepository, declared_files_of
+from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.chains import TOP, landing_target
@@ -136,7 +137,7 @@ def child_defaults(
         own = child.kind in (NodeKind.TASK, NodeKind.SPEC)
         lands_on = Merge.SPEC if parentless else Merge.PARENT
     else:
-        files = declared_files_of(child, list(verifications))
+        files = declared_paths(node_keys(child, list(verifications)))
         own, lands_on = is_sensitive(child, files, config), Merge.PARENT
     return child.model_copy(
         update={

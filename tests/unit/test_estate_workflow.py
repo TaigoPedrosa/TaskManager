@@ -9,7 +9,7 @@ from test_estate import copy_stores, fast_templates  # noqa: F401
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind, VerificationType
+from taskmanager.core.enums import LockType, NodeKind, VerificationType
 from taskmanager.core.models import Node, NodeVerification
 from taskmanager.core.status import Status
 from taskmanager.db.connection import DatabaseManager
@@ -61,11 +61,15 @@ def task(node_repo: NodeRepository, task_id: str, **kw: object) -> Node:
     return node
 
 
-def test_declared_files_are_paths_from_frontmatter_and_path_verifications(
+def test_declared_keys_are_the_frontmatter_keys_then_the_path_verifications_files(
     db: DatabaseManager,
 ) -> None:
     repo = NodeRepository(db)
-    task(repo, "T-1", frontmatter={"declared_files": ["web/a.tsx", "web/b.tsx"]})
+    task(
+        repo,
+        "T-1",
+        frontmatter={"declared_files": ["web/a.tsx"], "shared_files": ["web/b.tsx"]},
+    )
     repo.add_verification(
         NodeVerification(
             node_id="T-1", verification_type=VerificationType.FILE_EXISTS, target_path="web/c.tsx"
@@ -79,7 +83,11 @@ def test_declared_files_are_paths_from_frontmatter_and_path_verifications(
             expected_pattern="true",
         )
     )
-    assert repo.declared_files("T-1") == ["web/c.tsx", "web/a.tsx", "web/b.tsx"]
+    assert [(str(k.key), k.mode) for k in repo.declared_keys("T-1")] == [
+        ("web/a.tsx", LockType.EXCLUSIVE),
+        ("web/b.tsx", LockType.SHARED),
+        ("web/c.tsx", LockType.EXCLUSIVE),
+    ]
 
 
 def test_a_repeated_verification_is_stored_once(db: DatabaseManager) -> None:

@@ -9,6 +9,7 @@ from taskmanager.core.enums import (
     TransferMode,
     VerificationType,
 )
+from taskmanager.core.lockscope import LockKey, declared_keys
 from taskmanager.core.models import (
     Condition,
     Finding,
@@ -86,36 +87,12 @@ _CYCLE_COLUMNS = frozenset(
         "fix_disputed",
     }
 )
-# A `test_command` or `codegraph_query` puts a label or a query in `target_path`, not a path, so
-# only these verification types name a file a claim locks.
-_PATHY_VERIFICATIONS = frozenset(
-    {
-        VerificationType.FILE_EXISTS,
-        VerificationType.FILE_ABSENT,
-        VerificationType.FILE_CONTAINS,
-        VerificationType.SYMBOL_SIGNATURE,
-        VerificationType.AST_EXPORT,
-    }
-)
 
 
-def declared_files_of(node: Node | None, verifications: list[NodeVerification]) -> list[str]:
-    """The paths `node`'s claim locks, from data already in hand: no query of its own, so a bulk
-    reader (`GraphData`) and `NodeRepository.declared_files` compute the same thing from the same
-    rule."""
-    files = [
-        v.target_path
-        for v in verifications
-        if v.verification_type in _PATHY_VERIFICATIONS and v.target_path
-    ]
-    declared = (
-        (node.frontmatter.get("declared_files") or node.frontmatter.get("files")) if node else None
-    )
-    if isinstance(declared, list):
-        files.extend(str(f) for f in declared)
-    elif isinstance(declared, str):
-        files.append(declared)
-    return list(dict.fromkeys(files))
+def node_keys(node: Node | None, verifications: list[NodeVerification]) -> list[LockKey]:
+    """The keys `node` declares, with their modes, from data already in hand: no query of its
+    own, so a bulk reader (`GraphData`) and `NodeRepository.declared_keys` read one rule."""
+    return declared_keys(node.frontmatter if node else {}, verifications)
 
 
 def locked_key(repo: str | None, path: str) -> str:
@@ -582,9 +559,8 @@ class NodeRepository:
                 ver.id = cursor.lastrowid if cursor.rowcount else None
             self.db.spec_commit(conn)
 
-    def declared_files(self, task_id: str) -> list[str]:
-        """The paths a task claims, which is what its lease locks and what `next` filters on."""
-        return declared_files_of(self.get_node(task_id), self.get_verifications(task_id))
+    def declared_keys(self, task_id: str) -> list[LockKey]:
+        return node_keys(self.get_node(task_id), self.get_verifications(task_id))
 
     def remove_verification(self, node_id: str, verification_id: int) -> bool:
         with self.db.get_state_connection() as conn:

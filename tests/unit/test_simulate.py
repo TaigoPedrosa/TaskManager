@@ -12,6 +12,7 @@ from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import LifecycleError
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import FileLock, Lease, Node, NodeRelation
 from taskmanager.core.status import Action, DecisionStatus, Status
 from taskmanager.db.connection import DatabaseManager
@@ -71,7 +72,8 @@ class Estate:
         age: timedelta = timedelta(0),
         ttl: int | None = 60,
     ) -> None:
-        self.runtime.acquire_lease(
+        domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
+        assert not self.runtime.acquire_lease(
             Lease(
                 task_id=node_id,
                 agent_id=f"agent-{node_id}",
@@ -80,7 +82,7 @@ class Estate:
                 ttl_seconds=ttl,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
-            [FileLock(file_path=f, task_id=node_id) for f in files],
+            [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files],
         )
 
     def snap(self) -> Snapshot:

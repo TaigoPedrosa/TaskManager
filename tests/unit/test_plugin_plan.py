@@ -30,7 +30,7 @@ CITED = (
 )
 CHECKLIST_ITEMS = {
     "target_repo": r"`target_repo` on every task",
-    "declared_files": r"`declared_files` is the whole write set",
+    "declared_files": r"`declared_files` and `shared_files` together are the whole write set",
     "tests count": r"tests included",
     "fails before the change": r"Every verification fails before the change",
     "proved after import": r"`tm verify run <task-id>` shows each one failing",

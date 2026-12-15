@@ -1,5 +1,5 @@
-"""A fix waits on a started task of another spec that declares its file, through every reader, and
-its claim after that task lands brings the landing into each branch the fix builds on."""
+"""A fix waits on a started task of its own plan that declares its file, through every reader, and
+holds no started task that lands on another branch."""
 
 import json
 import sys
@@ -81,14 +81,13 @@ def _rejected(claims: Claims, node_id: str, path: str) -> None:
 
 
 def _reviewed_task_estate(tmp_path: Path) -> Claims:
-    """T under plan PA of spec SA, implemented and rejected; U under spec SB on the same target,
-    started on an unrelated file."""
+    """T and U under plan PA of spec SA: T implemented and rejected, U started on an unrelated
+    file and then declaring T's."""
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "SA", NodeKind.SPEC, review=False, fix=False)
     add(claims, "PA", NodeKind.PLAN, parent="SA", merge=Merge.PARENT)
-    add(claims, "SB", NodeKind.SPEC, review=False, fix=False)
     add(claims, "T", parent="PA", merge=Merge.PARENT, review=True, fix=True, files=["f.py"])
-    add(claims, "U", parent="SB", merge=Merge.SPEC, review=False, fix=False, files=["h.py"])
+    add(claims, "U", parent="PA", merge=Merge.PARENT, review=False, fix=False, files=["h.py"])
     api = claims.root / "api"
     branch_at(api, "tm/SA")
     branch_at(api, "tm/PA")
@@ -101,7 +100,7 @@ def _reviewed_task_estate(tmp_path: Path) -> Claims:
     return claims
 
 
-def test_a_rejected_tasks_fix_is_held_by_a_started_task_of_another_spec_in_every_reader(
+def test_a_rejected_tasks_fix_is_held_by_a_started_task_of_its_plan_in_every_reader(
     tmp_path: Path,
 ) -> None:
     claims = _reviewed_task_estate(tmp_path)
@@ -113,7 +112,7 @@ def test_a_rejected_tasks_fix_is_held_by_a_started_task_of_another_spec_in_every
     assert ["U", "overlap"] in _estate_blocked_by(claims, "T")
 
 
-def test_a_rejected_tasks_fix_claim_after_the_other_spec_lands_syncs_it_into_every_base(
+def test_a_rejected_tasks_fix_claim_after_the_holder_lands_on_the_plan_syncs_it_into_the_task_branch(
     tmp_path: Path,
 ) -> None:
     claims = _reviewed_task_estate(tmp_path)
@@ -125,7 +124,7 @@ def test_a_rejected_tasks_fix_claim_after_the_other_spec_lands_syncs_it_into_eve
     merge = claims.start("U", "lander", "s1")
     assert merge.action == Action.MERGE and merge.job is not None, merge.reason
     assert landing.run(merge.job) == JobState.SUCCEEDED
-    assert git(api, "show", "origin/main:u.py") == "U"
+    assert git(api, "show", "tm/PA:u.py") == "U"
 
     syncing: list[str] = []
     claim = claims.start("T", "fixer", "s1")
@@ -135,14 +134,13 @@ def test_a_rejected_tasks_fix_claim_after_the_other_spec_lands_syncs_it_into_eve
         assert landing.run(claim.job) == JobState.SUCCEEDED
         claim = claims.start("T", "fixer", "s1")
 
-    assert syncing == ["syncing tm/SA", "syncing tm/PA", "syncing tm/T"]
-    for branch in ("tm/SA", "tm/PA", "tm/T"):
-        git(api, "merge-base", "--is-ancestor", "origin/main", branch)
+    assert syncing == ["syncing tm/T"]
+    git(api, "merge-base", "--is-ancestor", "tm/PA", "tm/T")
     assert claim.action == Action.FIX
     assert (Path(claim.worktrees["api"]) / "u.py").read_text() == "U\n"
 
 
-def test_two_rejected_tasks_of_different_specs_sharing_a_file_name_their_cycle_in_discovery(
+def test_two_rejected_tasks_of_different_specs_sharing_a_file_release_one_hold_in_discovery(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -156,13 +154,18 @@ def test_two_rejected_tasks_of_different_specs_sharing_a_file_name_their_cycle_i
     _rejected(claims, "U", "g.py")
     declare(claims, "U", "f.py")
 
-    held = _held(claims)
+    payload = json.loads(_tm(claims, "wave", "discover", "--session", "s").splitlines()[0])
 
-    assert any(line.startswith("T: declared files wait on U to land; wait cycle ") for line in held)
-    assert any(line.startswith("U: declared files wait on T to land; wait cycle ") for line in held)
+    assert not any(line.startswith("T:") for line in payload["held"])
+    assert any(
+        line.startswith("U: declared files wait on T to land; wait cycle ")
+        for line in payload["held"]
+    )
+    offered = {entry["id"]: entry for entry in payload["chosen"]}
+    assert offered["T"]["released"] == "hold on U (api:f.py) released: wait cycle T -> U -> T"
 
 
-def test_a_landed_containers_fix_waits_on_a_holder_and_syncs_its_landing_once_it_lands(
+def test_a_landed_containers_fix_waits_on_no_started_task_landing_elsewhere(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
@@ -182,26 +185,9 @@ def test_a_landed_containers_fix_waits_on_a_holder_and_syncs_its_landing_once_it
     commit(Path(started.worktree), "u.py", "U\n", "U: u.py")
     declare(claims, "U", "f.py", "u.py")
 
-    refused = claims.start("SA", "fixer", "s1")
-    assert refused.action == Action.BLOCKED and refused.reason == WAIT
-    assert f"SA: {WAIT}" in _held(claims)
-    assert _blocked_by(claims, "SA") == ["U"]
-    assert ["U", "overlap"] in _estate_blocked_by(claims, "SA")
-
-    proved(claims, "U")
-    assert claims.complete("U", token=tok(claims, "U")) == Status.IMPLEMENTED
-    merge = claims.start("U", "lander", "s1")
-    assert merge.action == Action.MERGE and merge.job is not None, merge.reason
-    assert landing.run(merge.job) == JobState.SUCCEEDED
-
-    syncing: list[str] = []
+    assert not any(line.startswith("SA: declared files wait") for line in _held(claims))
+    assert _blocked_by(claims, "SA") == []
+    assert ["U", "overlap"] not in _estate_blocked_by(claims, "SA")
     claim = claims.start("SA", "fixer", "s1")
-    while claim.action == Action.BLOCKED:
-        assert claim.job is not None, claim.reason
-        syncing.append(claim.reason or "")
-        assert landing.run(claim.job) == JobState.SUCCEEDED
-        claim = claims.start("SA", "fixer", "s1")
 
-    assert syncing == []
     assert claim.action == Action.FIX
-    assert (Path(claim.worktrees["api"]) / "u.py").read_text() == "U\n"

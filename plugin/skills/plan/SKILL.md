@@ -109,7 +109,7 @@ Report, in this order:
 - each plan with its landing shape, and its tasks with their `depends_on`;
 - each task's verification and the `tm verify run` result that proved it fails;
 - what the design leaves for later, each as its own node with the `depends_on` it waits on;
-- the graph's depth and the tasks ready at each level, as `tm import` prints them, with the waits discovery imposes beyond `depends_on` (a shared path, a migration turn); a chain that no shared file or call explains is a defect, fixed before hand-off;
+- the graph's depth and the tasks ready at each level, as `tm import` prints them, with the waits discovery imposes beyond `depends_on` (a conflicting key, a migration turn); a chain that no conflicting same-domain key or call explains is a defect, fixed before hand-off;
 - the next stage: dispatch, with `tm wave discover` naming what starts first.
 
 Never write the plan as a markdown file in the repo, and never export the estate into the repo to keep one: the spec and its nodes are the plan.

@@ -24,7 +24,13 @@ from taskmanager.db.node_repo import (
     row_to_finding,
     row_to_note,
 )
-from taskmanager.db.runtime_repo import _LEASE_COLUMNS, _row_to_lease
+from taskmanager.db.runtime_repo import (
+    _LEASE_COLUMNS,
+    LOCK_COLUMNS,
+    LOCK_ORDER,
+    _row_to_lease,
+    row_to_lock,
+)
 
 _LIVE_JOB_STATES = (JobState.RUNNING.value, JobState.NEEDS_AGENT.value)
 
@@ -125,9 +131,9 @@ def read_graph(db: DatabaseManager) -> GraphData:
             }
 
             file_locks = [
-                FileLock(file_path=r[0], task_id=r[1], lock_type=r[2])
+                row_to_lock(r)
                 for r in conn.execute(
-                    "SELECT file_path, task_id, lock_type FROM file_locks ORDER BY file_path"
+                    f"SELECT {LOCK_COLUMNS} FROM file_locks {LOCK_ORDER}"
                 ).fetchall()
             ]
 

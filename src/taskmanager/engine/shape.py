@@ -8,7 +8,7 @@ from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import SET_ASIDE, Status
 from taskmanager.engine.chains import meeting
 from taskmanager.engine.chains import target as target_of
-from taskmanager.engine.snapshot import SnapshotBuilder, lock_index
+from taskmanager.engine.snapshot import lock_index, lock_peers
 from taskmanager.engine.stepgraph import Snapshot, start_waits
 
 
@@ -86,12 +86,10 @@ def _levels(s: Snapshot) -> dict[str, int]:
     def base(task: str) -> int:
         return 1 + max((base(w) for w in waits[task]), default=0)
 
-    holders: dict[str, str] = {}
+    placed: set[str] = set()
     for task in sorted(open_tasks, key=lambda t: (base(t), t)):
-        for key in SnapshotBuilder.lock_set(task, s):
-            if key in holders:
-                waits[task].add(holders[key])
-            holders[key] = task
+        waits[task] |= set(lock_peers(s, s.graph_data().nodes[task])) & placed
+        placed.add(task)
 
     @cache
     def level(task: str) -> int:
@@ -160,8 +158,8 @@ def file_overlaps(s: Snapshot, touched: list[str]) -> list[str]:
     lines: list[str] = []
     for task in sorted(t for t in s.nodes if _is_open_task(s, t) and _spec_of(s, t) in specs):
         found: dict[str, tuple[set[str], set[str]]] = {}
-        for key in sorted(sets[task]):
-            for other in index.get(key, ()):
+        for key in sorted(sets[task], key=lambda k: str(k.key)):
+            for other in index[key]:
                 if (
                     other == task
                     or not _is_open_task(s, other)
@@ -172,7 +170,7 @@ def file_overlaps(s: Snapshot, touched: list[str]) -> list[str]:
                 if container is not None:
                     tasks, files = found.setdefault(container, (set(), set()))
                     tasks.add(other)
-                    files.add(key)
+                    files.add(str(key.key))
         for container, (tasks, files) in sorted(found.items()):
             meets = sorted({meeting(s, task, o) for o in tasks})
             lines.append(

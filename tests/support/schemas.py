@@ -45,11 +45,30 @@ def _without_job_times(conn: sqlite3.Connection) -> None:
     conn.execute("ALTER TABLE jobs DROP COLUMN started_at")
 
 
+def _without_lock_rows(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        "CREATE TABLE file_locks_before (file_path TEXT PRIMARY KEY, "
+        "task_id TEXT NOT NULL REFERENCES leases(task_id) ON DELETE CASCADE, "
+        "lock_type TEXT NOT NULL DEFAULT 'write')"
+    )
+    conn.execute(
+        "INSERT INTO file_locks_before SELECT file_path || scope, task_id, 'write' FROM file_locks"
+    )
+    conn.execute("DROP TABLE file_locks")
+    conn.execute("ALTER TABLE file_locks_before RENAME TO file_locks")
+
+
+def _keeps_the_lists(conn: sqlite3.Connection) -> None:
+    """A list it rewrote is a list an older tm reads as well, so nothing goes back."""
+
+
 # What takes each state step's change back out; a step this table lacks fails every test that
 # builds an older estate, until its undo is written here.
 _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
     "0001_result_timing": _without_result_timing,
     "0001_job_times": _without_job_times,
+    "0002_lock_rows": _without_lock_rows,
+    "0003_declared_files_lists": _keeps_the_lists,
 }
 
 

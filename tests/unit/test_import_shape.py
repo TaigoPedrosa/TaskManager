@@ -84,3 +84,23 @@ def test_completed_and_set_aside_tasks_are_left_out_and_an_empty_document_prints
     out = _import(root, {"spec": {"id": "S"}, "plans": [plan]})
 
     assert _shape(out) == ["shape S: depth 2; ready per level: 1, 1"]
+
+
+def _keyed(task_id: str, **lists: list[str]) -> dict[str, object]:
+    return {**_task(task_id), "frontmatter": lists}
+
+
+def test_two_tasks_whose_keys_conflict_take_two_levels_and_two_sharing_one_take_one(
+    estate: Path,
+) -> None:
+    plan = _plan(
+        "S-P",
+        _keyed("S-A", declared_files=["f.py::Config"]),
+        _keyed("S-B", declared_files=["f.py::Config.load"]),
+        _keyed("S-C", shared_files=["g.py::Store"]),
+        _keyed("S-D", shared_files=["g.py::Store"]),
+    )
+
+    out = _import(estate, {"spec": {"id": "S", "title": "S"}, "plans": [plan]})
+
+    assert _shape(out) == ["shape S: depth 2; ready per level: 3, 1"]

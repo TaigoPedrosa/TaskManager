@@ -22,8 +22,9 @@ from taskmanager.cli.common import (
     _stderr,
     _view,
 )
-from taskmanager.core.enums import NodeKind, RenderView
+from taskmanager.core.enums import CONTAINERS, NodeKind, RenderView
 from taskmanager.core.lifecycle import next_action
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import Lease, Node, backup_of
 from taskmanager.core.status import (
     Action,
@@ -201,7 +202,19 @@ def task_get(
                     c.model_dump(mode="json", exclude={"node_id"})
                     for c in node_repo.get_conditions(task_id)
                 ],
-                "declared_files": node_repo.declared_files(task_id),
+                "declared_files": task.frontmatter.get("declared_files") or [],
+                "shared_files": task.frontmatter.get("shared_files") or [],
+                "locks": [
+                    {"key": str(k.key), "mode": k.mode.value}
+                    for k in ([] if is_decision else SnapshotBuilder.lock_set(task_id, snapshot))
+                ],
+                "lock_domain": None
+                if is_decision
+                else lock_domain(
+                    snapshot,
+                    task_id,
+                    Action.FIX if task.kind in CONTAINERS else Action.IMPLEMENT,
+                ),
                 "findings": [
                     f.model_dump(mode="json", exclude={"node_id"})
                     for f in node_repo.get_findings(task_id)

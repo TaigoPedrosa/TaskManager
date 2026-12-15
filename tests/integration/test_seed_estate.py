@@ -183,7 +183,9 @@ def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
     scratch.mkdir()
     monkeypatch.setattr(module.tempfile, "tempdir", str(scratch))
     monkeypatch.setattr(module, "seed", lambda root, variant: (root / ".taskmanager").mkdir())
-    monkeypatch.setattr(module, "document", lambda root: {"estate": {}, "events": {}, "bodies": {}})
+    monkeypatch.setattr(
+        module, "document", lambda root, released=True: {"estate": {}, "events": {}, "bodies": {}}
+    )
     kept = tmp_path / "kept"
 
     for args in (["--root", str(kept)], []):

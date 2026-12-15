@@ -6,7 +6,7 @@ from taskmanager.core.status import EXITS, Action, JobState, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.chains import TOP, landing_chain, meeting, satisfied, sync_pairs
 from taskmanager.engine.claims.core import ClaimsCore, SyncPair
-from taskmanager.engine.snapshot import lock_index
+from taskmanager.engine.snapshot import lock_peers
 from taskmanager.engine.stepgraph import Snapshot
 
 _UNLANDED = frozenset({Status.READY}) | EXITS
@@ -28,11 +28,10 @@ class ClaimsSync(ClaimsCore):
 
     @staticmethod
     def _file_peers(node_id: str, snap: Snapshot) -> list[str]:
-        """The started nodes declaring a file `node_id` locks whose landing has freed it from the
+        """The started nodes declaring a key `node_id` locks on its branch, whose landing has freed it from the
         file wait: their code is on a branch it builds on and must reach each base in between."""
-        sets, index = lock_index(snap)
         own = {node_id, *snap.descendants(node_id)}
-        peers = {nid for key in sets[node_id] for nid in index.get(key, ())} - own
+        peers = set(lock_peers(snap, snap.graph_data().nodes[node_id])) - own
         return sorted(
             peer
             for peer in peers
@@ -116,7 +115,7 @@ class ClaimsSync(ClaimsCore):
             ttl_seconds=self.ttl_for(Action.SYNC),
             action=Action.SYNC,
         )
-        return self.runtime.claim(lease, [], node, expected=Status(node.status))
+        return bool(self.runtime.claim(lease, [], node, expected=Status(node.status)))
 
     def sync_done(self, node_id: str) -> None:
         self.node(node_id)

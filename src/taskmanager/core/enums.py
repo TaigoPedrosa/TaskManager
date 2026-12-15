@@ -30,8 +30,6 @@ class VerificationType(StrEnum):
 
 
 class LockType(StrEnum):
-    WRITE = "write"
-    READ = "read"
     EXCLUSIVE = "exclusive"
     SHARED = "shared"
 
