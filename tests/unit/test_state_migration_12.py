@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from support.schemas import (
     before_schema_18,
     before_schema_19,
@@ -546,7 +547,7 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
 def test_restore_rewrites_an_exports_rows_and_config_as_the_migration_does(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     wrapped_row(nodes, "T")
     export = tmp_path / "export"
@@ -568,7 +569,7 @@ def test_restore_rewrites_an_exports_rows_and_config_as_the_migration_does(
 def test_restore_of_an_export_with_no_config_keeps_its_archives_wrapper_in_the_estates_config(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     nodes.add_verification(
         NodeVerification(
@@ -606,7 +607,10 @@ def timed_row(nodes: NodeRepository, command: str) -> None:
 def test_restore_of_an_export_without_config_sets_the_limit_from_its_rows(
     archived: Path, tmp_path: Path
 ) -> None:
-    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 90 {PLAIN}")
+    timed_row(
+        NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager"))),
+        f"timeout 90 {PLAIN}",
+    )
     export = tmp_path / "export"
     tm("export", str(export), "-C", str(archived))
     (export / "_config.json").unlink()
@@ -623,7 +627,10 @@ def test_restore_of_an_export_without_config_sets_the_limit_from_its_rows(
 def test_restore_of_an_export_with_config_names_each_row_above_the_limit_once(
     archived: Path, tmp_path: Path
 ) -> None:
-    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 500 {PLAIN}")
+    timed_row(
+        NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager"))),
+        f"timeout 500 {PLAIN}",
+    )
     export = tmp_path / "export"
     tm("export", str(export), "-C", str(archived))
     (export / "_config.json").write_text(json.dumps({"verify_budget": 200}))
@@ -671,7 +678,7 @@ def test_a_row_above_the_limit_is_named_by_the_label_state_db_holds_once_strippe
 def test_restore_names_a_row_above_the_limit_by_the_label_it_restores(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     nodes.add_verification(
         NodeVerification(

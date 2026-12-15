@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -40,7 +41,7 @@ def _import(root: Path, document: dict[str, object], *flags: str) -> tuple[int, 
 
 
 def _repo(root: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(root / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
 
 
 def _recut() -> dict[str, object]:
@@ -104,7 +105,7 @@ def test_without_move_the_refusal_names_move_beside_task_move(estate: Path) -> N
 
 def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(estate: Path) -> None:
     root = _placed(estate)
-    RuntimeRepository(DatabaseManager(root / ".taskmanager")).acquire_lease(
+    RuntimeRepository(closed_with_test(DatabaseManager(root / ".taskmanager"))).acquire_lease(
         Lease(task_id="S-P2-c", agent_id="a", session_id="s", branch_name="tm/S-P2-c"), []
     )
     before = _tree(root)
@@ -160,7 +161,7 @@ def test_a_node_under_the_parent_it_already_sits_under_is_untouched_by_move(
 
 
 def _commands(root: Path, node_id: str) -> list[str]:
-    ledger = LedgerRepository(DatabaseManager(root / ".taskmanager"))
+    ledger = LedgerRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     return [e.command for e in ledger.list_events(node_id) if "move" in e.command]
 
 

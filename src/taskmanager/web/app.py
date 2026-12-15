@@ -49,7 +49,7 @@ from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, stored_status
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import ColdStores, Stores, archive_stores
 from taskmanager.web.bodies import BodyRepos, attachments_with_size, build_bodies
 from taskmanager.web.estate import EstateError, build_estate
 from taskmanager.web.events import EventType, Window, event_view, events_in, read_events
@@ -479,16 +479,22 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await live_hub.refresh()
-        watcher_task = asyncio.create_task(live_loop())
+        live_hub.open()
         try:
-            yield
-        finally:
-            watcher_task.cancel()
+            await live_hub.refresh()
+            watcher_task = asyncio.create_task(live_loop())
             try:
-                await watcher_task
-            except asyncio.CancelledError:
-                pass
+                yield
+            finally:
+                watcher_task.cancel()
+                try:
+                    await watcher_task
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            live_hub.close()
+            claims.close()
+            container.close()
 
     # No /docs or /redoc: both pages load unpinned scripts from a CDN into this origin.
     app = FastAPI(title="TaskManager Visualizer", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -504,8 +510,16 @@ def create_app(
         """One snapshot per request, so every display in one response reads the same tree."""
         return DisplayView(snapshots, cache, _condition_ttl())
 
-    def cold_stores() -> Stores:
-        return archive_stores(project_root, cache, _condition_ttl(), assets_dir)
+    def cold_stores() -> Iterator[ColdStores]:
+        """The archive's stores of one request, opened on first use and closed once it is
+        answered."""
+        cold = ColdStores(lambda: archive_stores(project_root, cache, _condition_ttl(), assets_dir))
+        try:
+            yield cold
+        finally:
+            cold.close()
+
+    Cold = Annotated[ColdStores, Depends(cold_stores)]
 
     def _body_repos() -> BodyRepos:
         return BodyRepos(
@@ -529,14 +543,15 @@ def create_app(
         return at if at.tzinfo else at.replace(tzinfo=UTC)
 
     @app.get("/api/estate")
-    def get_estate() -> dict[str, Any]:
+    def get_estate(cold: Cold) -> dict[str, Any]:
         try:
-            return build_estate(hot_stores(), cold_stores(), datetime.now(tz=UTC))
+            return build_estate(hot_stores(), cold(), datetime.now(tz=UTC))
         except EstateError as exc:
             raise HTTPException(500, str(exc)) from exc
 
     @app.get("/api/events")
     def get_events(
+        cold: Cold,
         id: str | None = None,
         from_: Annotated[str | None, Query(alias="from")] = None,
         to: str | None = None,
@@ -546,7 +561,7 @@ def create_app(
         specs: str | None = None,
     ) -> dict[str, Any]:
         if id is not None:
-            source = read_events(hot_stores(), cold_stores())
+            source = read_events(hot_stores(), cold())
             row = next((r for r in source.rows if r.id == id), None)
             if row is None:
                 raise HTTPException(404, "Event not found")
@@ -563,7 +578,7 @@ def create_app(
             kinds,
             frozenset(t for t in specs.split(",") if t) if specs else frozenset(),
         )
-        return events_in(window, hot_stores(), cold_stores())
+        return events_in(window, hot_stores(), cold())
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -581,9 +596,9 @@ def create_app(
     # `:path` on this and the decision routes: a stored decision id can hold a `/` from its
     # repository's path, and the decision pane reads its detail here.
     @app.get("/api/nodes/{node_id:path}")
-    def get_node_detail(node_id: str) -> dict[str, Any]:
+    def get_node_detail(node_id: str, cold: Cold) -> dict[str, Any]:
         view = new_view()
-        detail = _node_details([node_id], view, _body_repos(), cold_stores).get(node_id)
+        detail = _node_details([node_id], view, _body_repos(), cold).get(node_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Node not found")
         return detail

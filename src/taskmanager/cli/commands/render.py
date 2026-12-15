@@ -8,7 +8,14 @@ from rich.markup import escape
 from rich.table import Table
 
 from taskmanager.cli.app import app
-from taskmanager.cli.common import _archive_due, _emit, _get_container, _get_root, _stderr
+from taskmanager.cli.common import (
+    _archive_due,
+    _close_on_exit,
+    _emit,
+    _get_container,
+    _get_root,
+    _stderr,
+)
 from taskmanager.core.enums import RecommendationStrategy, RenderView
 from taskmanager.core.naming import QualifiedPath
 from taskmanager.db.job_repo import JobRepository
@@ -108,6 +115,7 @@ def render(
     container = _get_container(root)
     if archived:
         stored = archived_repo(root)
+        _close_on_exit(stored.db.close)
         renderer = MarkdownRenderer(stored, JobRepository(stored.db))
     else:
         renderer = container.get(MarkdownRenderer)

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from support.schemas import pre_registry, without_step
 from typer.testing import CliRunner
 
@@ -99,7 +100,7 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
     finally:
         conn.close()
     assert result == [("abc", 1, "land-1", None, None)]
-    job = JobRepository(DatabaseManager(estate / ".taskmanager")).get("land-1")
+    job = JobRepository(closed_with_test(DatabaseManager(estate / ".taskmanager"))).get("land-1")
     assert job is not None
     assert (job.state, job.step, job.result) == (JobState.SUCCEEDED, "verify", {"next": "done"})
     assert (job.started_at, job.ended_at, job.phases) == (None, None, [])

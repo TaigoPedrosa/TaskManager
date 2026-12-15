@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 from dishka import Container, Provider, Scope, make_container, provide
@@ -28,8 +29,9 @@ class TaskManagerProvider(Provider):
         self.provide(lambda: self, scope=Scope.APP, provides=TaskManagerProvider)
 
     @provide(scope=Scope.APP)
-    def db_mgr(self) -> DatabaseManager:
-        return DatabaseManager(self.root / ".taskmanager")
+    def db_mgr(self) -> Iterator[DatabaseManager]:
+        with DatabaseManager(self.root / ".taskmanager") as db:
+            yield db
 
     @provide(scope=Scope.APP)
     def node_repo(self, db_mgr: DatabaseManager) -> NodeRepository:

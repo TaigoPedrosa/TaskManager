@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, Self
 
+from dishka import Container
+
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import CONTAINERS, NodeKind, RelationType
 from taskmanager.core.lifecycle import Caps, LifecycleError
@@ -145,6 +147,7 @@ class ClaimsCore:
         self.conditions = conditions
         # Set by the landing engine when it is built: it needs these claims to move nodes.
         self.landing: LandingJobs | None = None
+        self._container: Container | None = None
         self.caps = Caps(
             fix_rounds_task=config.max_fix_rounds.task,
             fix_rounds_container=config.max_fix_rounds.container,
@@ -165,7 +168,7 @@ class ClaimsCore:
         cfg = config or ConfigStore(root).project()
         jobs = JobRepository(db)
         cache = CacheRepository(db)
-        return cls(
+        claims = cls(
             root,
             cfg,
             ops,
@@ -181,6 +184,14 @@ class ClaimsCore:
                 ops.actor,
             ),
         )
+        claims._container = container
+        return claims
+
+    def close(self) -> None:
+        """Closes the container `open` built, with the database manager it holds."""
+        container, self._container = self._container, None
+        if container is not None:
+            container.close()
 
     def node(self, node_id: str) -> Node:
         found = self.nodes.get_node(node_id)

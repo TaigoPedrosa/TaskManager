@@ -81,6 +81,10 @@ def same_shape(real: Any, fixed: Any, path: str = "$") -> list[str]:
     return [f"{path}: {real} != {fixed}"]
 
 
+# The body sends no result, worktree or pid of a job: no reader draws them.
+UNSENT_JOB_KEYS = {"node_id", "pid", "result", "worktree"}
+
+
 def landed(estate: Path) -> str:
     core = copy_repo(estate.parent / "origin.git", estate / "core")
     for args in (
@@ -124,13 +128,15 @@ def test_a_landing_the_cli_ran_reaches_the_estate_and_the_body_in_the_fixtures_s
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     job_id = landed(estate)
     status = json.loads(tm(estate, "job", "status", job_id).stdout)
-    client = TestClient(create_app(estate))
-
-    entry = next(x for x in client.get("/api/estate").json()["landings"] if x["id"] == job_id)
-    body_job = next(j for j in client.get("/api/nodes/S1-P1-t").json()["jobs"] if j["id"] == job_id)
+    with TestClient(create_app(estate)) as client:
+        landings = client.get("/api/estate").json()["landings"]
+        jobs = client.get("/api/nodes/S1-P1-t").json()["jobs"]
+    entry = next(x for x in landings if x["id"] == job_id)
+    body_job = next(j for j in jobs if j["id"] == job_id)
 
     assert same_shape(shape(entry), shape(fixture["landing"])) == []
-    assert same_shape(shape(body_job), shape(fixture["job"])) == []
+    sent = {k: v for k, v in fixture["job"].items() if k not in UNSENT_JOB_KEYS}
+    assert same_shape(shape(body_job), shape(sent)) == []
     assert entry["phases"] == body_job["phases"] == status["phases"]
     assert entry["phases"][0]["step"] == "start"
     assert entry["rows"] != []

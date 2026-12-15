@@ -62,7 +62,8 @@ def by_import(root: Path) -> tuple[bool, str]:
 
 
 def by_web(root: Path) -> tuple[bool, str]:
-    response = TestClient(create_app(root)).patch("/api/nodes/W", json={"land_on": TARGET})
+    with TestClient(create_app(root)) as client:
+        response = client.patch("/api/nodes/W", json={"land_on": TARGET})
     return response.is_success, response.text
 
 
@@ -74,7 +75,8 @@ ROUTES: dict[str, Callable[[Path], tuple[bool, str]]] = {
 
 
 def land_on(root: Path) -> object:
-    node = NodeRepository(DatabaseManager(root / ".taskmanager")).get_node("W")
+    with DatabaseManager(root / ".taskmanager") as db:
+        node = NodeRepository(db).get_node("W")
     assert node is not None
     return node.frontmatter.get("land_on")
 

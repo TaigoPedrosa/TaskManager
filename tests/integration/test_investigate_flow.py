@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import yaml
 from click.testing import Result
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.proofs import prove_estate
 from typer.testing import CliRunner
@@ -120,7 +121,9 @@ def work(root: Path, node: str, action: str) -> None:
 def land(root: Path, node: str) -> None:
     step = start(root, node)
     assert step["action"] == "merge"
-    Landing.open(root).run(step["job"])
+    landing = Landing.open(root)
+    closed_with_test(landing.claims)
+    landing.run(step["job"])
     res = ok(root, "job", "status", step["job"])
     assert json.loads(res.stdout)["state"] != "running"
 

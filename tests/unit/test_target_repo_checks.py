@@ -50,7 +50,8 @@ def import_task(root: Path, repo: str) -> tuple[int, str]:
 
 
 def stored_repo(root: Path, node_id: str) -> str | None:
-    node = NodeRepository(DatabaseManager(root / ".taskmanager")).get_node(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        node = NodeRepository(db).get_node(node_id)
     return None if node is None else node.target_repo
 
 
@@ -95,7 +96,8 @@ def test_task_update_refuses_a_target_repo_that_is_not_a_clone(root: Path) -> No
 def test_the_web_refuses_a_target_repo_that_is_not_a_clone(root: Path) -> None:
     assert import_task(root, "api")[0] == 0
 
-    res = TestClient(create_app(root)).patch("/api/nodes/P-T", json={"target_repo": "apj"})
+    with TestClient(create_app(root)) as client:
+        res = client.patch("/api/nodes/P-T", json={"target_repo": "apj"})
 
     assert res.status_code == 400
     assert refusal("apj", root) in res.text

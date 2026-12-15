@@ -11,7 +11,7 @@ from typing import Any
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Condition, Job, Lease, Node, NodeSection
-from taskmanager.core.status import ConditionStage, DecisionStatus
+from taskmanager.core.status import ConditionStage, DecisionStatus, JobKind
 from taskmanager.db.cache_repo import CacheRepository, _command_hash
 from taskmanager.db.graph_reader import GraphData
 from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
@@ -240,6 +240,15 @@ def bulk_steps(
     return {node_id: steps_of(found, store) for node_id, found in events.items()}
 
 
+def job_body(job: Job) -> dict[str, Any]:
+    # The panel reads only a command job's `result.command`; the rest of a result is a verify
+    # report or a stop's detail that no reader draws.
+    body = job.model_dump(mode="json", exclude={"node_id", "worktree", "pid", "result"})
+    if job.kind is JobKind.COMMAND:
+        body["result"] = {"command": job.result["command"]}
+    return body
+
+
 def bulk_jobs(job_repo: JobRepository, ids: Sequence[str]) -> dict[str, list[Job]]:
     # `GraphData.jobs` keeps only the live ones (what discovery needs); a body shows every job a
     # node ever ran, so this reads the table itself rather than the snapshot's bulk read.
@@ -404,7 +413,7 @@ def build_bodies(
             "notes": [n.text for n in data.notes.get(node_id, [])],
             "decisions": decisions_of(node_id),
             "steps": steps.get(node_id, []),
-            "jobs": [j.model_dump(mode="json") for j in jobs.get(node_id, [])],
+            "jobs": [job_body(j) for j in jobs.get(node_id, [])],
             "lease": lease_dict(data.leases.get(node_id)),
         }
     return bodies

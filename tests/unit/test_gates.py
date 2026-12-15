@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from test_gate_attribution import ONE, land, open_estate, push_base, scripted, write_script
 
@@ -292,7 +293,7 @@ def red(estate: Path) -> tuple[CacheRepository, Path, str]:
     api = copy_repo(estate.parent / "origins" / "api.git", estate / "api")
     ConfigStore(estate).set("repos.api.push", "true")
     return (
-        CacheRepository(DatabaseManager(estate / ".taskmanager")),
+        CacheRepository(closed_with_test(DatabaseManager(estate / ".taskmanager"))),
         api,
         git(api, "rev-parse", "origin/main"),
     )

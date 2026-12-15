@@ -11,6 +11,7 @@ import pytest
 import yaml
 from lifecycle_estate import add, attach_landing, section
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
@@ -173,7 +174,7 @@ def open_estate(
     config = configured(gate, **repo)
     write_config(estate, config)
     push_base(api, base or BASE)
-    return Claims.open(estate, config)
+    return closed_with_test(Claims.open(estate, config))
 
 
 def claimed(claims: Claims, node_id: str, files: dict[str, str]) -> tuple[Landing, str]:
@@ -424,9 +425,11 @@ def doctored(estate: Path) -> Path:
         }
     )
     write_config(estate, config)
-    cache = CacheRepository(DatabaseManager(estate / ".taskmanager"))
     run = gates.GateRun(0, frozenset(), "", seconds=200.0, cases=tuple(_cases(3)))
-    cache.put_gate_run("api", "t1", gates.template_hash(main), "tip", run, [])
+    with DatabaseManager(estate / ".taskmanager") as manager:
+        CacheRepository(manager).put_gate_run(
+            "api", "t1", gates.template_hash(main), "tip", run, []
+        )
     return estate
 
 

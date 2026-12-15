@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time as real_time
 from collections.abc import Callable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -147,7 +148,7 @@ def test_a_green_landing_records_phases_that_chain_and_parts_timed_by_the_fake_c
     assert (timed["gate_tip"].seconds, timed["verify"].seconds) == (0.5, 0.5)
     assert job.active_seconds(fake.now()) == 4 * STEP
     assert job.gate_seconds() == 0.5
-    with sqlite3.connect(claims.root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(claims.root / ".taskmanager" / "state.db")) as db:
         ran_by = db.execute(
             "SELECT DISTINCT ran_by FROM verification_results WHERE node_id = 'T1' "
             "AND ran_by != 'migration'"

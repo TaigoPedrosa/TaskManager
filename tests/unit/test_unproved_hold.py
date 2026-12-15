@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from lifecycle_estate import add, gated, make_estate, on_branch, unsynced  # noqa: F401
+from support.closing import closed_with_test
 from support.schemas import holds_every_step, pre_registry
 from typer.testing import CliRunner, Result
 
@@ -318,7 +319,7 @@ def test_tm_db_migrate_proves_every_existing_row_and_keeps_a_live_lease(tmp_path
     assert "T2" in discovered(root)[0]
     rows = json.loads(ok(root, "verify", "list", "T2", "--json").stdout)
     assert rows[0]["last"] is None
-    repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
+    repo = NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     assert repo.last_verification_results() == {}
     assert [r.ran_by for r in repo.get_verification_results("T2")] == [MIGRATED_PROOF]
     ok(root, "task", "heartbeat", "T1", "--agent", "agent-a", "--token", step.token)

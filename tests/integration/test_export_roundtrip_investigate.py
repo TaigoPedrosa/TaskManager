@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 from unit.import_seed import seed_import
 
@@ -23,14 +24,14 @@ runner = CliRunner()
 
 
 def nodes(root: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(root / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
 
 
 def seeded(root: Path) -> tuple[str, str]:
     """A failed task due an investigation back to REVIEWED, and a ready one investigated twice
     before."""
     initialised(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1")
     failed = ops.add_task("failed", plan, slug="f")
@@ -141,7 +142,7 @@ def test_import_stating_a_status_out_of_failed_drops_where_it_resumed(tmp_path: 
 
 def stored_resume_at(root: Path, node_id: str) -> str | None:
     # Read raw: get_node validates the row, which would drop a resume_at a writer left behind.
-    with DatabaseManager(root / ".taskmanager").get_state_connection() as conn:
+    with DatabaseManager(root / ".taskmanager") as db, db.get_state_connection() as conn:
         row = conn.execute("SELECT resume_at FROM nodes WHERE id = ?", (node_id,)).fetchone()
     assert row is not None
     return row[0]

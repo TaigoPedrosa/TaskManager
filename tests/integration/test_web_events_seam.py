@@ -2,7 +2,7 @@
 
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -598,7 +598,9 @@ Seeded = tuple[dict[str, Any], TestClient]
 
 
 @pytest.fixture(scope="module")
-def seeded(built_variant: Callable[[str], Path], seeded_copies: Callable[[str], Path]) -> Seeded:
+def seeded(
+    built_variant: Callable[[str], Path], seeded_copies: Callable[[str], Path]
+) -> Iterator[Seeded]:
     root = seeded_copies("full")
     tip = subprocess.run(
         ["git", "-C", str(root / "core"), "rev-parse", "tm/S1-P1-landed"],
@@ -609,7 +611,8 @@ def seeded(built_variant: Callable[[str], Path], seeded_copies: Callable[[str], 
     CLOSING_COMMIT[:] = [tip]
     built = built_variant("full")
     document = (built / "seed.json").read_text().replace((built / "root").read_text(), str(root))
-    return json.loads(document)["events"], TestClient(create_app(root))
+    with TestClient(create_app(root)) as client:
+        yield json.loads(document)["events"], client
 
 
 def window(seeded: Seeded) -> list[dict[str, Any]]:

@@ -181,7 +181,9 @@ def test_tm_db_migrate_brings_a_schema_8_archive_to_schema_9_so_it_still_reads(
     said = " ".join(result.output.split())
     assert f"Migrated archive.db from schema 8; the copy from before is {backup}" in said
     assert _dump(tmp_path / ".taskmanager" / "state.db.schema8.bak") == state_before
-    assert [n.id for n in archived_repo(tmp_path).list_nodes()] == ["OLD"]
+    archived = archived_repo(tmp_path)
+    with archived.db:
+        assert [n.id for n in archived.list_nodes()] == ["OLD"]
     again = runner.invoke(app, ["db", "migrate", "--path", str(tmp_path)])
     assert again.exit_code == 0, again.output
     assert " ".join(again.output.split()) == "state.db holds every state step: nothing to migrate"

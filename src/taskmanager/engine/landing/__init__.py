@@ -38,5 +38,9 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(128 + signum)
 
     signal.signal(signal.SIGTERM, terminate)
-    print(Landing.open(args.root.resolve()).run(args.job_id))
+    landing = Landing.open(args.root.resolve())
+    try:
+        print(landing.run(args.job_id))
+    finally:
+        landing.claims.close()
     return 0

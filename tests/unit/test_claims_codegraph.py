@@ -14,6 +14,7 @@ import yaml
 from click.testing import Result
 from lifecycle_estate import add, gated, git, make_repo, on_branch, push_main
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands.task_read import _lease_doc
@@ -127,7 +128,7 @@ def make_estate(
     (estate / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(estate, cfg)
+    return closed_with_test(Claims.open(estate, cfg))
 
 
 def indexed(checkout: Path, source: str = "checkout") -> Path:

@@ -16,6 +16,7 @@ from click.testing import Result
 from fastapi.testclient import TestClient
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from lifecycle_estate import add, make_estate
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.schemas import (
     before_schema_18,
@@ -119,7 +120,8 @@ def test_a_finding_keeps_the_tip_it_was_filed_against_and_every_reader_shows_it(
     assert [f["tip"] for f in listed(root)] == [{"core": tip}]
     got = json.loads(ok(root, "task", "get", TASK, "--json").stdout)
     assert [(f["number"], f["tip"]) for f in got["findings"]] == [(1, {"core": tip})]
-    body = TestClient(create_app(root)).get(f"/api/nodes/{TASK}").json()
+    with TestClient(create_app(root)) as client:
+        body = client.get(f"/api/nodes/{TASK}").json()
     assert [f["tip"] for f in body["findings"]] == [{"core": tip}]
 
 
@@ -172,7 +174,7 @@ def test_a_landing_finding_keeps_the_tip_its_branch_stood_at(root: Path) -> None
     step = claim(root, "impl")
     tip = committed(root, Path(step["worktree"]), "a.py")
     ok(root, "task", "complete", TASK)
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     with claims.nodes.transaction():
         node = claims.node(TASK)
         claims.nodes.save_node(
@@ -204,7 +206,7 @@ def test_a_review_of_landed_code_files_its_finding_against_the_target_it_landed_
 def test_a_review_of_landed_code_files_against_the_target_and_a_node_with_no_branch_has_no_tip(
     root: Path,
 ) -> None:
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     git(root / "core", "branch", claims.target_ref(TASK, "core"), "origin/main")
     target = git(root / "core", "rev-parse", "origin/main")
 

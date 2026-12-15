@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 
 from integration.flow_estate import initialised
 from integration.test_web_estate_seam import build
@@ -49,7 +50,7 @@ def landing(ident: str, hours: int, state: JobState = JobState.SUCCEEDED) -> Job
 
 def seeded(root: Path) -> str:
     initialised(root)
-    container = create_container(root)
+    container = closed_with_test(create_container(root))
     ops = container.get(Operations)
     spec = ops.add_spec("S", slug="S")
     plan = ops.add_plan("P", spec, slug="P")
@@ -121,7 +122,7 @@ def test_the_estate_lists_each_started_landing_with_its_rows_oldest_first(tmp_pa
 def test_the_estate_hash_moves_when_a_landing_phase_closes(tmp_path: Path) -> None:
     seeded(tmp_path)
     before = build(tmp_path, NOW)["meta"]["hash"]
-    jobs = create_container(tmp_path).get(JobRepository)
+    jobs = closed_with_test(create_container(tmp_path)).get(JobRepository)
     job = jobs.get("land-late")
     assert job is not None
     job.phases[0].parts[0].seconds = 91.0

@@ -2,6 +2,7 @@
 write's own check: a name git rejects, and `land_on` anywhere but on a spec."""
 
 import shutil
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -77,10 +78,11 @@ def chained(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> 
 
 
 @pytest.fixture
-def web(chained: Path, tmp_path: Path) -> TestClient:
+def web(chained: Path, tmp_path: Path) -> Generator[TestClient]:
     copy = tmp_path / "estate"
     shutil.copytree(chained, copy, symlinks=True)
-    return TestClient(create_app(copy))
+    with TestClient(create_app(copy)) as client:
+        yield client
 
 
 def detail(client: TestClient, node_id: str) -> dict[str, object]:

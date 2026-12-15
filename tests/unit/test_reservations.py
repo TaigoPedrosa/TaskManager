@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from claims_estate import archive_template, copy_estate, make_estate
 from lifecycle_estate import add, gated, stored
+from support.closing import closed_with_test
 from test_discovery import hold, waiting_job
 from typer.testing import CliRunner
 
@@ -126,7 +127,7 @@ def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserv
     first = make_estate(estate)
     add(first, "T1", priority=90)
     add(first, "T2", priority=80)
-    second = Claims.open(first.root, first.config)
+    second = closed_with_test(Claims.open(first.root, first.config))
     # Refused at once rather than after the busy timeout, so the race is decided in this thread.
     with second.runtime.db.get_state_connection() as conn:
         conn.execute("PRAGMA busy_timeout = 0")
@@ -455,7 +456,7 @@ def test_a_claim_another_session_commits_after_candidates_keeps_its_node_out_of_
     claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
-    other = Claims.open(claims.root, claims.config)
+    other = closed_with_test(Claims.open(claims.root, claims.config))
 
     def claim_t1() -> None:
         assert other.start("T1", "agent-2", "s2").action == Action.IMPLEMENT

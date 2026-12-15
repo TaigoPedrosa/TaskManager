@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from import_seed import seed_import
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -160,7 +161,7 @@ def test_a_node_created_by_its_own_command_may_be_imported_over(estate: Path) ->
 
 def test_a_probe_of_a_node_does_not_count_as_an_amendment(estate: Path) -> None:
     assert tm_import(estate, PLAN).exit_code == 0
-    ledger = create_container(estate).get(LedgerRepository)
+    ledger = closed_with_test(create_container(estate)).get(LedgerRepository)
     from taskmanager.core.models import LedgerEvent
 
     ledger.append(
@@ -195,7 +196,7 @@ def test_each_imported_node_gets_its_own_import_row_and_an_empty_document_one_fo
     assert tm_import(estate, PLAN).exit_code == 0
     assert tm_import(estate, {}).exit_code == 0
 
-    ledger = create_container(estate).get(LedgerRepository)
+    ledger = closed_with_test(create_container(estate)).get(LedgerRepository)
     targets = [e.target_id for e in ledger.list_events(limit=100) if e.command == "import"]
 
     assert sorted(targets, key=str) == [None, "S", "S-P", "S-P-a"]

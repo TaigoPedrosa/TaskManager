@@ -150,7 +150,11 @@ def export_cmd(
         documents[name] = doc
 
     with _user_errors():
-        caps = Claims.open(root).caps
+        claims = Claims.open(root)
+        try:
+            caps = claims.caps
+        finally:
+            claims.close()
         settings = ConfigStore(root).document()
     superseded: dict[str, list[str]] = {}
     for new, old in node_repo.relations(RelationType.SUPERSEDES):

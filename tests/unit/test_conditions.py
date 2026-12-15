@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Condition, Node
@@ -39,7 +40,7 @@ def test_a_command_is_executable_only_when_a_shell_can_start_it(
 class Kit:
     def __init__(self, root: Path) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         self.nodes = NodeRepository(db)
         self.cache = CacheRepository(db)
         self.ledger = LedgerRepository(db)

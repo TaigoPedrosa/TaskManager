@@ -1635,15 +1635,18 @@ def test_a_reset_of_a_squashed_container_runs_its_checks_on_the_target(
     assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
     read: list[str] = []
 
-    def red(node_id: str, ref: str, repo: str) -> tuple[bool, str, None]:
+    def red(node_id: str, ref: str, repo: str) -> Verified:
         read.append(ref)
-        return False, "one row red", None
+        return Verified(False, "one row red", "one row red, whole")
 
     monkeypatch.setattr(claims, "verify", red)
 
-    with pytest.raises(OperationError, match="verifications red on main"):
+    with pytest.raises(OperationError) as refused:
         claims.reset("S", Status.COMPLETED, "repair")
 
+    assert str(refused.value) == (
+        "verifications red on main in api (full output: tm verify run S --ref main):\none row red"
+    )
     assert read == ["main"]
     assert stored(claims, "S").status == Status.LANDED
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, attach_landing, make_estate, on_branch, section
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -194,7 +195,7 @@ def test_a_landing_runs_its_gate_and_after_land_hook_through_the_estates_wrapper
 
 
 def held(estate: Path) -> Lease:
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     NodeRepository(db).save_node(
         Node(
             id="T",
@@ -247,7 +248,7 @@ def test_the_cli_boots_and_runs_rows_with_every_new_key_set(estate: Path, tmp_pa
         "repos.core.gates.main.rerun": "scripts/gate --rerun {failing}",
     }.items():
         ConfigStore(estate).set(key, raw)
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     nodes = NodeRepository(db)
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T", target_repo="core"))
     nodes.add_verification(row("true"))

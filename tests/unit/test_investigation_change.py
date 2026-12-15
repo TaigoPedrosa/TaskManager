@@ -12,6 +12,7 @@ import pytest
 import yaml
 from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.schemas import (
     before_schema_19,
@@ -136,7 +137,7 @@ def test_an_investigation_closes_once_one_thing_its_step_reads_changed(
 
 def test_a_split_closes_the_investigation_without_another_change(root: Path) -> None:
     investigating(root)
-    lease = _claims(root).runtime.get_lease(NODE)
+    lease = closed_with_test(_claims(root)).runtime.get_lease(NODE)
     assert lease is not None and lease.investigate_hash is not None
 
     ok(root, "task", "complete", NODE, "--superseded-by", OTHER)
@@ -222,7 +223,7 @@ def test_the_migration_rekeys_a_stored_investigate_option_and_the_reopen_works(
     ok(root, "task", "complete", NODE, "--unchanged", CAUSE)
     (current,) = failed_decisions(root)
     ok(root, "decision", "withdraw", current["id"])
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     old = claims.ops.add_decision(
         f"{NODE} failed: abandon, or investigate?",
         options=[
@@ -245,7 +246,7 @@ def test_the_migration_rekeys_a_stored_investigate_option_and_the_reopen_works(
 
     ok(root, "db", "migrate")
 
-    found = last_failed_decision(_claims(root).ops, NODE)
+    found = last_failed_decision(closed_with_test(_claims(root)).ops, NODE)
     assert found is not None and found.id == old
     assert [o["key"] for o in found.frontmatter["decision"]["options"]] == ["abandon", "reopen"]
     ok(root, "decision", "answer", old, "--option", "reopen")
@@ -268,7 +269,7 @@ def test_an_investigation_claimed_before_the_lease_held_its_hash_closes_after_tm
 
     ok(root, "db", "migrate")
 
-    lease = _claims(root).runtime.get_lease(NODE)
+    lease = closed_with_test(_claims(root)).runtime.get_lease(NODE)
     assert lease is not None and lease.investigate_hash is None
     ok(root, "task", "complete", NODE)
     assert task(root)["status"] == "READY"

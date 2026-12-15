@@ -11,6 +11,7 @@ from taskmanager.cli.app import job_app, land_app
 from taskmanager.cli.common import (
     _JSON_OPTION,
     _YAML_OPTION,
+    _close_on_exit,
     _emit,
     _get_container,
     _get_root,
@@ -27,7 +28,9 @@ from taskmanager.engine.landing import Landing
 
 def _landing(root: Path, agent: str | None = None) -> Landing:
     _refuse_pre_lifecycle(root)
-    return Landing.open(root, actor=agent)
+    landing = Landing.open(root, actor=agent)
+    _close_on_exit(landing.claims.close)
+    return landing
 
 
 @job_app.command("status")
@@ -85,12 +88,12 @@ def job_list(
 def job_log(
     job_id: str,
     run: Annotated[
-        Literal["tip", "base"] | None,
-        typer.Option("--run", help="Only this gate run, headed with its commit"),
+        Literal["tip", "base", "verify"] | None,
+        typer.Option("--run", help="Only this gate or verify run, headed with its commit"),
     ] = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Print a job's log, or one gate run of a landing's, in full."""
+    """Print a job's log, or one gate or verify run of a landing's, in full."""
     landing = _landing(_get_root(path))
     with _refusing():
         text = landing.read_log(job_id, run)

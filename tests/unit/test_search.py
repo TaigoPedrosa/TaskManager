@@ -4,6 +4,7 @@ from typing import Any
 
 import httpx
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import EmbeddingProviderType, NodeKind
 from taskmanager.core.models import Node
@@ -22,7 +23,7 @@ from taskmanager.engine.search import (
 
 
 def narrow_vectors(root: Path) -> DatabaseManager:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     with db.get_state_connection() as conn:
         conn.execute("DROP TABLE vec_nodes")
         conn.execute(vec_nodes_sql(4))
@@ -32,7 +33,7 @@ def narrow_vectors(root: Path) -> DatabaseManager:
 
 def test_vector_serialization() -> None:
     provider = MockEmbeddingProvider(dimensions=4)
-    db = DatabaseManager(Path("/tmp"))
+    db = closed_with_test(DatabaseManager(Path("/tmp")))
     engine = SearchEngine(db, provider)
 
     vector = [1.0, 2.5, -3.0, 0.125]

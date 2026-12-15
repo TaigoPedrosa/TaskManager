@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from support.owned import owned_args
 from typer.testing import CliRunner, Result
 
@@ -87,7 +88,9 @@ def test_a_landing_stopped_for_the_owner_lands_once_the_owner_answers_fixed(root
     landing = start(root)
     assert landing["action"] == "merge"
     ok(root, "config", "set", f"{GATE}.command", "true")
-    Landing.open(root).run(landing["job"])
+    lander = Landing.open(root)
+    closed_with_test(lander.claims)
+    lander.run(landing["job"])
 
     parked = job_of(root, landing["job"])
     assert (parked["state"], parked["result"]["reason"]) == ("needs_agent", "no gate")
@@ -111,6 +114,8 @@ def test_a_landing_stopped_for_the_owner_lands_once_the_owner_answers_fixed(root
     resumed = start(root)
     assert (resumed["action"], resumed["job"]) == ("merge", landing["job"])
     ok(root, "job", "resume", resumed["job"])
-    Landing.open(root).run(resumed["job"])
+    lander = Landing.open(root)
+    closed_with_test(lander.claims)
+    lander.run(resumed["job"])
     assert job_of(root, landing["job"])["state"] == "succeeded"
     assert json.loads(ok(root, "task", "get", NODE, "--json").stdout)["status"] == "COMPLETED"

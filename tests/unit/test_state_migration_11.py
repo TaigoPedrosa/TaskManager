@@ -214,7 +214,8 @@ def test_migration_11_counts_each_failure_of_a_node_the_owner_answered_as_an_inv
         )
     }
     assert _rows(state_db, "SELECT DISTINCT resume_at FROM nodes") == [(None,)]
-    nodes = {n.id: n for n in NodeRepository(DatabaseManager(estate / ".taskmanager")).list_nodes()}
+    with DatabaseManager(estate / ".taskmanager") as db:
+        nodes = {n.id: n for n in NodeRepository(db).list_nodes()}
     assert {node_id: n.investigations for node_id, n in nodes.items() if n.investigations} == (
         INVESTIGATIONS
     )

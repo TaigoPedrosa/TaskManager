@@ -24,6 +24,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import DEFAULT_BRANCH, VERIFY_TIMEOUT, ConfigStore
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL, codegraph_index
+from taskmanager.engine.gates import TAIL_CHARS
 from taskmanager.engine.row_venv import prepare, row_env
 
 
@@ -53,6 +54,31 @@ def result_line(r: VerificationResult) -> str:
     timing = f" ({'cached, ' if r.cached else ''}{took})" if took or r.cached else ""
     status = "PASS" if r.passed else "FAIL"
     return f"{status} {r.verification_type} {r.target_path}{timing}: {r.message}"
+
+
+def _header(r: VerificationResult) -> str:
+    return result_line(replace(r, message="")).removesuffix(": ")
+
+
+def brief_line(r: VerificationResult) -> str:
+    """A passed row is its header alone; a failed row keeps its message, cut to its last
+    `TAIL_CHARS` characters from a line start when it is longer."""
+    if r.passed:
+        return _header(r)
+    if len(r.message) <= TAIL_CHARS:
+        return result_line(r)
+    tail = r.message[-TAIL_CHARS:]
+    if (cut := tail.find("\n")) != -1 and r.message[-TAIL_CHARS - 1] != "\n":
+        tail = tail[cut + 1 :]
+    return f"{_header(r)}: [output cut to its last {len(tail)} characters]\n{tail}"
+
+
+def brief_report(results: list[VerificationResult]) -> str:
+    return "\n".join(brief_line(r) for r in results)
+
+
+def full_report(results: list[VerificationResult]) -> str:
+    return "\n".join(result_line(r) for r in results)
 
 
 _ROW_START = re.compile(r"^(?:PASS|FAIL) \S+ ", re.MULTILINE)
@@ -738,8 +764,7 @@ class VerificationEngine:
             return result(False, short)
         return result(
             passed,
-            stdout.strip()
-            or stderr.strip()
+            "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
             or (
                 "Test command passed"
                 if passed

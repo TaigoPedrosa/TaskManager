@@ -10,7 +10,7 @@ import socket
 import sqlite3
 import sys
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -89,6 +89,12 @@ class Estate:
         self.ledger = LedgerRepository(db)
         self.builder = SnapshotBuilder(self.node_repo, self.runtime_repo, self.job_repo)
         self.assets_dir = db.taskmanager_dir / "assets"
+        self.hubs: list[LiveHub] = []
+
+    def close(self) -> None:
+        for hub in self.hubs:
+            hub.close()
+        self.db.close()
 
     @property
     def root(self) -> Path:
@@ -151,7 +157,7 @@ class Estate:
         kwargs: dict[str, Any] = {} if clock is None else {"clock": clock}
         if stop is not None:
             kwargs["stop"] = stop
-        return LiveHub(
+        hub = LiveHub(
             snapshots=self.builder,
             cache=self.cache,
             node_repo=self.node_repo,
@@ -162,6 +168,9 @@ class Estate:
             cache_db=self.db.cache_db,
             **kwargs,
         )
+        hub.open()
+        self.hubs.append(hub)
+        return hub
 
 
 @pytest.fixture(scope="module")
@@ -169,19 +178,21 @@ def archive_template(estate_template: Path, tmp_path_factory: pytest.TempPathFac
     """An empty `archive.db`, which the first read of an archive builds and syncs to disk."""
     root = tmp_path_factory.mktemp("archive") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    archived_repo(root)
+    archived_repo(root).db.close()
     return archive_path(root)
 
 
 @pytest.fixture
-def estate(estate: Path, archive_template: Path) -> Estate:
+def estate(estate: Path, archive_template: Path) -> Generator[Estate]:
     """The template estate with the ledger `tm init` and `tm config set` wrote emptied, so a
     test's first event is its own."""
     shutil.copy(archive_template, archive_path(estate))
     db = DatabaseManager(estate / ".taskmanager")
     with closing(sqlite3.connect(db.ledger_db)) as conn, conn:
         conn.execute("DELETE FROM ledger_events")
-    return Estate(db)
+    built = Estate(db)
+    yield built
+    built.close()
 
 
 def _socket(session: Session) -> FakeSocket:
@@ -349,7 +360,7 @@ async def test_what_leaves_the_document_travels_as_a_drop_with_its_kind(estate: 
     hub, session = await started(estate)
 
     estate.log("T1", "task start undone", {"from": "IMPLEMENTING"})
-    with sqlite3.connect(estate.db.state_db) as conn:
+    with closing(sqlite3.connect(estate.db.state_db)) as conn, conn:
         conn.execute("DELETE FROM nodes WHERE id = 'D1'")
     await hub.refresh()
 
@@ -1025,7 +1036,7 @@ async def test_a_subscribe_whose_answer_raises_gets_an_error_frame_and_keeps_the
 
 
 def _move_schema_past(estate: Estate) -> None:
-    with sqlite3.connect(estate.db.state_db) as conn:
+    with closing(sqlite3.connect(estate.db.state_db)) as conn, conn:
         from_a_newer_tm(conn)
 
 
@@ -1109,7 +1120,7 @@ def test_the_real_app_answers_ws_with_the_protocol(estate: Estate) -> None:
 
 def _seed_runs(db: DatabaseManager, runs: int) -> None:
     """`runs` claims, each released, spread round robin over the estate's tasks."""
-    with sqlite3.connect(db.state_db) as conn:
+    with closing(sqlite3.connect(db.state_db)) as conn, conn:
         tasks = [r[0] for r in conn.execute("SELECT id FROM nodes WHERE kind = 'task'")]
     rows = []
     for i in range(runs):
@@ -1128,7 +1139,7 @@ def _seed_runs(db: DatabaseManager, runs: int) -> None:
                     "{}",
                 )
             )
-    with sqlite3.connect(db.ledger_db) as conn:
+    with closing(sqlite3.connect(db.ledger_db)) as conn, conn:
         conn.executemany(
             "INSERT INTO ledger_events "
             "(timestamp, actor_id, command, target_id, payload_json, diff_json) "
@@ -1143,7 +1154,10 @@ def _wire_snapshot(app: Any) -> tuple[dict[str, Any], int, list[Any]]:
     # The listener is already accepting, so the connect below queues until the server starts.
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+    # uvloop leaves libuv's process-wide signal pipe open for the life of the process, so a test
+    # that picks it leaks two descriptors the loop never gives back; the bytes on the wire do not
+    # depend on the loop.
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", loop="asyncio"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     try:
@@ -1187,17 +1201,21 @@ WIRE_BYTES_PER_ITEM = 100
 @pytest.fixture
 def sized(
     estate_template: Path, tmp_path_factory: pytest.TempPathFactory
-) -> Callable[[dict[str, int], int], Estate]:
+) -> Generator[Callable[[dict[str, int], int], Estate]]:
     """`sized(size, runs)`: a new estate of that many nodes and released claims."""
+    made: list[Estate] = []
 
     def make(size: dict[str, int], runs: int) -> Estate:
         root = tmp_path_factory.mktemp("sized") / "estate"
         shutil.copytree(estate_template, root, symlinks=True)
         estate = Estate(seed_nodes(root, **size).db)
+        made.append(estate)
         _seed_runs(estate.db, runs)
         return estate
 
-    return make
+    yield make
+    for estate in made:
+        estate.close()
 
 
 def _wire_bytes_and_ops(estate: Estate) -> tuple[int, int]:

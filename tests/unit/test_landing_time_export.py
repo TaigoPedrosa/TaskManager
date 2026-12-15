@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -67,11 +68,11 @@ def landing(node: str, state: JobState, ident: str, hours: int) -> Job:
 
 def seeded(root: Path) -> str:
     initialised(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S")
     plan = ops.add_plan("P", spec, slug="P", review=False, fix=False)
     ops.add_task("T", plan, slug="T")
-    jobs = create_container(root).get(JobRepository)
+    jobs = closed_with_test(create_container(root)).get(JobRepository)
     jobs.create(landing("S-P-T", JobState.OWN_DEFECT, "land-first", 0))
     jobs.create(landing("S-P-T", JobState.SUCCEEDED, "land-second", 2))
     return spec
@@ -88,7 +89,7 @@ def test_export_then_restore_keeps_each_landings_times_heartbeat_and_phases_and_
     tm("export", str(export), "-C", str(source))
     tm("restore", str(export), "-C", str(fresh))
 
-    restored = create_container(fresh).get(JobRepository).for_node("S-P-T")
+    restored = closed_with_test(create_container(fresh)).get(JobRepository).for_node("S-P-T")
     assert [j.id for j in restored] == ["land-first", "land-second"]
     for kept, want in zip(
         restored,
@@ -122,7 +123,7 @@ def test_import_of_landings_is_refused_naming_restore(tmp_path: Path) -> None:
     out = tm("import", "-f", str(document), "-C", str(root), code=1)
 
     assert "tm restore" in out
-    assert create_container(root).get(JobRepository).for_node("lone") == []
+    assert closed_with_test(create_container(root)).get(JobRepository).for_node("lone") == []
 
 
 def landings_in(archive: Path) -> list[tuple[Any, ...]]:

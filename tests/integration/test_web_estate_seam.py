@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from dishka import make_container
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
@@ -22,7 +23,7 @@ from taskmanager.engine.archive import archive_due
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import app as web_app
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import Stores, archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 
@@ -65,7 +66,7 @@ class Built:
 
 
 def build(root: Path, now: datetime) -> dict[str, Any]:
-    container = make_container(TaskManagerProvider(root))
+    container = closed_with_test(make_container(TaskManagerProvider(root)))
     cache = container.get(CacheRepository)
     ttl = ConfigStore(root).project().condition_ttl
     assets = root / ".taskmanager" / "assets"
@@ -75,7 +76,11 @@ def build(root: Path, now: datetime) -> dict[str, Any]:
         view,
         BodyRepos(nodes, container.get(JobRepository), cache, ttl, assets),
     )
-    return build_estate(hot, archive_stores(root, cache, ttl, assets), now)
+    cold = archive_stores(root, cache, ttl, assets)
+    try:
+        return build_estate(hot, cold, now)
+    finally:
+        close_stores(cold)
 
 
 @pytest.fixture(scope="module")

@@ -5,6 +5,7 @@ import threading
 from datetime import datetime
 
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from test_estate import fast_templates  # noqa: F401
 
 from taskmanager.core.enums import (
@@ -525,6 +526,6 @@ def test_a_transaction_on_one_thread_does_not_swallow_another_threads_commit(
     except RuntimeError:
         pass
     other.join(10)
-    fresh = NodeRepository(DatabaseManager(db.taskmanager_dir))
+    fresh = NodeRepository(closed_with_test(DatabaseManager(db.taskmanager_dir)))
     assert fresh.get_node("IN-TX") is None
     assert fresh.get_node("OUTSIDE") is not None

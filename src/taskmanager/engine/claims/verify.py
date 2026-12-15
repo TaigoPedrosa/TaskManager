@@ -7,12 +7,13 @@ from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.status import Status
 from taskmanager.engine.claims.core import ClaimsCore
-from taskmanager.engine.verification import result_line
+from taskmanager.engine.verification import brief_report, full_report
 
 
 class Verified(NamedTuple):
     passed: bool
     report: str
+    full: str
     timed_out: bool = False
 
 
@@ -27,7 +28,8 @@ class ClaimsVerify(ClaimsCore):
         if repo is not None:
             checks = [v for v in checks if repo_for[v.node_id] == repo]
         if not checks:
-            return Verified(True, f"no verifications to run at {ref}: an empty set passes")
+            empty = f"no verifications to run at {ref}: an empty set passes"
+            return Verified(True, empty, empty)
         results = self.ops.verification_engine.verify_all(
             checks,
             repo_for,
@@ -43,8 +45,12 @@ class ClaimsVerify(ClaimsCore):
                 replace(r, target_path=f"[{v.node_id}] {r.target_path}")
                 for v, r in zip(checks, results, strict=True)
             ]
-        report = "\n".join(result_line(r) for r in results)
-        return Verified(all(r.passed for r in results), report, any(r.timed_out for r in results))
+        return Verified(
+            all(r.passed for r in results),
+            brief_report(results),
+            full_report(results),
+            any(r.timed_out for r in results),
+        )
 
     def replace_verification(
         self,

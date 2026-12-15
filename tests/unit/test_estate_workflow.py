@@ -1,8 +1,10 @@
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from test_estate import copy_stores, fast_templates  # noqa: F401
 from typer.testing import CliRunner
 
@@ -23,7 +25,7 @@ runner = CliRunner()
 def ops_with_code_to_land(root: Path, monkeypatch: pytest.MonkeyPatch) -> Operations:
     """Operations on the estate at `root` that read every container as having code to land:
     these estates have no repositories for the git check to read."""
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     monkeypatch.setattr(ops, "nothing_to_land", lambda _container: False)
     return ops
 
@@ -47,9 +49,10 @@ def init_repo(path: Path) -> None:
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> DatabaseManager:
+def db(tmp_path: Path) -> Iterator[DatabaseManager]:
     copy_stores(tmp_path / "db")
-    return DatabaseManager(tmp_path / "db")
+    with DatabaseManager(tmp_path / "db") as manager:
+        yield manager
 
 
 def task(node_repo: NodeRepository, task_id: str, **kw: object) -> Node:
@@ -210,7 +213,9 @@ def test_task_update_changes_only_what_it_is_given(tmp_path: Path) -> None:
         ],
     )
     assert res.exit_code == 0, res.output
-    node = NodeRepository(DatabaseManager(tmp_path / ".taskmanager")).get_node("S1-P1-t1")
+    node = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))).get_node(
+        "S1-P1-t1"
+    )
     assert node is not None
     assert node.acceptable_models == ["claude-sonnet-5", "gemini-3.8-flash-high"]
     assert node.target_repo == "web"
@@ -444,7 +449,7 @@ def test_task_get_json_names_blockers_and_the_lease(tmp_path: Path) -> None:
     assert doc["blocked_by"] == ["S1-P1-a"]
     assert doc["depends_on"] == [{"id": "S1-P1-a", "status": "READY", "stage": "claim"}]
     assert doc["lease"] is None
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     node_repo = NodeRepository(db)
     node = node_repo.get_node("S1-P1-a")
     assert node is not None
@@ -545,7 +550,7 @@ def test_supersede_refuses_a_missing_replacement_and_a_node_under_a_live_lease(
     bad = runner.invoke(app, ["task", "supersede", "S1-P1-a", "NOTHING", "-C", root])
     assert bad.exit_code == 1 and "nothing was changed" in bad.output
 
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     node_repo, runtime_repo = NodeRepository(db), RuntimeRepository(db)
     node = node_repo.get_node("S1-P1-a")
     assert node is not None
@@ -626,7 +631,7 @@ def test_plan_list_reports_the_state_its_tasks_add_up_to(
     _seed_estate(tmp_path)
     rows = json.loads(runner.invoke(app, ["plan", "list", "--json", "-C", str(tmp_path)]).stdout)
     assert rows[0]["status"] == "READY" and rows[0]["state"] == "READY"
-    node_repo = NodeRepository(DatabaseManager(tmp_path / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager")))
     for task_id in ("S1-P1-a", "S1-P1-b"):
         node = node_repo.get_node(task_id)
         assert node is not None
@@ -839,7 +844,7 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
     runner.invoke(app, ["plan", "add", "P2", "--spec", "S1", "--slug", "P2", "-C", root])
     runner.invoke(app, ["task", "add", "a", "--plan", "S1-P1", "--slug", "a", "-C", root])
     runner.invoke(app, ["task", "add", "b", "--plan", "S1-P2", "--slug", "b", "-C", root])
-    node_repo = NodeRepository(DatabaseManager(tmp_path / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager")))
     ops = ops_with_code_to_land(tmp_path, monkeypatch)
 
     def spec_row() -> dict[str, str]:
@@ -917,7 +922,7 @@ def test_render_recursive_survives_a_relation_cycle(tmp_path: Path) -> None:
     init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", root])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", root])
-    repo = NodeRepository(DatabaseManager(Path(root) / ".taskmanager"))
+    repo = NodeRepository(closed_with_test(DatabaseManager(Path(root) / ".taskmanager")))
     repo.add_relation(
         NodeRelation(source_id="S1-P1", target_id="S1", relation_type=RelationType.CONTAINS)
     )

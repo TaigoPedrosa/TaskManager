@@ -15,6 +15,7 @@ import pytest
 import yaml
 from click.testing import Result
 from integration.flow_estate import based, copied, initialised, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.schemas import (
     before_schema_18,
@@ -194,7 +195,7 @@ def test_tm_db_migrate_from_schema_17_folds_each_rule_drops_the_checks_and_keeps
     assert f"{TASK} #1: the finding's rule is now its text's last line" in migrated
     assert f"{TASK} #2" not in migrated
     assert "dropped the checks table and the 1 row(s) it held" in migrated
-    findings = create_container(root).get(NodeRepository).get_findings(TASK)
+    findings = closed_with_test(create_container(root)).get(NodeRepository).get_findings(TASK)
     assert [f.breaks for f in findings] == ["reads every tenant\nrule: scope by tenant", "b", "c"]
     assert rows(state_db, "SELECT name FROM sqlite_master WHERE name LIKE '%check%'") == []
     with closing(sqlite3.connect(":memory:")) as fresh:
@@ -271,7 +272,10 @@ def test_restore_of_an_older_export_folds_each_rule_and_skips_its_check_rows(
 
     assert "skipped 2 check row tm no longer keeps" in restored
     assert "folded the rule of 1 finding into its text" in restored
-    assert [f.breaks for f in create_container(fresh).get(NodeRepository).get_findings(TASK)] == [
+    assert [
+        f.breaks
+        for f in closed_with_test(create_container(fresh)).get(NodeRepository).get_findings(TASK)
+    ] == [
         "a.py:1 breaks\nrule: scope by tenant",
         "a.py:2 breaks",
         "a.py:3 breaks",
@@ -293,7 +297,7 @@ def test_restore_of_a_current_export_says_nothing_of_retired_records(
 
 
 def archived_estate(root: Path) -> None:
-    nodes = create_container(root).get(NodeRepository)
+    nodes = closed_with_test(create_container(root)).get(NodeRepository)
     for node_id, kind in (("Z", NodeKind.SPEC), ("Z-T", NodeKind.TASK)):
         nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
     nodes.add_relation(

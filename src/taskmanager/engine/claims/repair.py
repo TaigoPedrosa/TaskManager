@@ -214,9 +214,13 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
             elif not container:
                 raise OperationError(f"{branch} does not exist in {repo}", 409)
             # Each repository's checks read the target that repository's code landed on.
-            passed, report, _ = self.verify(node_id, ref, repo)
-            if not passed:
-                raise OperationError(f"verifications red on {target} in {repo}:\n{report}", 409)
+            verified = self.verify(node_id, ref, repo)
+            if not verified.passed:
+                raise OperationError(
+                    f"verifications red on {target} in {repo} (full output: tm verify run "
+                    f"{node_id} --ref {ref}):\n{verified.report}",
+                    409,
+                )
 
     def _retire_branch(self, node_id: str) -> tuple[list[str], Callable[[], None]]:
         """Keeps the old branch as `<branch>@<n>`, and its worktree beside the old path under the

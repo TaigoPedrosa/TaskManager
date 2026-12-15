@@ -1,11 +1,13 @@
 import asyncio
 import json
+from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app as cli_app
@@ -49,6 +51,12 @@ class Estate:
         self.db = DatabaseManager(root / ".taskmanager")
         self.nodes = NodeRepository(self.db)
         self.ledger = LedgerRepository(self.db)
+        self.hubs: list[LiveHub] = []
+
+    def close(self) -> None:
+        for hub in self.hubs:
+            hub.close()
+        self.db.close()
 
     def spec(self, spec_id: str, status: Status) -> None:
         parent: str | None = None
@@ -78,7 +86,7 @@ class Estate:
         )
 
     def hub(self, clock: Any) -> LiveHub:
-        return LiveHub(
+        hub = LiveHub(
             snapshots=SnapshotBuilder(
                 self.nodes, RuntimeRepository(self.db), JobRepository(self.db)
             ),
@@ -91,25 +99,32 @@ class Estate:
             cache_db=self.db.cache_db,
             clock=clock,
         )
+        hub.open()
+        self.hubs.append(hub)
+        return hub
 
 
 @pytest.fixture
-def archived(estate: Path) -> Estate:
+def archived(estate: Path) -> Generator[Estate]:
     built = Estate(estate)
     built.spec("OLD", Status.COMPLETED)
     built.completed("OLD", datetime.now(tz=UTC) - timedelta(days=4))
     built.spec("LIVE", Status.READY)
     tm(estate, "spec", "archive", "OLD")
-    return built
+    yield built
+    built.close()
 
 
 @pytest.fixture
-def hot(estate: Path) -> Estate:
-    return Estate(estate)
+def hot(estate: Path) -> Generator[Estate]:
+    built = Estate(estate)
+    yield built
+    built.close()
 
 
 def _spec_flags(estate_root: Path) -> dict[str, bool]:
-    nodes = TestClient(create_app(estate_root)).get("/api/estate").json()["nodes"]
+    with TestClient(create_app(estate_root)) as client:
+        nodes = client.get("/api/estate").json()["nodes"]
     return {i: n["archived"] for i, n in nodes.items() if n["kind"] == "spec"}
 
 
@@ -136,7 +151,8 @@ def test_config_refuses_a_negative_archive_window(estate: Path) -> None:
 
 @pytest.mark.parametrize("path", ["/api/nodes", "/api/statuses", "/api/meta", "/api/waves"])
 def test_the_v1_read_endpoints_are_gone(estate: Path, path: str) -> None:
-    assert TestClient(create_app(estate)).get(path).status_code == 404
+    with TestClient(create_app(estate)) as client:
+        assert client.get(path).status_code == 404
 
 
 def test_ws_snapshot_carries_each_nodes_archived_flag(archived: Estate) -> None:
@@ -223,20 +239,19 @@ def test_static_export_carries_the_archive_flag_and_a_body_for_each_node(
 
 
 def test_the_web_archive_reads_the_archive_store(estate: Path) -> None:
-    ops = create_container(estate).get(Operations)
+    ops = closed_with_test(create_container(estate)).get(Operations)
     spec = ops.add_spec("Finished", slug="S")
     plan = ops.add_plan("p", spec, slug="P", review=False, fix=False)
     task = ops.add_task("t", plan, slug="T")
     ops.add_spec("Current", slug="LIVE")
     tm(estate, "task", "abandon", task, "--note", "dropped")
     tm(estate, "spec", "archive", spec)
-    client = TestClient(create_app(estate))
-
-    nodes = client.get("/api/estate").json()["nodes"]
+    with TestClient(create_app(estate)) as client:
+        nodes = client.get("/api/estate").json()["nodes"]
+        detail = client.get(f"/api/nodes/{task}").json()
 
     assert {i for i, n in nodes.items() if n["archived"]} == {spec, plan, task}
     assert nodes[spec]["children"] == [plan]
-    detail = client.get(f"/api/nodes/{task}").json()
     assert detail["node"]["id"] == task
     assert detail["sections"][0]["key"] == "abandonment"
 

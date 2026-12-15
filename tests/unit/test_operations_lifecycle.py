@@ -3,10 +3,12 @@ roll up from their children, and every write passes the write rules before it co
 
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from lifecycle_estate import make_repo
+from support.closing import closed_with_test
 from support.repos import copy_repo
 from typer.testing import CliRunner
 
@@ -38,7 +40,7 @@ Env = tuple[NodeRepository, RuntimeRepository, LedgerRepository, Operations]
 
 
 def make_ops(root: Path) -> Env:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     node_repo = NodeRepository(db)
     runtime_repo = RuntimeRepository(db)
     ledger_repo = LedgerRepository(db)
@@ -539,13 +541,13 @@ def test_an_update_racing_a_claim_keeps_the_claim_s_status(
 def test_an_open_write_transaction_holds_the_write_lock_before_its_first_write(
     estate: Path,
 ) -> None:
-    import sqlite3
-
-    db = DatabaseManager(estate / ".taskmanager")
-    other = sqlite3.connect(str(db.state_db), timeout=0)
-    with db.spec_transaction(), pytest.raises(sqlite3.OperationalError, match="locked"):
+    with (
+        DatabaseManager(estate / ".taskmanager") as db,
+        closing(sqlite3.connect(str(db.state_db), timeout=0)) as other,
+        db.spec_transaction(),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
         other.execute("BEGIN IMMEDIATE")
-    other.close()
 
 
 def test_a_set_aside_child_s_repository_does_not_keep_its_plan_from_completing(

@@ -18,7 +18,7 @@ from taskmanager import __version__
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine import gates, harnesses
-from taskmanager.engine.config import ConfigStore, Gate
+from taskmanager.engine.config import ConfigStore, Gate, RepoConfig
 from taskmanager.engine.cuts import cut_alive, parse_cut_reason
 from taskmanager.engine.git import WorktreeEntry, worktree_entries
 from taskmanager.engine.reap import is_trash
@@ -210,7 +210,15 @@ def _gate_facts(root: Path, git: bool) -> list[Fact]:
     store = ConfigStore(root)
     repos = store.branches().repos
     estate = root / ".taskmanager"
-    cache = CacheRepository(DatabaseManager(estate)) if (estate / "cache.db").is_file() else None
+    if not (estate / "cache.db").is_file():
+        return _gate_facts_in(root, repos, None)
+    with DatabaseManager(estate) as db:
+        return _gate_facts_in(root, repos, CacheRepository(db))
+
+
+def _gate_facts_in(
+    root: Path, repos: dict[str, RepoConfig], cache: CacheRepository | None
+) -> list[Fact]:
     found: list[Fact] = []
     for repo, config in repos.items():
         for name, gate in config.gates.items():

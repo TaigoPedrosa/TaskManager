@@ -5,6 +5,7 @@ import json
 import sqlite3
 import subprocess
 import types
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.proofs import prove_estate
 from support.schemas import TAKE_NEWER_STEP
@@ -125,7 +127,8 @@ def test_a_step_is_claimed_closed_and_released_only_by_the_agent_and_token_that_
     assert [(lease["task_id"], lease["action"]) for lease in leases] == [("S1-P1-a", "implement")]
     assert leases[0]["claim_ready_at"]
     assert get(root, "S1-P1-a")["lease"]["claim_ready_at"] == leases[0]["claim_ready_at"]
-    body = TestClient(create_app(root)).get("/api/nodes/S1-P1-a").json()["lease"]
+    with TestClient(create_app(root)) as client:
+        body = client.get("/api/nodes/S1-P1-a").json()["lease"]
     assert body["claim_ready_at"] == parse_db_datetime(leases[0]["claim_ready_at"]).isoformat()
     assert get(root, "S1-P1-a")["next_action"] is None
 
@@ -279,7 +282,10 @@ def test_a_release_returns_the_node_with_a_step_failure_or_the_dependency_it_wai
 
 def test_an_expired_lease_is_swept_back_to_the_status_it_was_claimed_from(root: Path) -> None:
     assert start(root, "S1-P1-a", "--ttl", "1")[0] == 0
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+    with (
+        closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as db,
+        db,
+    ):
         db.execute(
             "UPDATE leases SET last_heartbeat = ?",
             (to_db_timestamp(datetime(2000, 1, 1, tzinfo=UTC)),),
@@ -438,10 +444,9 @@ def test_a_verb_naming_nothing_it_can_act_on_prints_it_and_exits_1(root: Path) -
 def test_init_archive_moves_a_pre_lifecycle_estate_aside_and_starts_fresh(tmp_path: Path) -> None:
     old = tmp_path / ".taskmanager"
     old.mkdir()
-    conn = sqlite3.connect(old / "spec.db")
-    conn.execute("CREATE TABLE nodes (id TEXT PRIMARY KEY)")
-    conn.commit()
-    conn.close()
+    with closing(sqlite3.connect(old / "spec.db")) as conn:
+        conn.execute("CREATE TABLE nodes (id TEXT PRIMARY KEY)")
+        conn.commit()
     refused = tm(tmp_path, "spec", "list")
     assert refused.exit_code == 1 and "tm init --archive" in refused.output
     assert "Traceback" not in refused.output
@@ -454,7 +459,7 @@ def test_init_archive_moves_a_pre_lifecycle_estate_aside_and_starts_fresh(tmp_pa
 
 
 def test_task_get_reads_a_merge_the_job_needs_an_agent_for(root: Path) -> None:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     node_repo, jobs = NodeRepository(db), JobRepository(db)
     node = node_repo.get_node("S1-P1-b")
     assert node is not None
@@ -470,7 +475,7 @@ def test_job_status_waits_while_the_job_runs_and_returns_once_it_leaves_running(
     root: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock.into("taskmanager.cli.commands.job", "taskmanager.cli.common")
-    jobs = JobRepository(DatabaseManager(root / ".taskmanager"))
+    jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-a", repo="core", target="main"))
 
     began = clock.monotonic()
@@ -515,7 +520,7 @@ def test_job_resume_in_another_agents_name_or_under_another_claims_token_is_refu
     root: Path,
 ) -> None:
     assert start(root, "S1-P1-a")[0] == 0
-    jobs = JobRepository(DatabaseManager(root / ".taskmanager"))
+    jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-a", repo="core", target="main"))
     jobs.set_state(
         job.model_copy(update={"state": JobState.NEEDS_AGENT, "result": {"reason": "conflict"}})
@@ -531,7 +536,7 @@ def test_job_resume_in_another_agents_name_or_under_another_claims_token_is_refu
 def test_task_get_names_what_its_ancestors_wait_on(root: Path) -> None:
     assert tm(root, "plan", "add", "Q", "--spec", "S1", "--slug", "P2").exit_code == 0
     tm(root, "task", "add", "c", "--plan", "S1-P2", "--slug", "c")
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     ops.set_dependencies("S1-P2", ["S1-P1-a"], [])
     doc = get(root, "S1-P2-c")
     assert (doc["state"], doc["blocked_by"]) == ("BLOCKED_BY_TASK", ["S1-P1-a"])
@@ -545,7 +550,7 @@ def test_task_get_names_what_its_ancestors_wait_on(root: Path) -> None:
 def test_next_leaves_out_a_task_whose_claim_condition_last_failed(root: Path) -> None:
     added = tm(root, "task", "condition", "add", "S1-P1-a", "--needs", "up", "--command", "false")
     assert added.exit_code == 0, added.output
-    container = create_container(root)
+    container = closed_with_test(create_container(root))
     [condition] = container.get(NodeRepository).get_conditions("S1-P1-a")
     container.get(CacheRepository).put_condition("S1-P1-a", condition.idx, "false", 1)
     assert get(root, "S1-P1-a")["state"] == "BLOCKED_BY_CONDITION"
@@ -614,7 +619,7 @@ def _heartbeat(root: Path, *args: str) -> Result:
 
 
 def _state(root: Path, sql: str) -> list[Any]:
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as db, db:
         return db.execute(sql).fetchall()
 
 
@@ -670,7 +675,7 @@ def test_heartbeat_stops_its_command_once_its_lease_is_gone_or_the_estate_moves_
 def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_recorded(
     root: Path,
 ) -> None:
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     # Sensitive, so the fix is reviewed again and a second round runs.
     ops.update_node("S1-P1-a", frontmatter_set={"sensitive": "tenant"})
 
@@ -692,7 +697,7 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
     git(worktree, "add", "a.py")
     git(worktree, "commit", "-q", "-m", "scope the read")
     sha = git(worktree, "rev-parse", "HEAD")
-    nodes = create_container(root).get(NodeRepository)
+    nodes = closed_with_test(create_container(root)).get(NodeRepository)
     node = nodes.get_node("S1-P1-a")
     assert node is not None
     nodes.save_node(
@@ -707,7 +712,8 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
     assert [f["number"] for f in listed] == [1]
     assert tm(root, "task", "review", "S1-P1-a", "--reject").exit_code == 0
 
-    steps = TestClient(create_app(root)).get("/api/nodes/S1-P1-a").json()["steps"]
+    with TestClient(create_app(root)) as client:
+        steps = client.get("/api/nodes/S1-P1-a").json()["steps"]
 
     assert [(s["action"], s["agent"], s["outcome"], s["to"], s["round"]) for s in steps] == [
         ("implement", "impl-1", "complete", "IMPLEMENTED", None),
@@ -728,11 +734,7 @@ def test_the_web_body_shows_each_step_who_ran_it_how_it_ended_and_what_it_record
         [{"kind": "reopened", "number": 1, "answer": None}],
     ]
     assert all(s["started"] <= s["ended"] for s in steps)
-    starts = [
-        f"h{e.id}"
-        for e in LedgerRepository(DatabaseManager(root / ".taskmanager")).events_of(["S1-P1-a"])[
-            "S1-P1-a"
-        ]
-        if e.command == "task start"
-    ]
+    with DatabaseManager(root / ".taskmanager") as db:
+        events = LedgerRepository(db).events_of(["S1-P1-a"])["S1-P1-a"]
+    starts = [f"h{e.id}" for e in events if e.command == "task start"]
     assert [s["start_id"] for s in steps] == starts

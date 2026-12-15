@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,7 +32,7 @@ from taskmanager.di.container import TaskManagerProvider, create_container
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import Operations
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import Stores, archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 
@@ -39,15 +40,20 @@ runner = CliRunner()
 
 
 def _set_status(root: Path, node_id: str, status: Status) -> None:
-    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
-    node = node_repo.get_node(node_id)
-    assert node is not None
-    node.status = status
-    node_repo.save_node(node)
+    with DatabaseManager(root / ".taskmanager") as db:
+        node_repo = NodeRepository(db)
+        node = node_repo.get_node(node_id)
+        assert node is not None
+        node.status = status
+        node_repo.save_node(node)
 
 
 def build_conditioned(root: Path) -> None:
-    ops = create_container(root).get(Operations)
+    with closing(create_container(root)) as container:
+        _build_conditioned(root, container.get(Operations))
+
+
+def _build_conditioned(root: Path, ops: Operations) -> None:
     for repo in ("api", "alpha", "zeta"):
         subprocess.run(["git", "init", "-q", str(root / repo)], check=True)
         ConfigStore(root).set(f"repos.{repo}.gates.main.command", "true")
@@ -122,16 +128,22 @@ def claimable(root: Path, plan: str, names: dict[str, bool]) -> list[str]:
 
 def build(root: Path, now: datetime) -> dict[str, Any]:
     """The estate document as the web builds it, at the clock `now`."""
-    container = make_container(TaskManagerProvider(root))
-    cache = container.get(CacheRepository)
-    ttl = ConfigStore(root).project().condition_ttl
-    assets = root / ".taskmanager" / "assets"
-    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
-    hot: Stores = (
-        view,
-        BodyRepos(container.get(NodeRepository), container.get(JobRepository), cache, ttl, assets),
-    )
-    return build_estate(hot, archive_stores(root, cache, ttl, assets), now)
+    with closing(make_container(TaskManagerProvider(root))) as container:
+        cache = container.get(CacheRepository)
+        ttl = ConfigStore(root).project().condition_ttl
+        assets = root / ".taskmanager" / "assets"
+        view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+        hot: Stores = (
+            view,
+            BodyRepos(
+                container.get(NodeRepository), container.get(JobRepository), cache, ttl, assets
+            ),
+        )
+        cold = archive_stores(root, cache, ttl, assets)
+        try:
+            return build_estate(hot, cold, now)
+        finally:
+            close_stores(cold)
 
 
 def wave_one(doc: dict[str, Any]) -> list[str]:
@@ -215,7 +227,8 @@ def test_a_lapsed_lease_nobody_swept_fills_no_slot_of_wave_one(three: Path) -> N
     root = three
     tasks = [f"S-P-{name}" for name in ("a", "b", "c")]
     tm(root, "task", "start", tasks[0], "--agent", "a0", "--session", "other")
-    (lease,) = RuntimeRepository(DatabaseManager(root / ".taskmanager")).list_leases()
+    with DatabaseManager(root / ".taskmanager") as db:
+        (lease,) = RuntimeRepository(db).list_leases()
     assert lease.ttl_seconds is not None
     lapsed = lease.last_heartbeat + timedelta(seconds=lease.ttl_seconds + 1)
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, initialised, quick_tm  # noqa: F401
@@ -31,7 +32,7 @@ def seeded(root: Path) -> None:
     initialised(root)
     for repo in ("api", "web"):
         (root / repo / ".git").mkdir(parents=True)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True, merge=Merge.SPEC)
     a = ops.add_task("a", plan, slug="a", merge=Merge.PARENT, requires=["figma"])
@@ -108,12 +109,12 @@ def test_tasks_a_spec_or_nothing_holds_export_and_restore_byte_identically(
     source = tmp_path / "source"
     source.mkdir()
     seeded(source)
-    importer = create_container(source).get(BulkImporter)
+    importer = closed_with_test(create_container(source)).get(BulkImporter)
     importer.import_dict(
         {"spec": {"id": "S2", "title": "T"}, "tasks": [{"id": "ST", "title": "t"}]}
     )
     importer.import_dict({"tasks": [{"id": "LONE", "title": "l", "depends_on": ["S1-P1-a"]}]})
-    ops = create_container(source).get(Operations)
+    ops = closed_with_test(create_container(source)).get(Operations)
     ops.set_dependencies("S1-P1-b", ["ST"], [])
 
     e1, e2 = tmp_path / "e1", tmp_path / "e2"
@@ -138,8 +139,8 @@ def merge_main_export(tmp_path: Path, marker: dict[str, object]) -> tuple[Path, 
     source = tmp_path / "source"
     source.mkdir()
     seeded(source)
-    create_container(source).get(Operations).add_decision("Q?", slug="D1")
-    importer = create_container(source).get(BulkImporter)
+    closed_with_test(create_container(source)).get(Operations).add_decision("Q?", slug="D1")
+    importer = closed_with_test(create_container(source)).get(BulkImporter)
     importer.import_dict({"tasks": [{"id": "LONE", "title": "l"}]})
     current = tmp_path / "current"
     assert runner.invoke(app, ["export", str(current), "-C", str(source)]).exit_code == 0
@@ -188,7 +189,9 @@ def test_restore_refuses_merge_main_in_a_current_export_and_writes_nothing(
     assert res.exit_code == 1
     # Rich wraps a long line at the terminal width.
     assert MERGE_REFUSAL in " ".join(res.output.split())
-    assert NodeRepository(DatabaseManager(fresh / ".taskmanager")).list_nodes() == []
+    assert (
+        NodeRepository(closed_with_test(DatabaseManager(fresh / ".taskmanager"))).list_nodes() == []
+    )
 
 
 def completed_spec_export(directory: Path, version: int, completed_at: str | None) -> None:
@@ -203,7 +206,7 @@ def completed_spec_export(directory: Path, version: int, completed_at: str | Non
 
 
 def archived_in(root: Path, now: datetime, hours: int = 72) -> frozenset[str]:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     nodes = NodeRepository(db)
     specs = nodes.list_nodes(kind=NodeKind.SPEC)
     return frozenset(archive_schedule(specs, LedgerRepository(db), now, hours).due)
@@ -386,4 +389,6 @@ def test_restore_refuses_an_export_file_that_is_not_a_mapping(tmp_path: Path) ->
         f"import refused, nothing written: {export / 'X.json'}: the document is not a mapping"
         in output
     )
-    assert NodeRepository(DatabaseManager(fresh / ".taskmanager")).list_nodes() == []
+    assert (
+        NodeRepository(closed_with_test(DatabaseManager(fresh / ".taskmanager"))).list_nodes() == []
+    )

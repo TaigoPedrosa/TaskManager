@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager import __version__
@@ -27,14 +28,14 @@ def _tm(root: Path, *args: str) -> Any:
 
 
 def _job(root: Path, node_id: str, state: JobState) -> str:
-    jobs = create_container(root).get(JobRepository)
+    jobs = closed_with_test(create_container(root)).get(JobRepository)
     return jobs.create(
         Job(kind=JobKind.LAND, node_id=node_id, repo=".", target="main", state=state)
     ).id
 
 
 def _lease(root: Path, node_id: str) -> None:
-    create_container(root).get(RuntimeRepository).acquire_lease(
+    closed_with_test(create_container(root)).get(RuntimeRepository).acquire_lease(
         Lease(
             task_id=node_id,
             agent_id="a1",
@@ -140,7 +141,7 @@ def test_run_list_shows_live_jobs_only(graph: Path) -> None:
 
 def _timed_landing(root: Path) -> str:
     """A landing that ran 45 s in a step, 723 s of it in the gate, and was parked afterwards."""
-    jobs = create_container(root).get(JobRepository)
+    jobs = closed_with_test(create_container(root)).get(JobRepository)
     start = datetime(2026, 1, 1, tzinfo=UTC)
     gate = PhasePart(name="gate_tip", started_at=start, seconds=723.0, ok=True)
     lock = PhasePart(name="lock_wait", started_at=start, seconds=3.0, ok=True, lock="branch")

@@ -29,7 +29,8 @@ def root(tmp_path: Path) -> Path:
 
 
 def decisions(root: Path) -> dict[str, dict[str, Any]]:
-    body = TestClient(create_app(root)).get("/api/estate").json()
+    with TestClient(create_app(root)) as client:
+        body = client.get("/api/estate").json()
     return {d["id"]: d for d in body["decisions"]}
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from claims_estate import archive_template, copy_estate
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -75,7 +76,7 @@ class Kit:
 
 
 def make_kit(root: Path, dims: int = DIMS) -> Kit:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     with db.get_state_connection() as conn:
         conn.execute("DROP TABLE vec_nodes")
         conn.execute(vec_nodes_sql(dims))

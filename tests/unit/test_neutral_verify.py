@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from click.testing import Result
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -44,7 +45,7 @@ def _task(estate: Path) -> None:
 
 
 def _node_repo(estate: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
 
 
 def _store_legacy(estate: Path, v_type: VerificationType) -> None:
@@ -93,12 +94,11 @@ def test_verify_add_with_a_retired_type_is_refused_naming_the_idiom(
 def test_web_post_with_a_retired_type_is_refused_naming_the_idiom(
     estate: Path, v_type: VerificationType
 ) -> None:
-    client = TestClient(create_app(estate))
-
-    res = client.post(
-        "/api/nodes/P-1/verifications",
-        json={"type": v_type, "target_path": "a.py", "expected_pattern": "f"},
-    )
+    with TestClient(create_app(estate)) as client:
+        res = client.post(
+            "/api/nodes/P-1/verifications",
+            json={"type": v_type, "target_path": "a.py", "expected_pattern": "f"},
+        )
 
     assert res.status_code == 400
     assert IDIOM in res.text.replace('\\"', '"')

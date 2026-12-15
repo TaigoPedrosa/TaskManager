@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from support.closing import closed_with_test
+
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Node, NodeRelation, NodeSection
 from taskmanager.db.connection import DatabaseManager
@@ -30,7 +32,7 @@ def seed(
     """One spec, `plans` plans of `tasks_per_plan` tasks each, every task with dependency edges
     to earlier tasks and four sections, all written in one transaction."""
     rng = random.Random(seed)
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     db.init_all()
     node_repo = NodeRepository(db)
 
@@ -85,7 +87,7 @@ def seed(
 
 
 def open_repo(root: Path) -> NodeRepository:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     db.init_all()
     return NodeRepository(db)
 

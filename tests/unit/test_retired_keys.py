@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -24,7 +25,7 @@ def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
 
 
 def repo(root: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(root / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
 
 
 def plan_of(task: dict) -> dict:

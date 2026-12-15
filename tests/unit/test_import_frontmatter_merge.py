@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -32,7 +33,7 @@ def _import(root: Path, frontmatter: dict[str, Any]) -> None:
 
 
 def _frontmatter(root: Path) -> dict[str, Any]:
-    node = NodeRepository(DatabaseManager(root / ".taskmanager")).get_node("S")
+    node = NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager"))).get_node("S")
     assert node is not None
     return node.frontmatter
 
@@ -60,7 +61,7 @@ def test_a_named_key_replaces_and_null_removes(estate: Path) -> None:
 
 def test_a_restore_stores_the_frontmatter_exactly(estate: Path) -> None:
     root = _specced(estate)
-    repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
+    repo = NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     BulkImporter(repo).restore(
         [{"spec": {"id": "S", "title": "x", "frontmatter": {"commit": {".": "c"}}}}]
     )

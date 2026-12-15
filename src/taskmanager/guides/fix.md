@@ -17,10 +17,10 @@ tm render <node-id> --view subagent
 tm finding list <node-id> --open --yaml
 ```
 
-The first prints the brief: what the node must do as it stands now, with earlier steps' notes; the second, the findings you answer.
+The first prints the brief: what the node must do now, with earlier steps' notes; the second, the findings you answer.
 
 - The brief's `decisions:` lists each answered decision this node or an ancestor waited on; an answer rules as the brief does.
-- `at: landing` is a failed landing: the branch, merged into its base (`based on` in your prompt), failed a verification or the repository's gate (its configured test command) on this node's account, whichever file the failing test is in, or the agent resolving the merge blamed this node's change.
+- `at: landing` is a failed landing: the branch, merged into its base (`based on` in your prompt), failed a verification or the repository's gate on this node's account, in any file, or the agent resolving the merge blamed this node's change. The finding names the job log holding the full output; `tm job log <job> --run verify` prints it.
 - A finding a re-review reopened looks new here, with the fix that failed it still on the branch: before disputing any finding as no longer reproducing, read `git log <base>..HEAD` and the brief's `investigation:` notes for what was tried.
 - A plan or spec fixes, on its own branch, the children's open findings its brief lists and answers each with `tm finding close|dispute <child-id> <n>`.
 
@@ -28,7 +28,7 @@ A task's claim brings its branch up to its base first. A container's fix, when a
 
 ## 3. Answer every finding
 
-A fix lands unread, except that a sensitive node's, and any node's that disputes a blocking finding, is re-reviewed on your answers alone: its rejection fails the node, its one investigation is followed by one more fix and re-review, and a second rejection is the owner's. So the branch gains only what the findings, the verifications its landing runs and a test the branch itself turned red need: another defect you see is a note (§5).
+A fix lands unread, except a sensitive node's, and any node's that disputes a blocking finding, which is re-reviewed on your answers alone: its rejection fails the node, its one investigation is followed by one more fix and re-review, and a second rejection is the owner's. So the branch gains only what the findings, the verifications its landing runs and a test the branch itself turned red need: another defect you see is a note (§5).
 
 - **Close** what holds: fix it, commit, then `tm finding close <node-id> <n> --agent <name> --token <token> --commit <sha>`. tm refuses the tip the finding was filed against or an ancestor of it.
 - **Dispute** what the code or the brief refutes, or what no longer reproduces, and leave the code: `tm finding dispute <node-id> <n> --agent <name> --token <token> --evidence "<what was read or run>"`. One `--evidence` holds it all, for a reviewer with no brief: the brief's line or the decision's answer quoted, and for something claimed absent the search and its range.
@@ -38,7 +38,7 @@ Every behaviour a fix changes is held by a test that runs the code (reading sour
 
 A fix changes only paths in its node's `declared_files`: declare another before editing it with `tm task declare <node-id> --add <path> --agent <name> --token <token>`, refused naming a task that declares it (release on that node, §6).
 
-The claim's `uncommitted:` lists paths an earlier step left changed: commit one only when a finding needs it. Never rewrite or push the branch, or merge it into another: answers name its commits, and tm lands it.
+The claim's `uncommitted:` lists paths an earlier step left changed: commit one only when a finding needs it. Never rewrite, push or merge the branch into another: answers name its commits, and tm lands it.
 
 ## 4. Prove it
 

@@ -5,7 +5,13 @@ from typing import Annotated
 import typer
 
 from taskmanager.cli.app import gate_app
-from taskmanager.cli.common import _get_root, _refuse_pre_lifecycle, _refusing, _stderr
+from taskmanager.cli.common import (
+    _close_on_exit,
+    _get_root,
+    _refuse_pre_lifecycle,
+    _refusing,
+    _stderr,
+)
 from taskmanager.engine.landing import Landing
 
 
@@ -23,6 +29,7 @@ def gate_run(
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     landing = Landing.open(root)
+    _close_on_exit(landing.claims.close)
     with _refusing():
         run, sha = landing.prove(spec, repo, ref)
     ran = "unknown" if run.tests_ran is None else str(run.tests_ran)

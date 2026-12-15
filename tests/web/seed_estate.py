@@ -30,7 +30,7 @@ from unittest.mock import patch
 import typer.main
 import yaml
 from click.testing import CliRunner, Result
-from dishka import make_container
+from dishka import Container, make_container
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -50,7 +50,7 @@ from taskmanager.engine.command import CommandJobs
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.landing import Landing
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
@@ -60,6 +60,16 @@ VARIANTS = ("empty", "full", "overflow", "waitcycle")
 # still implementing outlasts any seed and read.
 LEASE_SECONDS = 600
 LANDED_OVERFLOW = 22
+
+
+@contextmanager
+def store(root: Path) -> Iterator[Container]:
+    container = make_container(TaskManagerProvider(root))
+    try:
+        yield container
+    finally:
+        container.close()
+
 
 runner = CliRunner()
 # Typer's own runner rebuilds the click command tree on every `invoke`.
@@ -121,12 +131,18 @@ class Seed:
     def prove(self, node: str) -> None:
         """Records the red that proves each of `node`'s rows, straight through the store, so
         the seeded history holds no event for it."""
-        checked(make_container(TaskManagerProvider(self.root)).get(NodeRepository), node)
+        with store(self.root) as container:
+            checked(container.get(NodeRepository), node)
 
     def _write_declared(self, node: str, files: list[str] | None) -> list[str] | None:
         """Sets `node`'s declared files straight through the store, with no ledger event, so the
         seeded history is the one the CLI wrote; returns what it held."""
-        nodes = make_container(TaskManagerProvider(self.root)).get(NodeRepository)
+        with store(self.root) as container:
+            return self._declare(container.get(NodeRepository), node, files)
+
+    def _declare(
+        self, nodes: NodeRepository, node: str, files: list[str] | None
+    ) -> list[str] | None:
         stored = nodes.get_node(node)
         assert stored is not None
         before = stored.frontmatter.get("declared_files")
@@ -195,8 +211,10 @@ class Seed:
     def detached(self, node: str, *argv: str) -> str:
         """`argv` run under `node`'s step as `tm task heartbeat --detach` runs it; its job id.
         The claim's flags go before `--`: after it, they would be the command's."""
-        db = make_container(TaskManagerProvider(self.root)).get(DatabaseManager)
-        with db.get_state_connection() as conn:
+        with (
+            store(self.root) as container,
+            container.get(DatabaseManager).get_state_connection() as conn,
+        ):
             agent, token = conn.execute(
                 "SELECT agent_id, token FROM leases WHERE task_id = ?", (node,)
             ).fetchone()
@@ -210,8 +228,13 @@ class Seed:
 
     def settled(self, job: str) -> None:
         """Runs the landing `job` to the state it stops in."""
-        Landing.open(self.root).run(job)
-        found = make_container(TaskManagerProvider(self.root)).get(JobRepository).get(job)
+        landing = Landing.open(self.root)
+        try:
+            landing.run(job)
+        finally:
+            landing.claims.close()
+        with store(self.root) as container:
+            found = container.get(JobRepository).get(job)
         assert found is not None and found.state != JobState.RUNNING, job
 
 
@@ -486,31 +509,35 @@ def seed(root: Path, variant: str) -> None:
 def lapse(root: Path, node: str, seconds: int) -> None:
     """Backdate a lease's heartbeat, so its run reads held however fast the seed ran. The age
     stays under the lease row's own TTL, so no sweep deletes it."""
-    db = make_container(TaskManagerProvider(root)).get(DatabaseManager)
     beat = to_db_timestamp(datetime.now(tz=UTC) - timedelta(seconds=seconds))
-    with db.get_state_connection() as conn:
-        conn.execute("UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (beat, node))
-        db.spec_commit(conn)
+    with store(root) as container:
+        db = container.get(DatabaseManager)
+        with db.get_state_connection() as conn:
+            conn.execute("UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (beat, node))
+            db.spec_commit(conn)
 
 
 def document(root: Path) -> dict[str, Any]:
     """The estate, every event and the body of every node in both stores, as `STATIC_DATA`."""
-    container = make_container(TaskManagerProvider(root))
-    nodes = container.get(NodeRepository)
-    jobs = container.get(JobRepository)
-    cache = container.get(CacheRepository)
-    ttl = ConfigStore(root).project().condition_ttl
-    assets = root / ".taskmanager" / "assets"
-    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
-    hot: Stores = (view, BodyRepos(nodes, jobs, cache, ttl, assets))
-    cold = archive_stores(root, cache, ttl, assets)
-    estate = build_estate(hot, cold, datetime.now(tz=UTC))
-    ids = list(estate["nodes"])
-    return {
-        "estate": estate,
-        "events": events_in(Window(), hot, cold),
-        "bodies": bodies_with_archive(view, hot[1], ids, lambda: cold),
-    }
+    with store(root) as container:
+        nodes = container.get(NodeRepository)
+        jobs = container.get(JobRepository)
+        cache = container.get(CacheRepository)
+        ttl = ConfigStore(root).project().condition_ttl
+        assets = root / ".taskmanager" / "assets"
+        view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+        hot: Stores = (view, BodyRepos(nodes, jobs, cache, ttl, assets))
+        cold = archive_stores(root, cache, ttl, assets)
+        try:
+            estate = build_estate(hot, cold, datetime.now(tz=UTC))
+            ids = list(estate["nodes"])
+            return {
+                "estate": estate,
+                "events": events_in(Window(), hot, cold),
+                "bodies": bodies_with_archive(view, hot[1], ids, lambda: cold),
+            }
+        finally:
+            close_stores(cold)
 
 
 def scratch() -> Path:

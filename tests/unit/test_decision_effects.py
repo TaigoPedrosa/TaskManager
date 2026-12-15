@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Lease, Node, NodeRelation
@@ -23,7 +24,7 @@ from taskmanager.engine.verification import VerificationEngine
 
 class Kit:
     def __init__(self, root: Path) -> None:
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         self.nodes = NodeRepository(db)
         self.runtime = RuntimeRepository(db)
         self.jobs = JobRepository(db)

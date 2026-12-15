@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from support.closing import closed_with_test
 
 from integration import test_web_ws_seam as seam
 from taskmanager.core.models import Job, JobPhase
@@ -34,7 +35,7 @@ def land_job(ident: str = "land-1") -> Job:
 
 
 def jobs_of(live: Live) -> JobRepository:
-    return create_container(live.root).get(JobRepository)
+    return closed_with_test(create_container(live.root)).get(JobRepository)
 
 
 def grow(jobs: JobRepository, ident: str, step: str) -> None:

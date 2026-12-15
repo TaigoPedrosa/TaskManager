@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, make_estate, unsynced  # noqa: F401
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app, main
@@ -35,9 +36,9 @@ def write_lock(root: Path) -> Iterator[None]:
 def test_every_state_connection_waits_the_configured_busy_timeout(tmp_path: Path) -> None:
     root = make_estate(tmp_path).nodes.db.dir.parent
 
-    assert busy_timeout(DatabaseManager(root / ".taskmanager")) == 60000
+    assert busy_timeout(closed_with_test(DatabaseManager(root / ".taskmanager"))) == 60000
     ConfigStore(root).set("db.busy_timeout", "45")
-    fresh = DatabaseManager(root / ".taskmanager")
+    fresh = closed_with_test(DatabaseManager(root / ".taskmanager"))
     assert busy_timeout(fresh) == 45000
     plain = fresh._plain_connection()
     assert plain.execute("PRAGMA busy_timeout").fetchone()[0] == 45000
@@ -48,7 +49,7 @@ def test_a_stored_config_that_does_not_read_leaves_the_default_wait(tmp_path: Pa
     root = make_estate(tmp_path).nodes.db.dir.parent
     (root / ".taskmanager" / "config.yaml").write_text("db:\n  busy_timeout: -1\n")
 
-    assert DatabaseManager(root / ".taskmanager").busy_timeout == 60
+    assert closed_with_test(DatabaseManager(root / ".taskmanager")).busy_timeout == 60
 
 
 def test_a_command_that_times_out_on_the_write_lock_exits_75_with_one_line(
@@ -99,7 +100,7 @@ def test_a_claim_refused_busy_writes_nothing(tmp_path: Path) -> None:
 
     assert isinstance(done.exception, sqlite3.OperationalError)
     assert "database is locked" in str(done.exception)
-    with DatabaseManager(root / ".taskmanager").get_state_connection() as after:
+    with closed_with_test(DatabaseManager(root / ".taskmanager")).get_state_connection() as after:
         leases = after.execute("SELECT count(*) FROM leases").fetchone()[0]
         jobs = after.execute("SELECT count(*) FROM jobs").fetchone()[0]
         node = after.execute("SELECT status FROM nodes WHERE id = 'T1'").fetchone()

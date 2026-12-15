@@ -31,7 +31,7 @@ test('a command its step runs detached is a running command job on the step, wit
   const [job] = jobs;
   assert.deepEqual([job.kind, job.state, job.step], ['command', 'running', 'implement']);
   assert.deepEqual(job.result.command, RUN);
-  assert.deepEqual(Object.keys(job.result).sort(), ['command', 'cwd']);
+  assert.deepEqual(Object.keys(job.result).sort(), ['command']);
 });
 
 test('Held by draws a running command next to the lease it runs under, its job id as the tip', async () => {

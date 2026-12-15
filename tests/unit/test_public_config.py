@@ -1,6 +1,7 @@
 """Gate config set key by key, and landing and claim failures that name what to do."""
 
 import shutil
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -351,7 +352,8 @@ def test_a_task_in_the_repository_at_the_tm_root_is_cut_at_its_id(
     root = make_repo(tmp_path / "solo", "solo")
     shutil.copytree(estate / ".taskmanager", root / ".taskmanager")
     ConfigStore(root).path.unlink()
-    add(Claims.open(root, ProjectConfig()), "SOLO-A", repo=".")
+    with closing(Claims.open(root, ProjectConfig())) as claims:
+        add(claims, "SOLO-A", repo=".")
     assert tm(root, "config", "set", "repos...gates.main.command", "true")[0] == 0
     assert tm(root, "config", "set", "repos...gates.main.failing_pattern", r"^(FAIL \S+)$")[0] == 0
 

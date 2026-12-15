@@ -273,8 +273,13 @@ def db_migrate(
     leases are kept; a land or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
-    db = DatabaseManager(root / ".taskmanager")
     config = ConfigStore(root)
+    _migrate_hot(root, DatabaseManager(root / ".taskmanager"), config)
+    if archive_path(root).exists():
+        _migrate_archive(root, config)
+
+
+def _migrate_hot(root: Path, db: DatabaseManager, config: ConfigStore) -> None:
     with _user_errors():
         # Before the migration: a config.yaml it cannot rewrite refuses it with nothing changed.
         config.check_migrated()
@@ -307,9 +312,11 @@ def db_migrate(
         print("state.db holds every state step: nothing to migrate")
     else:
         print(_migrated_line("state.db", found, db))
-    refused = refused_rows(read_graph(db))
-    # The read leaves a WAL beside state.db until its connections close.
-    db.close()
+    try:
+        refused = refused_rows(read_graph(db))
+    finally:
+        # The read leaves a WAL beside state.db until its connections close.
+        db.close()
     for line in [*_step_lines("state.db", db), *db.migrated, *stripped, *refused]:
         print(escape(line))
     if rewritten:
@@ -327,10 +334,15 @@ def db_migrate(
                 f"tm web (pid {web['pid']}) may still run the code it started with: "
                 f"`tm web stop -C {root}`, then `{_web_restart_command(web['url'], root)}`"
             )
-    if not archive_path(root).exists():
-        return
+
+
+def _migrate_archive(root: Path, config: ConfigStore) -> None:
     # archive.db holds the state schema too, and reading it refuses any other version.
-    archive = DatabaseManager(root / ".taskmanager")
+    with DatabaseManager(root / ".taskmanager") as archive:
+        _migrate_archive_db(root, archive, config)
+
+
+def _migrate_archive_db(root: Path, archive: DatabaseManager, config: ConfigStore) -> None:
     archive.state_db = archive_path(root)
     archive_stripped: list[str] = []
 

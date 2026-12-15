@@ -76,7 +76,8 @@ def got(root: Path) -> dict[str, Any]:
 
 
 def body_node(root: Path) -> dict[str, Any]:
-    node: dict[str, Any] = TestClient(create_app(root)).get(f"/api/nodes/{TASK}").json()["node"]
+    with TestClient(create_app(root)) as client:
+        node: dict[str, Any] = client.get(f"/api/nodes/{TASK}").json()["node"]
     return node
 
 

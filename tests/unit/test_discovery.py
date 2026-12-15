@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 import yaml
 from lifecycle_estate import add, gated, stored
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Job, Lease
@@ -21,7 +22,7 @@ def open_estate(root: Path, config: ProjectConfig) -> Claims:
     (root / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(config.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(root, config)
+    return closed_with_test(Claims.open(root, config))
 
 
 def batch(claims: Claims, **args: Any) -> dict[str, Any]:

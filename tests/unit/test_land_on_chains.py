@@ -181,7 +181,8 @@ def doc(spec: str, land_on: str | None = None, **task: Any) -> str:
 
 
 def dependencies(root: Path, node_id: str) -> list[str]:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_dependencies(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_dependencies(node_id)
 
 
 @pytest.fixture
@@ -205,7 +206,8 @@ def test_import_refuses_an_edge_to_a_node_on_another_target_and_writes_nothing(
 
     assert code == 1
     assert "C-P-a: depends on A-P-a, which lands on release/x, but C-P-a lands on main" in output
-    assert NodeRepository(DatabaseManager(root / ".taskmanager")).get_node("C") is None
+    with DatabaseManager(root / ".taskmanager") as db:
+        assert NodeRepository(db).get_node("C") is None
 
 
 def test_import_takes_an_edge_to_a_node_on_the_same_target(root: Path) -> None:
@@ -224,9 +226,8 @@ def test_task_depends_refuses_an_edge_to_a_node_on_another_target(root: Path) ->
 
 
 def test_web_dependency_route_refuses_an_edge_to_a_node_on_another_target(root: Path) -> None:
-    client = TestClient(create_app(root))
-
-    response = client.post("/api/nodes/B-P-a/dependencies", json={"add": [{"id": "A-P-a"}]})
+    with TestClient(create_app(root)) as client:
+        response = client.post("/api/nodes/B-P-a/dependencies", json={"add": [{"id": "A-P-a"}]})
 
     assert response.status_code == 409
     assert CROSSED in response.json()["detail"]

@@ -1,18 +1,15 @@
 """`build_estate` over a throwaway estate: its nodes, runs and decisions read from the hot and
 archive stores and the repository's git, and every step placed on one wave numbering."""
 
-import atexit
 import gc
 import logging
 import shutil
 import sqlite3
 import subprocess
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from lifecycle_estate import commit, gated, git, make_repo, push_main
+from support.closing import closed_with_test
 from support.durations import shared
 from support.proofs import checked
 from support.repos import template
@@ -71,7 +69,7 @@ from taskmanager.engine.decisions import DecisionAnswer, DecisionData, DecisionO
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import estate
 from taskmanager.web.app import create_app
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import EstateError, build_estate
 
@@ -98,15 +96,25 @@ def unsynced() -> Generator[None]:
         patch.undo()
 
 
-@cache
-def stores() -> Path:
-    """The databases `init_all` writes and the archive's, built once per process."""
+_BUILT: dict[str, Path] = {}
+
+
+def stores(factory: pytest.TempPathFactory | None = None) -> Path:
+    """The databases `init_all` writes and the archive's, built once per process under the run's
+    base temp directory; the first call hands the factory."""
+    if "stores" not in _BUILT:
+        assert factory is not None, "fast_templates builds the stores first"
+        _BUILT["stores"] = _build_stores(factory)
+    return _BUILT["stores"]
+
+
+def _build_stores(factory: pytest.TempPathFactory) -> Path:
     with shared():
-        root = Path(tempfile.mkdtemp(prefix="tm-stores-"))
-        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        root = factory.mktemp("stores")
         tm_dir = root / ".taskmanager"
         tm_dir.mkdir()
-        DatabaseManager(tm_dir).init_all()
+        with DatabaseManager(tm_dir) as manager:
+            manager.init_all()
         _ensure_archive(root)
         # A connection left open would checkpoint into the template when it is collected.
         gc.collect()
@@ -122,11 +130,11 @@ def copy_stores(tm_dir: Path, *, archive: bool = False) -> None:
 
 
 @pytest.fixture(autouse=True, scope="module")
-def fast_templates() -> Generator[None]:
+def fast_templates(tmp_path_factory: pytest.TempPathFactory) -> Generator[None]:
     """Builds the estate and repository templates under the module's own cost, not the first
     test's, and runs the module without waiting on the disk."""
     with unsynced():
-        stores()
+        stores(tmp_path_factory)
         template()
         yield
 
@@ -147,7 +155,7 @@ def make_estate(
     (root / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(root, cfg)
+    return closed_with_test(Claims.open(root, cfg))
 
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -295,7 +303,11 @@ class Estate:
             DisplayView(builder, cache, 300),
             BodyRepos(self.claims.nodes, jobs, cache, 300, assets),
         )
-        return build_estate(hot, archive_stores(self.root, cache, 300, assets), now)
+        cold = archive_stores(self.root, cache, 300, assets)
+        try:
+            return build_estate(hot, cold, now)
+        finally:
+            close_stores(cold)
 
 
 def sched(doc: dict[str, Any], node_id: str) -> list[list[Any]]:

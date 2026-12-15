@@ -89,14 +89,16 @@ def by_task_add(root: Path, fields: dict[str, Any]) -> tuple[int, str]:
 
 
 def by_api(root: Path, fields: dict[str, Any]) -> tuple[int, str]:
-    response = TestClient(create_app(root)).post(
-        "/api/tasks", json={"title": "c", "plan": "S-P", "slug": "c", **fields}
-    )
+    with TestClient(create_app(root)) as client:
+        response = client.post(
+            "/api/tasks", json={"title": "c", "plan": "S-P", "slug": "c", **fields}
+        )
     return response.status_code, response.json().get("detail", "")
 
 
 def child(root: Path) -> Node | None:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_node("S-P-c")
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_node("S-P-c")
 
 
 @pytest.fixture
@@ -300,9 +302,8 @@ def test_a_landed_plan_with_review_off_refuses_a_reset_to_landed_on_the_cli_and_
     claims, estate = landed_plan(templates, tmp_path, reviewed=False)
 
     code, output = tm(estate, "task", "reset", "S-P", "--to", "LANDED", "--note", "repair")
-    response = TestClient(create_app(estate)).post(
-        "/api/nodes/S-P/reset", json={"note": "repair", "to": "LANDED"}
-    )
+    with TestClient(create_app(estate)) as client:
+        response = client.post("/api/nodes/S-P/reset", json={"note": "repair", "to": "LANDED"})
 
     assert (code, REVIEW_OFF_AT_LANDED in output) == (1, True), output
     assert (response.status_code, response.json()["detail"]) == (400, REVIEW_OFF_AT_LANDED)
@@ -314,7 +315,8 @@ def by_update(estate: Path) -> tuple[int, str]:
 
 
 def by_patch(estate: Path) -> tuple[int, str]:
-    response = TestClient(create_app(estate)).patch("/api/nodes/S-P", json=UNREVIEWED)
+    with TestClient(create_app(estate)) as client:
+        response = client.patch("/api/nodes/S-P", json=UNREVIEWED)
     return response.status_code, response.json().get("detail", "")
 
 
@@ -400,7 +402,8 @@ def test_a_landed_container_names_its_backup_branch(templates: Templates, tmp_pa
     claims, estate = landed_plan(templates, tmp_path, reviewed=True)
 
     code, output = tm(estate, "task", "get", "S-P", "--json")
-    body = TestClient(create_app(estate)).get("/api/nodes/S-P").json()
+    with TestClient(create_app(estate)) as client:
+        body = client.get("/api/nodes/S-P").json()
     child_code, child_output = tm(estate, "task", "get", "S-P-A", "--json")
 
     assert code == 0 and child_code == 0, (output, child_output)
@@ -420,7 +423,8 @@ def backup_of(estate: Path, node_id: str) -> tuple[str | None, str, dict[str, An
     sends, and that body's node part."""
     code, output = tm(estate, "task", "get", node_id, "--json")
     assert code == 0, output
-    body = TestClient(create_app(estate)).get(f"/api/nodes/{node_id}").json()
+    with TestClient(create_app(estate)) as client:
+        body = client.get(f"/api/nodes/{node_id}").json()
     return json.loads(output)["backup"], web_merge(body), body["node"]
 
 

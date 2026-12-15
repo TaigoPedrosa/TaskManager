@@ -4,6 +4,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 import taskmanager
 from taskmanager.core.enums import NodeKind
@@ -23,7 +24,7 @@ PRE_LIFECYCLE = (
 
 
 def _fresh(tmp_path: Path) -> DatabaseManager:
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     db.init_all()
     return db
 
@@ -88,7 +89,7 @@ def test_a_fresh_archive_holds_the_baseline_with_every_step_beside_its_own_table
     tmp_path: Path,
 ) -> None:
     db = _fresh(tmp_path)
-    archived_repo(tmp_path)
+    closed_with_test(archived_repo(tmp_path).db)
     shared = (
         "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
         "AND name NOT LIKE 'vec_nodes%' AND name NOT IN ('ledger_events', 'idx_ledger_target', "
@@ -118,7 +119,7 @@ def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(estate: Path, name:
 
 
 def test_a_tombstoned_directory_opens_as_the_new_estate(estate: Path) -> None:
-    again = DatabaseManager(estate / ".taskmanager")
+    again = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     assert not again.is_pre_lifecycle()
     assert again.is_initialized()
 
@@ -138,7 +139,7 @@ def test_a_pre_lifecycle_estate_refuses_every_open_with_the_archive_instruction(
 ) -> None:
     tm_dir = tmp_path / ".taskmanager"
     before = _old_estate(tm_dir)
-    db = DatabaseManager(tm_dir)
+    db = closed_with_test(DatabaseManager(tm_dir))
     with pytest.raises(PreLifecycleEstate) as refused:
         call(db)
     assert str(refused.value) == PRE_LIFECYCLE
@@ -157,7 +158,7 @@ def test_archive_moves_the_old_estate_intact_and_a_fresh_init_follows(tmp_path: 
     assert re.fullmatch(r"archive-\d{8}T\d{12}Z", archive.name)
     assert {n: (archive / n).read_bytes() for n in before} == before
     assert (tm_dir / "config.yaml").read_text(encoding="utf-8") == "lease_ttl: 60\n"
-    db = DatabaseManager(tm_dir)
+    db = closed_with_test(DatabaseManager(tm_dir))
     db.init_all()
     assert NodeRepository(db).list_nodes() == []
 

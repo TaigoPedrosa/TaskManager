@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from support.owned import owned_args
 from typer.testing import CliRunner, Result
 
@@ -110,7 +111,9 @@ def test_a_task_lands_only_after_its_row_was_seen_red_and_passes_at_the_tip(root
     before = git(root / "core", "rev-parse", step["base"])
     landing = start(root)[1]
     assert landing["action"] == "merge"
-    Landing.open(root).run(landing["job"])
+    lander = Landing.open(root)
+    closed_with_test(lander.claims)
+    lander.run(landing["job"])
     doc = json.loads(ok(root, "task", "get", NODE, "--json").stdout)
     assert doc["status"] == "COMPLETED"
     assert (root / LOG).read_text().splitlines()[-1] == before

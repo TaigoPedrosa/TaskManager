@@ -1,6 +1,7 @@
 import subprocess
 from pathlib import Path
 
+from support.closing import closed_with_test
 from taskmanager.core.status import Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
@@ -92,7 +93,7 @@ def owned_args(root, args: tuple[str, ...]) -> tuple[str, ...]:
 
     if tuple(args[:2]) not in _OWNED or len(args) < 3 or "--token" in args:
         return args
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     node_id = args[2]
     if args[:2] == ("job", "resume"):
         job = claims.jobs.get(node_id)

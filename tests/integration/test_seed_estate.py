@@ -1,3 +1,4 @@
+import gc
 import importlib.util
 import json
 import os
@@ -269,6 +270,9 @@ def test_a_seed_whose_archive_of_old_fails_stops_and_names_it(
     with pytest.raises(RuntimeError, match=r"archive OLD: .*database is locked"):
         module.seed(tmp_path, "full")
 
+    # The seed's CLI runs leave connections in reference cycles until a collection.
+    gc.collect()
+
 
 def test_the_seed_archives_old_while_no_landing_job_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -278,8 +282,7 @@ def test_the_seed_archives_old_while_no_landing_job_runs(
     live: list[list[str]] = []
 
     def watched(root: Path, spec: str) -> None:
-        db = module.DatabaseManager(root / ".taskmanager")
-        with db.get_state_connection() as conn:
+        with module.DatabaseManager(root / ".taskmanager") as db, db.get_state_connection() as conn:
             rows = conn.execute(
                 "SELECT id FROM jobs WHERE state = ?", (module.JobState.RUNNING.value,)
             ).fetchall()
@@ -289,5 +292,6 @@ def test_the_seed_archives_old_while_no_landing_job_runs(
     monkeypatch.setattr(module, "archive_spec", watched)
 
     module.seed(tmp_path, "full")
+    gc.collect()
 
     assert live == [[]]

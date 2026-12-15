@@ -191,8 +191,11 @@ def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrat
     schema_9_estate(tmp_path)
     tm_dir = tmp_path / ".taskmanager"
     before = _dump(tm_dir / "state.db")
-    with pytest.raises(StateSchemaTooOld, match="state.db is schema 9; run `tm db migrate`"):
-        NodeRepository(DatabaseManager(tm_dir)).list_nodes()
+    with (
+        pytest.raises(StateSchemaTooOld, match="state.db is schema 9; run `tm db migrate`"),
+        DatabaseManager(tm_dir) as db,
+    ):
+        NodeRepository(db).list_nodes()
     assert _dump(tm_dir / "state.db") == before
 
     result = runner.invoke(app, ["db", "migrate", "--path", str(tmp_path)])
@@ -202,12 +205,13 @@ def test_a_schema_9_estate_is_refused_until_tm_db_migrate_backs_it_up_and_migrat
     said = " ".join(result.output.split())
     assert f"Migrated state.db from schema 9; the copy from before is {backup}" in said
     assert _dump(backup) == before
-    assert NodeRepository(DatabaseManager(tm_dir)).get_node("EVERY").acceptable_models == [
-        "light",
-        "standard",
-        "strong",
-        "gpt-6.1-sol",
-    ]
+    with DatabaseManager(tm_dir) as migrated:
+        assert NodeRepository(migrated).get_node("EVERY").acceptable_models == [
+            "light",
+            "standard",
+            "strong",
+            "gpt-6.1-sol",
+        ]
 
 
 def test_tm_db_migrate_rewrites_the_archive_the_same_way(tmp_path: Path) -> None:
@@ -219,7 +223,9 @@ def test_tm_db_migrate_rewrites_the_archive_the_same_way(tmp_path: Path) -> None
     backup = tmp_path / ".taskmanager" / "archive.db.schema9.bak"
     said = " ".join(result.output.split())
     assert f"Migrated archive.db from schema 9; the copy from before is {backup}" in said
-    archived = {n.id: n for n in archived_repo(tmp_path).list_nodes()}
+    cold = archived_repo(tmp_path)
+    with cold.db:
+        archived = {n.id: n for n in cold.list_nodes()}
     assert {
         node_id: (
             archived[f"OLD-{node_id}"].acceptable_models,
@@ -239,8 +245,11 @@ def test_a_failure_after_the_rewrite_rolls_it_back_with_the_version_bump(
     def failing(found: int) -> None:
         raise RuntimeError("the config rewrite failed")
 
-    with pytest.raises(RuntimeError, match="the config rewrite failed"):
-        DatabaseManager(tmp_path / ".taskmanager").migrate_state(before_commit=failing)
+    with (
+        pytest.raises(RuntimeError, match="the config rewrite failed"),
+        DatabaseManager(tmp_path / ".taskmanager") as db,
+    ):
+        db.migrate_state(before_commit=failing)
 
     assert _dump(state_db) == before
     conn = sqlite3.connect(state_db)

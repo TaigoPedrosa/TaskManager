@@ -47,7 +47,7 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.engine.verification import VerificationEngine
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos, build_bodies
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -95,7 +95,8 @@ def check(claims: Claims, node_id: str, target: str) -> NodeVerification:
 
 
 def results(root: Path, node_id: str) -> list[VerificationRecord]:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_verification_results(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_verification_results(node_id)
 
 
 def listed(root: Path, node_id: str) -> list[dict[str, Any]]:
@@ -118,11 +119,11 @@ def record(node_id: str, key: str, **fields: Any) -> VerificationRecord:
 
 
 def bodies(root: Path, ids: list[str]) -> dict[str, dict[str, Any]]:
-    db = DatabaseManager(root / ".taskmanager")
-    nodes, jobs, cache = NodeRepository(db), JobRepository(db), CacheRepository(db)
-    view = DisplayView(SnapshotBuilder(nodes, RuntimeRepository(db), jobs), cache, 300)
-    assets = db.taskmanager_dir / "assets"
-    return build_bodies(view, ids, repos=BodyRepos(nodes, jobs, cache, 300, assets))
+    with DatabaseManager(root / ".taskmanager") as db:
+        nodes, jobs, cache = NodeRepository(db), JobRepository(db), CacheRepository(db)
+        view = DisplayView(SnapshotBuilder(nodes, RuntimeRepository(db), jobs), cache, 300)
+        assets = db.taskmanager_dir / "assets"
+        return build_bodies(view, ids, repos=BodyRepos(nodes, jobs, cache, 300, assets))
 
 
 # -- what a run writes ------------------------------------------------------------------------
@@ -491,9 +492,12 @@ def test_results_move_with_their_spec_into_the_archive_and_back(tmp_path: Path) 
     archive_spec(root, "Z")
 
     assert results(root, "Z-T") == []
-    db = DatabaseManager(root / ".taskmanager")
-    view, repos = archive_stores(root, CacheRepository(db), 300, db.taskmanager_dir / "assets")
-    [cold] = build_bodies(view, ["Z-T"], repos=repos)["Z-T"]["verifications"]
+    with DatabaseManager(root / ".taskmanager") as db:
+        stores = archive_stores(root, CacheRepository(db), 300, db.taskmanager_dir / "assets")
+        try:
+            [cold] = build_bodies(stores[0], ["Z-T"], repos=stores[1])["Z-T"]["verifications"]
+        finally:
+            close_stores(stores)
     assert cold["last"] == before[0].last()
 
     unarchive_spec(root, "Z")

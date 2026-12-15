@@ -401,17 +401,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     # A condition stored by a tm that named neither flag read only `main`, on its remote.
     remote = args.remote or (not args.local and args.target == "main")
-    cache = CacheRepository(DatabaseManager(args.root / ".taskmanager"))
-    cleared = red_target_cleared(
-        cache,
-        args.root / args.repo,
-        args.repo,
-        args.sha,
-        args.template_hash,
-        args.target,
-        remote=remote,
-        remote_name=ConfigStore(args.root).branches().remote(args.repo),
-    )
+    with DatabaseManager(args.root / ".taskmanager") as db:
+        cleared = red_target_cleared(
+            CacheRepository(db),
+            args.root / args.repo,
+            args.repo,
+            args.sha,
+            args.template_hash,
+            args.target,
+            remote=remote,
+            remote_name=ConfigStore(args.root).branches().remote(args.repo),
+        )
     return 0 if cleared else 1
 
 

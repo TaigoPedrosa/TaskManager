@@ -7,6 +7,7 @@ import os
 import shutil
 import signal
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def estate(with_decision: Path, tmp_path: Path) -> Path:
 
 
 def move_schema_past(root: Path) -> None:
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn:
         from_a_newer_tm(conn)
 
 

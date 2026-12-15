@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -50,7 +51,7 @@ NOW = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
 class Estate:
     def __init__(self, root: Path) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         db.init_all()
         self.nodes = NodeRepository(db)
         self.ledger = LedgerRepository(db)
@@ -98,7 +99,8 @@ class Estate:
 @pytest.fixture(scope="session")
 def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("schema")
-    DatabaseManager(root / ".taskmanager").init_all()
+    with DatabaseManager(root / ".taskmanager") as db:
+        db.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -754,7 +756,9 @@ def test_an_archive_from_before_the_job_times_restores_with_them_empty(
     assert tm(dest, "restore", str(export)).exit_code == 0
     assert tm(dest, "spec", "unarchive", "S").exit_code == 0
 
-    (job,) = JobRepository(DatabaseManager(dest / ".taskmanager")).for_node("S-T1")
+    (job,) = JobRepository(closed_with_test(DatabaseManager(dest / ".taskmanager"))).for_node(
+        "S-T1"
+    )
     assert (job.started_at, job.ended_at, job.phases) == (None, None, [])
 
 

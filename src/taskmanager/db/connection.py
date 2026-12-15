@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import sqlite_vec  # type: ignore[import-untyped]
 
@@ -683,6 +683,12 @@ class DatabaseManager:
     def get_cache_connection(self) -> Generator[sqlite3.Connection]:
         yield self._thread_conn("cache", self.cache_db)
 
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
     def close(self) -> None:
         """Close every thread's cached connections. Optional -- process exit does this too --
         but a long-lived caller (the web server) that wants to drop file handles explicitly can."""
@@ -736,7 +742,9 @@ class DatabaseManager:
         """Move a pre-lifecycle estate's databases under `.taskmanager/archive-<timestamp>/`,
         untouched, so `init_all` can start a fresh one. Nothing is ever deleted."""
         tm_dir = root / ".taskmanager"
-        if not DatabaseManager(tm_dir).is_pre_lifecycle():
+        with DatabaseManager(tm_dir) as db:
+            held = db.is_pre_lifecycle()
+        if not held:
             raise ValueError(f"{tm_dir} holds no pre-lifecycle estate to archive")
         stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%S%fZ")
         archive = tm_dir / f"archive-{stamp}"

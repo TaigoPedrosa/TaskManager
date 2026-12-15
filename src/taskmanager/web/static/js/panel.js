@@ -16,6 +16,8 @@ function pnDur(ms) {
   return h < 24 ? `${h}h ${pad2(m % 60)}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+// A landing finding is a verify report: its backticks and asterisks are test output, not markup.
+const pnBreaks = (f) => (f.source === 'landing' || f.source === 'merge' ? `<div style="white-space:pre-wrap">${esc(f.breaks)}</div>` : `<div>${pnInl(f.breaks)}</div>`);
 const pnInl = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
 const pnTitleCase = (key) => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 const pnDash = '<span class="sec">—</span>';
@@ -202,7 +204,7 @@ function pnFindings(b) {
   return (
     groups
       .map((g) => `<div class="sect"><h3>${esc(g.label)}${g.at ? `<span class="mono" style="font-weight:400">${pnDT(g.at)}</span>` : ''}<span class="n">${g.items.length}</span></h3>${g.items
-        .map((f) => `<div class="crow" style="grid-template-columns:16px 28px minmax(0,1fr) auto;align-items:start">${SI(icon(f))}<span class="mono sec">${f.number}</span><div style="min-width:0"><div>${pnInl(f.breaks)}</div>${f.at ? `<div class="mono sec trunc" data-tip="${esc(f.at)}">${esc(f.at)}</div>` : ''}${pnFindingTip(f.tip)}${f.answer ? `<div class="ans"><span class="sec">${f.state === 'disputed' ? 'Disputed' : 'Answer'}</span> ${pnInl(f.answer)}</div>` : ''}${pnFindingRuling(f)}</div><span class="tag">${esc(f.severity)}</span></div>`)
+        .map((f) => `<div class="crow" style="grid-template-columns:16px 28px minmax(0,1fr) auto;align-items:start">${SI(icon(f))}<span class="mono sec">${f.number}</span><div style="min-width:0">${pnBreaks(f)}${f.at ? `<div class="mono sec trunc" data-tip="${esc(f.at)}">${esc(f.at)}</div>` : ''}${pnFindingTip(f.tip)}${f.answer ? `<div class="ans"><span class="sec">${f.state === 'disputed' ? 'Disputed' : 'Answer'}</span> ${pnInl(f.answer)}</div>` : ''}${pnFindingRuling(f)}</div><span class="tag">${esc(f.severity)}</span></div>`)
         .join('')}</div>`)
       .join('') || pnDash
   );

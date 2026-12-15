@@ -2,6 +2,7 @@ import hashlib
 import os
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -87,7 +88,7 @@ def test_doctor_keeps_a_tree_locked_by_hand_or_by_a_live_owner(
     add_tree(repo, wt / "hand", "hand", lock="mine")
     add_tree(repo, wt / "lease", "lease", lock=live_lease)
     add_tree(repo, wt / "job", "job", lock=live_job)
-    with sqlite3.connect(estate / ".taskmanager" / "state.db") as conn:
+    with closing(sqlite3.connect(estate / ".taskmanager" / "state.db")) as conn, conn:
         conn.execute(
             "INSERT INTO leases (task_id, agent_id, session_id, branch_name, action, token) "
             "VALUES ('T', 'a', 's', 'b', 'implement', 'TOKEN')"
@@ -118,7 +119,7 @@ def test_doctor_keeps_a_tm_cut_when_state_db_holds_another_schema(
     loose = stray(wt / "stray")
     db = estate / ".taskmanager" / "state.db"
     db.unlink()
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("CREATE TABLE unrelated (x)")
 
     report = worktree_report(estate)

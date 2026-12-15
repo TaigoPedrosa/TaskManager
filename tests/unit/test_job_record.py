@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, make_estate, on_branch, unsynced  # noqa: F401
+from support.closing import closed_with_test
 
 from taskmanager.core.durations import duration
 from taskmanager.core.enums import VerificationType
@@ -153,7 +154,7 @@ def jobs(estate: Path) -> JobRepository:
     from taskmanager.db.connection import DatabaseManager
     from taskmanager.db.node_repo import NodeRepository
 
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     NodeRepository(db).save_node(Node(id="N", kind=NodeKind.TASK, title="N"))
     return JobRepository(db)
 

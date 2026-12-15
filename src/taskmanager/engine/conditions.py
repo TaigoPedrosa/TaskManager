@@ -146,7 +146,8 @@ def main(argv: list[str] | None = None) -> int:
     lock.add_argument("--repo", required=True)
     lock.add_argument("--branch", required=True)
     args = parser.parse_args(argv)
-    free = branch_lock_free(DatabaseManager(args.root / ".taskmanager"), args.repo, args.branch)
+    with DatabaseManager(args.root / ".taskmanager") as db:
+        free = branch_lock_free(db, args.repo, args.branch)
     return 0 if free else 1
 
 

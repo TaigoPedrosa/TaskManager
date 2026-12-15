@@ -1,5 +1,6 @@
 import shutil
 import sqlite3
+from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
 
@@ -57,9 +58,9 @@ def add_spec(db: DatabaseManager, spec_id: str, status: Status, completed_at: ob
 def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("stores") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    db = DatabaseManager(root / ".taskmanager")
-    add_spec(db, "LIVE", Status.READY, START)
-    add_spec(db, "OLD", Status.COMPLETED, START - 4 * DAY)
+    with DatabaseManager(root / ".taskmanager") as db:
+        add_spec(db, "LIVE", Status.READY, START)
+        add_spec(db, "OLD", Status.COMPLETED, START - 4 * DAY)
     tm(root, "spec", "archive", "OLD")
     for slug in ("again", "never", "old"):
         tm(
@@ -92,10 +93,11 @@ def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> P
 
 
 @pytest.fixture
-def client(stored: Path, tmp_path: Path) -> TestClient:
+def client(stored: Path, tmp_path: Path) -> Iterator[TestClient]:
     root = tmp_path / "copy"
     shutil.copytree(stored, root, symlinks=True)
-    return TestClient(create_app(root))
+    with TestClient(create_app(root)) as running:
+        yield running
 
 
 def test_estate_answers_the_document_over_both_stores(client: TestClient) -> None:
@@ -169,10 +171,12 @@ def test_a_reopened_decision_carries_the_answer_it_held_and_a_fresh_one_carries_
     root = tmp_path / "copy"
     shutil.copytree(stored, root, symlinks=True)
     first, second = "decision-again", "decision-never"
-    client = TestClient(create_app(root))
 
+    # One client per read: a CLI write under a running client wakes its live loop, whose build
+    # can still be in flight when the app closes.
     def previous(decision_id: str) -> dict | None:
-        found = {d["id"]: d for d in client.get("/api/estate").json()["decisions"]}
+        with TestClient(create_app(root)) as client:
+            found = {d["id"]: d for d in client.get("/api/estate").json()["decisions"]}
         return found[decision_id]["previous"]
 
     assert previous(first) is None
@@ -196,20 +200,23 @@ def test_an_answer_event_from_before_the_answer_was_recorded_still_reads_as_prev
 ) -> None:
     root = tmp_path / "copy"
     shutil.copytree(stored, root, symlinks=True)
-    with sqlite3.connect(root / ".taskmanager" / "audit.db") as conn:
+    conn = sqlite3.connect(root / ".taskmanager" / "audit.db")
+    try:
         conn.execute(
             "UPDATE ledger_events SET diff_json = '{}', "
             'payload_json = \'{"option": "a", "effect": "none", "affected": []}\' '
             "WHERE command = 'decision_answer' AND target_id = 'decision-old'"
         )
+        conn.commit()
         actor = conn.execute(
             "SELECT actor_id FROM ledger_events "
             "WHERE command = 'decision_answer' AND target_id = 'decision-old'"
         ).fetchone()[0]
+    finally:
+        conn.close()
     tm(root, "decision", "reopen", "decision-old")
-    found = {
-        d["id"]: d for d in TestClient(create_app(root)).get("/api/estate").json()["decisions"]
-    }
+    with TestClient(create_app(root)) as client:
+        found = {d["id"]: d for d in client.get("/api/estate").json()["decisions"]}
     held = found["decision-old"]["previous"]
     assert (held["chosen"], held["text"], held["rationale"], held["by"]) == ("a", "", "", actor)
     assert held["by"] != ""

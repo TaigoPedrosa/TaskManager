@@ -3,7 +3,7 @@ import collections
 import gc
 import json
 import shutil
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.archive import UNARCHIVE_COMMAND, archive_spec
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import Stores, archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.events import (
     MAX_EVENTS,
@@ -793,7 +793,7 @@ def test_a_target_no_store_holds_reads_with_no_node() -> None:
 class Estate:
     def __init__(self, root: Path) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
+        db = self.db = DatabaseManager(root / ".taskmanager")
         db.init_all()
         self.nodes = NodeRepository(db)
         self.jobs = JobRepository(db)
@@ -839,17 +839,22 @@ class Estate:
         view = DisplayView(self.builder, self.cache, 300)
         return view, BodyRepos(self.nodes, self.jobs, self.cache, 300, self.assets)
 
-    def cold(self) -> Stores:
-        return archive_stores(self.root, self.cache, 300, self.assets)
+    def close(self) -> None:
+        self.db.close()
 
-    def events(self, **window: Any) -> dict[str, Any]:
-        return events_in(Window(**window), self.hot(), self.cold())
+    def events(self, *, uncapped: bool = False, **window: Any) -> dict[str, Any]:
+        cold = archive_stores(self.root, self.cache, 300, self.assets)
+        try:
+            return events_in(Window(**window), self.hot(), cold, uncapped=uncapped)
+        finally:
+            close_stores(cold)
 
 
 @pytest.fixture(scope="session")
 def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("schema")
-    DatabaseManager(root / ".taskmanager").init_all()
+    with DatabaseManager(root / ".taskmanager") as db:
+        db.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -863,14 +868,15 @@ def clone(template: Path, dest: Path) -> Path:
 
 
 @pytest.fixture
-def estate(schema_template: Path, tmp_path: Path) -> Estate:
+def estate(schema_template: Path, tmp_path: Path) -> Generator[Estate]:
     found = Estate(clone(schema_template, tmp_path))
     found.add("S1", NodeKind.SPEC)
     found.add("P1", NodeKind.PLAN, parent="S1")
     found.add("T1", parent="P1")
     found.add("S2", NodeKind.SPEC)
     found.add("T2", parent="S2")
-    return found
+    yield found
+    found.close()
 
 
 def _seen(found: dict[str, Any]) -> list[tuple[str | None, str]]:
@@ -992,7 +998,7 @@ def test_a_window_with_no_cap_returns_every_event(estate: Estate) -> None:
         )
         conn.commit()
 
-    found = events_in(Window(), estate.hot(), estate.cold(), uncapped=True)
+    found = estate.events(uncapped=True)
 
     assert found["total"] == len(found["events"]) == MAX_EVENTS + 3
 

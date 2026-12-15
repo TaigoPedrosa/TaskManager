@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from dishka import make_container
+from dishka import Container, make_container
 from seed_estate import Seed, base
 
 from taskmanager.db.cache_repo import CacheRepository
@@ -61,6 +61,15 @@ async def frames(root: Path) -> dict[str, Any]:
         state_db=node_repo.db.state_db,
         cache_db=node_repo.db.cache_db,
     )
+    hub.open()
+    try:
+        return await recorded(s, hub, container, root)
+    finally:
+        hub.close()
+        container.close()
+
+
+async def recorded(s: Seed, hub: LiveHub, container: Container, root: Path) -> dict[str, Any]:
     await hub.refresh()
     socket = Socket()
     session = hub.open_session(socket)

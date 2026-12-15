@@ -59,7 +59,8 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
     state = json.loads(waited.stdout)["state"]
     assert state == "needs_agent"
 
-    steps = TestClient(create_app(estate)).get("/api/nodes/S1-P1-t").json()["steps"]
+    with TestClient(create_app(estate)) as client:
+        steps = client.get("/api/nodes/S1-P1-t").json()["steps"]
 
     assert [(s["action"], s["ended"]) for s in steps][-1] == ("merge", None)
     assert steps[-1]["items"] == [{"kind": "job parked", "job": merge["job"], "reason": "conflict"}]

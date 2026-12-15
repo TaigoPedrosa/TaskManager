@@ -56,7 +56,8 @@ def _blocked_by(claims: Claims, node_id: str) -> list[Any]:
 
 
 def _estate_blocked_by(claims: Claims, node_id: str) -> list[list[str]]:
-    doc = TestClient(create_app(claims.root)).get("/api/estate").json()
+    with TestClient(create_app(claims.root)) as client:
+        doc = client.get("/api/estate").json()
     blocked: list[list[str]] = doc["nodes"][node_id]["blocked_by"]
     return blocked
 

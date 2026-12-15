@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -69,7 +70,7 @@ def tree(db: DatabaseManager, spec: str, status: Status) -> str:
 
 
 def test_render_lists_a_landing_with_its_id_and_its_times(estate: Path) -> None:
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     task = tree(db, "HOT", Status.READY)
     jobs = JobRepository(db)
     jobs.create(landing(task, "land-hot", JobState.SUCCEEDED))
@@ -87,7 +88,7 @@ def test_render_lists_a_landing_with_its_id_and_its_times(estate: Path) -> None:
 
 
 def test_render_archived_reads_the_landing_of_an_archived_node(estate: Path) -> None:
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     task = tree(db, "OLD", Status.COMPLETED)
     LedgerRepository(db).append(
         LedgerEvent(
@@ -110,7 +111,7 @@ def test_render_archived_reads_the_landing_of_an_archived_node(estate: Path) -> 
 
 
 def test_render_prints_no_landings_section_for_a_node_with_no_landing(estate: Path) -> None:
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     task = tree(db, "NONE", Status.READY)
 
     assert "### Landings" not in tm(estate, "render", task)

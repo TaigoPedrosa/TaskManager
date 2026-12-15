@@ -19,26 +19,27 @@ from taskmanager.web.app import create_app
 def client(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     root = tmp_path_factory.mktemp("counts") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
-    for i in range(2):
-        node_repo.save_node(Node(id=f"decision-open-{i}", kind=NodeKind.DECISION, title="Open"))
-    node_repo.save_node(
-        Node(
-            id="decision-answered-1",
-            kind=NodeKind.DECISION,
-            title="Answered",
-            status=DecisionStatus.ANSWERED,
-        )
-    )
-    for i in range(3):
+    with DatabaseManager(root / ".taskmanager") as manager:
+        node_repo = NodeRepository(manager)
+        for i in range(2):
+            node_repo.save_node(Node(id=f"decision-open-{i}", kind=NodeKind.DECISION, title="Open"))
         node_repo.save_node(
             Node(
-                id=f"decision-withdrawn-{i}",
+                id="decision-answered-1",
                 kind=NodeKind.DECISION,
-                title="Withdrawn",
-                status=DecisionStatus.WITHDRAWN,
+                title="Answered",
+                status=DecisionStatus.ANSWERED,
             )
         )
+        for i in range(3):
+            node_repo.save_node(
+                Node(
+                    id=f"decision-withdrawn-{i}",
+                    kind=NodeKind.DECISION,
+                    title="Withdrawn",
+                    status=DecisionStatus.WITHDRAWN,
+                )
+            )
     with TestClient(create_app(root)) as shared:
         yield shared
 

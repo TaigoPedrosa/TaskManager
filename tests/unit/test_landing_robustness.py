@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from lifecycle_estate import add
@@ -121,6 +122,8 @@ def test_the_landing_process_turns_sigterm_into_an_exit(
     monkeypatch.setattr(connection, "_STOP", threading.Event())
 
     class Stub:
+        claims = SimpleNamespace(close=lambda: None)
+
         def run(self, _job_id: str) -> JobState:
             seen.append(signal.getsignal(signal.SIGTERM))
             return JobState.SUCCEEDED
@@ -145,6 +148,8 @@ def test_the_landing_module_run_as_a_script_exits_with_the_status_of_main(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class Stub:
+        claims = SimpleNamespace(close=lambda: None)
+
         def run(self, _job_id: str) -> JobState:
             return JobState.SUCCEEDED
 

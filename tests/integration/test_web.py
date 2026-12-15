@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands.web import _find_available_port
@@ -41,7 +42,7 @@ _PNG_1PX = base64.b64decode(
 
 
 def test_web_api_endpoints_and_ui(estate: Path) -> None:
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
 
     # Add sample spec, plan, task
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Authentication Spec"))
@@ -73,41 +74,39 @@ def test_web_api_endpoints_and_ui(estate: Path) -> None:
         )
     )
 
-    fastapi_app = create_app(estate)
-    client = TestClient(fastapi_app)
+    with TestClient(create_app(estate)) as client:
+        # 1. Index HTML
+        res_index = client.get("/")
+        assert res_index.status_code == 200
+        assert f"<title>{estate.name}</title>" in res_index.text
 
-    # 1. Index HTML
-    res_index = client.get("/")
-    assert res_index.status_code == 200
-    assert f"<title>{estate.name}</title>" in res_index.text
+        # 2. /api/estate
+        body = client.get("/api/estate").json()
+        assert {"AUTH", "AUTH-T1"} <= set(body["nodes"])
 
-    # 2. /api/estate
-    estate = client.get("/api/estate").json()
-    assert {"AUTH", "AUTH-T1"} <= set(estate["nodes"])
+        # 4. /api/nodes/{id}
+        res_node = client.get("/api/nodes/AUTH-T1")
+        assert res_node.status_code == 200
+        node_detail = res_node.json()
+        assert node_detail["node"]["id"] == "AUTH-T1"
+        assert node_detail["node"]["priority"] == 85
+        assert node_detail["display"] == "READY"
+        assert len(node_detail["sections"]) == 1
+        assert node_detail["sections"][0]["header"] == "## Steps"
+        assert len(node_detail["verifications"]) == 1
 
-    # 4. /api/nodes/{id}
-    res_node = client.get("/api/nodes/AUTH-T1")
-    assert res_node.status_code == 200
-    node_detail = res_node.json()
-    assert node_detail["node"]["id"] == "AUTH-T1"
-    assert node_detail["node"]["priority"] == 85
-    assert node_detail["display"] == "READY"
-    assert len(node_detail["sections"]) == 1
-    assert node_detail["sections"][0]["header"] == "## Steps"
-    assert len(node_detail["verifications"]) == 1
+        # 5. /api/nodes/nonexistent -> 404
+        res_404 = client.get("/api/nodes/NONEXISTENT")
+        assert res_404.status_code == 404
 
-    # 5. /api/nodes/nonexistent -> 404
-    res_404 = client.get("/api/nodes/NONEXISTENT")
-    assert res_404.status_code == 404
-
-    # 6. WebSocket connection
-    with client.websocket_connect("/ws") as ws:
-        # Connection established successfully
-        assert ws is not None
+        # 6. WebSocket connection
+        with client.websocket_connect("/ws") as ws:
+            # Connection established successfully
+            assert ws is not None
 
 
 def test_static_html_export(estate: Path) -> None:
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
 
     out_file = estate / "dashboard.html"
@@ -122,7 +121,7 @@ def test_static_export_embeds_a_sections_own_markdown_image(estate: Path) -> Non
     # ![capture](evidence/x.png) renders client-side from the raw markdown (marked.parse), so
     # a relative path resolves against nothing once the file is opened from anywhere but the
     # exact export location -- the static export has no server left to serve it either.
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
     (estate / "evidence").mkdir()
     (estate / "evidence" / "x.png").write_bytes(_PNG_1PX)
@@ -387,6 +386,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         claimed,
     )
     _add_container_graphs(node_repo)
+    db_mgr.close()
     return root
 
 
@@ -548,6 +548,7 @@ def test_static_export_embeds_every_seeded_node_and_the_shell(
 def test_index_names_the_project_from_config(estate: Path) -> None:
     (estate / ".taskmanager" / "config.yaml").write_text("name: Billing\n", encoding="utf-8")
 
-    res = TestClient(create_app(estate)).get("/")
+    with TestClient(create_app(estate)) as client:
+        res = client.get("/")
 
     assert "<title>Billing</title>" in res.text

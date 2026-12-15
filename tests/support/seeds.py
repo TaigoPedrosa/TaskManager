@@ -31,6 +31,7 @@ from support.durations import shared
 TESTS = Path(__file__).resolve().parents[1]
 SEED_SCRIPT = TESTS / "web" / "seed_estate.py"
 VARIANTS = ("empty", "full", "overflow", "waitcycle")
+SCRATCH_PREFIX = "tm-seed-"
 
 Build = Callable[[str, Path], str]
 
@@ -53,7 +54,9 @@ def cache_root() -> Path:
 
 def scratch_dir() -> Path:
     shm = Path("/dev/shm")
-    return Path(tempfile.mkdtemp(prefix="tm-seed-", dir=shm if os.access(shm, os.W_OK) else None))
+    return Path(
+        tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=shm if os.access(shm, os.W_OK) else None)
+    )
 
 
 def run_seed_estate(variant: str, estate: Path) -> str:

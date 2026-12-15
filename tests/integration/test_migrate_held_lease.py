@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from click.testing import Result
+from support.closing import closed_with_test
 from support.owned import worked
 from support.schemas import migrated_through_every_step
 
@@ -124,7 +125,7 @@ def test_a_step_refused_by_the_old_schema_closes_with_its_token_once_tm_db_migra
         f"{migrated_line(root)} Kept the lease of {TASK} (agent-a): its step closes with this tm"
     )
     ok(root, "task", "heartbeat", TASK, *owner)
-    worked(_claims(root), TASK)
+    worked(closed_with_test(_claims(root)), TASK)
     ok(root, "verify", "run", TASK, "--ref", f"tm/{TASK}")
     ok(root, "task", "complete", TASK, *owner)
     assert json.loads(ok(root, "task", "get", TASK, "--json").stdout)["status"] == "IMPLEMENTED"

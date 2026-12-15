@@ -296,11 +296,11 @@ def missing_node_error(root: Path, node_id: str) -> OperationError:
 def archive_blockers(root: Path, spec_id: str) -> list[str]:
     """Why `spec_id` cannot be archived now, one line each; empty when it can."""
     _ensure_archive(root)
-    db = DatabaseManager(root / ".taskmanager")
-    if _stored(db.state_db, spec_id) is None:
-        return [f"spec '{spec_id}' is not in the hot databases"]
-    with _subtree(db, spec_id, "main") as conn:
-        return _blockers(conn)
+    with DatabaseManager(root / ".taskmanager") as db:
+        if _stored(db.state_db, spec_id) is None:
+            return [f"spec '{spec_id}' is not in the hot databases"]
+        with _subtree(db, spec_id, "main") as conn:
+            return _blockers(conn)
 
 
 def _shared_columns(conn: sqlite3.Connection, src: str, dst: str, table: str) -> str:
@@ -430,52 +430,57 @@ _COLD: Final = ("archive", "archive")
 def copy_to_archive(root: Path, spec_id: str) -> None:
     """The first half of `archive_spec`: the subtree's rows copied, nothing deleted."""
     _ensure_archive(root)
-    db = DatabaseManager(root / ".taskmanager")
-    with _subtree(db, spec_id, "main") as conn, db.spec_transaction():
+    with (
+        DatabaseManager(root / ".taskmanager") as db,
+        _subtree(db, spec_id, "main") as conn,
+        db.spec_transaction(),
+    ):
         _copy(conn, _HOT, _COLD)
 
 
 def archive_spec(root: Path, spec_id: str) -> None:
     _ensure_archive(root)
-    db = DatabaseManager(root / ".taskmanager")
-    hot = _stored(db.state_db, spec_id)
-    if hot is None:
-        if _stored(archive_path(root), spec_id) is None:
-            raise OperationError(f"spec '{spec_id}' not found", 404)
-        return
-    if hot[0] != NodeKind.SPEC.value:
-        raise OperationError(f"'{spec_id}' is a {hot[0]}: only a spec is archived", 400)
-    with _subtree(db, spec_id, "main") as conn:
-        if blockers := _blockers(conn):
-            raise OperationError(f"'{spec_id}' cannot be archived: {'; '.join(blockers)}", 409)
-        _move(db, conn, spec_id, _HOT, _COLD)
+    with DatabaseManager(root / ".taskmanager") as db:
+        hot = _stored(db.state_db, spec_id)
+        if hot is None:
+            if _stored(archive_path(root), spec_id) is None:
+                raise OperationError(f"spec '{spec_id}' not found", 404)
+            return
+        if hot[0] != NodeKind.SPEC.value:
+            raise OperationError(f"'{spec_id}' is a {hot[0]}: only a spec is archived", 400)
+        with _subtree(db, spec_id, "main") as conn:
+            if blockers := _blockers(conn):
+                raise OperationError(f"'{spec_id}' cannot be archived: {'; '.join(blockers)}", 409)
+            _move(db, conn, spec_id, _HOT, _COLD)
 
 
 def unarchive_spec(root: Path, spec_id: str) -> None:
     _ensure_archive(root)
-    db = DatabaseManager(root / ".taskmanager")
-    if _stored(archive_path(root), spec_id) is None:
-        if _stored(db.state_db, spec_id) is None:
-            raise OperationError(f"spec '{spec_id}' not found", 404)
-        return
-    with _subtree(db, spec_id, "archive") as conn:
-        _move(db, conn, spec_id, _COLD, _HOT)
-    LedgerRepository(db).append(
-        LedgerEvent(
-            timestamp=datetime.now(tz=UTC),
-            actor_id="tm",
-            command=UNARCHIVE_COMMAND,
-            target_id=spec_id,
+    with DatabaseManager(root / ".taskmanager") as db:
+        if _stored(archive_path(root), spec_id) is None:
+            if _stored(db.state_db, spec_id) is None:
+                raise OperationError(f"spec '{spec_id}' not found", 404)
+            return
+        with _subtree(db, spec_id, "archive") as conn:
+            _move(db, conn, spec_id, _COLD, _HOT)
+        LedgerRepository(db).append(
+            LedgerEvent(
+                timestamp=datetime.now(tz=UTC),
+                actor_id="tm",
+                command=UNARCHIVE_COMMAND,
+                target_id=spec_id,
+            )
         )
-    )
 
 
 def refuse_clashing_archive(root: Path, incoming: Path) -> None:
     """Refuses before any write when a node in the archive at `incoming` shares its id with a
     different node here, in the hot databases or the archive."""
     _ensure_archive(root)
-    db = DatabaseManager(root / ".taskmanager")
-    with closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn:
+    with (
+        DatabaseManager(root / ".taskmanager") as db,
+        closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn,
+    ):
         check_state_schema(conn)
         conn.execute("ATTACH DATABASE ? AS archive", (str(archive_path(root)),))
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
@@ -560,10 +565,11 @@ def archive_due(
     cannot be moved goes to `on_failure` and the others carry on: this runs beside commands that
     have their own work to do."""
     hours = ConfigStore(root).project().archive.automatically_after_hours
-    db = DatabaseManager(root / ".taskmanager")
-    specs = NodeRepository(db).list_nodes(kind=NodeKind.SPEC)
+    with DatabaseManager(root / ".taskmanager") as db:
+        specs = NodeRepository(db).list_nodes(kind=NodeKind.SPEC)
+        due = archive_schedule(specs, LedgerRepository(db), now, hours).due
     archived = []
-    for spec_id in archive_schedule(specs, LedgerRepository(db), now, hours).due:
+    for spec_id in due:
         try:
             if not archive_blockers(root, spec_id):
                 archive_spec(root, spec_id)

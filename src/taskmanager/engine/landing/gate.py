@@ -11,6 +11,7 @@ from taskmanager.core.models import Job, LedgerEvent
 from taskmanager.core.status import JobKind, JobState
 from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
+from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.landing.jobs import LOCK_WAIT_SECONDS
@@ -32,12 +33,14 @@ class GateStep(Stops):
         gate: Gate | None
         # A test the node adds is red at its target by construction, so a row has no baseline of
         # its own: red on the merge tree is an own defect unless the target fails the same tests.
-        passed, report, timed_out = self._verified(job, gitops.rev_parse(worktree, "HEAD"))
-        job.result["own_verify"] = report
-        if not passed and not self._advisory(job.node_id):
-            if timed_out:
-                return self._needs_agent(job, "verify timeout", report=report)
-            return self._own_red(job, report)
+        sha = gitops.rev_parse(worktree, "HEAD")
+        verified = self._verified(job, sha)
+        job.result["own_verify"] = verified.report
+        self._keep_verify(job, sha, verified)
+        if not verified.passed and not self._advisory(job.node_id):
+            if verified.timed_out:
+                return self._needs_agent(job, "verify timeout", report=verified.report)
+            return self._own_red(job, verified)
         if self._at_top(job):
             which = "main"
             gate = self._gate_config(job.repo, which)
@@ -76,15 +79,27 @@ class GateStep(Stops):
             return self._green(job, which, gate, worktree, tip)
         return self._attribute(job, gate, worktree, tip)
 
-    def _own_red(self, job: Job, report: str) -> str | JobState:
+    def _keep_verify(self, job: Job, sha: str, verified: Verified) -> None:
+        log = self._log(job)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        state = "green" if verified.passed else "red"
+        with log.open("a", encoding="utf-8") as out:
+            out.write(f"=== verify {sha} {state} ===\n{verified.full}\n")
+
+    def _own_red(self, job: Job, verified: Verified) -> str | JobState:
         """A red own row is the node's defect unless every row that failed names failing tests
         and each of them fails at the untouched target too, which is the target's red."""
         which: Literal["main", "parent"] = "main" if self._at_top(job) else "parent"
         gate = self._gate_config(job.repo, which)
-        own = f"own verifications red at the merge:\n{report}"
+        own = (
+            f"own verifications red at the merge (full output: {self._log(job)}, run "
+            f"verify):\n{verified.report}"
+        )
         if gate is None or gate.rerun is None:
             return self._own_defect(job, own)
-        named = [gates.failing_ids(output, gate.failing_pattern) for output in failed_rows(report)]
+        named = [
+            gates.failing_ids(output, gate.failing_pattern) for output in failed_rows(verified.full)
+        ]
         ids = frozenset().union(*named)
         if not named or not all(named):
             return self._own_defect(job, own)
@@ -105,7 +120,7 @@ class GateStep(Stops):
             "target red",
             detail=f"the node's own verifications fail only tests that {job.target} at "
             f"{str(job.result['base_sha'])[:12]} fails too: {', '.join(sorted(shared))}",
-            report=report,
+            report=verified.report,
         )
 
     def prove(self, spec_id: str, repo: str, ref: str | None = None) -> tuple[GateRun, str]:

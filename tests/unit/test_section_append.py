@@ -2,6 +2,7 @@
 landing or sync agent leaves a note under its lease."""
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -190,7 +191,7 @@ def test_a_sync_agents_append_to_the_claimed_nodes_merge_renews_the_sync_lease(
 ) -> None:
     claims = landing(tmp_path, Action.SYNC)
     stale = datetime.now(tz=UTC) - timedelta(seconds=600)
-    with sqlite3.connect(claims.root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(claims.root / ".taskmanager" / "state.db")) as db, db:
         db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'T1'", (stale.isoformat(),)
         )

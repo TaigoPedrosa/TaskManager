@@ -44,6 +44,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.engine.claims import Blocker, Claims
 from taskmanager.engine.claims.result import ClaimResult
+from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.snapshot import DisplayView
@@ -1304,8 +1305,8 @@ def test_a_container_lands_locks_and_verifies_only_the_descendants_it_still_coun
     claims.landing = FakeLanding()
 
     assert claims.repos_of("P") == ["api"]
-    passed, report, _ = claims.verify("P", "origin/main")
-    assert passed, report
+    verified = claims.verify("P", "origin/main")
+    assert verified.passed, verified.report
     assert claims.start("P", "fixer", "s1").action == Action.FIX
     assert {lock.file_path for lock in claims.runtime.list_locks()} == {
         "api:api/README.md",
@@ -1614,10 +1615,10 @@ def test_a_node_without_verifications_passes_and_says_the_set_is_empty(tmp_path:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", checks=False)
 
-    passed, report, timed_out = claims.verify("T1", "tm/T1")
+    verified = claims.verify("T1", "tm/T1")
 
-    assert (passed, timed_out) == (True, False)
-    assert report == "no verifications to run at tm/T1: an empty set passes"
+    empty = "no verifications to run at tm/T1: an empty set passes"
+    assert verified == Verified(True, empty, empty)
 
 
 def test_a_red_target_wait_whose_landing_job_holds_no_mark_opens_no_decision(

@@ -1,16 +1,17 @@
 """Integration tests for the write API (§5), decisions (§3), attachments and file serving (§4)."""
 
 import base64
-import gc
 import json
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from support.seeds import checkpoint
 
 from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType, VerificationType
@@ -46,29 +47,33 @@ def graph_estate(estate_template: Path, tmp_path_factory: pytest.TempPathFactory
     """The five-node graph every `api` test starts from, saved once: each save is an fsync."""
     root = tmp_path_factory.mktemp("web-api-graph") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
-    node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec", status=Status.READY))
-    node_repo.save_node(Node(id="SPEC-P1", kind=NodeKind.PLAN, title="Plan", status=Status.READY))
-    node_repo.add_relation(
-        NodeRelation(source_id="SPEC", target_id="SPEC-P1", relation_type=RelationType.CONTAINS)
-    )
-    node_repo.save_node(
-        Node(id="SPEC-P1-T1", kind=NodeKind.TASK, title="Task", priority=60, status=Status.READY)
-    )
-    node_repo.add_relation(
-        NodeRelation(
-            source_id="SPEC-P1", target_id="SPEC-P1-T1", relation_type=RelationType.CONTAINS
+    with DatabaseManager(root / ".taskmanager") as manager:
+        node_repo = NodeRepository(manager)
+        node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec", status=Status.READY))
+        node_repo.save_node(
+            Node(id="SPEC-P1", kind=NodeKind.PLAN, title="Plan", status=Status.READY)
         )
-    )
-    node_repo.save_node(
-        Node(id="SPEC-P1-T2", kind=NodeKind.TASK, title="Second", status=Status.READY)
-    )
-    node_repo.add_relation(
-        NodeRelation(
-            source_id="SPEC-P1", target_id="SPEC-P1-T2", relation_type=RelationType.CONTAINS
+        node_repo.add_relation(
+            NodeRelation(source_id="SPEC", target_id="SPEC-P1", relation_type=RelationType.CONTAINS)
         )
-    )
-    gc.collect()
+        node_repo.save_node(
+            Node(
+                id="SPEC-P1-T1", kind=NodeKind.TASK, title="Task", priority=60, status=Status.READY
+            )
+        )
+        node_repo.add_relation(
+            NodeRelation(
+                source_id="SPEC-P1", target_id="SPEC-P1-T1", relation_type=RelationType.CONTAINS
+            )
+        )
+        node_repo.save_node(
+            Node(id="SPEC-P1-T2", kind=NodeKind.TASK, title="Second", status=Status.READY)
+        )
+        node_repo.add_relation(
+            NodeRelation(
+                source_id="SPEC-P1", target_id="SPEC-P1-T2", relation_type=RelationType.CONTAINS
+            )
+        )
     checkpoint(root)
     for log in root.rglob("*.db-*"):
         log.unlink()
@@ -78,14 +83,13 @@ def graph_estate(estate_template: Path, tmp_path_factory: pytest.TempPathFactory
 @pytest.fixture
 def api(
     tmp_path: Path, graph_estate: Path, no_git_user: None
-) -> tuple[TestClient, NodeRepository, LedgerRepository]:
+) -> Iterator[tuple[TestClient, NodeRepository, LedgerRepository]]:
     shutil.copytree(graph_estate, tmp_path, symlinks=True, dirs_exist_ok=True)
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
-    ledger_repo = LedgerRepository(db_mgr)
-    app = create_app(tmp_path)
-    client = TestClient(app)
-    return client, node_repo, ledger_repo
+    with (
+        DatabaseManager(tmp_path / ".taskmanager") as db_mgr,
+        TestClient(create_app(tmp_path)) as client,
+    ):
+        yield client, NodeRepository(db_mgr), LedgerRepository(db_mgr)
 
 
 def _last_actor(ledger_repo: LedgerRepository) -> str:
@@ -779,15 +783,16 @@ def test_answer_and_withdraw_from_the_page_are_attributed_to_the_git_user_name(
 ) -> None:
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Ada Lovelace"], check=True)
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager")))
     _seed_decision(node_repo, "decision-D1")
     _seed_decision(node_repo, "decision-D2")
-    client = TestClient(create_app(tmp_path))
 
-    assert client.post("/api/decisions/decision-D1/answer", json={"option": "a"}).status_code == 200
-    assert client.post("/api/decisions/decision-D2/withdraw", json={}).status_code == 200
+    with TestClient(create_app(tmp_path)) as client:
+        answer = client.post("/api/decisions/decision-D1/answer", json={"option": "a"})
+        withdraw = client.post("/api/decisions/decision-D2/withdraw", json={})
 
+    assert answer.status_code == 200
+    assert withdraw.status_code == 200
     answered = node_repo.get_node("decision-D1")
     withdrawn = node_repo.get_node("decision-D2")
     assert answered.frontmatter["decision"]["answer"]["answered_by"] == "Ada Lovelace"
@@ -1183,35 +1188,35 @@ def test_get_file_svg_is_still_sandboxed_against_a_direct_open(
 def test_write_guard_pins_host_against_dns_rebinding(tmp_path: Path) -> None:
     # The real server: bound to 127.0.0.1:6701, as `tm web` would call it.
     app = create_app(tmp_path, host="127.0.0.1", port=6701)
-    client = TestClient(app)
 
     # A rebinding attacker's page resolves its own domain to 127.0.0.1, so the browser sends
     # that domain in *both* Host and Origin -- comparing them to each other (the old guard)
     # cannot tell this apart from a legitimate same-origin request.
     rebind = "rebind.attacker.example:6701"
-    res = client.post(
-        "/api/specs",
-        json={"title": "pwned"},
-        headers={"host": rebind, "origin": f"http://{rebind}"},
-    )
-    assert res.status_code == 403
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/specs",
+            json={"title": "pwned"},
+            headers={"host": rebind, "origin": f"http://{rebind}"},
+        )
+        ok = client.post(
+            "/api/specs",
+            json={"title": "legit"},
+            headers={"host": "127.0.0.1:6701", "origin": "http://127.0.0.1:6701"},
+        )
 
-    ok = client.post(
-        "/api/specs",
-        json={"title": "legit"},
-        headers={"host": "127.0.0.1:6701", "origin": "http://127.0.0.1:6701"},
-    )
+    assert res.status_code == 403
     assert ok.status_code == 201
 
 
 def test_write_guard_accepts_localhost_alias_for_a_loopback_bind(tmp_path: Path) -> None:
     app = create_app(tmp_path, host="127.0.0.1", port=6701)
-    client = TestClient(app)
-    res = client.post(
-        "/api/specs",
-        json={"title": "via localhost"},
-        headers={"host": "localhost:6701", "origin": "http://localhost:6701"},
-    )
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/specs",
+            json={"title": "via localhost"},
+            headers={"host": "localhost:6701", "origin": "http://localhost:6701"},
+        )
     assert res.status_code == 201
 
 
@@ -1247,7 +1252,7 @@ def test_static_export_ignores_a_traversal_asset_name(tmp_path: Path) -> None:
     from taskmanager.core.models import Node
     from taskmanager.web.static_export import export_static_html
 
-    db_mgr = DatabaseManager(tmp_path / ".taskmanager")
+    db_mgr = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     # A fresh estate has no `assets/` (only the first real attach does); the OS still
     # needs every directory the ".." walk passes through to exist, or the traversal attempt
     # itself 404s before the guard under test is ever reached, and the test proves nothing.

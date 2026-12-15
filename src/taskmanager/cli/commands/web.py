@@ -91,8 +91,9 @@ def _checked_web_root(host: str, path: Path | None, expose: bool) -> Path:
 
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
-    db_mgr = DatabaseManager(root / ".taskmanager")
-    if not db_mgr.is_initialized():
+    with DatabaseManager(root / ".taskmanager") as db_mgr:
+        initialized = db_mgr.is_initialized()
+    if not initialized:
         _stderr.print(
             f"[red]Error:[/red] TaskManager is not initialized in {root}. Run 'tm init' first."
         )
@@ -282,8 +283,9 @@ def web_export(
 
     root = _get_root(path, must_exist=False)
     _refuse_pre_lifecycle(root)
-    db_mgr = DatabaseManager(root / ".taskmanager")
-    if not db_mgr.is_initialized():
+    with DatabaseManager(root / ".taskmanager") as db_mgr:
+        initialized = db_mgr.is_initialized()
+    if not initialized:
         _stderr.print(
             f"[red]Error:[/red] TaskManager is not initialized in {root}. Run 'tm init' first."
         )

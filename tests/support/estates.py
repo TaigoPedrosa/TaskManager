@@ -2,6 +2,7 @@
 
 import gc
 import shutil
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -50,10 +51,11 @@ def estate(estate_template: Path, tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def memory_estate(estate: Path) -> DatabaseManager:
+def memory_estate(estate: Path) -> Generator[DatabaseManager]:
     """The code opens each database by file path, so no `:memory:` connection reaches it: the
     manager runs over the copy."""
-    return DatabaseManager(estate / ".taskmanager")
+    with DatabaseManager(estate / ".taskmanager") as manager:
+        yield manager
 
 
 @pytest.fixture(autouse=True)

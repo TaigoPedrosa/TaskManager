@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from support.schemas import extra_step, migrated_through_every_step
 from test_migrate_running_jobs import hold, runner_of
 from test_state_migration import (
@@ -63,7 +64,7 @@ def _v2_estate(root: Path) -> Path:
     # The seed fills every column, so a node outside a step holds a claimed_from that read_graph
     # refuses.
     steps = ", ".join(f"'{s.value}'" for s in IN_STEP)
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn:
         conn.execute(f"UPDATE nodes SET claimed_from = NULL WHERE status NOT IN ({steps})")
     return root
 
@@ -119,7 +120,7 @@ def test_migrate_lists_each_refused_row_of_an_open_node(
         ["task", "add", "T", "--plan", "S1-P1", "--slug", "t"],
     ):
         assert _tm([*argv, "-C", str(root)], monkeypatch, capsys)[0] == 0
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as conn:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn:
         conn.execute(
             "INSERT INTO node_verifications (node_id, verification_type, target_path,"
             " expected_pattern) VALUES ('S1-P1-t', 'test_command', 'lbl', 'echo $(pwd)')"
@@ -139,7 +140,7 @@ def test_migrate_across_schema_12_raises_verify_timeout_and_lists_refused_rows(
 ) -> None:
     state_db = schema_11_estate(tmp_path)
     (tmp_path / ".taskmanager" / "config.yaml").unlink()
-    with sqlite3.connect(state_db) as conn:
+    with closing(sqlite3.connect(state_db)) as conn, conn:
         conn.executemany(
             "INSERT INTO node_verifications (node_id, verification_type, target_path,"
             " expected_pattern) VALUES ('T', 'test_command', ?, ?)",
@@ -207,7 +208,8 @@ def test_migrate_of_a_schema_newer_than_this_tm_refuses_and_copies_nothing(
 
 def test_a_step_a_second_migration_applied_meanwhile_is_left_to_it(tmp_path: Path) -> None:
     state_db = _v2_estate(tmp_path) / ".taskmanager" / "state.db"
-    first, second = DatabaseManager(state_db.parent), DatabaseManager(state_db.parent)
+    first = closed_with_test(DatabaseManager(state_db.parent))
+    second = closed_with_test(DatabaseManager(state_db.parent))
     real_missing = state_registry.missing
     reads: list[None] = []
 
@@ -305,9 +307,8 @@ def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
     state_db = v2_estate / ".taskmanager" / "state.db"
     _lease(state_db, "T01", "implementer-1", 300, datetime.now(tz=UTC))
     held = "SELECT task_id, agent_id, branch_name, last_heartbeat, token FROM leases"
-    with sqlite3.connect(state_db) as conn:
+    with closing(sqlite3.connect(state_db)) as conn:
         lease = conn.execute(held).fetchall()
-    conn.close()
 
     def failing(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE jobs ADD COLUMN half_done TEXT")
@@ -322,7 +323,7 @@ def test_migrate_that_fails_and_rolls_back_names_no_kept_lease(
 
     out, err = capsys.readouterr()
     assert "Kept" not in out + err
-    with sqlite3.connect(state_db) as conn:
+    with closing(sqlite3.connect(state_db)) as conn:
         # Each step commits alone: those before the failing one stay, and it leaves nothing.
         assert state_registry.applied_names(conn) == {s.name for s in steps()}
         assert "half_done" not in {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}

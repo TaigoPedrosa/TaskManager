@@ -34,7 +34,9 @@ LIVE = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 # The states a landing ends in for good; `needs_agent` is a stop, and a resume carries on from it.
 TERMINAL = frozenset({JobState.SUCCEEDED, JobState.OWN_DEFECT, JobState.CONDITION_UNMET})
 _logger = logging.getLogger(__name__)
-_RUN_HEADER = re.compile(r"^=== gate (tip|base|rerun) (\S+).* red ===$", re.MULTILINE)
+_RUN_HEADER = re.compile(
+    r"^=== (?:gate (tip|base|rerun)|(verify)) (\S+).* (?:red|green) ===$", re.MULTILINE
+)
 
 
 class Jobs:
@@ -349,16 +351,22 @@ class Jobs:
         or swept meanwhile must not land."""
         return self._state(job) == JobState.RUNNING
 
-    def read_log(self, job_id: str, run: Literal["tip", "base"] | None = None) -> str:
-        """The job's whole log, or only the gate run named `run`, headed with its commit."""
+    def read_log(self, job_id: str, run: Literal["tip", "base", "verify"] | None = None) -> str:
+        """The job's whole log, or only the gate run named `run`, headed with its commit; a
+        `verify` run is the latest, since a resumed job verifies again."""
         log = self._log(self._job(job_id))
         text = log.read_text(encoding="utf-8") if log.exists() else ""
         if run is None:
             return text
         marks = list(_RUN_HEADER.finditer(text))
         ends = [m.start() for m in marks[1:]] + [len(text)]
-        runs = [(m.group(1), text[m.start() : end].rstrip("\n")) for m, end in zip(marks, ends)]
+        runs = [
+            (m.group(1) or m.group(2), text[m.start() : end].rstrip("\n"))
+            for m, end in zip(marks, ends)
+        ]
         found = [body for which, body in runs if which == run]
+        if run == "verify":
+            found = found[-1:]
         if not found:
             have = ", ".join(sorted({which for which, _ in runs})) or "none"
             raise OperationError(f"job '{job_id}' has no {run} run in its log; it has: {have}")

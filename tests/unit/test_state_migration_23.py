@@ -2,6 +2,8 @@ import json
 import sqlite3
 from pathlib import Path
 
+from support.closing import closed_with_test
+
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
 from taskmanager.db.connection import DatabaseManager
@@ -19,7 +21,7 @@ def _decision(subject: str | None, keys: list[str], answered: str | None = None)
 
 
 def test_a_failed_decisions_investigate_option_and_answer_are_keyed_reopen(estate: Path) -> None:
-    repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     for node_id, data in {
         "failed-open": _decision("T1", ["abandon", "investigate"]),
         "failed-answered": _decision("T1", ["abandon", "investigate"], "investigate"),

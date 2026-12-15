@@ -1129,12 +1129,12 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         ),
     ),
     "job log": (
-        "Print a job's log, or one gate run of a landing's, in full.",
+        "Print a job's log, or one gate or verify run of a landing's, in full.",
         False,
         (),
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"job_id","nargs":1,"opts":["job_id"],"required":true,"secondary":[],"type":"str"}',
-            '{"choices":["tip","base"],"default":"None","help":"Only this gate run, headed with its commit","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"run","nargs":1,"opts":["--run"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["tip","base","verify"],"default":"None","help":"Only this gate or verify run, headed with its commit","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"run","nargs":1,"opts":["--run"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),

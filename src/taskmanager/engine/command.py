@@ -188,7 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     # `finally` blocks run only if the SIGTERM of an ended step stops the process as an exit.
     signal.signal(signal.SIGTERM, _terminate)
     root = args.root.resolve()
-    CommandJobs(root, Claims.open(root)).run(args.job_id, os.environ.get(TOKEN_ENV, ""))
+    claims = Claims.open(root)
+    try:
+        CommandJobs(root, claims).run(args.job_id, os.environ.get(TOKEN_ENV, ""))
+    finally:
+        claims.close()
     return 0
 
 

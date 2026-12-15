@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands.import_ import _parse_import
@@ -524,7 +525,7 @@ def test_a_restore_naming_an_unknown_sensitive_area_is_refused_and_writes_nothin
     code, output, root = restore(tmp_path, {"frontmatter": {"sensitive": "pii"}})
     assert code == 1
     assert "sensitive names 'pii'" in output
-    restored = NodeRepository(DatabaseManager(root / ".taskmanager"))
+    restored = NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     assert restored.list_nodes() == []
 
 
@@ -533,7 +534,7 @@ def test_a_restored_node_that_writes_a_migration_is_sensitive(tmp_path: Path) ->
         tmp_path, {**FIXED, "frontmatter": {"declared_files": [MIGRATION]}}
     )
     assert code == 0, output
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     restored = NodeRepository(db)
     node = restored.get_node("S-P-a")
     assert node is not None

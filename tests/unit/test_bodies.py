@@ -1,6 +1,7 @@
 import gc
 import shutil
 import sqlite3
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 
 import pytest
 from import_seed import seed_import
+from support.closing import closed_with_test
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -41,7 +43,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import (
     _BODY_PARTS,
     BodyRepos,
@@ -53,7 +55,7 @@ from taskmanager.web.bodies import (
 
 class Estate:
     def __init__(self, root: Path) -> None:
-        db = DatabaseManager(root / ".taskmanager")
+        db = self.db = DatabaseManager(root / ".taskmanager")
         db.init_all()
         self.node_repo = NodeRepository(db)
         self.runtime_repo = RuntimeRepository(db)
@@ -61,6 +63,9 @@ class Estate:
         self.cache = CacheRepository(db)
         self.builder = SnapshotBuilder(self.node_repo, self.runtime_repo, self.job_repo)
         self.assets_dir = root / ".taskmanager" / "assets"
+
+    def close(self) -> None:
+        self.db.close()
 
     def add(
         self,
@@ -102,7 +107,8 @@ class Estate:
 @pytest.fixture(scope="session")
 def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("schema")
-    DatabaseManager(root / ".taskmanager").init_all()
+    with DatabaseManager(root / ".taskmanager") as db:
+        db.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -116,8 +122,10 @@ def clone(template: Path, dest: Path) -> Path:
 
 
 @pytest.fixture
-def estate(schema_template: Path, tmp_path: Path) -> Estate:
-    return Estate(clone(schema_template, tmp_path))
+def estate(schema_template: Path, tmp_path: Path) -> Generator[Estate]:
+    built = Estate(clone(schema_template, tmp_path))
+    yield built
+    built.close()
 
 
 def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Estate) -> None:
@@ -488,8 +496,11 @@ def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
     hot_start = ledger.events_of(["T1"])["T1"][0].id
 
     archive_spec(tmp_path, "S")
-    view, repos = archive_stores(tmp_path, estate.cache, 300, estate.assets_dir)
-    [cold] = build_bodies(view, ["T1"], repos=repos)["T1"]["steps"]
+    view, repos = stores = archive_stores(tmp_path, estate.cache, 300, estate.assets_dir)
+    try:
+        [cold] = build_bodies(view, ["T1"], repos=repos)["T1"]["steps"]
+    finally:
+        close_stores(stores)
 
     assert hot["start_id"] == f"h{hot_start}"
     assert cold["start_id"].startswith("a")
@@ -589,7 +600,7 @@ def test_build_bodies_carries_a_nodes_investigation_count_and_where_it_resumes(
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
     task = {"id": "S1-P1-T1", "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
     seed_import(tmp_path, {"plans": [{"id": "S1-P1", "tasks": [task]}]})
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
 
     body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
 
@@ -610,7 +621,7 @@ def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_wa
         ["decision", "add", "Still open?", "--blocks", "S1-P1-T1"],
     ):
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
     by_title = {n.title: n.id for n in estate.node_repo.list_nodes(kind=NodeKind.DECISION)}
     first, second = by_title["Which plan?"], by_title["Land now?"]
     for decision, note in ((first, "Cheaper."), (second, "Friday.")):
@@ -653,7 +664,7 @@ def test_build_bodies_carries_the_ruling_a_decision_answered_through_the_cli_gav
     )  # fmt: skip
     decision = raised.split("Raised decision ")[1].split()[0]
     tm("decision", "answer", decision, "--option", "drop")
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
 
     body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
 

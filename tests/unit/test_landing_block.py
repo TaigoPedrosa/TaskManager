@@ -146,13 +146,13 @@ def test_a_landing_block_reaches_the_decision_the_brief_and_the_web(tmp_path: Pa
         brief = ok(root, "render", "T1", "--view", view).stdout
         assert f"### Landing held by\n- `{held}` (OPEN): landing?" in brief
     assert "## Holds\n- `T1`: its landing" in ok(root, "render", held).stdout
-    client = TestClient(create_app(root))
-    [row] = client.get("/api/nodes/T1").json()["dependency_details"]
-    assert (row["id"], row["stage"], row["finished"]) == (held, "landing", False)
-    [dependent] = client.get(f"/api/nodes/{held}").json()["dependent_details"]
-    assert (dependent["id"], dependent["stage"]) == ("T1", "landing")
-    [decision] = [d for d in client.get("/api/estate").json()["decisions"] if d["id"] == held]
-    assert (decision["holds"], decision["landing"]) == (["T1"], ["T1"])
+    with TestClient(create_app(root)) as client:
+        [row] = client.get("/api/nodes/T1").json()["dependency_details"]
+        assert (row["id"], row["stage"], row["finished"]) == (held, "landing", False)
+        [dependent] = client.get(f"/api/nodes/{held}").json()["dependent_details"]
+        assert (dependent["id"], dependent["stage"]) == ("T1", "landing")
+        [decision] = [d for d in client.get("/api/estate").json()["decisions"] if d["id"] == held]
+        assert (decision["holds"], decision["landing"]) == (["T1"], ["T1"])
 
     assert "## Holds" not in ok(root, "render", raise_decision(root, "unheld")).stdout
     again = ok(root, "decision", "block", held, "--tasks", "T1")
@@ -195,7 +195,8 @@ def test_a_descendant_does_not_inherit_its_containers_landing_block(tmp_path: Pa
 
     assert f"P-T: awaiting decision {claim}" in offered(claims)[1]
     assert claims.snapshots.build().edge_owners("P-T") == {claim: "P"}
-    details = TestClient(create_app(root)).get("/api/nodes/P-T").json()["dependency_details"]
+    with TestClient(create_app(root)) as client:
+        details = client.get("/api/nodes/P-T").json()["dependency_details"]
     assert [(r["id"], r["stage"], r["inherited_from"]) for r in details] == [(claim, "claim", "P")]
 
 
@@ -555,7 +556,8 @@ def test_an_archived_landing_block_comes_back_with_its_spec(tmp_path: Path) -> N
     assert rows(
         archived, "SELECT source_id, target_id, stage FROM node_relations WHERE stage = 'landing'"
     ) == [("Z-P-a", inner, "landing")]
-    decisions = TestClient(create_app(root)).get("/api/estate").json()["decisions"]
+    with TestClient(create_app(root)) as client:
+        decisions = client.get("/api/estate").json()["decisions"]
     landing = {d["id"]: d["landing"] for d in decisions}
     assert (landing[shared], landing[inner]) == (["Z-P-a"], ["Z-P-a"])
     unarchive_spec(root, "Z")

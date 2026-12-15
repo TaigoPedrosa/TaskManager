@@ -24,6 +24,7 @@ from lifecycle_estate import (
     on_branch,
     unsynced,  # noqa: F401
 )
+from support.closing import closed_with_test
 from support.owned import owned_args
 from typer.testing import CliRunner
 
@@ -374,7 +375,7 @@ def test_a_process_that_is_gone_does_not_run() -> None:
 
 
 def claim_ready(root: Path, node: str) -> object:
-    lease = create_container(root).get(RuntimeRepository).get_lease(node)
+    lease = closed_with_test(create_container(root)).get(RuntimeRepository).get_lease(node)
     assert lease is not None, node
     return lease.claim_ready_at
 

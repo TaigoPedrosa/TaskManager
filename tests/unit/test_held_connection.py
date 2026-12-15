@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from support.schemas import NEWER_STEP, from_a_newer_tm
 from test_state_migration import copy_of
 
@@ -50,10 +51,9 @@ def _estate(root: Path) -> Path:
 
 
 def _make_estate(tm_dir: Path) -> None:
-    maker = DatabaseManager(tm_dir)
-    maker.init_all(vector_dimensions=DIMS)
-    NodeRepository(maker).save_node(Node(id="S1", kind=NodeKind.SPEC, title="before"))
-    maker.close()
+    with DatabaseManager(tm_dir) as maker:
+        maker.init_all(vector_dimensions=DIMS)
+        NodeRepository(maker).save_node(Node(id="S1", kind=NodeKind.SPEC, title="before"))
 
 
 def _take_a_newer_step(db_file: Path) -> None:
@@ -74,8 +74,18 @@ def _title(db_file: Path, node_id: str) -> str | None:
     return None if row is None else str(row[0])
 
 
+def _manager(tm_dir: Path) -> DatabaseManager:
+    return closed_with_test(DatabaseManager(tm_dir))
+
+
+def _archived(root: Path) -> NodeRepository:
+    repo = archived_repo(root)
+    closed_with_test(repo.db)
+    return repo
+
+
 def _opened(tm_dir: Path) -> DatabaseManager:
-    db = DatabaseManager(tm_dir)
+    db = _manager(tm_dir)
     with db.get_state_connection() as conn:
         assert applied_through(conn, steps()[-1].name)
     return db
@@ -122,7 +132,7 @@ def test_a_new_manager_in_the_process_that_opened_the_estate_refuses_with_restar
 
     with (
         pytest.raises(StateSchemaTooNew) as refused,
-        DatabaseManager(db.dir).get_state_connection(),
+        _manager(db.dir).get_state_connection(),
     ):
         pass
 
@@ -141,7 +151,7 @@ def test_an_estate_opened_through_a_relative_path_refuses_with_restart(
         pass
     with (
         pytest.raises(StateSchemaTooNew) as fresh,
-        DatabaseManager(Path(".taskmanager")).get_state_connection(),
+        _manager(Path(".taskmanager")).get_state_connection(),
     ):
         pass
 
@@ -182,7 +192,7 @@ def test_an_estate_this_process_never_opened_is_still_upgrade_tm_beside_one_it_d
     other = _estate(tmp_path / "b")
     _take_a_newer_step(other / "state.db")
 
-    with pytest.raises(StateSchemaTooNew) as refused, DatabaseManager(other).get_state_connection():
+    with pytest.raises(StateSchemaTooNew) as refused, _manager(other).get_state_connection():
         pass
 
     assert str(refused.value) == UPGRADE
@@ -200,7 +210,7 @@ def test_an_older_estate_this_process_opened_is_still_refused_as_too_old(tmp_pat
 
     with (
         pytest.raises(StateSchemaTooOld) as refused,
-        DatabaseManager(db.dir).get_state_connection(),
+        _manager(db.dir).get_state_connection(),
     ):
         pass
 
@@ -272,7 +282,7 @@ def test_the_restore_clash_check_refuses_a_state_db_that_moved_and_writes_nothin
     source = _estate(tmp_path / "source")
     copy_to_archive(source.parent, "S1")
     db = _opened(_estate(tmp_path / "here"))
-    archived_repo(db.dir.parent)
+    _archived(db.dir.parent)
     _take_a_newer_step(db.state_db)
     before = _sha256(db.state_db)
 
@@ -286,12 +296,10 @@ def test_the_restore_clash_check_refuses_a_state_db_that_moved_and_writes_nothin
 
 def test_a_merge_into_an_archive_that_moved_is_rolled_back_at_commit(tmp_path: Path) -> None:
     source = _estate(tmp_path / "source")
-    NodeRepository(DatabaseManager(source)).save_node(
-        Node(id="S2", kind=NodeKind.SPEC, title="incoming")
-    )
+    NodeRepository(_manager(source)).save_node(Node(id="S2", kind=NodeKind.SPEC, title="incoming"))
     copy_to_archive(source.parent, "S2")
     here = _estate(tmp_path / "here").parent
-    archived_repo(here)
+    _archived(here)
     _take_a_newer_step(archive_path(here))
 
     with pytest.raises(StateSchemaTooNew) as refused:
@@ -504,7 +512,7 @@ def test_the_console_entry_prints_the_restart_text_with_exit_1(
 def test_a_state_connection_a_finished_thread_opened_closes_from_another_thread(
     tmp_path: Path,
 ) -> None:
-    db = DatabaseManager(_estate(tmp_path))
+    db = _manager(_estate(tmp_path))
 
     def use() -> None:
         with db.get_state_connection():
@@ -538,4 +546,4 @@ def test_a_fresh_estate_boots_through_the_console_entry(tmp_path: Path) -> None:
     )
 
     assert made.returncode == 0, made.stdout + made.stderr
-    assert NodeRepository(DatabaseManager(root / ".taskmanager")).list_nodes() == []
+    assert NodeRepository(_manager(root / ".taskmanager")).list_nodes() == []

@@ -103,17 +103,14 @@ def test_a_claim_records_its_route_and_model_and_the_web_steps_show_them(plain_r
     step = claim(tmp_path, "--harness", "claude-code")
 
     assert (step["route"], step["model"]) == ("standard", "sonnet")
-    steps = TestClient(create_app(tmp_path)).get("/api/nodes/S1-P1-a").json()["steps"]
+    with TestClient(create_app(tmp_path)) as client:
+        steps = client.get("/api/nodes/S1-P1-a").json()["steps"]
     assert [(s["action"], s["route"], s["model"]) for s in steps] == [
         ("implement", "standard", "sonnet")
     ]
-    [start] = [
-        e
-        for e in LedgerRepository(DatabaseManager(tmp_path / ".taskmanager")).events_of(
-            ["S1-P1-a"]
-        )["S1-P1-a"]
-        if e.command == "task start"
-    ]
+    with DatabaseManager(tmp_path / ".taskmanager") as db:
+        events = LedgerRepository(db).events_of(["S1-P1-a"])["S1-P1-a"]
+    [start] = [e for e in events if e.command == "task start"]
     assert steps[0]["start_id"] == f"h{start.id}"
     events = json.loads(ok(tmp_path, "task", "get", "S1-P1-a", "--json").stdout)
     assert events["lease"]["route"] == "standard"

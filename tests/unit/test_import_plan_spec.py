@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import EXPORT_FORMAT
@@ -20,7 +21,7 @@ def _import(root: Path, document: dict[str, object]) -> tuple[int, str]:
 
 
 def _repo(root: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(root / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
 
 
 PLAN = {"id": "S-P", "title": "P", "tasks": [{"id": "S-P-a", "title": "a"}]}

@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +16,7 @@ from rich import print
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from typer._click.globals import get_current_context
 
 from taskmanager.core.durations import duration
 from taskmanager.core.enums import LedgerCommand, NodeKind
@@ -160,16 +161,27 @@ _PRE_LIFECYCLE = (
 
 def _refuse_pre_lifecycle(root: Path) -> None:
     # Checked before any connection opens: opening one on an old estate raises mid-command.
-    if DatabaseManager(root / ".taskmanager").is_pre_lifecycle():
+    with DatabaseManager(root / ".taskmanager") as db:
+        held = db.is_pre_lifecycle()
+    if held:
         _stderr.print(f"[red]{escape(_PRE_LIFECYCLE)}[/red]")
         raise typer.Exit(code=1)
+
+
+def _close_on_exit(close: Callable[[], None]) -> None:
+    """Runs `close` when the command returns, in its own process or under `CliRunner`."""
+    ctx = get_current_context(silent=True)
+    if ctx is not None:
+        ctx.call_on_close(close)
 
 
 def _claims(root: Path, agent: str | None = None) -> Claims:
     """Claims wired to the landing engine, which a merge claim starts its job through; the
     ledger names `agent` as the actor of every event they record, `cli` without one."""
     _refuse_pre_lifecycle(root)
-    return Landing.open(root, actor=agent).claims
+    claims = Landing.open(root, actor=agent).claims
+    _close_on_exit(claims.close)
+    return claims
 
 
 def _find_root(start: Path) -> Path | None:
@@ -231,9 +243,11 @@ def _get_container(path: Path | None) -> Container:
     _refuse_pre_lifecycle(root)
     # Opened once here so a state.db at any schema but this tm's refuses every command, even one
     # that only reads audit.db or cache.db.
-    with DatabaseManager(root / ".taskmanager").get_state_connection():
+    with DatabaseManager(root / ".taskmanager") as db, db.get_state_connection():
         pass
-    return make_container(TaskManagerProvider(root))
+    container = make_container(TaskManagerProvider(root))
+    _close_on_exit(container.close)
+    return container
 
 
 def _record_ledger(

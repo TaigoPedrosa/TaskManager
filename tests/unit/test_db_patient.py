@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, make_estate, unsynced  # noqa: F401
+from support.closing import closed_with_test
 
 from taskmanager.core.models import GateRun, Job, Lease, LedgerEvent
 from taskmanager.core.status import JobKind, JobState
@@ -220,7 +221,7 @@ def test_a_thread_that_is_not_patient_fails_busy_at_once(tmp_path: Path) -> None
 
 def test_another_thread_is_not_patient_because_this_one_is(estate: DatabaseManager) -> None:
     ConfigStore(estate.taskmanager_dir.parent).set("db.busy_timeout", "0")
-    jobs = JobRepository(DatabaseManager(estate.taskmanager_dir))
+    jobs = JobRepository(closed_with_test(DatabaseManager(estate.taskmanager_dir)))
     job = jobs.get("j1")
     assert job is not None
     holder = holder_for(estate, "state.db")

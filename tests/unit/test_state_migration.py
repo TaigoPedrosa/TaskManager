@@ -1,9 +1,8 @@
-import atexit
 import hashlib
+import os
 import shutil
 import sqlite3
 import sys
-import tempfile
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -45,22 +44,20 @@ LAST_STEP = steps()[-1].name
 runner = CliRunner()
 
 _built: dict[str, Path] = {}
-_scratch: list[Path] = []
 
 
-def _scratch_dir() -> Path:
-    if not _scratch:
-        made = Path(tempfile.mkdtemp(prefix="tm-schema-templates-"))
-        atexit.register(shutil.rmtree, made, True)
-        _scratch.append(made)
-    return _scratch[0]
+def _template_dir(taskmanager_dir: Path) -> Path:
+    """Beside the test's `tmp_path`, so the descriptor guard watches what building a template
+    leaves open. An xdist worker's base temp is shared by its siblings, hence the pid."""
+    run = next(p for p in taskmanager_dir.parents if p.parent.name.startswith("pytest-of-"))
+    return run / f"schema-templates-{os.getpid()}"
 
 
 def copy_of(name: str, build: Callable[[Path], None], taskmanager_dir: Path) -> None:
     """The `.taskmanager` directory `build` writes, built on first use under `name`, copied into
     `taskmanager_dir`."""
     if name not in _built:
-        template = _scratch_dir() / name
+        template = _template_dir(taskmanager_dir) / name
         build(template)
         # A connection tm left open would checkpoint into the template when it is collected.
         checkpoint(template)
@@ -123,16 +120,16 @@ def test_migrated_v1_estate_matches_a_fresh_init(
         assert conn.execute("SELECT merge FROM nodes").fetchall() == [("main",)]
     finally:
         conn.close()
-    migrated = DatabaseManager(old)
-    assert migrated.migrate_state() == 1
-    with migrated.get_state_connection() as conn:
-        assert applied_through(conn, LAST_STEP)
-        assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
+    with DatabaseManager(old) as migrated:
+        assert migrated.migrate_state() == 1
+        with migrated.get_state_connection() as conn:
+            assert applied_through(conn, LAST_STEP)
+            assert conn.execute("SELECT merge FROM nodes").fetchall() == [("spec",)]
 
-    with memory_estate.get_state_connection() as conn:
-        assert applied_through(conn, LAST_STEP)
+        with memory_estate.get_state_connection() as conn:
+            assert applied_through(conn, LAST_STEP)
 
-    assert _sqlite_master_rows(migrated) == _sqlite_master_rows(memory_estate)
+        assert _sqlite_master_rows(migrated) == _sqlite_master_rows(memory_estate)
 
 
 def _build_v2_estate(taskmanager_dir: Path) -> None:
@@ -294,13 +291,12 @@ def test_migrate_schema_2_estate_keeps_every_row_and_column_but_merge_main_uncha
     } | set(DecisionStatus)
     assert {row[_MERGE_AT] for row in before["nodes"]} == {"parent", "main"}
 
-    db = DatabaseManager(old)
-    assert db.migrate_state() == 2
-    with db.get_state_connection() as conn:
-        assert applied_through(conn, LAST_STEP)
-        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert conn.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
-    db.close()
+    with DatabaseManager(old) as db:
+        assert db.migrate_state() == 2
+        with db.get_state_connection() as conn:
+            assert applied_through(conn, LAST_STEP)
+            assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+            assert conn.execute("PRAGMA legacy_alter_table").fetchone()[0] == 0
 
     assert _raw_rows(old / "state.db") == _as_migrated(before)
     assert all(before.values())
@@ -321,12 +317,11 @@ def test_migrate_schema_2_estate_on_a_foreign_keys_on_build_keeps_every_child_ro
         return conn
 
     monkeypatch.setattr(sqlite3, "connect", connect_foreign_keys_on)
-    db = DatabaseManager(old)
-    assert db.migrate_state() == 2
-    with db.get_state_connection() as conn:
-        assert applied_through(conn, LAST_STEP)
-        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-    db.close()
+    with DatabaseManager(old) as db:
+        assert db.migrate_state() == 2
+        with db.get_state_connection() as conn:
+            assert applied_through(conn, LAST_STEP)
+            assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
 
     assert _raw_rows(old / "state.db") == _as_migrated(before)
     assert all(before.values())
@@ -345,7 +340,8 @@ def test_migrate_schema_2_estate_then_write_landed_succeeds(
     with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
         _write_landed(old / "state.db", status, claimed_from)
 
-    assert DatabaseManager(old).migrate_state() == 2
+    with DatabaseManager(old) as db:
+        assert db.migrate_state() == 2
 
     _write_landed(old / "state.db", status, claimed_from)
     conn = sqlite3.connect(old / "state.db")
@@ -462,9 +458,8 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
     expected = _dump_as_migrated(state_db, tmp_path / "expected.db")
     assert expected != before_dump
 
-    db = DatabaseManager(old)
-    assert db.migrate_state() == 3
-    db.close()
+    with DatabaseManager(old) as db:
+        assert db.migrate_state() == 3
 
     conn = sqlite3.connect(state_db)
     try:
@@ -545,11 +540,10 @@ def test_migrate_schema_4_estate_puts_on_target_only_what_has_surely_landed(
     old = tmp_path / "old"
     _build_v4_estate(old)
 
-    db = DatabaseManager(old)
-    assert db.migrate_state() == 4
-    with db.get_state_connection() as conn:
-        on_target = dict(conn.execute("SELECT id, on_target FROM nodes").fetchall())
-    db.close()
+    with DatabaseManager(old) as db:
+        assert db.migrate_state() == 4
+        with db.get_state_connection() as conn:
+            on_target = dict(conn.execute("SELECT id, on_target FROM nodes").fetchall())
 
     assert on_target == {node_id: row[-1] for node_id, row in _V4_NODES.items()}
 
@@ -611,27 +605,25 @@ def test_open_current_schema_estate_leaves_the_file_bytes_untouched(estate: Path
     estate = estate / ".taskmanager"
     before = (estate / "state.db").read_bytes()
 
-    again = DatabaseManager(estate)
-    with again.get_state_connection() as conn:
+    with DatabaseManager(estate) as again, again.get_state_connection() as conn:
         assert applied_through(conn, LAST_STEP)
-    again.close()
 
     assert (estate / "state.db").read_bytes() == before
 
 
 def test_uninitialised_directory_is_left_to_tm_init(tmp_path: Path) -> None:
-    db = DatabaseManager(tmp_path)
-    with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
-        has_nodes = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'"
-        ).fetchone()
-    assert has_nodes is None
+    with DatabaseManager(tmp_path) as db:
+        with db.get_state_connection() as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+            has_nodes = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='nodes'"
+            ).fetchone()
+        assert has_nodes is None
 
-    db.init_all()
-    with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == REGISTRY_SENTINEL
-        assert applied_through(conn, LAST_STEP)
+        db.init_all()
+        with db.get_state_connection() as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == REGISTRY_SENTINEL
+            assert applied_through(conn, LAST_STEP)
 
 
 def test_two_database_managers_migrate_the_same_estate_exactly_once(tmp_path: Path) -> None:
@@ -646,9 +638,9 @@ def test_two_database_managers_migrate_the_same_estate_exactly_once(tmp_path: Pa
     def migrate_it() -> None:
         try:
             barrier.wait(timeout=5)
-            db = DatabaseManager(estate)
-            migrated_from.append(db.migrate_state())
-            applied.extend(db.applied)
+            with DatabaseManager(estate) as db:
+                migrated_from.append(db.migrate_state())
+                applied.extend(db.applied)
         except BaseException as exc:  # noqa: BLE001 -- captured across the thread boundary
             errors.append(exc)
 
@@ -685,7 +677,8 @@ def test_newer_schema_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
             StateSchemaTooNew,
             match=rf"state.db is schema {newest_legacy_version() + 1}, newer than this tm",
         ),
-        DatabaseManager(future).get_state_connection(),
+        DatabaseManager(future) as db,
+        db.get_state_connection(),
     ):
         pass
 
@@ -721,7 +714,8 @@ def test_open_older_schema_without_migrate_refuses_and_leaves_the_file_untouched
 
     with (
         pytest.raises(StateSchemaTooOld) as refused,
-        DatabaseManager(estate).get_state_connection(),
+        DatabaseManager(estate) as db,
+        db.get_state_connection(),
     ):
         pass
 
@@ -774,7 +768,8 @@ def test_a_refused_connection_is_closed_not_leaked(
 
     with (
         pytest.raises(refusal),
-        DatabaseManager(future).get_state_connection(),
+        DatabaseManager(future) as db,
+        db.get_state_connection(),
     ):
         pass
 

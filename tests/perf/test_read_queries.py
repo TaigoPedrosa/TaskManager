@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from estate import LARGE, SCALE, SMALL, count_statements, open_repo
+from support.closing import closed_with_test
 
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.job_repo import JobRepository
@@ -34,7 +35,7 @@ def _display_statements(root: Path) -> int:
 
 
 def _discover_statements(root: Path) -> int:
-    claims = Claims.open(root)
+    claims = closed_with_test(Claims.open(root))
     with count_statements(claims.nodes.db) as count:
         discover(claims, specs=None, session="s1", slots=10, max_strong=10)
     return count[0]

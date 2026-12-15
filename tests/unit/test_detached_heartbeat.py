@@ -23,6 +23,7 @@ import pytest
 import yaml
 from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.schemas import (
     NEWER_STEP,
@@ -121,7 +122,7 @@ def state(root: Path, sql: str, *params: object) -> list[Any]:
 
 
 def job_of(root: Path, job_id: str) -> Job:
-    job = create_container(root).get(JobRepository).get(job_id)
+    job = closed_with_test(create_container(root)).get(JobRepository).get(job_id)
     assert job is not None, job_id
     return job
 
@@ -184,7 +185,7 @@ def running(monkeypatch: pytest.MonkeyPatch, *beats: Any) -> Command:
 def run(
     root: Path, job_id: str, token: str, sleep: Callable[[float], None] = lambda _seconds: None
 ) -> JobState:
-    return CommandJobs(root, _claims(root), sleep=sleep).run(job_id, token)
+    return CommandJobs(root, closed_with_test(_claims(root)), sleep=sleep).run(job_id, token)
 
 
 class Holder:
@@ -456,7 +457,9 @@ def test_the_runner_module_turns_sigterm_into_an_exit_that_stops_every_wait(
     monkeypatch.setattr(connection, "_STOP", stopped)
     monkeypatch.setattr(CommandJobs, "run", stub)
     monkeypatch.setattr(
-        command_module.Claims, "open", lambda _root: types.SimpleNamespace(jobs=None)
+        command_module.Claims,
+        "open",
+        lambda _root: types.SimpleNamespace(jobs=None, close=lambda: None),
     )
     previous = signal.getsignal(signal.SIGTERM)
     try:
@@ -547,7 +550,7 @@ def test_the_steps_end_expires_its_command_job_and_stops_its_runner(
     root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    container = create_container(root)
+    container = closed_with_test(create_container(root))
     runtime, jobs = container.get(RuntimeRepository), container.get(JobRepository)
     assert node_busy(runtime, jobs, TASK)
     stopped: list[Job] = []
@@ -565,7 +568,7 @@ def test_a_running_command_job_counts_as_its_step_and_never_holds_discovery(
     root: Path, step: dict[str, Any]
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     node = claims.node(TASK)
     snap = claims.snapshots.build()
 
@@ -590,7 +593,7 @@ def test_a_sweep_fails_a_command_job_whose_runner_died_and_keeps_the_step(
     dead.wait(timeout=BOUND_MS / 1000)
     state(root, "UPDATE jobs SET pid = ?", dead.pid)
 
-    _claims(root).sweep()
+    closed_with_test(_claims(root)).sweep()
 
     job = job_of(root, job_id)
     assert (job.state, job.result["error"]) == (

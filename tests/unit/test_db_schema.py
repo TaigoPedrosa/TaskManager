@@ -2,6 +2,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.status import EXITS, IN_STEP, SET_ASIDE, STABLE, DisplayStatus, Status
 from taskmanager.db.connection import DB_BUSY_TIMEOUT, DatabaseManager
@@ -40,7 +41,7 @@ def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
 
 
 def test_vec_nodes_virtual_table(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
+    db_mgr = closed_with_test(DatabaseManager(tmp_path))
     dimensions = 4
     db_mgr.init_all(vector_dimensions=dimensions)
 

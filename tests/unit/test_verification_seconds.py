@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from lifecycle_estate import add, gated, make_estate, unsynced  # noqa: F401
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -79,7 +80,9 @@ def test_a_row_stores_the_start_and_seconds_it_ran_for(tmp_path: Path, clock: Fa
 
     verify(root)
 
-    [stored] = NodeRepository(DatabaseManager(root / ".taskmanager")).get_verification_results("T1")
+    [stored] = NodeRepository(
+        closed_with_test(DatabaseManager(root / ".taskmanager"))
+    ).get_verification_results("T1")
     assert stored.seconds == ROW_SECONDS
     assert stored.started_at == datetime(2030, 1, 1, tzinfo=UTC)
 

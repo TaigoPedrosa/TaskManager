@@ -10,6 +10,7 @@ from taskmanager.cli.common import (
     _JSON_OPTION,
     _STATE_OPTION,
     _YAML_OPTION,
+    _close_on_exit,
     _emit,
     _get_container,
     _get_root,
@@ -76,13 +77,10 @@ def spec_list(
 ) -> None:
     """List specs with their derived state."""
     root = _get_root(path)
-    rows = _list_rows(
-        _get_container(root),
-        NodeKind.SPEC,
-        status,
-        state,
-        archived_repo(root) if archived else None,
-    )
+    cold = archived_repo(root) if archived else None
+    if cold is not None:
+        _close_on_exit(cold.db.close)
+    rows = _list_rows(_get_container(root), NodeKind.SPEC, status, state, cold)
     if json_output or yaml_output:
         _emit(rows, yaml_output)
         return

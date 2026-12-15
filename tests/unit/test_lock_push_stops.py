@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from lifecycle_estate import add, stored, unsynced  # noqa: F401
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.owned import job_tok
 from test_gate_attribution import PATTERN
 from test_landing import TRUE, estate_with, land, plan_on_spec_branch
@@ -184,7 +185,7 @@ def test_a_landing_waiting_on_a_branch_lock_parks_on_tms_condition_and_lands_onc
 
 def test_the_lock_test_is_free_with_no_lock_or_a_holder_that_has_ended(tmp_path: Path) -> None:
     claims, _ = estate_with(tmp_path, TRUE)
-    db = DatabaseManager(claims.root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(claims.root / ".taskmanager"))
     assert conditions.branch_lock_free(db, "api", "tm/S")
     holder = other_job(claims)
     claims.jobs.acquire_branch("api", "tm/S", holder.id)

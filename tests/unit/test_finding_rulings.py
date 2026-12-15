@@ -16,6 +16,7 @@ from click.testing import Result
 from fastapi.testclient import TestClient
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from pydantic import ValidationError
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.schemas import (
     before_schema_20,
@@ -256,7 +257,7 @@ def test_the_ledger_records_each_ruling_and_each_lifting_on_the_findings_node(
     ok(root, "decision", "answer", decision, "--option", "drop")
     ok(root, "decision", "reopen", decision)
 
-    events = _claims(root).ops.ledger_repo.events_of([TASK])[TASK]
+    events = closed_with_test(_claims(root)).ops.ledger_repo.events_of([TASK])[TASK]
 
     assert [e.payload for e in events if e.command == "finding ruled"] == [
         {"number": 1, "ruling": "dismissed", "decision": decision},
@@ -324,7 +325,7 @@ def test_an_answer_refused_for_a_finding_gone_since_the_decision_rules_nothing(
     root: Path,
 ) -> None:
     decision = raise_ruling(root, findings=f"{TASK}#1,{TASK}#2")
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     [first, _] = claims.nodes.get_findings(TASK)
     claims.nodes.replace_findings(TASK, [first])
 
@@ -349,7 +350,8 @@ def test_every_reader_of_a_finding_carries_its_ruling(root: Path) -> None:
         ("minor", decision),
         (None, None),
     ]
-    body = TestClient(create_app(root)).get(f"/api/nodes/{TASK}").json()
+    with TestClient(create_app(root)) as client:
+        body = client.get(f"/api/nodes/{TASK}").json()
     assert [(f["ruling"], f["ruled_by"]) for f in body["findings"]] == [
         ("minor", decision),
         (None, None),

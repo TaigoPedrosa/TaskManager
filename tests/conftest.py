@@ -18,6 +18,8 @@ from typer.testing import CliRunner
 
 pytest_plugins = [
     "support.clock",
+    "support.closing",
+    "support.descriptors",
     "support.durations",
     "support.estates",
     "support.repos",

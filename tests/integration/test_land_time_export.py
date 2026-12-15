@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
@@ -56,11 +57,11 @@ def landing(node: str, state: JobState, ident: str, hours: int) -> Job:
 
 def seeded(root: Path) -> None:
     initialised(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S")
     plan = ops.add_plan("P", spec, slug="P")
     ops.add_task("T", plan, slug="T")
-    jobs = create_container(root).get(JobRepository)
+    jobs = closed_with_test(create_container(root)).get(JobRepository)
     jobs.create(landing("S-P-T", JobState.OWN_DEFECT, "land-first", 0))
     jobs.create(landing("S-P-T", JobState.SUCCEEDED, "land-second", 2))
     jobs.create(Job(id="land-live", kind=JobKind.LAND, node_id="S-P-T", repo="core", target="main"))
@@ -108,7 +109,7 @@ def test_restore_writes_each_landing_back_with_its_times_marked_restored_and_nev
     tm("restore", str(first), "-C", str(fresh))
     tm("export", str(second), "-C", str(fresh))
 
-    jobs = create_container(fresh).get(JobRepository)
+    jobs = closed_with_test(create_container(fresh)).get(JobRepository)
     restored = jobs.for_node("S-P-T")
     assert [j.id for j in restored] == ["land-first", "land-second"]
     kept = restored[1]
@@ -140,7 +141,7 @@ def test_restore_of_an_export_from_before_landings_writes_none(tmp_path: Path) -
 
     tm("restore", str(export), "-C", str(fresh))
 
-    assert create_container(fresh).get(JobRepository).for_node("S-P-T") == []
+    assert closed_with_test(create_container(fresh)).get(JobRepository).for_node("S-P-T") == []
 
 
 def test_restore_refuses_a_landing_that_is_not_a_landing(tmp_path: Path) -> None:
@@ -172,7 +173,7 @@ def test_import_outside_restore_refuses_landings_and_names_restore(tmp_path: Pat
 
     assert "task lone" in out
     assert "tm restore" in out
-    assert create_container(root).get(JobRepository).for_node("lone") == []
+    assert closed_with_test(create_container(root)).get(JobRepository).for_node("lone") == []
 
 
 def test_the_full_render_lists_each_landing_with_its_times_and_the_other_views_do_not(

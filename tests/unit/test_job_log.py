@@ -48,3 +48,23 @@ def test_a_job_log_refuses_an_unknown_job_and_a_run_the_job_lacks(
     assert log_of(estate, job.id) == (0, "")
     code, out = log_of(estate, job.id, "--run", "tip")
     assert code == 1 and "it has: none" in out
+
+
+def test_a_resumed_job_s_verify_run_prints_the_latest_and_tip_and_base_print_what_they_did(
+    estate: Path, tmp_path: Path
+) -> None:
+    claims = open_estate(estate, scripted(write_script(tmp_path)))
+    job, _ = land(claims, "T1", {"red.txt": f"{ONE}\n"})
+    log = claims.root / ".taskmanager" / "jobs" / f"{job.id}.log"
+    tip = log_of(estate, job.id, "--run", "tip")[1]
+    log.write_text(
+        f"=== verify aaa red ===\nfirst\n{tip}=== verify bbb green ===\nsecond\nsecond more\n"
+    )
+
+    assert log_of(estate, job.id, "--run", "verify") == (
+        0,
+        "=== verify bbb green ===\nsecond\nsecond more\n",
+    )
+    assert log_of(estate, job.id, "--run", "tip") == (0, tip)
+    code, out = log_of(estate, job.id, "--run", "base")
+    assert code == 1 and "it has: tip, verify" in out
