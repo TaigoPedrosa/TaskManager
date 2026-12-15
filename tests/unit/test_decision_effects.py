@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from support.closing import closed_with_test
+from support.leases import take_lease
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Lease, Node, NodeRelation
@@ -102,8 +103,8 @@ def test_a_decision_cannot_block_or_be_linked_to_another_decision(kit: Kit) -> N
 
 
 def _live_lease(kit: Kit) -> None:
-    kit.runtime.acquire_lease(
-        Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T"), []
+    take_lease(
+        kit.runtime, Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T"), []
     )
 
 

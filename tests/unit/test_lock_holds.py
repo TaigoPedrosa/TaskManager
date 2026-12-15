@@ -77,6 +77,11 @@ def seen(tmp_path_factory: pytest.TempPathFactory) -> Generator[Seen]:
         "c.py",
         "class Alpha:\n    def run(self) -> None:\n        return None\n\n\nclass Beta:\n    pass\n",
     )
+    push_main(claims.root / "w", "a.py", "class Config:\n    slots = 1\n")
+    push_main(
+        claims.root / "w", "b.py", "class Store:\n    def load(self) -> None:\n        pass\n"
+    )
+    push_main(claims.root / "w", "d.py", "class Registry:\n    pass\n")
     try:
         task(claims, "A1", ["a.py::Config.retries"], ["a.py::Config"])
         task(claims, "A2", ["a.py::Config.timeout"], ["a.py::Config"])

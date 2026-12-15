@@ -308,6 +308,21 @@ REFUSED_AT_IMPORT = [
 ]
 
 
+def test_import_passes_a_key_a_dependency_adds_and_refuses_it_without_the_dependency(
+    root: Path,
+) -> None:
+    adds = _task("A-P-1", [f"{CONF_KEY}::Config.retries"], [f"{CONF_KEY}::Config"])
+    uses = _task("A-P-2", [f"{CONF_KEY}::Config.retries.deep"])
+    uses["depends_on"] = ["A-P-1"]
+
+    waiting = _dry_run(root, "A-P", adds, uses)
+    alone = _dry_run(root, "A-P", adds, _task("A-P-2", [f"{CONF_KEY}::Config.retries.deep"]))
+
+    assert waiting.exit_code == 0, waiting.output
+    assert alone.exit_code != 0
+    assert "A-P-2" in _said(alone)
+
+
 @pytest.mark.parametrize(("declared", "said"), REFUSED_AT_IMPORT)
 def test_import_refuses_each_key_the_code_lacks_under_dry_run_and_writes_nothing(
     root: Path, declared: list[str], said: str

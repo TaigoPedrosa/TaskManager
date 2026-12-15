@@ -19,7 +19,6 @@ PREAMBLE = "<preamble>"
 
 _PYTHON = (".py", ".pyi")
 _MARKDOWN = (".md", ".markdown")
-_GLOB = frozenset("*?[]{}")
 _PYTHON_PSEUDO_SCOPES = (IMPORTS, MODULE)
 _CLOSING_HASHES = re.compile(r"(?:^|\s+)#+\s*$")
 _INDEXED = re.compile(r"^(.*)\[(\d+)\]$", re.DOTALL)
@@ -30,7 +29,7 @@ _PATHY_VERIFICATIONS = frozenset(
 ACCEPTED_FORMS = (
     "<path>, <path>::<Name>(.<Name>)*, <path>::<imports>, <path>::<module> (Python files), "
     "<path>#<Heading>(#<Heading>)*, <path>#<Heading>[k], <path>#<preamble> (Markdown files); "
-    "write # in a path or heading as \\# and a backslash as \\\\"
+    "write # in a heading as \\# and a backslash there as \\\\"
 )
 
 
@@ -47,7 +46,7 @@ class ScopeKey:
     scope: tuple[str, ...]
 
     def __str__(self) -> str:
-        path = _escape(self.path)
+        path = self.path
         if self.kind == "file":
             return path
         if self.kind == "symbol":
@@ -135,25 +134,27 @@ def _split_unescaped(text: str, whole: str) -> list[str]:
     return pieces
 
 
-def _resolved(text: str) -> str:
-    return re.sub(r"\\(.)", r"\1", text)
+def _split_at(text: str, opens: Callable[[str, int], bool]) -> tuple[str, str | None]:
+    """The path before the first place `opens` says a scope starts, and the text after it."""
+    for i in range(len(text)):
+        if opens(text[:i], i):
+            return text[:i], text[i:]
+    return text, None
 
 
 def _python_split(text: str) -> tuple[str, str | None]:
-    """The unescaped path and the symbol text after the first `::` that follows a Python path."""
-    i = 0
-    raw_path = ""
-    while i < len(text):
-        char = text[i]
-        if char == "\\":
-            raw_path += text[i : i + 2]
-            i += 2
-            continue
-        if text.startswith("::", i) and _resolved(raw_path).endswith(_PYTHON):
-            return raw_path, text[i + 2 :]
-        raw_path += char
-        i += 1
-    return raw_path, None
+    """The path and the symbol text after the first `::` that follows a Python path."""
+    path, rest = _split_at(
+        text, lambda head, i: text.startswith("::", i) and head.endswith(_PYTHON)
+    )
+    return path, None if rest is None else rest[2:]
+
+
+def _markdown_split(text: str) -> tuple[str, str | None]:
+    """The path and the heading text after the first `#` that follows a Markdown path; a `#` in
+    any other path is part of its name."""
+    path, rest = _split_at(text, lambda head, i: text[i] == "#" and head.endswith(_MARKDOWN))
+    return path, None if rest is None else rest[1:]
 
 
 def _check_path(path: str, text: str) -> None:
@@ -161,8 +162,6 @@ def _check_path(path: str, text: str) -> None:
         raise _refuse(text, "the path is empty")
     if path.startswith("/"):
         raise _refuse(text, "the path is absolute")
-    if _GLOB & set(path):
-        raise _refuse(text, "the path holds a glob character")
     for segment in path.split("/"):
         if segment in ("", ".", ".."):
             raise _refuse(text, f"the path holds an empty, '.' or '..' segment ({segment!r})")
@@ -193,24 +192,19 @@ def heading_index(element: str) -> tuple[str, int | None]:
 def parse_key(text: str) -> ScopeKey:
     if not isinstance(text, str) or not text:
         raise _refuse(str(text), "the key is empty")
-    raw_path, symbol = _python_split(text)
+    path, symbol = _python_split(text)
     if symbol is not None:
-        pieces = _split_unescaped(raw_path, text)
-        if len(pieces) > 1:
-            raise _refuse(text, "'#' is valid only after a .md or .markdown path")
-        return _parse_python(text, pieces[0], symbol)
-    pieces = _split_unescaped(text, text)
-    path, headings = pieces[0], pieces[1:]
-    if not headings:
+        return _parse_python(text, path, symbol)
+    path, tail = _markdown_split(text)
+    if tail is None:
         # A directory may be written with its trailing `/`; it names the same key without it.
         path = path.removesuffix("/")
     _check_path(path, text)
     if "::" in path and not path.endswith(_PYTHON):
         raise _refuse(text, "'::' is valid only after a .py or .pyi path")
-    if not headings:
+    if tail is None:
         return ScopeKey(path, "file", ())
-    if not path.endswith(_MARKDOWN):
-        raise _refuse(text, "'#' is valid only after a .md or .markdown path")
+    headings = _split_unescaped(tail, text)
     if headings == [PREAMBLE]:
         return ScopeKey(path, "pseudo", (PREAMBLE,))
     if len(headings) == 1 and re.fullmatch(r"<[^<>]*>", headings[0].strip()):
@@ -232,30 +226,53 @@ def _parse_python(text: str, path: str, symbol: str) -> ScopeKey:
     return ScopeKey(path, "symbol", names)
 
 
-def _list_of_keys(frontmatter: Mapping[str, Any], name: str, mode: LockType) -> list[LockKey]:
+def file_key(path: str) -> ScopeKey:
+    """A verification's path as a whole-file key: a `#` or `::` in it is part of its name."""
+    whole = path.removesuffix("/")
+    _check_path(whole, path)
+    return ScopeKey(whole, "file", ())
+
+
+def _list_of_keys(
+    frontmatter: Mapping[str, Any], name: str, mode: LockType, strict: bool
+) -> list[LockKey]:
     value = frontmatter.get(name)
     if value is None:
         return []
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        if not strict:
+            return []
         raise LockKeyError(
             f"{name} is a YAML list of lock key strings, got {value!r}; tm accepts {ACCEPTED_FORMS}"
         )
-    return list(dict.fromkeys(LockKey(parse_key(item), mode) for item in value))
+    keys: dict[LockKey, None] = {}
+    for item in value:
+        try:
+            keys[LockKey(parse_key(item), mode)] = None
+        except LockKeyError:
+            if strict:
+                raise
+    return list(keys)
 
 
 def declared_keys(
-    frontmatter: Mapping[str, Any], verifications: Iterable[Verification]
+    frontmatter: Mapping[str, Any], verifications: Iterable[Verification], strict: bool = True
 ) -> list[LockKey]:
-    if "files" in frontmatter:
+    """The keys a node declares. `strict` raises `LockKeyError` for a key the grammar refuses;
+    a reader of other nodes' data passes `strict=False` and skips it, so one bad key stops only
+    the claim and the import that check it."""
+    if "files" in frontmatter and strict:
         raise LockKeyError(
             f"the files key is refused; list lock keys under declared_files or shared_files; "
             f"tm accepts {ACCEPTED_FORMS}"
         )
-    exclusive = _list_of_keys(frontmatter, "declared_files", LockType.EXCLUSIVE)
-    shared = _list_of_keys(frontmatter, "shared_files", LockType.SHARED)
+    exclusive = _list_of_keys(frontmatter, "declared_files", LockType.EXCLUSIVE, strict)
+    shared = _list_of_keys(frontmatter, "shared_files", LockType.SHARED, strict)
     exclusive_scopes = {k.key for k in exclusive}
     whole_exclusive = {k.key.path for k in exclusive if k.key.kind == "file"}
     for k in shared:
+        if not strict:
+            break
         if k.key in exclusive_scopes:
             raise LockKeyError(
                 f"{k.key} is in both declared_files and shared_files: list it in one of them"
@@ -269,7 +286,12 @@ def declared_keys(
     named = {k.key.path for k in keys}
     for v in verifications:
         if v.verification_type in _PATHY_VERIFICATIONS and v.target_path:
-            key = parse_key(_escape(v.target_path))
+            try:
+                key = file_key(v.target_path)
+            except LockKeyError:
+                if strict:
+                    raise
+                continue
             if key.path not in named:
                 named.add(key.path)
                 keys.append(LockKey(key, LockType.EXCLUSIVE))
@@ -355,12 +377,31 @@ def _path_between(graph: Mapping[str, Sequence[str]], start: str, goal: str) -> 
     return None
 
 
+def _has_cycle(graph: Mapping[str, Sequence[str]]) -> bool:
+    done: set[str] = set()
+
+    def visit(node: str, path: set[str]) -> bool:
+        if node in path:
+            return True
+        if node in done:
+            return False
+        path.add(node)
+        found = any(visit(succ, path) for succ in graph.get(node, ()))
+        path.discard(node)
+        done.add(node)
+        return found
+
+    return any(visit(node, set()) for node in graph)
+
+
 def released_holds(
     knots: Sequence[frozenset[str]], waits: Mapping[str, Sequence[Wait]], order: Sequence[str]
 ) -> list[Release]:
     """For each knot with a file hold on a cycle, the one hold to let go: the hold whose waiter
     comes first in `order`, discovery's offer order. Only a hold that is its waiter's sole wait on
-    that holder can go, since another wait on the same node would keep the cycle closed."""
+    that holder can go, since another wait on the same node would keep the cycle closed. A hold
+    goes only when the knot has no cycle left without it; a knot that stays a knot keeps every
+    hold and is escalated."""
     rank = {node: i for i, node in enumerate(order)}
     released: list[Release] = []
     for knot in sorted(knots, key=min):
@@ -378,7 +419,11 @@ def released_holds(
         ]
         for _, waiter, holder, key in sorted(holds):
             back = _path_between(inside, holder, waiter)
-            if back is not None:
+            without = {
+                node: [h for h in on if (node, h) != (waiter, holder)]
+                for node, on in inside.items()
+            }
+            if back is not None and not _has_cycle(without):
                 released.append(Release(waiter, holder, key, (waiter, *back)))
                 break
     return released
@@ -423,7 +468,7 @@ class Refusal:
     @property
     def key(self) -> str:
         if not self.scope:
-            return _escape(self.path)
+            return self.path
         if self.path.endswith(_MARKDOWN):
             kind: KeyKind = "pseudo" if self.scope == (PREAMBLE,) else "heading"
         else:
@@ -844,7 +889,7 @@ def _canon(scope: Scope) -> Scope:
 
 def _scope_key(path: str, scope: Scope) -> str:
     if not scope:
-        return _escape(path)
+        return path
     if path.endswith(_MARKDOWN):
         return str(ScopeKey(path, "pseudo" if scope == (PREAMBLE,) else "heading", scope))
     return str(ScopeKey(path, "pseudo" if scope[0].startswith("<") else "symbol", scope))
@@ -890,22 +935,35 @@ def _declares(path: str, held: Sequence[LockKey], scope: Scope) -> bool:
 
 
 def unlocated_keys(
-    task_id: str, held: Sequence[LockKey], text_of: Callable[[str], str]
+    task_id: str, held: Sequence[LockKey], *trees: Callable[[str], str]
 ) -> list[str]:
-    """One refusal per key of `held` that names nothing in the code. `text_of` gives a file's
-    text at the branch's base, `""` for a file that is not there. A scope that is absent passes
-    as a new name when its parent exists and the task holds a key that lets it add there, or
-    when the same task declares that parent exclusive as new itself."""
-    refusals: list[str] = []
+    """One refusal per key of `held` that names nothing in the code. Each of `trees` gives a
+    file's text in one tree the key may be located in, `""` for a file that is not there; a key
+    passes when any of them locates it, and refuses with what the first one says. A scope that is
+    absent passes as a new name when its parent exists and the task holds a key that lets it add
+    there, or when the same task declares that parent exclusive as new itself."""
+    found = [_refusals_by_key(task_id, held, text_of) for text_of in trees]
+    return list(
+        dict.fromkeys(
+            why
+            for key, whys in found[0].items()
+            if all(tree[key] for tree in found)
+            for why in whys
+        )
+    )
+
+
+def _refusals_by_key(
+    task_id: str, held: Sequence[LockKey], text_of: Callable[[str], str]
+) -> dict[LockKey, list[str]]:
+    refusals: dict[LockKey, list[str]] = {}
     for path in dict.fromkeys(k.key.path for k in held if k.key.kind != "file"):
         keys = [k for k in held if k.key.path == path and k.key.kind != "file"]
         text = text_of(path)
         if not text:
-            if not _declares(path, held, ()):
-                refusals.append(
-                    f"{task_id}: {path} is not there at its branch's base: declare "
-                    f"{_escape(path)} whole with tm task update {task_id} --set declared_files=[...]"
-                )
+            whole = f"declare {path} whole with tm task update {task_id} --set declared_files=[...]"
+            missing = f"{task_id}: {path} is not there at its branch's base: {whole}"
+            refusals.update({k: [] if _declares(path, held, ()) else [missing] for k in keys})
             continue
         try:
             located = {
@@ -915,15 +973,16 @@ def unlocated_keys(
                 )
             }
         except SyntaxError as exc:
-            refusals.append(
+            unparsed = (
                 f"{task_id}: {path} does not parse at its branch's base ({exc.msg}, line "
-                f"{exc.lineno}): declare {_escape(path)} whole with tm task update {task_id} "
+                f"{exc.lineno}): declare {path} whole with tm task update {task_id} "
                 "--set declared_files=[...]"
             )
+            refusals.update({k: [unparsed] for k in keys})
             continue
         present = {_canon(scope) for scope in located}
         for k in keys:
-            refusals += _unlocated(task_id, path, k, held, located, present)
+            refusals[k] = _unlocated(task_id, path, k, held, located, present)
     return refusals
 
 

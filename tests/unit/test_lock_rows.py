@@ -1,4 +1,4 @@
-"""A lock row holds its domain, scope and mode; a claim, `lock_more` and `acquire_lease` refuse a
+"""A lock row holds its domain, scope and mode; a claim and `lock_more` refuse a
 row of another task in the same domain that the conflict matrix says holds it, naming its holder;
 `tm run list` shows each row."""
 
@@ -191,18 +191,6 @@ def test_lock_more_passes_over_an_expired_holder(runtime: RuntimeRepository) -> 
     assert runtime.claim(lease("T2"), [], claimed("T2"))
 
     assert runtime.lock_more("T2", [lock("T2", "w:a.py")]) == {}
-
-
-def test_acquire_lease_refuses_a_held_key_instead_of_taking_it_over(
-    runtime: RuntimeRepository,
-) -> None:
-    assert runtime.acquire_lease(lease("T1"), [lock("T1", "w:g.md")]) == {}
-
-    held = runtime.acquire_lease(lease("T2"), [lock("T2", "w:g.md", "#Reasons", SHARED)])
-
-    assert held == {"w:g.md#Reasons": held_by("T1", "g.md", "file", (), EXCLUSIVE)}
-    assert runtime.get_lease("T2") is None
-    assert rows(runtime) == [("P", "w:g.md", "", "T1", "exclusive")]
 
 
 def test_the_graph_read_carries_each_row_s_domain_scope_and_mode(

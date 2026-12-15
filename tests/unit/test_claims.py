@@ -19,6 +19,7 @@ from lifecycle_estate import (
     worked,
 )
 from support.clock import FakeClock
+from support.leases import take_lease
 from support.owned import tok
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
@@ -116,7 +117,7 @@ def test_an_implement_claim_cuts_the_branch_from_origin_main_and_locks_declared_
         claims.ttl_for(Action.IMPLEMENT),
         "claude-sonnet-4",
     )
-    assert claims.runtime.get_conflicting_tasks(["api:api/app.py"])
+    assert "api:api/app.py" in [k.file_path for k in claims.runtime.list_locks()]
 
 
 def test_a_claim_cuts_its_worktree_under_the_directory_the_caller_names(tmp_path: Path) -> None:
@@ -1194,7 +1195,8 @@ def test_a_node_the_lifecycle_refuses_to_expire_does_not_stop_the_sweep_for_its_
     clock.into("taskmanager.db.runtime_repo")
     stale = clock.now() - timedelta(hours=1)
     for node_id in ("BAD", "OK"):
-        claims.runtime.acquire_lease(
+        take_lease(
+            claims.runtime,
             Lease(
                 task_id=node_id,
                 agent_id="gone",

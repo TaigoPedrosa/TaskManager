@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from support.closing import closed_with_test
+from support.leases import take_lease
 
 import taskmanager
 from taskmanager.core.enums import NodeKind
@@ -312,8 +313,8 @@ def test_a_lease_write_joins_an_open_node_transaction(memory_estate: DatabaseMan
     with pytest.raises(RuntimeError), nodes.transaction():
         assert db.in_transaction
         nodes.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
-        leases.acquire_lease(
-            Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), []
+        take_lease(
+            leases, Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), []
         )
         raise RuntimeError("the step failed after its lease was written")
     assert not db.in_transaction

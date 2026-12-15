@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from lifecycle_estate import add, prove
+from support.leases import take_lease
 from template_claims import claims_on
 from typer.testing import CliRunner
 
@@ -140,8 +141,10 @@ def test_a_lease_past_its_ttl_takes_a_write_without_the_token(estate: Path) -> N
     lease = claims.runtime.get_lease("T1")
     assert lease is not None
     claims.runtime.release_lease("T1")
-    claims.runtime.acquire_lease(
-        lease.model_copy(update={"last_heartbeat": datetime(2000, 1, 1, tzinfo=UTC)}), []
+    take_lease(
+        claims.runtime,
+        lease.model_copy(update={"last_heartbeat": datetime(2000, 1, 1, tzinfo=UTC)}),
+        [],
     )
 
     assert tm(estate, "section", "set", "T1:acceptance", "text")[0] == 0

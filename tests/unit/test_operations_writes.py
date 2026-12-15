@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.leases import take_lease
 
 from taskmanager.core.models import Lease
 from taskmanager.core.status import Action, DecisionStatus, Status
@@ -356,7 +357,7 @@ def _held(kit: Kit) -> dict[str, str]:
 @pytest.mark.parametrize("action", [Action.IMPLEMENT, Action.FIX])
 def test_a_file_declared_on_a_claimed_node_is_locked(kit: Kit, action: Action) -> None:
     task = kit.ops.add_task("t", "S1-P1")
-    kit.runtime.acquire_lease(_lease(task, action), [])
+    take_lease(kit.runtime, _lease(task, action), [])
     _declare(kit, task, "src/x.py")
     assert _held(kit) == {":src/x.py": task}
 
@@ -364,9 +365,9 @@ def test_a_file_declared_on_a_claimed_node_is_locked(kit: Kit, action: Action) -
 def test_a_file_held_by_another_live_node_is_refused_and_not_declared(kit: Kit) -> None:
     holder = kit.ops.add_task("holder", "S1-P1")
     task = kit.ops.add_task("t", "S1-P1")
-    kit.runtime.acquire_lease(_lease(holder, Action.IMPLEMENT), [])
+    take_lease(kit.runtime, _lease(holder, Action.IMPLEMENT), [])
     _declare(kit, holder, "src/x.py")
-    kit.runtime.acquire_lease(_lease(task, Action.IMPLEMENT), [])
+    take_lease(kit.runtime, _lease(task, Action.IMPLEMENT), [])
     with pytest.raises(OperationError) as refused:
         _declare(kit, task, "src/y.py", "src/x.py")
     assert refused.value.status_code == 409
@@ -382,7 +383,7 @@ def test_a_scoped_key_declared_mid_step_is_locked_with_its_scope_beside_its_file
     kit: Kit,
 ) -> None:
     task = kit.ops.add_task("t", "S1-P1")
-    kit.runtime.acquire_lease(_lease(task, Action.IMPLEMENT), [])
+    take_lease(kit.runtime, _lease(task, Action.IMPLEMENT), [])
     _declare(kit, task, "src/x.py::Config.load", "g.md#Reasons#Push")
     assert sorted((lock.file_path, lock.scope) for lock in kit.runtime.list_locks()) == [
         (":g.md", "#Reasons#Push"),
@@ -392,7 +393,7 @@ def test_a_scoped_key_declared_mid_step_is_locked_with_its_scope_beside_its_file
 
 def test_declaring_more_files_keeps_the_ones_the_node_already_holds(kit: Kit) -> None:
     task = kit.ops.add_task("t", "S1-P1")
-    kit.runtime.acquire_lease(_lease(task, Action.IMPLEMENT), [])
+    take_lease(kit.runtime, _lease(task, Action.IMPLEMENT), [])
     _declare(kit, task, "src/x.py")
     _declare(kit, task, "src/x.py", "src/y.py")
     assert _held(kit) == {":src/x.py": task, ":src/y.py": task}
@@ -404,6 +405,6 @@ def test_a_file_declared_without_an_implementing_lease_locks_nothing(
 ) -> None:
     task = kit.ops.add_task("t", "S1-P1")
     if action is not None:
-        kit.runtime.acquire_lease(_lease(task, action), [])
+        take_lease(kit.runtime, _lease(task, action), [])
     _declare(kit, task, "src/x.py")
     assert _held(kit) == {}

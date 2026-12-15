@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from lifecycle_estate import add, attach_landing, make_estate, on_branch, section
 from support.closing import closed_with_test
+from support.leases import take_lease
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -214,7 +215,7 @@ def held(estate: Path) -> Lease:
         ttl_seconds=3600,
         action=Action.IMPLEMENT,
     )
-    RuntimeRepository(db).acquire_lease(lease, [])
+    take_lease(RuntimeRepository(db), lease, [])
     return lease
 
 

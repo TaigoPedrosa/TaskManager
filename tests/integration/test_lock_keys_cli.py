@@ -125,7 +125,10 @@ def test_import_refuses_a_key_list_the_grammar_does_not_read_and_writes_nothing(
     ("assignment", "said"),
     [
         ('shared_files="u.py"', "shared_files is a YAML list of lock key strings, got 'u.py'"),
-        ('declared_files=["src/*.py"]', "lock key 'src/*.py' is refused: the path holds a glob"),
+        (
+            'declared_files=["src/../u.py"]',
+            "lock key 'src/../u.py' is refused: the path holds an empty, '.' or '..' segment",
+        ),
         ('files=["u.py"]', "the files key is refused"),
         (
             'shared_files=["u.py"]',

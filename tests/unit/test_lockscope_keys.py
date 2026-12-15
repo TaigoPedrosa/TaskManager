@@ -54,8 +54,31 @@ def test_parse_key_reads_each_form_and_str_gives_it_back(
     assert str(key) == text
 
 
-def test_a_path_with_an_escaped_hash_parses_to_the_literal_path() -> None:
-    assert parse_key(r"dir\#x/g.md#H").path == "dir#x/g.md"
+@pytest.mark.parametrize(
+    "path",
+    [
+        "app/[id]/page.tsx",
+        "src/a b.py",
+        "src/*.py",
+        "src/{a,b}.py",
+        "d#x/a.py",
+        "a#b.txt",
+        "d\\x.py",
+    ],
+)
+def test_a_path_the_filesystem_allows_is_a_whole_file_key(path: str) -> None:
+    key = parse_key(path)
+    assert (key.kind, key.path, str(key)) == ("file", path, path)
+
+
+def test_a_hash_in_a_path_before_the_markdown_name_is_part_of_the_path() -> None:
+    key = parse_key("dir#x/g.md#H")
+    assert (key.path, key.scope) == ("dir#x/g.md", ("H",))
+
+
+def test_a_hash_after_a_python_path_belongs_to_the_symbol_split_only_through_the_colons() -> None:
+    key = parse_key("a#b.py::X")
+    assert (key.path, key.scope) == ("a#b.py", ("X",))
 
 
 def test_heading_text_is_trimmed_of_spaces_and_closing_hashes() -> None:
@@ -68,18 +91,13 @@ def test_heading_text_is_trimmed_of_spaces_and_closing_hashes() -> None:
     "text",
     [
         "",
-        "#H",
+        "/",
         "/etc/a.py",
         "../a.py",
         "a/../b.py",
         "a//b.py",
         "./a.py",
-        "src/*.py",
-        "src/a?.py",
-        "src/[ab].py",
         "a.txt::X",
-        "a.txt#H",
-        "a.py#H",
         "g.md::X",
         "a.py::",
         "g.md#",
@@ -92,7 +110,6 @@ def test_heading_text_is_trimmed_of_spaces_and_closing_hashes() -> None:
         "a.py::1x",
         "g.md#Notes[0]",
         "g.md#a\\b",
-        "a#b.py::X",
     ],
 )
 def test_parse_key_refuses_each_refused_form_naming_the_key_and_the_forms(text: str) -> None:
@@ -135,7 +152,7 @@ def test_a_verification_path_adds_a_whole_file_key_unless_a_declared_key_names_t
     ]
 
 
-def test_a_verification_path_with_a_hash_is_escaped_into_a_key() -> None:
+def test_a_verification_path_with_a_hash_is_one_whole_file_key() -> None:
     keys = declared_keys({}, [Check(VerificationType.FILE_EXISTS, "d#x/a.py")])
     assert keys[0].key.path == "d#x/a.py"
 
@@ -180,3 +197,24 @@ def test_declared_paths_gives_each_path_once_in_first_seen_order() -> None:
 def test_scope_key_is_hashable_and_equal_by_value() -> None:
     assert parse_key("a.py::A") == ScopeKey("a.py", "symbol", ("A",))
     assert len({parse_key("a.py::A"), parse_key("a.py::A")}) == 1
+
+
+def test_a_verification_path_stays_whole_even_when_it_reads_like_a_scope() -> None:
+    keys = declared_keys({}, [Check(VerificationType.FILE_EXISTS, "docs/a.md#H")])
+    assert (keys[0].key.kind, keys[0].key.path) == ("file", "docs/a.md#H")
+
+
+def test_a_reader_skips_a_key_the_grammar_refuses_and_a_strict_read_names_it() -> None:
+    frontmatter = {"declared_files": ["ok.py", "../bad.py"], "shared_files": ["g.md#Reasons"]}
+    checks = [
+        Check(VerificationType.FILE_EXISTS, "/abs.py"),
+        Check(VerificationType.FILE_EXISTS, "v.py"),
+    ]
+    keys = declared_keys(frontmatter, checks, strict=False)
+    assert [str(k.key) for k in keys] == ["ok.py", "g.md#Reasons", "v.py"]
+    with pytest.raises(LockKeyError):
+        declared_keys(frontmatter, checks)
+
+
+def test_a_reader_skips_a_declared_list_of_the_wrong_shape() -> None:
+    assert declared_keys({"declared_files": {"a.py": 1}, "files": ["x"]}, [], strict=False) == []

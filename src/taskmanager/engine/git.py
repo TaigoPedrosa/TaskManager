@@ -346,6 +346,15 @@ def rev_list(repo: Path, span: str) -> list[str]:
     return res.stdout.split() if res.returncode == 0 else []
 
 
+def fork_point(repo: Path, tip: str, base: str) -> str:
+    """The newest commit on `tip`'s first-parent chain that is also on `base`'s, "" when they
+    share none. A landing merges the branch in as the second parent and a continue merge keeps the
+    branch first, so this stays the commit the branch was first cut from."""
+    on_base = set(_git(repo, "rev-list", "--first-parent", base).stdout.split())
+    chain = _git(repo, "rev-list", "--first-parent", tip).stdout.split()
+    return next((sha for sha in chain if sha in on_base), "")
+
+
 def contains(repo: Path, sha: str) -> list[str]:
     """The local branches whose history holds `sha`; empty on a git error."""
     res = _git(repo, "for-each-ref", "--format=%(refname:short)", "--contains", sha, "refs/heads")

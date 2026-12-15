@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from support.clock import FakeClock
+from support.leases import take_lease
 
 from taskmanager.core.enums import LockType, NodeKind, RelationType
 from taskmanager.core.models import Condition, FileLock, GateRun, Job, Lease, Node, NodeRelation
@@ -66,7 +67,8 @@ def test_init_creates_the_cache_and_the_coordination_tables(db: DatabaseManager)
 
 def test_a_lease_keeps_its_action_review_hash_route_and_null_ttl(db: DatabaseManager) -> None:
     repo = RuntimeRepository(db)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", action=Action.MERGE, review_hash="abc", route="sonnet", ttl_seconds=None),
         [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
@@ -82,14 +84,15 @@ def test_a_lease_keeps_its_action_review_hash_route_and_null_ttl(db: DatabaseMan
 
 def test_every_lease_and_every_lock_is_listed(db: DatabaseManager) -> None:
     repo = RuntimeRepository(db)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T2", agent="agent-b", route="opus"),
         [
             FileLock(domain="P", file_path="b.py", task_id="T2"),
             FileLock(domain="P", file_path="a.py", task_id="T2", lock_type=LockType.SHARED),
         ],
     )
-    repo.acquire_lease(_lease("T1"), [])
+    take_lease(repo, _lease("T1"), [])
     assert [(lease.task_id, lease.agent_id, lease.route) for lease in repo.list_leases()] == [
         ("T1", "agent-a", None),
         ("T2", "agent-b", "opus"),
@@ -104,13 +107,13 @@ def test_every_lease_and_every_lock_is_listed(db: DatabaseManager) -> None:
 def test_a_null_ttl_lease_never_expires(db: DatabaseManager, clock: FakeClock) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(days=30)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=None, last_heartbeat=long_ago),
         [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
     assert repo.sweep_expired_leases() == []
-    assert repo.is_file_locked("a.py")
-    assert repo.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-a"}
+    assert [k.task_id for k in repo.list_locks()] == ["T1"]
 
 
 def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
@@ -118,7 +121,8 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = datetime(2000, 1, 1, tzinfo=UTC)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", action=Action.MERGE, ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
@@ -135,7 +139,7 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
         lease.action,
         lease.token,
     ) == ("agent-b", "s2", 900, "sonnet", Action.MERGE, "tok-b")
-    assert repo.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-b"}
+    assert [k.task_id for k in repo.list_locks()] == ["T1"]
     assert repo.take_over("T1", "agent-c", "s3", 900, "opus", "tok-c") is False
     assert repo.take_over("T9", "agent-c", "s3", 900, "opus", "tok-c") is False
 
@@ -146,12 +150,13 @@ def test_an_expired_ttl_lease_is_swept_and_frees_its_files(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(hours=1)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
-    assert not repo.is_file_locked("a.py")
     assert repo.sweep_expired_leases() == ["T1"]
+    assert repo.list_locks() == []
     assert repo.get_lease("T1") is None
 
 
@@ -166,7 +171,7 @@ def test_a_claim_writes_the_lease_the_locks_and_the_status_together(db: Database
     assert (node.status, node.claimed_from) == (Status.IMPLEMENTING, Status.READY)
     lease = runtime.get_lease("T1")
     assert lease is not None and lease.action == Action.IMPLEMENT
-    assert runtime.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-a"}
+    assert [k.task_id for k in runtime.list_locks()] == ["T1"]
 
 
 def _status_moved(db: DatabaseManager) -> None:
@@ -175,14 +180,14 @@ def _status_moved(db: DatabaseManager) -> None:
 
 def _lease_exists(db: DatabaseManager) -> None:
     _task(db, "T1")
-    RuntimeRepository(db).acquire_lease(_lease("T1", agent="earlier"), [])
+    take_lease(RuntimeRepository(db), _lease("T1", agent="earlier"), [])
 
 
 def _file_held(db: DatabaseManager) -> None:
     _task(db, "T1")
     _task(db, "T2")
-    RuntimeRepository(db).acquire_lease(
-        _lease("T2"), [FileLock(domain="P", file_path="a.py", task_id="T2")]
+    take_lease(
+        RuntimeRepository(db), _lease("T2"), [FileLock(domain="P", file_path="a.py", task_id="T2")]
     )
 
 
@@ -496,7 +501,8 @@ def test_a_sweep_holds_the_write_lock_so_a_heartbeat_cannot_land_mid_sweep(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(hours=1)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
         [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )

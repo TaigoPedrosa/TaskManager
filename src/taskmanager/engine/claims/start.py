@@ -1,5 +1,6 @@
 """Claiming a node's next step."""
 
+import functools
 import shutil
 import sqlite3
 import sys
@@ -13,7 +14,13 @@ from urllib.parse import quote
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Cycle
-from taskmanager.core.lockscope import LockKey, declared_paths, lock_domain, unlocated_keys
+from taskmanager.core.lockscope import (
+    LockKey,
+    LockKeyError,
+    declared_paths,
+    lock_domain,
+    unlocated_keys,
+)
 from taskmanager.core.models import Lease, LeaseAction, Node
 from taskmanager.core.status import (
     IN_STEP,
@@ -62,7 +69,9 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         """Why `node` cannot be claimed now, the first reason in claimability order; None when
         it can. `engine.selection` holds the graph rules, read only from `snap`'s one bulk read;
         a condition needs a command run, which only this live check can do, between the rules
-        that must block ahead of it and the ones (starting with "no next action") that don't."""
+        that must block ahead of it and the ones (starting with "no next action") that don't.
+        Last, once every rule lets the node through, the claim's own key check, so discovery never
+        offers a claim that check refuses."""
         reason = selection.blocked_reason_before_condition(node, snap, action)
         if reason is not None:
             return reason
@@ -72,7 +81,9 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         reason = selection.blocked_reason_after_condition(
             node, snap, action, repo_order=self.config.repo_order
         )
-        return None if reason is None else with_cycle(snap, node.id, reason)
+        if reason is not None:
+            return with_cycle(snap, node.id, reason)
+        return self._unlocated_reason(node, action)
 
     def gate_unproved(self, node: Node, snap: Snapshot) -> str | None:
         """Why the first claim under `node`'s spec waits: a repository the spec names has no
@@ -332,7 +343,6 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                 reads_hash(self.nodes, node) if action == Action.INVESTIGATE else None
             ),
         )
-        self._refuse_unlocated_keys(node, action)
         files = self._locked_files(node, action, snap)
         domain = lock_domain(snap, node.id, action) if files else ""
         locks = [lock_row(domain, key, node.id) for key in files]
@@ -409,20 +419,41 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             uncommitted=self._uncommitted(begun.worktrees),
         )
 
-    def _refuse_unlocated_keys(self, node: Node, action: Action) -> None:
-        """Before any row or branch is written: a key of the task's own that names nothing in its
-        file at the branch's base, and is no new name its parent allows, refuses the claim."""
-        if action not in (Action.IMPLEMENT, Action.FIX) or self.is_container(node):
-            return
-        held = self.nodes.declared_keys(node.id)
-        if all(k.key.kind == "file" for k in held):
-            return
+    def _unlocated_reason(self, node: Node, action: Action | None) -> str | None:
+        """Why the task's own keys cannot be claimed: one the grammar refuses, or one that names
+        nothing in its file in any tree it is located in and is no new name its parent allows."""
+        if action not in (Action.IMPLEMENT, Action.FIX):
+            return None
+        try:
+            held = self.nodes.declared_keys(node.id, strict=True)
+        except LockKeyError as exc:
+            return f"{node.id}: {exc}"
+        if self.is_container(node) or all(k.key.kind == "file" for k in held):
+            return None
         repo = self.repos_of(node.id)[0]
-        ref = self._base_text_ref(node.id, repo)
         repo_dir = self.root / repo
-        problems = unlocated_keys(node.id, held, lambda path: gitops.show(repo_dir, ref, path))
-        if problems:
-            raise OperationError("; ".join(problems), 409)
+        trees = [
+            functools.partial(gitops.show, repo_dir, ref)
+            for ref in self._located_refs(node.id, repo, action)
+        ]
+        problems = unlocated_keys(node.id, held, *trees)
+        return "; ".join(problems) if problems else None
+
+    def _located_refs(self, node_id: str, repo: str, action: Action) -> list[str]:
+        """Where a key may exist: the claim's base, and for a fix also the commit each of the
+        task's branches was cut from, the live one and every one a fix after landing retired as
+        `<branch>@<n>`, so a name its own implement or an earlier fix removed still locates after
+        the branch was recut from a base that no longer holds it."""
+        base = self._base_text_ref(node_id, repo)
+        if action != Action.FIX:
+            return [base]
+        repo_dir = self.root / repo
+        branch = self.branch_of(node_id)
+        tips = [gitops.rev_parse(repo_dir, f"refs/heads/{branch}")]
+        while retired := gitops.rev_parse(repo_dir, f"refs/heads/{branch}@{len(tips)}"):
+            tips.append(retired)
+        forks = [gitops.fork_point(repo_dir, tip, base) for tip in tips if tip]
+        return list(dict.fromkeys([base, *(fork for fork in forks if fork)]))
 
     def _base_text_ref(self, node_id: str, repo: str) -> str:
         """The ref the node's branch is cut from, read without creating it: the nearest container

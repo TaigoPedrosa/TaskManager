@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.leases import take_lease
 from support.schemas import from_a_newer_tm
 from support.seeds import checkpoint
 from typer.testing import CliRunner
@@ -1000,9 +1001,7 @@ def test_rev_unchanged_by_acquiring_heartbeating_and_releasing_a_lease(
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="T", status=Status.READY))
     rev0 = _rev(repo, "T1")
 
-    runtime.acquire_lease(
-        Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), []
-    )
+    take_lease(runtime, Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), [])
     assert _rev(repo, "T1") == rev0
 
     assert runtime.heartbeat("T1")

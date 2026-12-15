@@ -267,10 +267,10 @@ class ClaimsClose(ClaimsSweep):
         reviewed and fixed, its fix is re-reviewed and it holds its repository's migration chain. Any other changed file the
         node does not declare, bar the repository's `unlocked_files`, refuses the close: no claim
         locked it, so another node may be writing it. A line the node's keys and modes do not
-        allow refuses it too, for a container's fix against the lock set its claim took."""
+        allow refuses it too, for a container's fix against its descendants' keys and its own."""
         repo = node.target_repo
         if self.is_container(node) or repo is None:
-            locked = self.snapshots.lock_set(node.id, self.snapshots.build())
+            locked = self.snapshots.checked_set(node.id, self.snapshots.build())
             for member in self.repos_of(node.id):
                 prefix = locked_key(member, "")
                 self._require_scope(

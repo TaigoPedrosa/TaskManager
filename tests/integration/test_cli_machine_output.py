@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 import yaml
 from support.closing import closed_with_test
+from support.leases import take_lease
 from typer.testing import CliRunner
 
 from taskmanager import __version__
@@ -35,7 +36,8 @@ def _job(root: Path, node_id: str, state: JobState) -> str:
 
 
 def _lease(root: Path, node_id: str) -> None:
-    closed_with_test(create_container(root)).get(RuntimeRepository).acquire_lease(
+    take_lease(
+        closed_with_test(create_container(root)).get(RuntimeRepository),
         Lease(
             task_id=node_id,
             agent_id="a1",

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from support.closing import closed_with_test
+from support.leases import take_lease
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -105,8 +106,10 @@ def test_without_move_the_refusal_names_move_beside_task_move(estate: Path) -> N
 
 def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(estate: Path) -> None:
     root = _placed(estate)
-    RuntimeRepository(closed_with_test(DatabaseManager(root / ".taskmanager"))).acquire_lease(
-        Lease(task_id="S-P2-c", agent_id="a", session_id="s", branch_name="tm/S-P2-c"), []
+    take_lease(
+        RuntimeRepository(closed_with_test(DatabaseManager(root / ".taskmanager"))),
+        Lease(task_id="S-P2-c", agent_id="a", session_id="s", branch_name="tm/S-P2-c"),
+        [],
     )
     before = _tree(root)
     merges = [_repo(root).get_node(n).merge for n in ("S-P1-a", "S-P1-b", "S-P2-c")]

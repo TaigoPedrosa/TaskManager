@@ -1,5 +1,6 @@
-"""`unlocated_keys` reads the keys of one task against the text of each file at the branch's base:
-a scope that exists passes, an absent one passes only as a new child its task may add."""
+"""`unlocated_keys` reads the keys of one task against the text of each file in the trees a claim
+is located in: a scope that exists in any of them passes, an absent one passes only as a new child
+its task may add."""
 
 from collections.abc import Callable
 
@@ -138,3 +139,13 @@ def test_a_python_file_that_does_not_parse_asks_for_the_whole_file() -> None:
 
 def test_whole_file_keys_and_other_files_are_never_located() -> None:
     assert unlocated_keys("T", [exclusive("a.py"), exclusive("src/")], lambda path: "") == []
+
+
+def test_a_key_passes_when_any_tree_locates_it() -> None:
+    gone = of(py="class Other:\n    pass\n")
+    held = [exclusive("a.py::Config.load"), exclusive("a.py::Missing.method")]
+
+    refusals = unlocated_keys("T", held, gone, of())
+
+    assert len(refusals) == 1
+    assert "a.py::Missing.method" in refusals[0]

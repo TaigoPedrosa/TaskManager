@@ -59,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "perf"))
 from estate import LARGE, SCALE, SMALL
 from estate import seed as seed_nodes
 from support.clock import START
+from support.leases import take_lease
 
 
 def run_async[**P](fn: Callable[P, Awaitable[None]]) -> Callable[P, None]:
@@ -145,7 +146,8 @@ class Estate:
             self.node_repo, self.runtime_repo, JobRepository(self.db)
         ).build()
         domain = lock_domain(snapshot, node_id, Action.IMPLEMENT)
-        assert not self.runtime_repo.acquire_lease(
+        assert not take_lease(
+            self.runtime_repo,
             Lease(
                 task_id=node_id,
                 agent_id="agent-1",

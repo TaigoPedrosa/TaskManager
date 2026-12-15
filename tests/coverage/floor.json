@@ -4190,6 +4190,9 @@
     "_group": [
      "tests/unit/test_lockscope_diff.py"
     ],
+    "_has_cycle": [
+     "tests/unit/test_lock_cycles.py"
+    ],
     "_heading": [
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_keys.py",
@@ -4212,6 +4215,9 @@
     "_list_of_keys": [
      "tests/unit/test_lockscope_keys.py"
     ],
+    "_markdown_split": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
     "_new_child_allowed": [
      "tests/unit/test_lockscope_diff.py"
     ],
@@ -4231,11 +4237,6 @@
     "_refuse": [
      "tests/unit/test_lockscope_keys.py"
     ],
-    "_resolved": [
-     "tests/unit/test_lockscope_diff.py",
-     "tests/unit/test_lockscope_keys.py",
-     "tests/unit/test_lockscope_matrix.py"
-    ],
     "_runs": [
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_locate.py"
@@ -4243,6 +4244,9 @@
     "_span": [
      "tests/unit/test_lockscope_diff.py",
      "tests/unit/test_lockscope_locate.py"
+    ],
+    "_split_at": [
+     "tests/unit/test_lockscope_keys.py"
     ],
     "_split_unescaped": [
      "tests/unit/test_lockscope_diff.py",
@@ -4263,6 +4267,10 @@
      "tests/unit/test_lockscope_keys.py"
     ],
     "declared_paths": [
+     "tests/unit/test_lockscope_keys.py"
+    ],
+    "file_key": [
+     "tests/integration/test_odd_key_paths.py",
      "tests/unit/test_lockscope_keys.py"
     ],
     "heading_index": [
@@ -12854,27 +12862,6 @@
      "tests/unit/test_verify_unborn_target.py",
      "tests/unit/test_web_ui.py"
     ],
-    "RuntimeRepository.acquire_lease": [
-     "tests/integration/test_cli_machine_output.py",
-     "tests/integration/test_web_live.py",
-     "tests/unit/test_archive.py",
-     "tests/unit/test_bodies.py",
-     "tests/unit/test_claims.py",
-     "tests/unit/test_coordination.py",
-     "tests/unit/test_decision_effects.py",
-     "tests/unit/test_import_move.py",
-     "tests/unit/test_landing.py",
-     "tests/unit/test_monitor.py",
-     "tests/unit/test_operations_writes.py",
-     "tests/unit/test_repos.py",
-     "tests/unit/test_run_wrapper.py",
-     "tests/unit/test_selection.py",
-     "tests/unit/test_simulate.py",
-     "tests/unit/test_snapshot.py",
-     "tests/unit/test_state_migration.py",
-     "tests/unit/test_state_migration_9.py",
-     "tests/unit/test_storage.py"
-    ],
     "RuntimeRepository.claim": [
      "tests/integration/test_cli_errors.py",
      "tests/integration/test_cli_lifecycle.py",
@@ -12947,13 +12934,6 @@
      "tests/unit/test_support.py",
      "tests/unit/test_sync_landing.py",
      "tests/unit/test_target_repo_checks.py"
-    ],
-    "RuntimeRepository.get_conflicting_tasks": [
-     "tests/integration/test_cli_lifecycle.py",
-     "tests/unit/test_claims.py",
-     "tests/unit/test_coordination.py",
-     "tests/unit/test_operations_writes.py",
-     "tests/unit/test_repos.py"
     ],
     "RuntimeRepository.get_lease": [
      "tests/integration/test_cli.py",
@@ -13065,10 +13045,6 @@
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_state_migration.py",
      "tests/unit/test_sync_landing.py"
-    ],
-    "RuntimeRepository.is_file_locked": [
-     "tests/unit/test_coordination.py",
-     "tests/unit/test_repos.py"
     ],
     "RuntimeRepository.list_leases": [
      "tests/integration/test_cli_errors.py",
@@ -14281,6 +14257,24 @@
      "tests/unit/test_landing_time_migration.py",
      "tests/unit/test_state_migration_11.py",
      "tests/unit/test_state_registry.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0004_normal_key_paths": {
+   "branches": 1.0,
+   "functions": {
+    "_scope_start": [
+     "tests/unit/test_normal_key_paths.py"
+    ],
+    "apply": [
+     "tests/integration/test_odd_key_paths.py",
+     "tests/unit/test_normal_key_paths.py"
+    ],
+    "normal_path": [
+     "tests/unit/test_normal_key_paths.py"
+    ],
+    "rewritten": [
+     "tests/unit/test_normal_key_paths.py"
     ]
    }
   },
@@ -19345,6 +19339,9 @@
      "tests/unit/test_reopen_continue.py",
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_sync_landing.py"
+    ],
+    "ClaimsStart._located_ref": [
+     "tests/unit/test_located_ref.py"
     ],
     "ClaimsStart._locked_files": [
      "tests/integration/test_cli_errors.py",
@@ -27313,6 +27310,9 @@
      "tests/unit/test_sync_landing.py",
      "tests/unit/test_verify_unborn_target.py"
     ],
+    "landed_parent": [
+     "tests/unit/test_located_ref.py"
+    ],
     "ls_remote": [
      "tests/integration/test_land_first.py",
      "tests/integration/test_land_on.py",
@@ -32243,6 +32243,9 @@
      "tests/unit/test_remote.py",
      "tests/unit/test_verify_unborn_target.py"
     ],
+    "VerificationWrites._refuse_unlockable": [
+     "tests/integration/test_odd_key_paths.py"
+    ],
     "VerificationWrites._unread": [
      "tests/integration/test_web_api.py",
      "tests/unit/test_neutral_verify.py",
@@ -35957,6 +35960,9 @@
      "tests/unit/test_target_repo_checks.py",
      "tests/unit/test_verify_unborn_target.py",
      "tests/unit/test_web_ui.py"
+    ],
+    "SnapshotBuilder.checked_set": [
+     "tests/integration/test_close_scope.py"
     ],
     "SnapshotBuilder.conflicts": [
      "tests/integration/test_cli.py",

@@ -12,7 +12,7 @@ from taskmanager.core.models import FileLock, Lease, Node
 from taskmanager.core.status import Action, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.runtime_repo import RuntimeRepository, keys_overlap
+from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.heuristics import RecommendationEngine
@@ -158,35 +158,6 @@ def test_a_claim_row_write_is_refused_under_a_directory_another_task_holds(
     assert claim("T1", "w:tests/unit")
     assert not claim("T2", "w:tests/unit/test_x.py")
     assert runtime.get_lease("T2") is None
-
-
-@pytest.mark.parametrize(
-    ("a", "b", "overlap"),
-    [
-        ("w:tests/unit", "w:tests/unit", True),
-        ("w:tests/unit/", "w:tests/unit", True),
-        ("w:tests/unit", "w:tests/unit/test_x.py", True),
-        ("w:tests", "w:tests/unit/test_x.py", True),
-        ("w:src/a.py", "w:src/a.py::f", True),
-        ("w:docs/g.md", "w:docs/g.md#Reasons", True),
-        ("w:tests/unit", "w:tests/unit_helpers.py", False),
-        ("w:tests/unit", "x:tests/unit/test_x.py", False),
-        ("w:src/a.py::f", "w:src/a.py::g", False),
-        ("w:src/a.py::Cls", "w:src/a.py::Cls.m", True),
-        ("w:src/a.py::Cls.m", "w:src/a.py::Cls.n", False),
-        ("w:docs/d.md#A", "w:docs/d.md#A#B", True),
-        ("w:docs/d.md#A#B", "w:docs/d.md#A#C", False),
-        ("w:docs/d.md#A[1]", "w:docs/d.md#A#B", True),
-        ("w:docs/d.md#A[2]", "w:docs/d.md#A#B", False),
-        ("w:docs/a\\#b.md", "w:docs/a.md", False),
-        ("w:docs/a\\#b.md#H", "w:docs/a\\#b.md", True),
-    ],
-)
-def test_keys_overlap_at_a_path_boundary_within_one_repository(
-    a: str, b: str, overlap: bool
-) -> None:
-    assert keys_overlap(a, b) is overlap
-    assert keys_overlap(b, a) is overlap
 
 
 @pytest.mark.parametrize(

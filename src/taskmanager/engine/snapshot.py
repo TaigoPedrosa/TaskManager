@@ -350,6 +350,27 @@ class SnapshotBuilder:
         )
 
     @staticmethod
+    def checked_set(node_id: str, snapshot: Snapshot) -> list[LockKey]:
+        """The keys a container's fix may change lines under: its counted descendants' keys plus
+        any it declares itself, so a key it declares never narrows what its children own."""
+        data = snapshot.graph_data()
+        own = SnapshotBuilder.lock_set(node_id, snapshot)
+        if snapshot.nodes[node_id].kind not in CONTAINERS:
+            return own
+        return union_keys(
+            [
+                *own,
+                *(
+                    key
+                    for d in snapshot.counted_descendants(node_id)
+                    for key in locked_keys(
+                        snapshot, snapshot.nodes[d].repo, SnapshotBuilder._declared_keys(d, data)
+                    )
+                ),
+            ]
+        )
+
+    @staticmethod
     def conflicts(keys: Iterable[LockKey], domain: str, snapshot: Snapshot) -> dict[str, Holder]:
         """Each of `keys` a live lease of another node holds a conflicting key on in `domain`, by
         `<repo>:<key>`, with that holder: the claim's own check, read from the snapshot's one bulk

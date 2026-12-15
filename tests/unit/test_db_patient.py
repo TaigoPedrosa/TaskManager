@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from lifecycle_estate import add, make_estate, unsynced  # noqa: F401
 from support.closing import closed_with_test
+from support.leases import take_lease
 
 from taskmanager.core.models import GateRun, Job, Lease, LedgerEvent
 from taskmanager.core.status import JobKind, JobState
@@ -72,8 +73,10 @@ def estate(tmp_path: Path) -> Iterator[DatabaseManager]:
     JobRepository(db).create(
         Job(id="j1", kind=JobKind.LAND, node_id="T1", repo="api", target="main", step="a")
     )
-    RuntimeRepository(db).acquire_lease(
-        Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1", token="t"), []
+    take_lease(
+        RuntimeRepository(db),
+        Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1", token="t"),
+        [],
     )
     yield db
     db.close()

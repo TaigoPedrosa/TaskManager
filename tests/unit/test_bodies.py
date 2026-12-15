@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from import_seed import seed_import
 from support.closing import closed_with_test
+from support.leases import take_lease
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -135,8 +136,10 @@ def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Est
     estate.node_repo.save_section(
         NodeSection(node_id="T1", section_key="notes", ordinal=1, header="## Notes", content="hi")
     )
-    estate.runtime_repo.acquire_lease(
-        Lease(task_id="T1", agent_id="agent-a", session_id="s1", branch_name="tm/T1"), []
+    take_lease(
+        estate.runtime_repo,
+        Lease(task_id="T1", agent_id="agent-a", session_id="s1", branch_name="tm/T1"),
+        [],
     )
 
     body = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]

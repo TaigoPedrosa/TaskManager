@@ -27,6 +27,7 @@ from lifecycle_estate import (
     unsynced,  # noqa: F401
 )
 from support.clock import FakeClock
+from support.leases import take_lease
 from support.owned import job_tok, tok
 
 from taskmanager.core.enums import NodeKind, VerificationType
@@ -945,7 +946,8 @@ def test_landings_parked_on_one_red_main_past_the_threshold_reach_the_owner_as_o
 ) -> None:
     """A landing held by a step takes the block too, as any block raised mid-step does."""
     claims = park_two_on_a_red_main(tmp_path, clock)
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(task_id="T2", agent_id="busy", session_id="s", branch_name="tm/T2", ttl_seconds=600),
         [],
     )

@@ -352,6 +352,10 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
         moves: list[tuple[Node, Node]] = []
         config = self.ops.rules()
         spec: Node | None = None
+        # Nodes that wait on another, themselves or through a container: what that other adds
+        # is not at the target's head yet, so only the claim, which reads the branch it cuts
+        # from, can tell whether a key of theirs names something.
+        waiting: set[str] = set()
 
         def take(
             raw: dict[str, Any],
@@ -364,6 +368,8 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 if "verifications" in raw
                 else None
             )
+            if raw.get("depends_on") or (parent is not None and parent.id in waiting):
+                waiting.add(str(raw["id"]))
             existing = self.node_repo.get_node(raw["id"])
             if existing is None:
                 try:
@@ -395,12 +401,14 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 keys = declared_keys(
                     node.frontmatter,
                     stated if stated is not None else self.node_repo.get_verifications(node.id),
+                    strict=not restoring,
                 )
             except LockKeyError as exc:
                 raise ValueError(f"{REFUSED}{raw['id']}: {exc}") from None
             if (
                 not restoring
                 and kind == NodeKind.TASK
+                and raw["id"] not in waiting
                 and (existing is None or existing.status in self.UNSTARTED)
                 and (problems := self._unlocated_keys(node, parent, spec, keys))
             ):

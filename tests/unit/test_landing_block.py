@@ -13,6 +13,7 @@ import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
 from lifecycle_estate import add, gated, make_estate, proved, stored, unsynced, worked  # noqa: F401
+from support.leases import take_lease
 from support.schemas import (
     before_schema_18,
     before_schema_19,
@@ -202,7 +203,8 @@ def test_a_descendant_does_not_inherit_its_containers_landing_block(tmp_path: Pa
 
 def parked(claims: Claims, node_id: str, kind: JobKind) -> str:
     """A job of `kind` on `node_id` stopped for an agent, under the parked lease it keeps."""
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(
             task_id=node_id,
             agent_id="runner",
@@ -270,7 +272,8 @@ def test_a_parked_sync_is_handed_over_whatever_decision_waits_on_its_node(tmp_pa
 
 
 def live_lease(claims: Claims, node_id: str) -> None:
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(
             task_id=node_id,
             agent_id="worker",

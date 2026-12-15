@@ -2,6 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from support.leases import take_lease
 
 from taskmanager.core import lifecycle
 from taskmanager.core.display import Facts
@@ -76,7 +77,8 @@ class Estate:
         self, node_id: str, age: timedelta = timedelta(0), files: tuple[str, ...] = ()
     ) -> None:
         domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
-        assert not self.runtime.acquire_lease(
+        assert not take_lease(
+            self.runtime,
             Lease(
                 task_id=node_id,
                 agent_id="a",

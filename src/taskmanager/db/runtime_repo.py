@@ -11,7 +11,6 @@ from taskmanager.core.lockscope import (
     LockKeyError,
     ScopeKey,
     conflicts,
-    lock_relation,
     parse_key,
 )
 from taskmanager.core.models import FileLock, Lease, LeaseAction, Node
@@ -31,7 +30,7 @@ _INSERT_LEASE = (
 def _split_key(key: str) -> tuple[str, ScopeKey]:
     """`<repo>:<path>` with an optional `::symbol` or `#heading` scope, read by the same grammar
     a declared key is. A trailing `/` names a directory and is not part of the path; a path the
-    grammar refuses (a glob, say) is kept whole."""
+    grammar refuses (an absolute path, say) is kept whole."""
     repo, _, rest = key.partition(":")
     for text in (rest, rest.rstrip("/")):
         try:
@@ -39,25 +38,6 @@ def _split_key(key: str) -> tuple[str, ScopeKey]:
         except LockKeyError:
             continue
     return repo, ScopeKey(rest.rstrip("/"), "file", ())
-
-
-def _directories_above(path: str) -> list[str]:
-    parts = path.split("/")
-    return ["/".join(parts[:n]) for n in range(len(parts) - 1, 0, -1)]
-
-
-def keys_overlap(a: str, b: str) -> bool:
-    """Whether two lock keys hold some of the same text: the same key, or one a directory, whole
-    file or enclosing scope of the other."""
-    repo_a, key_a = _split_key(a)
-    repo_b, key_b = _split_key(b)
-    if repo_a != repo_b:
-        return False
-    if key_a.path == key_b.path:
-        return lock_relation(key_a.scope, key_b.scope) is not None
-    return key_a.path in _directories_above(key_b.path) or key_b.path in _directories_above(
-        key_a.path
-    )
 
 
 def lock_row(domain: str, key: LockKey, task_id: str) -> FileLock:
@@ -214,38 +194,6 @@ def row_to_lock(row: tuple[Any, ...]) -> FileLock:
 class RuntimeRepository:
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr
-
-    def acquire_lease(self, lease: Lease, locks: list[FileLock]) -> dict[str, Holder]:
-        """`lease` written or renewed with `locks` in place of the rows it held, through the
-        claim's check: when another task's row holds one of them, nothing is written and the
-        holders are returned."""
-        with self.db.spec_transaction() as conn:
-            held = _conflicting(conn, locks, lease.task_id)
-            if held:
-                return held
-            conn.execute(
-                f"""
-                {_INSERT_LEASE}
-                ON CONFLICT(task_id) DO UPDATE SET
-                    agent_id=excluded.agent_id,
-                    session_id=excluded.session_id,
-                    account_id=excluded.account_id,
-                    worktree_path=excluded.worktree_path,
-                    branch_name=excluded.branch_name,
-                    last_heartbeat=excluded.last_heartbeat,
-                    ttl_seconds=excluded.ttl_seconds,
-                    action=excluded.action,
-                    review_hash=excluded.review_hash,
-                    model=excluded.model,
-                    token=excluded.token,
-                    investigate_hash=excluded.investigate_hash,
-                    claim_ready_at=excluded.claim_ready_at;
-                """,
-                _lease_row(lease),
-            )
-            conn.execute("DELETE FROM file_locks WHERE task_id = ?", (lease.task_id,))
-            _insert_locks(conn, locks)
-        return {}
 
     def claim(
         self, lease: Lease, locks: list[FileLock], node: Node, expected: Status | None = None
@@ -467,39 +415,6 @@ class RuntimeRepository:
                 [(node_id,) for node_id, at in rows if parse_db_datetime(at) <= now],
             )
             self.db.spec_commit(conn)
-
-    def is_file_locked(self, file_path: str) -> bool:
-        return bool(self.get_conflicting_tasks([file_path]))
-
-    def get_conflicting_tasks(
-        self, file_paths: list[str], excluding: str | None = None
-    ) -> dict[str, str]:
-        if not file_paths:
-            return {}
-        now = datetime.now(tz=UTC)
-        with self.db.get_state_connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT f.file_path || f.scope, f.task_id, l.agent_id, l.ttl_seconds,
-                    l.last_heartbeat
-                FROM file_locks f
-                JOIN leases l ON l.task_id = f.task_id
-                WHERE f.task_id IS NOT ?
-                """,
-                (excluding,),
-            ).fetchall()
-        live = [
-            (held, f"Task: {task_id}, Agent: {agent_id}")
-            for held, task_id, agent_id, ttl, last_hb in rows
-            if lease_alive(ttl, parse_db_datetime(last_hb), now)
-        ]
-        found: dict[str, str] = {}
-        for path in file_paths:
-            for held, who in live:
-                if keys_overlap(path, held):
-                    found[path] = who
-                    break
-        return found
 
     def sweep_expired_leases(self) -> list[str]:
         now = datetime.now(tz=UTC)

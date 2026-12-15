@@ -90,19 +90,41 @@ def test_each_knot_releases_one_hold() -> None:
     assert [r.waiter for r in released_holds(knots, waits, ["D1", "B1"])] == ["B1", "D1"]
 
 
+def test_a_hold_is_kept_when_the_knot_stays_a_knot_without_it() -> None:
+    waits = {
+        "A": [hold("B", "f"), hold("C", "g")],
+        "B": [Wait("A", "edge")],
+        "C": [Wait("A", "edge")],
+    }
+
+    assert released_holds([frozenset("ABC")], waits, ["A", "B", "C"]) == []
+
+
+def test_a_hold_that_leaves_the_knot_acyclic_is_released_beside_ones_that_would_not() -> None:
+    waits = {
+        "A": [hold("B", "f"), hold("C", "g")],
+        "B": [Wait("A", "edge")],
+        "C": [],
+    }
+
+    assert released_holds([frozenset("ABC")], waits, ["A", "B", "C"]) == [
+        Release("A", "B", "f", ("A", "B", "A"))
+    ]
+
+
 def test_the_same_release_comes_from_input_in_any_order() -> None:
     waits = {
         "A": [hold("B", "k"), hold("C", "j")],
         "B": [hold("A", "k"), Wait("C", "edge")],
-        "C": [Wait("A", "edge")],
+        "C": [],
     }
     order = ["A", "B", "C"]
-    expected = released_holds([frozenset("ABC")], waits, order)
+    expected = released_holds([frozenset("AB")], waits, order)
     assert expected
     for seed in range(8):
         rng = random.Random(seed)
         shuffled = {n: rng.sample(ws, len(ws)) for n, ws in rng.sample(list(waits.items()), 3)}
-        assert released_holds([frozenset("ABC")], shuffled, order) == expected
+        assert released_holds([frozenset("AB")], shuffled, order) == expected
 
 
 @pytest.fixture

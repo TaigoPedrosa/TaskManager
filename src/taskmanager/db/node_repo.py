@@ -89,10 +89,14 @@ _CYCLE_COLUMNS = frozenset(
 )
 
 
-def node_keys(node: Node | None, verifications: list[NodeVerification]) -> list[LockKey]:
+def node_keys(
+    node: Node | None, verifications: list[NodeVerification], strict: bool = False
+) -> list[LockKey]:
     """The keys `node` declares, with their modes, from data already in hand: no query of its
-    own, so a bulk reader (`GraphData`) and `NodeRepository.declared_keys` read one rule."""
-    return declared_keys(node.frontmatter if node else {}, verifications)
+    own, so a bulk reader (`GraphData`) and `NodeRepository.declared_keys` read one rule. A key
+    the grammar refuses is skipped unless `strict`, so a node with one never stops a read of
+    another; the claim and the import ask strictly."""
+    return declared_keys(node.frontmatter if node else {}, verifications, strict)
 
 
 def locked_key(repo: str | None, path: str) -> str:
@@ -559,8 +563,8 @@ class NodeRepository:
                 ver.id = cursor.lastrowid if cursor.rowcount else None
             self.db.spec_commit(conn)
 
-    def declared_keys(self, task_id: str) -> list[LockKey]:
-        return node_keys(self.get_node(task_id), self.get_verifications(task_id))
+    def declared_keys(self, task_id: str, strict: bool = False) -> list[LockKey]:
+        return node_keys(self.get_node(task_id), self.get_verifications(task_id), strict)
 
     def remove_verification(self, node_id: str, verification_id: int) -> bool:
         with self.db.get_state_connection() as conn:

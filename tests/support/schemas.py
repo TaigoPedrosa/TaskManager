@@ -69,6 +69,7 @@ _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
     "0001_job_times": _without_job_times,
     "0002_lock_rows": _without_lock_rows,
     "0003_declared_files_lists": _keeps_the_lists,
+    "0004_normal_key_paths": _keeps_the_lists,
 }
 
 

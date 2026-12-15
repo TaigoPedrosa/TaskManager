@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from support.closing import closed_with_test
+from support.leases import take_lease
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -382,7 +383,8 @@ def blocked_by_unfinished_child(estate: Estate) -> str:
 
 def blocked_by_a_live_lease(estate: Estate) -> str:
     estate.spec("S")
-    estate.runtime.acquire_lease(
+    take_lease(
+        estate.runtime,
         Lease(task_id="S-task", agent_id="a", session_id="s", branch_name="tm/S-task", token="t"),
         [],
     )
@@ -482,8 +484,10 @@ def test_archive_due_honours_the_hours(estate: Estate) -> None:
 def test_archive_due_skips_a_spec_with_a_blocker_and_archives_the_rest(estate: Estate) -> None:
     estate.spec("HELD")
     estate.moved("HELD", Status.COMPLETED, days_ago=5)
-    estate.runtime.acquire_lease(
-        Lease(task_id="HELD-task", agent_id="a", session_id="s", branch_name="b", token="t"), []
+    take_lease(
+        estate.runtime,
+        Lease(task_id="HELD-task", agent_id="a", session_id="s", branch_name="b", token="t"),
+        [],
     )
     estate.spec("FREE")
     estate.moved("FREE", Status.COMPLETED, days_ago=5)

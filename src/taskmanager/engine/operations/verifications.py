@@ -8,6 +8,7 @@ from taskmanager.core.enums import (
     NodeKind,
     VerificationType,
 )
+from taskmanager.core.lockscope import LockKeyError, declared_keys
 from taskmanager.core.models import (
     NodeVerification,
 )
@@ -26,6 +27,15 @@ from taskmanager.engine.verification import (
 
 
 class VerificationWrites(OperationsCore):
+    @staticmethod
+    def _refuse_unlockable(ver: NodeVerification) -> None:
+        """A path the lock grammar refuses (absolute, `..`) is refused here, before it is stored,
+        so no claim of the node has to."""
+        try:
+            declared_keys({}, [ver])
+        except LockKeyError as exc:
+            raise OperationError(f"{ver.node_id}: {exc}", 400) from None
+
     def add_verification(
         self,
         task_id: str,
@@ -49,6 +59,7 @@ class VerificationWrites(OperationsCore):
             expected_pattern=pattern,
             codegraph_query_json=query_json,
         )
+        self._refuse_unlockable(ver)
         with self._checked({task_id}):
             self.node_repo.add_verification(ver)
             if ver.id is None:
@@ -101,6 +112,7 @@ class VerificationWrites(OperationsCore):
             target_path=target,
             expected_pattern=pattern,
         )
+        self._refuse_unlockable(ver)
         with self._checked({task_id}):
             self.node_repo.add_verification(ver)
             self._ledger(

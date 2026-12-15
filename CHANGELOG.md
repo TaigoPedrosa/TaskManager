@@ -30,9 +30,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   same domain is refused, naming the holder.
 - `tm task complete` of an implement or a fix refuses a change outside the node's exclusive keys,
   naming the lines and the `tm task declare` that adds the key. A container's fix is checked
-  against the lock set its claim took.
+  against its descendants' keys and the ones it declares.
 - `tm db migrate` rewrites a stored string `declared_files` and a `files` key into lists of keys,
-  and maps each lock row to an exclusive key over its whole file in its domain.
+  and maps each lock row to an exclusive key over its whole file in its domain. A path is a whole-file
+  key as the filesystem spells it, brackets, spaces and a `#` outside a `.md` path included, and the
+  same migration writes `./a.py` as `a.py` in declared files and verification paths.
 
 ### Fixed
 

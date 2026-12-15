@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from support.leases import take_lease
 from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
@@ -73,7 +74,8 @@ class Estate:
         ttl: int | None = 60,
     ) -> None:
         domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
-        assert not self.runtime.acquire_lease(
+        assert not take_lease(
+            self.runtime,
             Lease(
                 task_id=node_id,
                 agent_id=f"agent-{node_id}",

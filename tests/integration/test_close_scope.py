@@ -4,6 +4,7 @@ closes, a changed line under a shared key, a container fix outside its lock set 
 that does not parse are refused with nothing changed."""
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -76,6 +77,9 @@ def build(root: Path) -> None:
     add_task(root, "S1-P1", "broken", [f"{BROKEN}::f"], [])
     ok(root, "plan", "add", "Q", "--spec", "S1", "--slug", "P2", "--review", "--fix")
     add_task(root, "S1-P2", "inner", [f"{CONF}::Config.load"], [])
+    ok(root, "plan", "add", "R", "--spec", "S1", "--slug", "P3", "--review", "--fix")
+    add_task(root, "S1-P3", "inner", [f"{CONF}::Config.load"], [])
+    ok(root, "task", "update", "S1-P3", "--set", 'declared_files=["notes.txt"]')
 
 
 @pytest.fixture(scope="module", name="root")
@@ -166,13 +170,18 @@ def land(root: Path, node: str) -> None:
     landing.run(step["job"])
 
 
-def test_a_container_fix_changing_a_line_outside_its_lock_set_is_refused(root: Path) -> None:
-    inner, plan = "S1-P2-inner", "S1-P2"
+def rejected_plan_fix(root: Path, plan: str) -> dict[str, Any]:
+    inner = f"{plan}-inner"
     step = start(root, inner)
+    # The core repository outlives a test, so each plan writes numbers no earlier one did.
+    mark = ord(plan[-1])
+    worktree = Path(step["worktree"])
     write(
-        Path(step["worktree"]),
+        worktree,
         CONF,
-        CONF_TEXT.replace("return self.retries", "return self.retries + 1"),
+        re.sub(
+            r"return self.retries.*", f"return self.retries + {mark}", (worktree / CONF).read_text()
+        ),
     )
     ok(root, "verify", "run", inner, "--ref", f"tm/{inner}")
     ok(root, "task", "complete", inner, *AGENT, "--token", step["token"])
@@ -184,9 +193,24 @@ def test_a_container_fix_changing_a_line_outside_its_lock_set_is_refused(root: P
     fix = start(root, plan)
     assert fix["action"] == "fix"
     worktree = Path(fix["worktree"]) / "core"
-    write(worktree, CONF, (worktree / CONF).read_text().replace("retries = 3", "retries = 4"))
-
+    changed = re.sub(r"retries = \d+", f"retries = {100 + mark}", (worktree / CONF).read_text())
+    write(worktree, CONF, changed)
     ok(root, "finding", "close", plan, "1", "--commit", git(worktree, "rev-parse", "HEAD"))
+    return fix
+
+
+def test_a_container_fix_changing_a_line_outside_its_lock_set_is_refused(root: Path) -> None:
+    plan = "S1-P2"
+    fix = rejected_plan_fix(root, plan)
+
+    message = refused(root, plan, fix)
+
+    assert f"{plan}'s branch changes {CONF} lines 2-2 in ::Config.retries" in message
+
+
+def test_a_container_that_declares_a_key_still_has_its_children_s_keys_checked(root: Path) -> None:
+    plan = "S1-P3"
+    fix = rejected_plan_fix(root, plan)
 
     message = refused(root, plan, fix)
 
