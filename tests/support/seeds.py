@@ -263,7 +263,9 @@ def holders(root: Path, needle: str) -> list[str]:
 
 def relocate(source: Path, dest: Path, old: str) -> Path:
     """A copy of `source` at `dest` in which every absolute path under `old` names `dest`."""
-    shutil.copytree(source, dest, symlinks=True, ignore=shutil.ignore_patterns("*-wal", "*-shm"))
+    shutil.copytree(
+        source, dest, symlinks=True, ignore=shutil.ignore_patterns("*-wal", "*-shm", ".*.trash-*")
+    )
     new = str(dest.resolve())
     for path in dest.rglob("*"):
         if path.is_symlink() or not path.is_file():

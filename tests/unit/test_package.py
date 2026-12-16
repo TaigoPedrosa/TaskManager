@@ -34,6 +34,11 @@ def test_every_manifest_carries_the_release_version() -> None:
         "plugin": read_json("plugin/.claude-plugin/plugin.json")["version"],
         "marketplace": [plugin["version"] for plugin in marketplace],
         "gemini": read_json("gemini-extension.json")["version"],
+        "workflow": re.findall(
+            r"^const PLUGIN_VERSION = '([^']+)'$",
+            (REPO / "plugin/workflows/tm-wave.js").read_text(encoding="utf-8"),
+            re.MULTILINE,
+        ),
     }
     assert versions == {
         "pyproject": RELEASE,
@@ -41,6 +46,7 @@ def test_every_manifest_carries_the_release_version() -> None:
         "plugin": RELEASE,
         "marketplace": [RELEASE],
         "gemini": RELEASE,
+        "workflow": [RELEASE],
     }
 
 
