@@ -57,6 +57,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Two steps conflict only over keys in one lock domain: the branch their edits land on. A hold
   lasts until its holder lands there, so a task waits on another spec's task only when both edit
   the same key on the same branch.
+- Discovery releases a hold that would close a wait cycle and names the cycle, so the step that
+  would close it stays claimable.
 - A fix waits on the holders of its declared files as an implement does, and a claim freed from a
   file wait syncs the holder's landed code into each base it builds on, so it never builds on a
   tree that lacks the landing it waited for.
