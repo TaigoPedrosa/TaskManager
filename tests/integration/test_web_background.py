@@ -13,6 +13,7 @@ import pytest
 import typer
 import uvicorn
 from support.clock import FakeClock
+from support.descriptors import open_descriptors
 from typer.testing import CliRunner
 
 from taskmanager.cli.app import app
@@ -55,6 +56,27 @@ def _idle_child(code: str = IDLE) -> subprocess.Popen[str]:
     assert child.stdout is not None
     assert child.stdout.readline().strip() == "up"
     return child
+
+
+def _reap(child: subprocess.Popen[str]) -> None:
+    child.kill()
+    child.wait()
+    if child.stdout is not None:
+        child.stdout.close()
+
+
+@pytest.fixture(autouse=True)
+def _no_pipe_outlives_its_test() -> Iterator[None]:
+    before = open_descriptors()
+    yield
+    leaked = {
+        fd: target
+        for fd, target in open_descriptors().items()
+        if target.startswith("pipe:") and before.get(fd) != target
+    }
+    if leaked:
+        lines = "\n".join(f"  fd {fd}: {target}" for fd, target in sorted(leaked.items()))
+        raise AssertionError(f"pipes left open:\n{lines}")
 
 
 @pytest.fixture
@@ -142,8 +164,7 @@ def test_stop_leaves_a_process_that_reused_the_recorded_pid(web_root: Path) -> N
         assert other.poll() is None
         assert not record_path.exists()
     finally:
-        other.kill()
-        other.wait()
+        _reap(other)
 
 
 def test_bg_refusals_start_nothing(web_root: Path, tmp_path: Path) -> None:
@@ -218,8 +239,7 @@ def test_stop_reports_a_process_that_survives_sigterm(
         assert exit_info.value.exit_code == 1
         assert record.exists()
     finally:
-        stubborn.kill()
-        stubborn.wait()
+        _reap(stubborn)
 
 
 @pytest.mark.parametrize("recorded", ["own", "other"])
@@ -241,7 +261,6 @@ def test_foreground_exit_removes_only_its_own_record(
     try:
         web._run_web_server("127.0.0.1", 6701, False, web_root, False)
     finally:
-        other.kill()
-        other.wait()
+        _reap(other)
 
     assert record.exists() is (recorded == "other")

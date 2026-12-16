@@ -240,6 +240,10 @@ def run_gate(
         with suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
+        # The traceback keeps this frame and its Popen alive until a collection, so the pipe
+        # would stay open past the run.
+        assert proc.stdout is not None
+        proc.stdout.close()
         raise
     seconds = time.monotonic() - started
     if proc.returncode != 0:
