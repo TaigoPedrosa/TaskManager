@@ -25,6 +25,7 @@ from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from support.closing import closed_with_test
 from support.owned import owned_args
+from support.polls import short_polls
 from support.schemas import (
     NEWER_STEP,
     TAKE_NEWER_STEP,
@@ -128,9 +129,11 @@ def job_of(root: Path, job_id: str) -> Job:
 
 
 def status(root: Path, job_id: str, wait: int = 0) -> dict[str, Any]:
-    doc: dict[str, Any] = yaml.safe_load(
-        ok(root, "job", "status", job_id, "--wait", str(wait)).stdout
-    )
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        doc: dict[str, Any] = yaml.safe_load(
+            ok(root, "job", "status", job_id, "--wait", str(wait)).stdout
+        )
     return doc
 
 

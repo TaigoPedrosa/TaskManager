@@ -26,6 +26,7 @@ from lifecycle_estate import (
 )
 from support.closing import closed_with_test
 from support.owned import owned_args
+from support.polls import short_polls
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands import task_start
@@ -157,7 +158,9 @@ def calling(root: Path, *args: str) -> Iterator[subprocess.Popen[str]]:
 
 
 def finished(root: Path, path: Path) -> Result:
-    return tm(root, "task", "start-result", str(path), "--wait", str(BOUND_S))
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        return tm(root, "task", "start-result", str(path), "--wait", str(BOUND_S))
 
 
 def test_a_detached_start_survives_its_callers_process_group(root: Path, tmp_path: Path) -> None:

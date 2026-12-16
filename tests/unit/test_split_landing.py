@@ -9,6 +9,7 @@ import pytest
 import yaml
 from integration.flow_estate import based
 from support.owned import owned_args
+from support.polls import short_polls
 from support.proofs import prove_estate
 from support.reexports import imported_through, reexports
 from support.repos import git
@@ -72,6 +73,8 @@ def test_a_job_started_through_land_start_runs_as_a_detached_package_to_its_end(
     )
     assert merge["action"] == "merge"
 
-    job = json.loads(tm(root, "job", "status", merge["job"], "--wait", "120"))
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        job = json.loads(tm(root, "job", "status", merge["job"], "--wait", "120"))
 
     assert job["state"] == "succeeded", job

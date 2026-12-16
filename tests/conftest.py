@@ -75,24 +75,29 @@ def _no_estate_outside_the_test(
 
 
 @pytest.fixture(autouse=True)
-def _no_codegraph_but_the_tests_own(
+def _no_codegraph_or_claude_but_the_tests_own(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """tm runs codegraph only once `shutil.which` finds it, so a codegraph installed on the
+    """tm runs codegraph and claude only once `shutil.which` finds them, so one installed on the
     machine would make a test slower, and its output, depend on that machine. Each test sees
-    `codegraph` on PATH only where the test put one itself, under its temp tree."""
+    either on PATH only where the test put one itself, under its temp tree. A claude is judged
+    by where PATH holds it, not where a link leads, since a test may link the machine's claude
+    into its own bin directory."""
     own = tmp_path_factory.getbasetemp().resolve()
     which = shutil.which
 
-    def tests_own_codegraph(
-        cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None
-    ) -> str | None:
+    def tests_own(cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
         found = which(cmd, mode, path)
-        if found is None or os.path.basename(cmd) != "codegraph":
+        if found is None:
             return found
-        return found if Path(found).resolve().is_relative_to(own) else None
+        name = os.path.basename(cmd)
+        if name == "codegraph":
+            return found if Path(found).resolve().is_relative_to(own) else None
+        if name == "claude":
+            return found if Path(found).absolute().is_relative_to(own) else None
+        return found
 
-    monkeypatch.setattr(shutil, "which", tests_own_codegraph)
+    monkeypatch.setattr(shutil, "which", tests_own)
 
 
 @pytest.fixture(scope="session")
