@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from support.clock import FakeClock
 from support.closing import closed_with_test
+from support.descriptors import open_descriptors
 from support.repos import copy_repo, git
 from test_gate_attribution import ONE, land, open_estate, push_base, scripted, write_script
 
@@ -197,6 +198,35 @@ def test_a_gate_is_killed_with_its_children_when_the_landing_is_stopped(
 
     try:
         assert started[0].wait(timeout=10) == -signal.SIGKILL
+    finally:
+        started[0].kill()
+
+
+def test_a_stopped_gate_closes_its_output_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[subprocess.Popen[str]] = []
+
+    class Stopped(subprocess.Popen[str]):
+        def communicate(self, *args: object, **kwargs: object) -> tuple[str, str]:
+            started.append(self)
+            raise SystemExit(143)
+
+    monkeypatch.setattr(gates.subprocess, "Popen", Stopped)
+    before = open_descriptors()
+
+    try:
+        with pytest.raises(SystemExit):
+            gates.run_gate("sleep 60", tmp_path, 120, None)
+
+        stdout = started[0].stdout
+        assert stdout is not None and stdout.closed
+        opened = {
+            fd: target
+            for fd, target in open_descriptors().items()
+            if target.startswith("pipe:") and before.get(fd) != target
+        }
+        assert not opened
     finally:
         started[0].kill()
 
