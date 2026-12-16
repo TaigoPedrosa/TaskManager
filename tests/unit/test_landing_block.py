@@ -367,7 +367,7 @@ def failed_and_answered(claims: Claims, node_id: str) -> str:
     for option in node.frontmatter["decision"]["options"]:
         option["effect"] = DecisionEffect.NONE.value
     claims.nodes.save_node(node)
-    claims.ops.answer_decision(decision, option="abandon")
+    claims.ops.answer_decision(decision, option="investigate")
     return decision
 
 

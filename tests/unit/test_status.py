@@ -116,6 +116,7 @@ from taskmanager.core.status import (
                 "drop_edge",
                 "defer_with_dependents",
                 "abandon_with_dependents",
+                "investigate",
             ],
         ),
     ],

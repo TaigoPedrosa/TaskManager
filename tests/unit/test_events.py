@@ -50,7 +50,12 @@ _READERS = {"_row_to_event"}
 _BUILT = {
     "'finding ' + state.value": {f"finding {s}" for s in FindingState},
     "UNARCHIVE_COMMAND": {UNARCHIVE_COMMAND},
-    "_LEDGER_COMMAND[effect]": {"task abandon", "task defer", "task reopen"},
+    "_LEDGER_COMMAND[effect]": {
+        "task abandon",
+        "task defer",
+        "task reopen",
+        "task investigate",
+    },
 }
 
 
@@ -276,6 +281,14 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
     ("task_heartbeat", {}, EventType.STEPS, IconState.RUNNING, "Heartbeat", []),
     ("task_stop", {}, EventType.STEPS, IconState.READY, "Stopped", []),
     ("task reopen", {"to": "READY"}, EventType.STEPS, IconState.READY, "Reopened to READY", []),
+    (
+        "task investigate",
+        {"to": "FAILED"},
+        EventType.STEPS,
+        IconState.READY,
+        "Investigation granted",
+        [],
+    ),
     (
         "task reset",
         {"to": "IMPLEMENTED"},

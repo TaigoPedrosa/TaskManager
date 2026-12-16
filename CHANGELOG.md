@@ -9,8 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The effects `defer_with_dependents` and `abandon_with_dependents` set a node aside together with
   every node that waits on it, and the container a rollup then moves. The wait-cycle decision's
-  `defer` and the stranded decision's `defer` and `abandon` carry them; the failed decision and an
-  option written by hand keep `abandon` and `defer`. Each node an effect moves has its own
+  `defer` and the stranded decision's `defer` and `abandon` carry them; an
+  option written by hand keeps `abandon` and `defer`. Each node an effect moves has its own
   `task defer`, `task abandon` or `task reopen` row in the ledger.
 - The wait-cycle decision proposes the file waiter that sets aside the fewest tasks.
 - The stranded decision covers the dependents of the set-aside node's subtree and is held by the
@@ -23,6 +23,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- The failed decision asks `investigate, or reopen with your own answer?`: `investigate` grants
+  one more investigate step and a custom answer reopens the node with the answer as its note;
+  `abandon` is no longer offered. `max_investigations` 0 stops tm investigating on its own and
+  leaves the owner's grant.
 - `tm monitor --session` with no `--spec` reads the whole estate, and the `next:` line carries the
   scope a run was given. A stored scope in the session file is dropped.
 

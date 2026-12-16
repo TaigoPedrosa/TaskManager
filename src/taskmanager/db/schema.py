@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any, Final, NamedTuple
 
 from taskmanager.core.enums import VerificationType
+from taskmanager.core.failed_decision import FAILED_OPTION
 from taskmanager.core.models.verification import NodeVerification
 from taskmanager.core.status import DecisionEffect
 from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_RUNS_SQL
@@ -900,6 +901,24 @@ def rekey_failed_decision(frontmatter: dict[str, Any]) -> bool:
     answer = decision.get("answer")
     if answer and answer.get("option") == "investigate":
         answer["option"] = "reopen"
+    return True
+
+
+_OLD_FAILED_KEYS: Final = frozenset({"abandon", "reopen"})
+
+
+def as_current_failed_decision(frontmatter: dict[str, Any]) -> bool:
+    """A failed decision tm raised offering `abandon` and `reopen` offers what tm raises now,
+    `investigate` with a custom answer that reopens; whether `frontmatter` was one. It reads no
+    answer or withdrawal: each caller passes only an open decision."""
+    decision = frontmatter.get("decision") or {}
+    subject = decision.get("subject")
+    if subject is None or decision.get("raised_by") != subject:
+        return False
+    if {o.get("key") for o in decision.get("options") or []} != _OLD_FAILED_KEYS:
+        return False
+    decision["options"] = [dict(FAILED_OPTION)]
+    decision["custom_effect"] = DecisionEffect.REOPEN.value
     return True
 
 

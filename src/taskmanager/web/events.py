@@ -247,6 +247,7 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     LedgerCommand.TASK_HEARTBEAT: (EventType.STEPS, _static(IconState.RUNNING, "Heartbeat")),
     LedgerCommand.TASK_STOP: (EventType.STEPS, _static(IconState.READY, "Stopped")),
     "task reopen": (EventType.STEPS, lambda c: (IconState.READY, f"Reopened to {c.p['to']}", [])),
+    "task investigate": (EventType.STEPS, _static(IconState.READY, "Investigation granted")),
     "task reset": (EventType.STEPS, lambda c: (IconState.READY, f"Reset to {c.p['to']}", [])),
     "claim refused": (
         EventType.STEPS,

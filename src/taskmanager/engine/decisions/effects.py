@@ -2,7 +2,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from taskmanager.core.enums import NodeKind, RelationType
-from taskmanager.core.lifecycle import LifecycleError, abandon, defer, reopen
+from taskmanager.core.lifecycle import LifecycleError, abandon, defer, grant_investigation, reopen
 from taskmanager.core.models import Finding, LedgerEvent
 from taskmanager.core.status import (
     EXITS,
@@ -23,6 +23,7 @@ from taskmanager.engine.decisions.failed import (
 from taskmanager.engine.decisions.model import DecisionData, _note, finding_ref, read_decision
 from taskmanager.engine.gates import clear_red_targets
 from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors, stored_status
+from taskmanager.engine.validation import investigation_refusals
 
 if TYPE_CHECKING:
     from taskmanager.engine.operations import Operations
@@ -35,6 +36,9 @@ _REACHES = {
     DecisionEffect.DEFER_WITH_DEPENDENTS: Status.DEFERRED,
 }
 
+# The effects that send a node back to the work.
+_RETURNS = frozenset({DecisionEffect.REOPEN, DecisionEffect.INVESTIGATE})
+
 _LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 
 # The section each effect appends its note to, beside the ledger entry.
@@ -42,6 +46,7 @@ _NOTE_SECTION = {
     DecisionEffect.ABANDON: "abandonment",
     DecisionEffect.DEFER: "deferral",
     DecisionEffect.REOPEN: "reopen",
+    DecisionEffect.INVESTIGATE: "reopen",
     DecisionEffect.ABANDON_WITH_DEPENDENTS: "abandonment",
     DecisionEffect.DEFER_WITH_DEPENDENTS: "deferral",
 }
@@ -50,6 +55,7 @@ _LEDGER_COMMAND = {
     DecisionEffect.ABANDON: "task abandon",
     DecisionEffect.DEFER: "task defer",
     DecisionEffect.REOPEN: "task reopen",
+    DecisionEffect.INVESTIGATE: "task investigate",
     DecisionEffect.ABANDON_WITH_DEPENDENTS: "task abandon",
     DecisionEffect.DEFER_WITH_DEPENDENTS: "task defer",
 }
@@ -185,8 +191,14 @@ def _move(
     node = ops.node_repo.get_node(node_id)
     if node is None or node.status == _REACHES.get(effect):
         return None
-    if effect == DecisionEffect.REOPEN and (waiting := _open_decisions_on(ops, node_id)):
+    if effect in _RETURNS and (waiting := _open_decisions_on(ops, node_id)):
         raise OperationError(f"'{node_id}' cannot reopen while {', '.join(waiting)} is open", 409)
+    if effect == DecisionEffect.INVESTIGATE and (
+        refusals := investigation_refusals(ops.snapshots.build(), node_id)
+    ):
+        raise OperationError(
+            f"'{decision_id}' cannot investigate '{node_id}': {refusals[0].message}", 409
+        )
     current = ops.snapshots.cycle(node)
     if parked:
         # The merge its parked job was claimed for ends as a blocked release would,
@@ -197,12 +209,14 @@ def _move(
             cycle = abandon(current)
         elif effect in (DecisionEffect.DEFER, DecisionEffect.DEFER_WITH_DEPENDENTS):
             cycle = defer(current)
+        elif effect == DecisionEffect.INVESTIGATE:
+            cycle = grant_investigation(current, _children_all_completed(ops, node_id))
         else:
             cycle = reopen(current, _children_all_completed(ops, node_id))
     except LifecycleError as exc:
         raise OperationError(f"'{decision_id}' cannot {effect} '{node_id}': {exc}", 409) from exc
     updated = apply_cycle(node, cycle)
-    if effect == DecisionEffect.REOPEN:
+    if effect in _RETURNS:
         updated.verdict = None
     ops.node_repo.save_node(updated)
     clear_red_targets(ops.node_repo, node_id)
@@ -295,7 +309,7 @@ def apply_effect(ops: Operations, decision_id: str, effect: DecisionEffect) -> l
         )
     # The effect moves every node the decision blocks, so every write rule judges them.
     with validated_write(ops.node_repo, ops.snapshots, set(blocked)):
-        if effect == DecisionEffect.REOPEN:
+        if effect in _RETURNS:
             withdraw_moot_stranded(ops)
         set_aside: dict[str, Status] = {}
         moved: list[str] = []
@@ -321,6 +335,6 @@ def apply_effect(ops: Operations, decision_id: str, effect: DecisionEffect) -> l
                 set_aside[node_id] = status
             roll_up_ancestors(ops, node_id)
         _stranded_after(ops, set_aside)
-        if effect == DecisionEffect.REOPEN:
+        if effect in _RETURNS:
             withdraw_moot_stranded(ops)
     return blocked if effect == DecisionEffect.DROP_EDGE else moved

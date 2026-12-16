@@ -38,7 +38,7 @@ from taskmanager.engine.decisions import (
 )
 from taskmanager.engine.decisions.failed import (
     is_stranded,
-    last_failed_decision,
+    last_owner_decision,
     open_stranded_decision,
     stranded_dependents,
 )
@@ -206,7 +206,7 @@ class ClaimsSweep(ClaimsCore):
                 if d not in landing
             ):
                 continue
-            last = last_failed_decision(self.ops, node.id)
+            last = last_owner_decision(self.ops, node.id)
             if last is None or last.status != DecisionStatus.ANSWERED:
                 continue
             data = read_decision(last)

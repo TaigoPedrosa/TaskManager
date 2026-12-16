@@ -352,7 +352,7 @@ EXPECTED = [
         "decisions",
         "Decision raised",
         None,
-        ["S1-P1-failing failed: abandon, or reopen?"],
+        ["S1-P1-failing failed: investigate, or reopen with your own answer?"],
     ),
     ("h67", "task release", "S1-P1-failing", "steps", "Released", "h65", []),
     (

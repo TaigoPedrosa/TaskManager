@@ -24,15 +24,23 @@ from taskmanager.cli.common import (
     _user_errors,
 )
 from taskmanager.core.enums import LedgerCommand, VerificationType
+from taskmanager.core.failed_decision import failed_question
 from taskmanager.core.models import Job, LedgerEvent
 from taskmanager.core.models.verification import VerificationRecord
-from taskmanager.core.status import ConditionStage, FindingSource, Merge, Status
+from taskmanager.core.status import (
+    ConditionStage,
+    DecisionStatus,
+    FindingSource,
+    Merge,
+    Status,
+)
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import (
     FINDING_AT_RENAMES,
+    as_current_failed_decision,
     node_models_as_tiers,
     owed_step,
     rekey_failed_decision,
@@ -171,6 +179,7 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
     folded = 0
     rekeyed = 0
     retargeted = 0
+    investigates = 0
 
     def skip(kind: str) -> None:
         skipped[kind] = skipped.get(kind, 0) + 1
@@ -194,6 +203,9 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
             skip("check row")
         if rekey_failed_decision(frontmatter):
             rekeyed += 1
+        if node.get("status") == DecisionStatus.OPEN and as_current_failed_decision(frontmatter):
+            node["title"] = failed_question(frontmatter["decision"]["subject"])
+            investigates += 1
         if retarget_tm_decision(str(node.get("id", "")), frontmatter):
             retargeted += 1
         for finding in node.get("findings") or []:
@@ -211,6 +223,8 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
             f"gave {retargeted} open stranded or wait cycle decision(s) the options that take "
             "what waits along"
         )
+    if investigates:
+        lines.append(f"gave {investigates} open failed decision(s) the investigate option")
     return lines
 
 

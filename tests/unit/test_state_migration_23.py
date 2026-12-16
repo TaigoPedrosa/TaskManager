@@ -5,6 +5,7 @@ from pathlib import Path
 from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
+from taskmanager.core.failed_decision import FAILED_OPTION, failed_question
 from taskmanager.core.models import Node
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
@@ -74,12 +75,24 @@ def test_a_restored_export_keys_a_failed_decisions_investigate_option_reopen() -
 
     failed = {"id": "d1", "frontmatter": {"decision": _decision("T1", ["abandon", "investigate"])}}
     other = {"id": "d2", "frontmatter": {"decision": _decision("T2", ["go", "investigate"])}}
+    still_open = {
+        "id": "d3",
+        "status": "OPEN",
+        "title": "T1 failed: abandon, or investigate?",
+        "frontmatter": {"decision": _decision("T1", ["abandon", "investigate"])},
+    }
 
-    lines = _drop_retired([failed, other])
+    lines = _drop_retired([failed, other, still_open])
 
     assert [o["key"] for o in failed["frontmatter"]["decision"]["options"]] == [
         "abandon",
         "reopen",
     ]
     assert [o["key"] for o in other["frontmatter"]["decision"]["options"]] == ["go", "investigate"]
-    assert lines == ["keyed the investigate option of 1 failed decision(s) reopen"]
+    assert still_open["frontmatter"]["decision"]["options"] == [FAILED_OPTION]
+    assert still_open["frontmatter"]["decision"]["custom_effect"] == "reopen"
+    assert still_open["title"] == failed_question("T1")
+    assert lines == [
+        "keyed the investigate option of 2 failed decision(s) reopen",
+        "gave 1 open failed decision(s) the investigate option",
+    ]

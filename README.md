@@ -256,6 +256,11 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   generated file a merge conflict touches.
 - A `tm-wave` workflow of this release refuses a `tm` of another version: reinstall both together.
 
+## Upgrading to 0.3.32
+
+- `state.db` and `archive.db` gain a state step. Run `tm db migrate` once in each existing project;
+  it gives each open failed decision the `investigate` option and a custom answer that reopens.
+
 ## Development
 
 Python 3.14 through [uv](https://docs.astral.sh/uv/) and Node 22 for the script tests.

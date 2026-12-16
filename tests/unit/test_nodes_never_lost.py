@@ -99,7 +99,9 @@ def test_a_refused_claim_with_no_investigation_left_asks_the_owner(
         attempt(claims)
 
     (decision,) = open_decisions(claims, "T1")
-    assert stored(claims, decision).title == "T1 failed: abandon, or reopen?"
+    assert (
+        stored(claims, decision).title == "T1 failed: investigate, or reopen with your own answer?"
+    )
 
 
 def test_a_claim_that_passes_clears_the_refusals_but_not_a_release_before_them(
@@ -198,9 +200,9 @@ def settle(claims: Claims, decision: str, effect_less: bool) -> None:
         for option in data["options"]:
             option["effect"] = DecisionEffect.NONE.value
         claims.nodes.save_node(node)
-        claims.ops.answer_decision(decision, option="abandon")
+        claims.ops.answer_decision(decision, option="investigate")
     else:
-        claims.ops.answer_decision(decision, option="abandon")
+        claims.ops.answer_decision(decision, option="investigate")
 
 
 def test_a_failed_decision_answered_with_no_effect_is_asked_again_at_the_next_sweep(
@@ -227,7 +229,8 @@ def test_a_failed_decision_answered_with_an_effect_is_not_asked_again(tmp_path: 
 
     claims.sweep()
 
-    assert stored(claims, "F1").status == Status.ABANDONED
+    node = stored(claims, "F1")
+    assert (node.status, node.resume_at) == (Status.FAILED, Status.READY)
     assert open_decisions(claims, "F1") == []
 
 

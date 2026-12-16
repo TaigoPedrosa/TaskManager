@@ -175,15 +175,14 @@ def test_reopen_returns_a_rejected_task_to_its_fix_with_a_clean_cycle(kit: Kit) 
         branch="tm/T",
     )
     decision_id = open_failed_decision(kit.ops, "T", "review rejected 3 times", "leaks")
-    kit.ops.answer_decision(decision_id, option="reopen", text="split the session fix out")
+    kit.ops.answer_decision(decision_id, text="split the session fix out")
     node = kit.node("T")
     assert node.status == Status.REVIEWED
     assert (node.outcome, node.fix_for, node.verdict) == (Outcome.REJECT, None, None)
     assert (node.review_cycles, node.merge_attempts, node.step_failures) == (0, 0, 0)
     assert node.branch == "tm/T"
     assert kit.section("T", "reopen") == (
-        f"{decision_id} answered Reopen: back to the work, review, landing and failed-step "
-        "counts cleared, the investigation count kept: split the session fix out"
+        f"{decision_id} answered a custom answer: split the session fix out"
     )
 
 
@@ -204,7 +203,7 @@ def test_reopening_a_container_whose_children_all_landed_returns_it_to_implement
     kit.add("T1", parent="P", status=Status.DONE)
     kit.add("T2", parent="P", status=Status.ABANDONED)
     decision_id = open_failed_decision(kit.ops, "P", "review rejected 4 times", "")
-    kit.ops.answer_decision(decision_id, option="reopen")
+    kit.ops.answer_decision(decision_id, text="retry")
     assert kit.node("P").status == Status.IMPLEMENTED
 
 
@@ -213,25 +212,26 @@ def test_a_failed_decision_blocks_its_node_and_says_why(kit: Kit) -> None:
     decision_id = open_failed_decision(kit.ops, "T", "merge failed 3 times", "gate: 2 failed")
     decision = kit.node(decision_id)
     data = read_decision(decision)
-    assert decision.title == "T failed: abandon, or reopen?"
-    assert [(o.key, o.effect) for o in data.options] == [
-        ("abandon", DecisionEffect.ABANDON),
-        ("reopen", DecisionEffect.REOPEN),
+    assert decision.title == "T failed: investigate, or reopen with your own answer?"
+    assert [(o.key, o.effect, o.recommended) for o in data.options] == [
+        ("investigate", DecisionEffect.INVESTIGATE, True)
     ]
     assert (data.subject, data.raised_by, data.custom_effect) == ("T", "T", DecisionEffect.REOPEN)
     assert kit.nodes.get_dependencies("T") == [decision_id]
     assert kit.section(decision_id, "context") == "merge failed 3 times\n\ngate: 2 failed"
 
 
-def test_a_failed_node_opens_no_stranded_decision_until_it_is_abandoned(kit: Kit) -> None:
+def test_a_node_opens_no_stranded_decision_until_it_is_abandoned(kit: Kit) -> None:
     kit.add("Y", status=Status.FAILED)
     kit.add("X1", status=Status.READY)
     kit.add("X2", status=Status.READY)
     kit.depend("X1", "Y")
     kit.depend("X2", "Y")
-    failed = open_failed_decision(kit.ops, "Y", "review rejected", "")
-    assert kit.nodes.get_blocked_by(failed) == ["Y"]
-    kit.ops.answer_decision(failed, option="abandon")
+    dropped = kit.ops.add_decision(
+        "Drop Y?", slug="d1", options=["y|Yes|why|abandon"], blocks=["Y"]
+    )
+    assert kit.nodes.get_blocked_by(dropped) == ["Y"]
+    kit.ops.answer_decision(dropped, option="y")
     stranded = [d for d in kit.nodes.get_dependencies("X1") if d != "Y"]
     assert len(stranded) == 1
     decision = kit.node(stranded[0])
@@ -328,7 +328,7 @@ def test_a_reopen_waits_while_another_decision_is_open_on_the_node(kit: Kit) -> 
     failed = open_failed_decision(kit.ops, "T", "3 step failures", "")
     kit.ops.add_decision("Budget?", slug="budget", blocks=["T"])
     with pytest.raises(OperationError, match="decision-budget is open"):
-        kit.ops.answer_decision(failed, option="reopen")
+        kit.ops.answer_decision(failed, option="investigate")
     assert kit.node("T").status == Status.FAILED
 
 

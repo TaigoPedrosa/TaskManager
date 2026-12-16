@@ -288,14 +288,18 @@ def _placement(before: Snapshot, after: Snapshot, n: SnapNode) -> list[Refusal]:
     )
     if not (arrived or reopened):
         return []
+    return _ancestor_refusals(before, after, n)
+
+
+def _ancestor_refusals(judging: Snapshot, walked: Snapshot, n: SnapNode) -> list[Refusal]:
     refusals: list[Refusal] = []
     ancestor = n.parent
-    while ancestor is not None and ancestor in after.nodes:
-        # Judged by the ancestor's state before this write: an ancestor created in the same
+    while ancestor is not None and ancestor in walked.nodes:
+        # Judged by the ancestor's state in the judging snapshot: an ancestor created in the same
         # write (a restore bringing a completed plan with its children) refuses nothing.
-        holder = before.nodes.get(ancestor)
+        holder = judging.nodes.get(ancestor)
         if holder is None:
-            ancestor = after.nodes[ancestor].parent
+            ancestor = walked.nodes[ancestor].parent
             continue
         if holder.status in ON_TARGET:
             # Its own code is on its target already, so nothing would carry a new child's on.
@@ -325,6 +329,10 @@ def _placement(before: Snapshot, after: Snapshot, n: SnapNode) -> list[Refusal]:
             )
         ancestor = holder.parent
     return refusals
+
+
+def investigation_refusals(snap: Snapshot, node_id: str) -> list[Refusal]:
+    return _ancestor_refusals(snap, snap, snap.nodes[node_id])
 
 
 def _deps(s: Snapshot, node_id: str) -> set[str]:

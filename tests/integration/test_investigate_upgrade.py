@@ -1,5 +1,5 @@
 """A 0.3.26 estate, at state schema 10 with a reopened failure and an open failed decision, opens
-under this tm without changing what the owner has to answer."""
+under this tm with that decision asking what tm asks now."""
 
 import json
 import shutil
@@ -24,8 +24,27 @@ runner = CliRunner()
 REOPENED = "S1-P-reopened"
 FAILED = "S1-P-failed"
 # The failed decision's title as tm writes it, and as the tm that wrote schema 10 did.
-FAILED_DECISION = "failed: abandon, or reopen?"
+FAILED_DECISION = "failed: investigate, or reopen with your own answer?"
 SCHEMA_10_FAILED_DECISION = "failed: abandon, or investigate?"
+# The options of the failed decision as the tm that wrote schema 10 offered them.
+SCHEMA_10_OPTIONS = [
+    {
+        "key": "abandon",
+        "label": "Abandon it",
+        "description": "The work is dropped; anything depending on it gets its own ruling.",
+        "recommended": False,
+        "effect": "abandon",
+        "ruling": None,
+    },
+    {
+        "key": "investigate",
+        "label": "Investigate and reopen it",
+        "description": "It goes back to the start of its cycle with this answer as its note.",
+        "recommended": False,
+        "effect": "reopen",
+        "ruling": None,
+    },
+]
 
 
 def tm(root: Path, *args: str) -> Result:
@@ -170,12 +189,22 @@ def build(root: Path) -> None:
         "decision",
         "answer",
         decision_of(root, REOPENED)["id"],
-        "--option",
-        "reopen",
+        "--custom",
+        "retry it",
     )
     ok(root, "config", "unset", "max_investigations")
     downgrade_to_schema_10(root / ".taskmanager" / "state.db")
     with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn:
+        for node_id, raw in conn.execute(
+            "SELECT id, frontmatter_json FROM nodes WHERE kind = 'decision'"
+        ).fetchall():
+            frontmatter = json.loads(raw)
+            frontmatter["decision"]["options"] = SCHEMA_10_OPTIONS
+            old = json.dumps(frontmatter)
+            conn.execute("UPDATE nodes SET frontmatter_json = ? WHERE id = ?", (old, node_id))
+            conn.execute(
+                "UPDATE nodes_fts SET frontmatter_text = ? WHERE node_id = ?", (old, node_id)
+            )
         conn.execute(
             "UPDATE nodes SET title = replace(title, ?, ?) WHERE kind = 'decision'",
             (FAILED_DECISION, SCHEMA_10_FAILED_DECISION),
@@ -198,7 +227,7 @@ def stored(root: Path, node_id: str) -> tuple[Any, ...]:
     return row
 
 
-def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_and_both_fields(
+def test_a_schema_10_estate_is_refused_until_migrated_then_asks_its_decision_anew_and_keeps_both_fields(
     estate: Path, tmp_path: Path
 ) -> None:
     state_db = estate / ".taskmanager" / "state.db"
@@ -218,8 +247,12 @@ def test_a_schema_10_estate_is_refused_until_migrated_then_keeps_its_decision_an
     assert migrated_through_every_step(state_db)
     assert stored(estate, REOPENED) == ("READY", 1, None)
     assert stored(estate, FAILED) == ("FAILED", 0, None)
-    assert rows(state_db, query) == before
-    assert before[0][1] == "OPEN"
+    ((_, status, title, raw),) = rows(
+        state_db,
+        f"SELECT id, status, title, frontmatter_json FROM nodes WHERE id = '{before[0][0]}'",
+    )
+    assert (status, title) == ("OPEN", f"{FAILED} {FAILED_DECISION}")
+    assert [o["key"] for o in json.loads(raw)["decision"]["options"]] == ["investigate"]
     assert decision_of(estate, FAILED)["id"] == before[0][0]
     found = ok(estate, "wave", "discover", "--spec", "S1", "--session", "sess-2")
     assert REOPENED in found.stdout

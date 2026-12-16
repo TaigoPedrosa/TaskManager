@@ -146,6 +146,7 @@ _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
     "0004_normal_key_paths": _keeps_the_lists,
     "0005_merge_words": _without_merge_words,
     "0006_effects_take_dependents": _keeps_the_decisions,
+    "0007_failed_decision_investigates": _keeps_the_decisions,
 }
 
 

@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, cast
 
 from taskmanager.core.enums import CONTAINERS, NodeKind
+from taskmanager.core.failed_decision import FAILED_OPTION, failed_question
 from taskmanager.core.models import Node
 from taskmanager.core.rollup import rollup
 from taskmanager.core.status import EXITS, DecisionEffect, DecisionStatus, Status
@@ -69,42 +70,27 @@ def set_aside_with(snap: Snapshot, roots: Iterable[str]) -> list[str]:
     return set_aside_closure(snap, roots)[0]
 
 
-_FAILED_OPTION_KEYS = {"abandon", "reopen"}
-
-
-def last_failed_decision(ops: Operations, node_id: str) -> Node | None:
-    """The newest failed decision raised for `node_id`, whatever became of it."""
+def last_owner_decision(ops: Operations, node_id: str) -> Node | None:
+    """The newest decision `node_id` raised and waits on at its claim stage, whatever became of
+    it: tm's failed decision and an investigation's own question alike."""
+    landing = set(ops.node_repo.landing_dependencies(node_id))
     raised = [
         d
-        for d in ops.node_repo.list_nodes(NodeKind.DECISION)
-        if (data := read_decision(d)).raised_by == node_id
-        and data.subject == node_id
-        and {o.key for o in data.options} == _FAILED_OPTION_KEYS
+        for dep in ops.node_repo.get_dependencies(node_id)
+        if dep not in landing
+        and (d := ops.node_repo.get_node(dep)) is not None
+        and d.kind == NodeKind.DECISION
+        and read_decision(d).raised_by == node_id
     ]
     return max(raised, key=lambda d: (d.created_at, d.id), default=None)
 
 
 def open_failed_decision(ops: Operations, node_id: str, reason: str, evidence: str) -> str:
     return ops.add_decision(
-        f"{node_id} failed: abandon, or reopen?",
+        failed_question(node_id),
         context=f"{reason}\n\n{evidence}".strip(),
-        options=[
-            DecisionOption(
-                key="abandon",
-                label="Abandon it",
-                description="The work is dropped; anything depending on it gets its own ruling.",
-                effect=DecisionEffect.ABANDON,
-            ),
-            DecisionOption(
-                key="reopen",
-                label=(
-                    "Reopen: back to the work, review, landing and failed-step counts cleared, "
-                    "the investigation count kept"
-                ),
-                description="This answer becomes its note.",
-                effect=DecisionEffect.REOPEN,
-            ),
-        ],
+        options=[DecisionOption.model_validate(FAILED_OPTION)],
+        recommend="investigate",
         raised_by=node_id,
         blocks=[node_id],
         subject=node_id,

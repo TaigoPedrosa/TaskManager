@@ -1393,7 +1393,7 @@ def test_a_reopen_answer_cannot_reopen_a_child_under_a_set_aside_container(
     claims.defer("P", "later")
 
     with pytest.raises(OperationError, match="reopen P first"):
-        claims.ops.answer_decision(decision, option="reopen")
+        claims.ops.answer_decision(decision, option="investigate")
 
     assert stored(claims, "P-a").status == Status.FAILED
     assert stored(claims, decision).status == "OPEN"
@@ -1416,7 +1416,7 @@ def test_a_reopen_answer_cannot_reopen_a_child_under_a_failed_or_stepping_contai
         decision = open_failed_decision(claims.ops, f"{plan}-a", "its step failed", "")
 
         with pytest.raises(OperationError, match=refusal):
-            claims.ops.answer_decision(decision, option="reopen")
+            claims.ops.answer_decision(decision, option="investigate")
 
         assert stored(claims, f"{plan}-a").status == Status.FAILED
         assert stored(claims, decision).status == "OPEN"
@@ -1438,7 +1438,7 @@ def test_a_reopen_answer_ends_a_parked_landing_s_red_target_wait(tmp_path: Path)
     )
     decision = open_failed_decision(claims.ops, "T1", "its step failed", "")
 
-    claims.ops.answer_decision(decision, option="reopen")
+    claims.ops.answer_decision(decision, text="retry")
 
     assert stored(claims, "T1").status == Status.READY
     assert claims.nodes.get_conditions("T1") == []

@@ -16,6 +16,7 @@ HOMES = {
     "failed": {
         "in_play",
         "is_stranded",
+        "last_owner_decision",
         "open_failed_decision",
         "open_stranded_decision",
         "set_aside_closure",

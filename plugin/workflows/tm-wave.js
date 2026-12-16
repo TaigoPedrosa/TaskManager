@@ -474,7 +474,7 @@ const head = (n, c, model, role, { closes = true, again = false, lists = false }
   // resume point, so only the owner's decision is offered there.
   const blocked = !closes ? ''
     : c.action === 'investigate'
-      ? `, or, when only the owner can answer, with ${leave} --decision "<question>" --option "a|Set the work aside|why|abandon" --option "b|Put it back with the answer as its note|why|reopen" --recommend b`
+      ? `, or, when only the owner can answer, with ${leave} --decision "<question>" --option "a|Investigate it again|why|investigate" --option "b|Put it back with the answer as its note|why|reopen" --recommend b`
       : c.job
         ? `, or, when what stopped the job still stands and is not yours to remove, with ${leave} naming the decision or condition its node waits on`
         : c.action in CLAIMED

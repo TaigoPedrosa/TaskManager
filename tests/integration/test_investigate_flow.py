@@ -166,7 +166,7 @@ def investigate(root: Path, node: str, back_to: str, *, note: str = CAUSE) -> No
 def failed_decisions(root: Path, node: str) -> list[dict[str, str]]:
     """The open failed decisions on `node`, each with its id and the context it carries."""
     listed = json.loads(ok(root, "decision", "list", "--status", "open", "--json").stdout)
-    title = f"{node} failed: abandon, or reopen?"
+    title = f"{node} failed: investigate, or reopen with your own answer?"
     return [
         {"id": d["id"], "context": ok(root, "section", "get", f"{d['id']}:context").stdout}
         for d in listed
@@ -353,7 +353,7 @@ def test_the_owners_reopen_answer_on_an_investigated_node_reopens_it_and_its_nex
     stall(root, node, 1)
     first = reaches_the_owner(root, node, investigated=1)
 
-    ok(root, "decision", "answer", first["id"], "--option", "reopen")
+    ok(root, "decision", "answer", first["id"], "--custom", "retry it")
 
     assert (task(root, node)["status"], task(root, node)["investigations"]) == ("READY", 1)
     assert offered(root, node) == "implement"
