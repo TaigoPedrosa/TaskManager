@@ -3,7 +3,9 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.31] - Unreleased
+## [Unreleased]
+
+## [0.3.31] - 2026-12-16
 
 ### Added
 
@@ -1241,7 +1243,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.31...HEAD
+[0.3.31]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...v0.3.31
 [0.3.30]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...v0.3.30
 [0.3.29]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...v0.3.29
 [0.3.28]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...v0.3.28
