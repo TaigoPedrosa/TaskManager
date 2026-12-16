@@ -95,7 +95,7 @@ def test_a_claim_and_a_brief_carry_the_answer_the_node_waited_on(root: Path) -> 
 
 def test_an_ancestors_decision_and_a_landing_one_reach_the_brief(root: Path) -> None:
     above = raised(root, "Which plan?", "--blocks", "S1-P1")
-    landing = raised(root, "Land now?", "--blocks-landing", TASK)
+    landing = raised(root, "Land now?", "--blocks-merge", TASK)
     ok(root, "decision", "answer", above, "--custom", "The second", "--rationale", "Cheaper.")
     ok(root, "decision", "answer", landing, "--option", "go")
 
@@ -103,9 +103,9 @@ def test_an_ancestors_decision_and_a_landing_one_reach_the_brief(root: Path) -> 
 
     assert decisions[above]["label"] == "a custom answer"
     assert decisions[above]["note"] == "The second\n\nCheaper."
-    assert decisions[landing]["stage"] == "landing"
+    assert decisions[landing]["stage"] == "merge"
     text = brief(root)
-    assert f"- `{landing}` (landing): Land now?" in text
+    assert f"- `{landing}` (merge): Land now?" in text
     assert "  Chosen `custom`: a custom answer" in text
     assert "  >" in text
 

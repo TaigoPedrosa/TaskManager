@@ -3,7 +3,7 @@
 from taskmanager.core.models import Job
 from taskmanager.core.status import JobKind, JobState
 from taskmanager.engine import git as gitops
-from taskmanager.engine.landing.stops import Stops
+from taskmanager.engine.merge.stops import Stops
 
 
 class VerifyStep(Stops):
@@ -28,9 +28,8 @@ class VerifyStep(Stops):
         return self._succeed(job, str(job.result.get("own_verify", "nothing left to land")))
 
     def _landed_before(self, job: Job) -> bool:
-        branch = self.claims.branch_of(job.node_id)
         return bool(job.result.get("squash")) or gitops.has_commit_titled(
-            self._dir(job), self._target_ref(job), f"merge({job.node_id}): land {branch} on "
+            self._dir(job), self._target_ref(job), *self._merged_titles(job)
         )
 
     def _container_lines(self, job: Job) -> str:
@@ -78,7 +77,7 @@ class VerifyStep(Stops):
             # One landing job per repository, in order, under the same lease; a pushed target
             # is never rolled back, so a later repository's failure leaves this one landed.
             following = self._new_job(
-                JobKind.LAND,
+                JobKind.MERGE,
                 job.node_id,
                 later[0],
                 self.claims.target_of(job.node_id, later[0]),

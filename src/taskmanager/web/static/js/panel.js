@@ -17,7 +17,7 @@ function pnDur(ms) {
 }
 
 // A landing finding is a verify report: its backticks and asterisks are test output, not markup.
-const pnBreaks = (f) => (f.source === 'landing' ? `<div style="white-space:pre-wrap">${esc(f.breaks)}</div>` : `<div>${pnInl(f.breaks)}</div>`);
+const pnBreaks = (f) => (f.source === 'merge' ? `<div style="white-space:pre-wrap">${esc(f.breaks)}</div>` : `<div>${pnInl(f.breaks)}</div>`);
 const pnInl = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
 const pnTitleCase = (key) => key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, ' ');
 const pnDash = '<span class="sec">—</span>';
@@ -41,7 +41,7 @@ function pnRows(items, draw) {
   return items.length ? items.map(draw).join('') : pnDash;
 }
 
-// `tag` marks a decision row: only a decision holds a node's landing alone.
+// `tag` marks a decision row: only a decision holds a node's merge alone.
 function pnRow(id, ctx, tag = '') {
   const E = store.estate;
   const n = E.nodes[id];
@@ -83,7 +83,7 @@ function pnNotes(notes) {
 function pnDecisions(decisions) {
   if (!decisions.length) return '';
   return `<div class="sect"><h3>Decisions<span class="n">${decisions.length}</span></h3>${decisions
-    .map((d) => `<div class="crow" style="grid-template-columns:minmax(0,1fr);align-items:start"><div><div>${pnInl(d.question)}</div><div class="mono sec">${esc(d.id)}${d.stage === 'landing' ? ' · landing' : ''}</div><div class="ans"><span class="sec">${esc(d.label)}</span></div>${d.note ? md(d.note) : ''}</div></div>`)
+    .map((d) => `<div class="crow" style="grid-template-columns:minmax(0,1fr);align-items:start"><div><div>${pnInl(d.question)}</div><div class="mono sec">${esc(d.id)}${d.stage === 'merge' ? ' · merge' : ''}</div><div class="ans"><span class="sec">${esc(d.label)}</span></div>${d.note ? md(d.note) : ''}</div></div>`)
     .join('')}</div>`;
 }
 
@@ -115,13 +115,13 @@ function pnStripTip(c, b) {
     const claim = b.lease.claim_ready_at === null ? '\nclaim running' : b.lease.claim_ready_at ? `\nclaim ready ${pnT(Date.parse(b.lease.claim_ready_at))}` : '';
     return `held by ${b.lease.agent_id}\nlast heartbeat ${pnT(Date.parse(b.lease.last_heartbeat))}${claim}`;
   }
-  const job = (b.jobs || []).filter((x) => x.kind === 'land').at(-1);
+  const job = (b.jobs || []).filter((x) => x.kind === 'merge').at(-1);
   if (c.k === 'merge' && job) {
     const l = mdlLanding(job, store.now());
     const stamps = [['started', l.s], ['ended', l.e]].filter(([, t]) => t !== null).map(([name, t]) => `\n${name} ${pnDT(t)}`);
     const times = [['active', l.active], ['parked', l.parked], ['gate', l.gate], ['lock', l.lock]].filter(([, ms]) => ms !== null).map(([name, ms]) => `\n${name} ${pnDur(ms)}`);
     const phases = l.phases.map((p) => `\n${p.k} ${p.e === null ? 'open' : pnDur(p.e - p.s)}${p.outcome ? ` ${p.outcome.replace(/_/g, ' ')}` : ''}`);
-    return `landing ${job.state.replace(/_/g, ' ')}\nstep ${job.step || '—'}${stamps.join('')}${times.join('')}${phases.join('')}`;
+    return `merge ${job.state.replace(/_/g, ' ')}\nstep ${job.step || '—'}${stamps.join('')}${times.join('')}${phases.join('')}`;
   }
   return '';
 }
@@ -131,9 +131,10 @@ function pnStrip(t) {
   const cells = stripCells(t);
   if (!cells.length) return '';
   const c2 = (c) => {
-    if (c.k === 'land') return '<span class="mono sec">main</span>';
+    const target = (b.node?.base_chain || []).at(-1) || '';
+    if (c.k === 'merge-target') return `<span class="mono sec trunc" data-tip="merges into ${esc(target)}">${esc(target)}</span>`;
     const flag = c.findings ? `<span class="ic st-findings mono" style="gap:2px;align-items:center;font-size:11px" data-tip="open findings">${I('flag', 's12')}${c.findings}</span>` : '';
-    const into = c.k === 'merge' ? `<span class="mono sec trunc" data-tip="merges into ${esc(c.into)}">${esc(c.into === t.id ? 'main' : c.into)}</span>` : runChip(c.run);
+    const into = c.k === 'merge' ? `<span class="mono sec trunc" data-tip="merges into ${esc(c.into)}">${esc(c.into === t.id ? target : c.into)}</span>` : runChip(c.run);
     return flag + into + (c.rounds > 1 ? `<span class="rounds">×${c.rounds}</span>` : '');
   };
   return `<div class="strip" style="grid-template-columns:repeat(${cells.length},minmax(min-content,1fr))">${cells
@@ -180,6 +181,14 @@ function pnDispute(n) {
   return '<div class="facts"><span class="k">Dispute</span><span class="v">awaiting re-review</span></div>';
 }
 
+// A sync an agent resolved after the approve is reviewed, each merge alone, before the merge.
+function pnResync(n) {
+  const at = Object.entries(pnBody(n.id).node?.resync || {});
+  if (!at.length) return '';
+  const merges = at.flatMap(([repo, shas]) => shas.map((sha) => `${at.length > 1 ? `${repo} ` : ''}${sha.slice(0, 7)}`));
+  return `<div class="facts"><span class="k">Resolved sync</span><span class="v"><span class="mono">${esc(merges.join(' · '))}</span> awaiting re-review</span></div>`;
+}
+
 // The commit each repository's branch stood at when the finding was filed; only a later commit closes it.
 function pnFindingTip(tip) {
   const at = Object.entries(tip || {});
@@ -202,7 +211,7 @@ function pnFindings(b) {
     const key = s?.start_id ?? '';
     let g = groups.find((x) => x.key === key);
     if (!g) {
-      const label = !s ? 'Review' : s.action === 'review' ? `Review round ${s.round ?? done + 1}` : s.action === 'merge' ? 'Landing' : STEP_LABEL[s.action] || s.action;
+      const label = !s ? 'Review' : s.action === 'review' ? `Review round ${s.round ?? done + 1}` : s.action === 'merge' ? 'Merge' : STEP_LABEL[s.action] || s.action;
       groups.push((g = { key, label, at: s ? Date.parse(s.started) : null, items: [] }));
     }
     g.items.push(f);
@@ -284,7 +293,7 @@ function pnJobPart(q) {
 }
 
 function pnJob(j) {
-  if (j.kind !== 'land') {
+  if (j.kind !== 'merge') {
     return `<div class="job"><div class="jh">${stLandIcon(j.state)}<span class="mono">${esc(j.id)}</span><span class="tag">${esc(j.kind)}</span><span style="flex:1"></span><span class="mono sec">${j.heartbeat ? pnDT(Date.parse(j.heartbeat)) : ''}</span></div></div>`;
   }
   const now = store.now();
@@ -333,7 +342,7 @@ function pnTaskItem(t) {
   let c;
   if (cur === 'overview') c = pnSections(b.sections || []) + pnDecisions(b.decisions || []) + pnNotes(b.notes || []);
   else if (cur === 'relations') {
-    const group = (title, rows) => `<div class="sect"><h3>${title}<span class="n">${rows.length || ''}</span></h3>${pnRows(rows, (d) => pnRow(d.id, undefined, d.stage === 'landing' ? 'landing' : ''))}</div>`;
+    const group = (title, rows) => `<div class="sect"><h3>${title}<span class="n">${rows.length || ''}</span></h3>${pnRows(rows, (d) => pnRow(d.id, undefined, d.stage === 'merge' ? 'merge' : ''))}</div>`;
     c = group('Depends on', depRows) + group('Unblocks', dependentRows);
   } else if (cur === 'files') c = pnFiles(t);
   else if (cur === 'checks') c = pnChecks(b);
@@ -367,7 +376,7 @@ function pnContainerItem(n) {
   else if (cur === 'jobs') c = pnJobs(b);
   else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnBlockers(n)}${tabs}${c}`;
+  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnResync(n)}${pnBlockers(n)}${tabs}${c}`;
 }
 
 function pnEventItem(e) {

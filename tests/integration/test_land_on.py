@@ -1,5 +1,5 @@
 """Two specs on a scratch estate whose repository defaults to trunk, landed for real: one with
-`land_on: release/x` creates that branch on origin through its reviewed plan, is reviewed there,
+`merge_on: release/x` creates that branch on origin through its reviewed plan, is reviewed there,
 parks on it while it is red and is verified there by default; the other lands on trunk. Neither
 touches origin/main."""
 
@@ -15,7 +15,7 @@ from taskmanager.cli.main import app as cli_app
 from taskmanager.core.status import Action, JobState, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
@@ -43,7 +43,7 @@ RELEASED: dict[str, Any] = {
         "title": "Released",
         "review": False,
         "fix": False,
-        "frontmatter": {"land_on": RELEASE},
+        "frontmatter": {"merge_on": RELEASE},
     },
     "plans": [
         {
@@ -78,7 +78,7 @@ DEFAULTED: dict[str, Any] = {
     "tasks": [{"id": "S2-T", "title": "T", "target_repo": "api", "review": True, "merge": "spec"}],
 }
 
-Estate = tuple[Claims, Landing]
+Estate = tuple[Claims, MergeJobs]
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -147,15 +147,14 @@ def test_each_spec_lands_on_its_own_target_and_main_never_moves(tmp_path: Path) 
     for task, path in (("S1-P-A", "a.py"), ("S1-P-B", "b.py")):
         implement(claims, task, path)
         assert land(landed, task) == JobState.SUCCEEDED
+    # Read against trunk, which the plan's merge cuts the release from.
+    assert review(claims, "S1-P") == ("tm/S1-P", "trunk")
     assert git(api, "ls-remote", "origin", f"refs/heads/{RELEASE}") == ""
     assert land(landed, "S1-P") == JobState.SUCCEEDED
-    assert stored(claims, "S1-P").status == Status.LANDED
+    assert stored(claims, "S1-P").status == Status.DONE
     assert git(api, "show", f"origin/{RELEASE}:a.py") == "S1-P-A"
     assert git(api, "show", f"origin/{RELEASE}:trunk.txt") == "t"
-
-    assert review(claims, "S1-P") == (f"origin/{RELEASE}", RELEASE)
     assert "S1-P: Plan" in subjects(api, f"origin/{RELEASE}")
-    assert stored(claims, "S1-P").status == Status.COMPLETED
 
     code, out = tm(claims.root, "verify", "run", "S1-P-A")
     assert code == 0, out
@@ -179,7 +178,7 @@ def test_each_spec_lands_on_its_own_target_and_main_never_moves(tmp_path: Path) 
     implement(claims, "S2-T", "t.py")
     review(claims, "S2-T")
     assert land(landed, "S2-T") == JobState.SUCCEEDED
-    assert subjects(api, "origin/trunk")[0] == "merge(S2-T): land tm/S2-T on trunk"
+    assert subjects(api, "origin/trunk")[0] == "merge(S2-T): merge tm/S2-T into trunk"
     assert git(api, "show", "origin/trunk:t.py") == "S2-T"
 
     assert git(api, "ls-remote", "origin", "refs/heads/main") == main

@@ -146,7 +146,7 @@ def test_next_step_of_a_ready_task_is_implement(world: Estate) -> None:
 
 
 def test_next_step_of_a_completed_node_is_nothing(world: Estate) -> None:
-    node = world.add("T", status=Status.COMPLETED)
+    node = world.add("T", status=Status.DONE)
     assert selection.next_step(node, world.snap()) == (None, None)
 
 
@@ -174,8 +174,8 @@ def test_a_node_the_lifecycle_cannot_read_is_held_and_its_siblings_are_still_cho
 
 
 def test_blocked_reason_of_a_completed_node_is_that_it_has_no_next_action(world: Estate) -> None:
-    node = world.add("T", status=Status.COMPLETED)
-    assert selection.blocked_reason(node, world.snap(), None) == "COMPLETED has no next action"
+    node = world.add("T", status=Status.DONE)
+    assert selection.blocked_reason(node, world.snap(), None) == "DONE has no next action"
 
 
 def test_blocked_reason_waits_on_an_unsatisfied_edge(world: Estate) -> None:
@@ -202,7 +202,7 @@ def test_blocked_reason_sees_a_lease_another_session_holds(world: Estate) -> Non
 
 def test_blocked_reason_sees_a_live_landing_job(world: Estate) -> None:
     node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    job_id = world.job("T", JobKind.LAND, JobState.RUNNING)
+    job_id = world.job("T", JobKind.MERGE, JobState.RUNNING)
     reason = selection.blocked_reason(node, world.snap(), Action.MERGE)
     assert reason == f"landing job {job_id} is running"
 
@@ -253,8 +253,7 @@ def test_an_implement_waits_until_a_started_node_declaring_its_file_lands(
 @pytest.mark.parametrize(
     ("holder", "waiter"),
     [
-        pytest.param({"status": Status.COMPLETED}, APP, id="holder-landed"),
-        pytest.param({"status": Status.LANDED}, APP, id="holder-landed-review-owed"),
+        pytest.param({"status": Status.DONE}, APP, id="holder-landed"),
         pytest.param({"status": Status.READY}, APP, id="holder-not-started"),
         pytest.param({"status": Status.ABANDONED}, APP, id="holder-set-aside"),
         pytest.param({"status": Status.IMPLEMENTED, "target_repo": "web"}, APP, id="other-repo"),
@@ -311,7 +310,7 @@ def test_a_wave_holds_the_implement_and_offers_the_file_holders_review(world: Es
 def test_blocked_reason_sees_a_cached_landing_condition_ahead_of_a_merge(world: Estate) -> None:
     node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
     condition = world.nodes.add_condition(
-        Condition(node_id="T", needs="deploy", command="false", stage=ConditionStage.LANDING)
+        Condition(node_id="T", needs="deploy", command="false", stage=ConditionStage.MERGE)
     )
     cache = {("T", condition.idx): (_command_hash("false"), 1)}
     reason = selection.blocked_reason(node, world.snap(), Action.MERGE, cached_conditions=cache)

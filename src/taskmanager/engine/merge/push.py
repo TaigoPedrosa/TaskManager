@@ -1,4 +1,4 @@
-"""The push step: squash, publish under the push lock, move the branch, after_land."""
+"""The push step: squash, publish under the push lock, move the branch, after_merge."""
 
 import fcntl
 import re
@@ -17,16 +17,17 @@ from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import GitManager
-from taskmanager.engine.landing import generated
-from taskmanager.engine.landing.gate import GREEN_TIP
-from taskmanager.engine.landing.stops import Stops
+from taskmanager.engine.merge import generated
+from taskmanager.engine.merge.gate import GREEN_TIP
+from taskmanager.engine.merge.jobs import CHECKS, MERGE, PUSHED
+from taskmanager.engine.merge.stops import Stops
 
 PUSH_TRIES = 3
 PUSH_LOCK_WAIT_SECONDS = 300
 PUSH_LOCK_POLL_SECONDS = 0.2
 PUSH_PAUSE_SECONDS = 5
-# ponytail: one fixed limit for every after_land hook; a repos.<repo> key if a hook needs longer.
-AFTER_LAND_TIMEOUT_SECONDS = 600
+# ponytail: one fixed limit for every after_merge hook; a repos.<repo> key if a hook needs longer.
+AFTER_MERGE_TIMEOUT_SECONDS = 600
 PUSH_ERROR_LINES = 5
 # What git says of a push that lost because the branch was somewhere else by then.
 _MOVED_BRANCH = re.compile(r"fetch first|non-fast-forward|stale info")
@@ -44,7 +45,7 @@ class PushStep(Stops):
     def _push(self, job: Job) -> str | JobState:
         worktree = Path(self._require_worktree(job))
         if not self._at_top(job):
-            return self._move_branch(job, worktree, "verify")
+            return self._move_branch(job, worktree, PUSHED, MERGE, CHECKS)
         repo_dir, remote = self._dir(job), self.claims.ops.remote(job.repo)
         moved = gitops.tracking(remote, job.target)
         while (tries := int(job.result.get("push_tries", 0))) < PUSH_TRIES:
@@ -63,8 +64,8 @@ class PushStep(Stops):
                 job.result["base_sha"] = gitops.rev_parse(repo_dir, moved)
                 self._unsquash(job, worktree)
                 if not self._merge(job, worktree, moved, subject, side="theirs"):
-                    return self._needs_agent(job, "conflict")
-                return "gate"
+                    return self._conflict(job)
+                return CHECKS
             # A remote that answered with no such branch is one this push creates.
             if head or run.returncode == 0:
                 if not self._running(job):
@@ -76,13 +77,13 @@ class PushStep(Stops):
                 run = self._publish(job, worktree, remote, lease)
                 if run.returncode == 0:
                     self._store_green_tip(job, worktree)
-                    self._after_land(job, worktree)
-                    return "verify"
+                    self._after_merge(job, worktree)
+                    return PUSHED
             job.result["push_tries"] = tries + 1
             job.result.setdefault("push_errors", []).append(_git_failure(run))
-        return self._push_gave_up(job)
+        return self._push_gave_up(job, MERGE)
 
-    def _push_gave_up(self, job: Job) -> str | JobState:
+    def _push_gave_up(self, job: Job, again: str) -> str | JobState:
         """Tries lost to a branch that moved are siblings landing, which a second round of tries
         may outlast; one round only, since siblings landing in a row would lose it again, and any
         try git failed for another reason is the owner's."""
@@ -95,7 +96,7 @@ class PushStep(Stops):
             )
         job.result["push_retried"] = True
         job.result["push_tries"] = 0
-        return "push"
+        return again
 
     def _store_green_tip(self, job: Job, worktree: Path) -> None:
         """The gate's green run of the tip is the baseline of the commit the push moved the target
@@ -212,11 +213,11 @@ class PushStep(Stops):
                 "changes of its own, left as they are",
             )
 
-    def _after_land(self, job: Job, worktree: Path) -> None:
-        """The repository's `after_land` hook, for a container's push only: the push already
+    def _after_merge(self, job: Job, worktree: Path) -> None:
+        """The repository's `after_merge` hook, for a container's push only: the push already
         happened, so a red hook is recorded and the landing goes on."""
         repo_config = self.config.repos.get(job.repo)
-        hook = repo_config.after_land if repo_config is not None else None
+        hook = repo_config.after_merge if repo_config is not None else None
         if hook is None or not self.claims.is_container(self.claims.node(job.node_id)):
             return
         command = gates.render(
@@ -226,25 +227,27 @@ class PushStep(Stops):
             node=job.node_id,
             repo=job.repo,
         )
-        with self._part(job, "after_land") as part:
+        with self._part(job, "after_merge") as part:
             run = gates.run_gate(
-                command, worktree, AFTER_LAND_TIMEOUT_SECONDS, None, wrapper=self.config.wrapper()
+                command, worktree, AFTER_MERGE_TIMEOUT_SECONDS, None, wrapper=self.config.wrapper()
             )
             part.ok, part.timed_out = run.exit_code == 0, run.timed_out
         self.claims.note(
             job.node_id,
             "merge",
-            f"{job.repo}: after_land `{command}` exited {run.exit_code}\n{run.tail}".rstrip(),
+            f"{job.repo}: after_merge `{command}` exited {run.exit_code}\n{run.tail}".rstrip(),
         )
 
-    def _move_branch(self, job: Job, worktree: Path, done: str) -> str | JobState:
+    def _move_branch(
+        self, job: Job, worktree: Path, done: str, again: str, regate: str
+    ) -> str | JobState:
         """Moves a local container branch to the worktree's HEAD by compare-and-swap, under the
         branch's lock; a branch that moved meanwhile is merged in and gated again. The move is
         the repository's own push, so a checkout of the branch moves with its files, and one
         with uncommitted changes refuses it rather than being left with the move staged."""
         tries = int(job.result.get("push_tries", 0))
         if tries >= PUSH_TRIES:
-            return self._push_gave_up(job)
+            return self._push_gave_up(job, again)
         with self._part(job, "lock_wait", lock="branch") as part:
             part.ok = self._lock(job)
         if not part.ok:
@@ -266,19 +269,19 @@ class PushStep(Stops):
         job.result["push_tries"] = tries + 1
         if moved == base:
             job.result.setdefault("push_errors", []).append(_git_failure(run))
-            return "push"
+            return again
         job.result["base_sha"] = moved
         self._unsquash(job, worktree)
         subject = f"merge({job.node_id}): {job.target} moved"
         if not self._merge(job, worktree, moved, subject, side="theirs"):
-            return self._needs_agent(job, "conflict")
-        return "gate"
+            return self._conflict(job)
+        return regate
 
     def _fold_base(self, job: Job) -> str | None:
         """The first landing's base when this spec landing may replace the commits its earlier
         landings put on the target, so the target keeps one commit of the spec; None otherwise,
         with the reason in the `:merge` note."""
-        if job.kind != JobKind.LAND or self.claims.node(job.node_id).kind != NodeKind.SPEC:
+        if job.kind != JobKind.MERGE or self.claims.node(job.node_id).kind != NodeKind.SPEC:
             return None
         earlier = self.jobs.succeeded_land_jobs(job.node_id, job.repo)
         if not earlier:
@@ -352,7 +355,7 @@ class PushStep(Stops):
         """Replaces a container's gated merge at HEAD by one commit that holds its tree on the
         target's head, so the target gains one commit and the container's branch keeps the
         granular history. None when the worktree is ready to move the target."""
-        if job.kind != JobKind.LAND or not self.claims.is_container(self.claims.node(job.node_id)):
+        if job.kind != JobKind.MERGE or not self.claims.is_container(self.claims.node(job.node_id)):
             return None
         self._unsquash(job, worktree)
         repo_dir = self._dir(job)
@@ -393,7 +396,7 @@ class PushStep(Stops):
             (
                 str(j.result["tip"])
                 for j in reversed(jobs)
-                if j.kind == JobKind.LAND
+                if j.kind == JobKind.MERGE
                 and j.state == JobState.SUCCEEDED
                 and j.repo == job.repo
                 and j.result.get("squash")
@@ -415,7 +418,7 @@ class PushStep(Stops):
             (
                 str(j.result["squash"])
                 for j in reversed(self.jobs.for_node(job.node_id))
-                if j.kind == JobKind.LAND
+                if j.kind == JobKind.MERGE
                 and j.repo == job.repo
                 and j.result.get("squash")
                 and j.result.get("tip") == tip

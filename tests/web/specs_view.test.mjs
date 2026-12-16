@@ -118,11 +118,11 @@ test('an archived spec renders as a completed one, shut until opened', async () 
   const page = await specsPage('full');
   const old = row(page, 'OLD');
   assert.ok(old);
-  assert.equal(lead(old)[0].getAttribute('aria-label'), 'Landed');
+  assert.equal(lead(old)[0].getAttribute('aria-label'), 'Done');
   assert.equal(old.querySelector('[data-act="tog"]').getAttribute('aria-expanded'), 'false');
   assert.equal(old.querySelector('.prog .mono'), null);
   old.querySelector('[data-act="tog"]').click();
-  assert.equal(lead(row(page, 'OLD-P'))[0].getAttribute('aria-label'), 'Landed');
+  assert.equal(lead(row(page, 'OLD-P'))[0].getAttribute('aria-label'), 'Done');
 });
 
 test('an empty estate shows the empty state', async () => {
@@ -155,7 +155,7 @@ test('the state and spec filters narrow the tree, show every match open, and cle
   assert.equal(page.$$('.chip.filt').length, 0);
   assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD']);
   page.$('[data-act="filter"]').click();
-  check('st:landed');
+  check('st:done');
   page.$('.chip.filt [data-act="unset"]').click();
   assert.equal(page.$$('.chip.filt').length, 0);
 });
@@ -173,7 +173,7 @@ test('the view holds no text but node data and the prototype labels', async () =
   Object.values(ns).forEach((n) => known.add(n.id).add(n.title).add(n.parent ? n.id.slice(n.parent.length + 1) : n.id));
   const words = page.$$('.trow .nm span, .trow .att, .trow .prog .mono, .trow .chip, .trow .wv, .toolbar button').map((e) => e.textContent.trim()).filter(Boolean);
   assert.ok(words.length > 20);
-  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Landed', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge', 'Investigate']);
+  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Done', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge', 'Investigate']);
   for (const w of words) assert.ok(known.has(w) || labels.has(w) || /^[\d/–,\s]+$/.test(w), w);
 });
 

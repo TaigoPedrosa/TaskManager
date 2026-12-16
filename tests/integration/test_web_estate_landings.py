@@ -29,7 +29,7 @@ def landing(ident: str, hours: int, state: JobState = JobState.SUCCEEDED) -> Job
     start = START + timedelta(hours=hours)
     return Job(
         id=ident,
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id="S-P-T",
         repo="core",
         target="main",
@@ -60,7 +60,7 @@ def seeded(root: Path) -> str:
     jobs.create(landing("land-late", 5))
     jobs.create(landing("land-early", 1, JobState.OWN_DEFECT))
     jobs.create(
-        Job(id="land-unstarted", kind=JobKind.LAND, node_id="S-P-T", repo="core", target="main")
+        Job(id="land-unstarted", kind=JobKind.MERGE, node_id="S-P-T", repo="core", target="main")
     )
     jobs.create(Job(id="sync-1", kind=JobKind.SYNC, node_id="S-P-T", repo="core", target="main"))
     container.get(NodeRepository).add_verification_results(
@@ -85,7 +85,7 @@ def seeded(root: Path) -> str:
 
 def test_the_estate_lists_each_started_landing_with_its_rows_oldest_first(tmp_path: Path) -> None:
     row_key = seeded(tmp_path)
-    landings = build(tmp_path, NOW)["landings"]
+    landings = build(tmp_path, NOW)["merges"]
     assert [x["id"] for x in landings] == ["land-early", "land-late"]
     late = landings[1]
     assert {k: late[k] for k in ("node", "repo", "target", "state")} == {
@@ -132,7 +132,7 @@ def test_the_estate_hash_moves_when_a_landing_phase_closes(tmp_path: Path) -> No
 
 def test_the_landing_fixture_has_the_shape_an_estate_entry_has(tmp_path: Path) -> None:
     seeded(tmp_path)
-    entry = build(tmp_path, NOW)["landings"][1]
+    entry = build(tmp_path, NOW)["merges"][1]
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert set(fixture["landing"]) == set(entry)
     assert set(fixture["landing"]["rows"][0]) == set(entry["rows"][0])
@@ -157,14 +157,14 @@ def test_the_page_names_its_build_and_is_never_cached(tmp_path: Path) -> None:
     assert len(bundle_hash()) == 64
     assert [f["type"] for f in (snapshot, update, error)] == ["snapshot", "update", "error"]
     assert {f["bundle"] for f in (snapshot, update, error)} == {bundle_hash()}
-    assert [x["id"] for x in snapshot["estate"]["landings"]] == ["land-early", "land-late"]
+    assert [x["id"] for x in snapshot["estate"]["merges"]] == ["land-early", "land-late"]
 
 
 def test_the_static_export_names_its_build() -> None:
     assert f"window.BUNDLE = {json.dumps(bundle_hash())};" in get_web_html("x", {"nodes": {}})
 
 
-def test_a_changed_landing_is_one_landing_op_and_a_removed_one_a_drop() -> None:
+def test_a_changed_merge_is_one_merge_op_and_a_removed_one_a_drop() -> None:
     def index(*landings: dict[str, Any]) -> _Index:
         return _Index({}, {}, {}, {x["id"]: x for x in landings}, {})
 
@@ -172,6 +172,6 @@ def test_a_changed_landing_is_one_landing_op_and_a_removed_one_a_drop() -> None:
     b = {"id": "land-b", "state": "running"}
     items = _diff(index(a, b), index({**a, "state": "succeeded"}), {})
     assert items == [
-        {"op": "landing", "landing": {"id": "land-a", "state": "succeeded"}},
-        {"op": "drop", "kind": "landing", "id": "land-b"},
+        {"op": "merge", "merge": {"id": "land-a", "state": "succeeded"}},
+        {"op": "drop", "kind": "merge", "id": "land-b"},
     ]

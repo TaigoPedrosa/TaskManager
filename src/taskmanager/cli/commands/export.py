@@ -36,7 +36,7 @@ def _export_dependencies(node_repo: NodeRepository, node_id: str) -> list[str | 
     """Each dependency by id, sorted; one that holds only the landing as `{id, stage}`."""
     landing = set(node_repo.landing_dependencies(node_id))
     return [
-        {"id": d, "stage": ConditionStage.LANDING.value} if d in landing else d
+        {"id": d, "stage": ConditionStage.MERGE.value} if d in landing else d
         for d in sorted(node_repo.get_dependencies(node_id))
     ]
 
@@ -55,7 +55,7 @@ def _export_landings(job_repo: JobRepository, node_id: str) -> list[dict[str, An
             "phases": [p.model_dump(mode="json") for p in j.phases],
         }
         for j in job_repo.for_node(node_id)
-        if j.kind == JobKind.LAND and j.state not in LIVE_JOBS
+        if j.kind == JobKind.MERGE and j.state not in LIVE_JOBS
     ]
 
 
@@ -76,7 +76,7 @@ def _export_node(
         "fix": node.fix,
         "merge": node.merge.value,
         "requires": node.requires,
-        "land_order": node.land_order,
+        "merge_order": node.merge_order,
         "branch": node.branch,
         "outcome": node.outcome.value if node.outcome else None,
         "verdict": node.verdict,
@@ -88,6 +88,7 @@ def _export_node(
         "investigations": node.investigations,
         "resume_at": node.resume_at.value if node.resume_at else None,
         "fix_disputed": node.fix_disputed,
+        "resync": node.resync,
         "depends_on": _export_dependencies(node_repo, node.id),
         "supersedes": supersedes,
         "conditions": [
@@ -134,7 +135,7 @@ def export_cmd(
 ) -> None:
     """Write the whole database as importable JSON: one file per plan and one per spec.
 
-    The timestamps are a COMPLETED node's `completed_at` and the times each ended landing
+    The timestamps are a DONE node's `completed_at` and the times each ended landing
     recorded, all stored, so two exports of the same state are byte-identical: commit the
     directory and its history is a diff of what changed.
     `tm restore <dir>` rebuilds a database from it.

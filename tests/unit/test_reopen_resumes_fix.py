@@ -36,7 +36,7 @@ def reopened(
         step_failures=1,
     )
     if kind == NodeKind.PLAN:
-        add(claims, f"{node_id}-child", parent=node_id, status=Status.COMPLETED)
+        add(claims, f"{node_id}-child", parent=node_id, status=Status.DONE)
     claims.reopen(node_id, "again")
     node = stored(claims, node_id)
     assert (node.review_cycles, node.merge_attempts, node.step_failures) == (0, 0, 0)
@@ -51,7 +51,9 @@ def test_a_failed_node_with_fix_on_resumes_at_its_fix(tmp_path: Path) -> None:
             got = reopened(
                 claims, f"{kind}-{outcome}", kind=kind, status=Status.FAILED, outcome=outcome
             )
-            assert got == (Status.REVIEWED, outcome, Action.FIX)
+            # A reopen counts no review, and a container merges only after one.
+            unreviewed = kind == NodeKind.PLAN and outcome == Outcome.MERGE_FAILED
+            assert got == (Status.REVIEWED, outcome, Action.REVIEW if unreviewed else Action.FIX)
 
 
 def test_every_other_reopen_starts_over(tmp_path: Path) -> None:
@@ -74,7 +76,7 @@ def test_every_other_reopen_starts_over(tmp_path: Path) -> None:
 
 def test_a_completed_node_does_not_reopen() -> None:
     with pytest.raises(lifecycle.LifecycleError):
-        lifecycle.reopen(Cycle(Status.COMPLETED, outcome=Outcome.REJECT), False)
+        lifecycle.reopen(Cycle(Status.DONE, outcome=Outcome.REJECT), False)
 
 
 def test_a_failed_node_already_on_its_target_reopens_to_land_again() -> None:

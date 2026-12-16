@@ -48,7 +48,7 @@ from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.command import CommandJobs
 from taskmanager.engine.config import ConfigStore
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive, close_stores
 from taskmanager.web.bodies import BodyRepos
@@ -96,7 +96,7 @@ def building() -> Iterator[None]:
         return copy.deepcopy(parsed[self.path][1])
 
     with (
-        patch.object(Landing, "_launch", lambda self, job: None),
+        patch.object(MergeJobs, "_launch", lambda self, job: None),
         patch.object(CommandJobs, "_launch", lambda self, job, token: None),
         patch.object(ConfigStore, "_load", cached),
     ):
@@ -228,7 +228,7 @@ class Seed:
 
     def settled(self, job: str) -> None:
         """Runs the landing `job` to the state it stops in."""
-        landing = Landing.open(self.root)
+        landing = MergeJobs.open(self.root)
         try:
             landing.run(job)
         finally:
@@ -315,8 +315,7 @@ def full(s: Seed) -> None:
     s.claim(held, "agent-held")
     s.claim(implementing, "agent-i")
 
-    # Both branches add `shared.txt`, so the second to land conflicts and its job parks.
-    s.implemented(merging, "agent-m", path="shared.txt")
+    s.implemented(merging, "agent-m")
     s.claim(merging, "reviewer")
     s.tm("task", "review", merging, "--approve", "--clean")
 
@@ -327,7 +326,12 @@ def full(s: Seed) -> None:
     s.implement(landed, "agent-b", path="shared.txt", closes=1)
     s.complete(landed)
     s.land(landed)
+    # A gate that fails on the merge and on the target alike parks the job with no failing test.
+    gate = ConfigStore(s.root)
+    gate.set("repos.core.gates.parent.command", "exit 1")
+    gate.set("repos.core.gates.parent.failing_pattern", r"^(FAIL \S+)$")
     s.land(merging)
+    gate.unset("repos.core.gates.parent")
 
     s.implemented(reviewing)
     s.claim(reviewing, "reviewer")
@@ -402,14 +406,14 @@ def full(s: Seed) -> None:
 
 
 def containers(s: Seed) -> None:
-    """A spec landed and under its own review, and a plan whose landing job is still running."""
+    """A spec under its own review before its merge, and a plan whose landing job is still
+    running."""
     s.tm("spec", "add", "Reviewed spec", "--slug", "S2", "--review", "--fix")
     s.tm("plan", "add", "Reviewed plan", "--spec", "S2", "--slug", "P", "--no-review", "--no-fix")
     task = s.add("S2-P", "t", "Lands with its spec", "--no-review", "--no-fix")
     s.implemented(task)
     s.land(task)
     s.land("S2-P")
-    s.land("S2")
     s.claim("S2", "reviewer")
 
     s.tm("plan", "add", "Landing", "--spec", "S1", "--slug", "P3", "--no-review", "--no-fix")

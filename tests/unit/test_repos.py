@@ -118,10 +118,10 @@ def test_node_repo_list_nodes(memory_estate: DatabaseManager) -> None:
     db = memory_estate
     repo = NodeRepository(db)
 
-    repo.save_node(Node(id="AUTH-S01", kind=NodeKind.SPEC, title="Spec", status=Status.COMPLETED))
+    repo.save_node(Node(id="AUTH-S01", kind=NodeKind.SPEC, title="Spec", status=Status.DONE))
     repo.save_node(Node(id="AUTH-P01", kind=NodeKind.PLAN, title="Plan", status=Status.READY))
     repo.save_node(Node(id="AUTH-T01", kind=NodeKind.TASK, title="Task 1", status=Status.READY))
-    repo.save_node(Node(id="AUTH-T02", kind=NodeKind.TASK, title="Task 2", status=Status.COMPLETED))
+    repo.save_node(Node(id="AUTH-T02", kind=NodeKind.TASK, title="Task 2", status=Status.DONE))
 
     all_nodes = repo.list_nodes()
     assert len(all_nodes) == 4
@@ -130,11 +130,11 @@ def test_node_repo_list_nodes(memory_estate: DatabaseManager) -> None:
     assert len(tasks) == 2
     assert {n.id for n in tasks} == {"AUTH-T01", "AUTH-T02"}
 
-    completed = repo.list_nodes(status=Status.COMPLETED)
+    completed = repo.list_nodes(status=Status.DONE)
     assert len(completed) == 2
     assert {n.id for n in completed} == {"AUTH-S01", "AUTH-T02"}
 
-    completed_tasks = repo.list_nodes(kind=NodeKind.TASK, status=Status.COMPLETED)
+    completed_tasks = repo.list_nodes(kind=NodeKind.TASK, status=Status.DONE)
     assert len(completed_tasks) == 1
     assert completed_tasks[0].id == "AUTH-T02"
 

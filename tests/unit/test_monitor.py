@@ -361,7 +361,7 @@ def park_red_target(claims: Claims, node_id: str, since: datetime) -> None:
     )
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=node_id,
             repo="api",
             target="main",

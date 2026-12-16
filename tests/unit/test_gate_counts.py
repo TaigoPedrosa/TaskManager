@@ -20,7 +20,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine import gates
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.gates import GateRun
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 COUNT = r"(\d+) passed"
 CASE = '<testcase classname="tests.test_a" file="tests/test_a.py" name="{name}">{body}</testcase>'
@@ -214,7 +214,7 @@ def test_a_stored_base_with_no_count_runs_again_where_the_gate_counts_tests(
     estate: Path, monkeypatch: pytest.MonkeyPatch, gate: Gate, runs_again: bool
 ) -> None:
     claims = open_estate(estate, gate)
-    landing = Landing(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
+    landing = MergeJobs(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
     fresh = GateRun(1, frozenset({ONE}), "fresh", tests_ran=2)
     monkeypatch.setattr(landing, "_run_gate", lambda *_args, **_kwargs: fresh)
     job = baseline_job(claims)
@@ -319,7 +319,7 @@ def test_a_resumed_gate_timeout_runs_the_gate_again(
     assert git(claims.root / "api", "show", "origin/main:other.txt") == "x"
 
 
-def synced(tmp_path: Path, parent: Gate) -> tuple[Any, Landing, str]:
+def synced(tmp_path: Path, parent: Gate) -> tuple[Any, MergeJobs, str]:
     repos = {"api": RepoConfig(push=True, gates={"main": TRUE, "parent": parent})}
     claims, landing = lagging_parent(tmp_path, ProjectConfig(repos=repos))
     first = claims.start("X", "implementer", "s1")

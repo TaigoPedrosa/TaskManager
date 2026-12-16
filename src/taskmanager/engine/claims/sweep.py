@@ -163,12 +163,12 @@ class ClaimsSweep(ClaimsCore):
             closed = [
                 f.number
                 for f in self.nodes.get_findings(node_id)
-                if f.source == FindingSource.LANDING and f.state == FindingState.OPEN
+                if f.source == FindingSource.MERGE and f.state == FindingState.OPEN
             ]
             for number in closed:
                 self.nodes.answer_finding(node_id, number, FindingState.CLOSED, commit)
             status = self._advance(
-                self.node(node_id), Event.LANDED, "job land", note=("merge", report)
+                self.node(node_id), Event.MERGED, "job merge", note=("merge", report)
             )
         for number in closed:
             self._ledger("finding closed", node_id, {"number": number, "answer": commit})
@@ -178,9 +178,9 @@ class ClaimsSweep(ClaimsCore):
         # Recorded as a blocking finding, so its fix answers it like any other.
         landing = Finding(
             node_id=node_id,
-            source=FindingSource.LANDING,
+            source=FindingSource.MERGE,
             severity=Severity.BLOCKING,
-            at="landing",
+            at="merge",
             breaks=finding,
             tip=filed_tips(self, node_id),
         )
@@ -189,7 +189,7 @@ class ClaimsSweep(ClaimsCore):
             return self._advance(
                 self.node(node_id),
                 Event.OWN_DEFECT,
-                "job land",
+                "job merge",
                 note=("merge", finding),
                 evidence=finding,
             )
@@ -197,7 +197,7 @@ class ClaimsSweep(ClaimsCore):
     def landing_blocked(self, node_id: str, why: str) -> Status:
         """The node goes back to where its merge was claimed from; a condition is not a failure."""
         return self._advance(
-            self.node(node_id), Event.RELEASE_BLOCKED, "job land", note=("merge", why)
+            self.node(node_id), Event.RELEASE_BLOCKED, "job merge", note=("merge", why)
         )
 
     def park(self, node_id: str) -> None:

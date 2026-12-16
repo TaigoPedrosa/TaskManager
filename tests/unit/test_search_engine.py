@@ -190,12 +190,12 @@ def test_the_vector_search_filters_before_the_limit_too(kit: Kit) -> None:
         kit.node(f"near-{n}", "x")
         kit.contains("S1-P1", f"near-{n}")
         kit.engine.index_node(f"near-{n}", [1.0] + [0.0] * (DIMS - 1))
-    kit.node("far", "y", status=Status.COMPLETED)
+    kit.node("far", "y", status=Status.DONE)
     kit.contains("S1-P2", "far")
     kit.engine.index_node("far", [0.0, 1.0] + [0.0] * (DIMS - 2))
     query = [1.0] + [0.0] * (DIMS - 1)
     assert kit.engine.search("", query, plan="S1-P2", limit=1)[0]["node_id"] == "far"
-    assert kit.engine.search("", query, statuses=["COMPLETED"], limit=1)[0]["node_id"] == "far"
+    assert kit.engine.search("", query, statuses=["DONE"], limit=1)[0]["node_id"] == "far"
     assert kit.engine.search("", query, limit=1)[0]["node_id"].startswith("near-")
 
 
@@ -421,7 +421,7 @@ def test_search_json_carries_every_field_and_filters_narrow_it(project: Path) ->
         "snippet",
         "section",
     }
-    none = json.loads(_cli(project, "search", "keys", "--json", "--status", "COMPLETED")[1])
+    none = json.loads(_cli(project, "search", "keys", "--json", "--status", "DONE")[1])
     assert none["results"] == []
     assert "mode: fts" in _cli(project, "search", "keys", "--yaml")[1]
     assert _cli(project, "search", "keys", "--limit", "1", "--json")[0] == 0

@@ -28,7 +28,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.web.app import create_app
 
 
@@ -293,9 +293,9 @@ def gate_runs(tmp_path: Path) -> list[str]:
     return log.read_text().split() if log.exists() else []
 
 
-def attach_landing(claims: Claims, detach: bool = False) -> Landing:
+def attach_landing(claims: Claims, detach: bool = False) -> MergeJobs:
     """detach=False records jobs without spawning, so a test runs each one in-process."""
-    return Landing(
+    return MergeJobs(
         claims.root, claims.config, claims, CacheRepository(claims.nodes.db), claims.jobs, detach
     )
 

@@ -33,7 +33,7 @@ def jobs(claims: Claims) -> JobRepository:
 
 def land(state: JobState = JobState.RUNNING, **fields: object) -> Job:
     return Job(
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id="N",
         repo=".",
         target="main",

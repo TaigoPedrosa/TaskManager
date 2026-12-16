@@ -138,7 +138,7 @@ def test_a_landing_whose_branch_lock_release_is_locked_keeps_its_own_outcome(
     add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED)
     job = claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -152,11 +152,11 @@ def test_a_landing_whose_branch_lock_release_is_locked_keeps_its_own_outcome(
         gitops, "push", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "", "")
     )
 
-    assert landing._move_branch(job, tree, "verify") == "verify"
+    assert landing._move_branch(job, tree, "pushed", "merge", "checks") == "pushed"
     assert "could not release the lock on api main held by" in capsys.readouterr().err
 
     monkeypatch.setattr(gitops, "push", raising(RuntimeError("push crashed")))
     with pytest.raises(RuntimeError, match="push crashed"):
-        landing._move_branch(job, tree, "verify")
+        landing._move_branch(job, tree, "pushed", "merge", "checks")
 
     assert claims.jobs.get(job.id).state == JobState.RUNNING  # type: ignore[union-attr]

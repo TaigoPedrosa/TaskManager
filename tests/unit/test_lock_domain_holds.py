@@ -40,8 +40,8 @@ def ready(world: Estate, node_id: str, parent: str, path: str, merge: Merge) -> 
     world.add(node_id, parent=parent, merge=merge, frontmatter=files(path))
 
 
-def spec(world: Estate, spec_id: str, land_on: str | None = None) -> None:
-    extra = {} if land_on is None else {"land_on": land_on}
+def spec(world: Estate, spec_id: str, merge_on: str | None = None) -> None:
+    extra = {} if merge_on is None else {"merge_on": merge_on}
     world.add(spec_id, kind=NodeKind.SPEC, status=Status.READY, frontmatter=extra)
 
 
@@ -89,7 +89,7 @@ def world(
         started(w, "top1", "D1", "top.py", Merge.SPEC)
         ready(w, "top2", "D2", "top.py", Merge.SPEC)
         plan(w, "PF", "S1")
-        w.add("fixed", parent="PF", status=Status.LANDED, merge=parent, frontmatter=files("fix.py"))
+        w.add("fixed", parent="PF", status=Status.DONE, merge=parent, frontmatter=files("fix.py"))
         ready(w, "after", "PF", "fix.py", parent)
         w.add(
             "FP",

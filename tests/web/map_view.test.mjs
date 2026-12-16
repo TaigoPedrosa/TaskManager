@@ -52,8 +52,8 @@ test('at plans depth each plan is one block with the step icons of its waves', a
   assert.equal(page.$('[data-act="depth"][data-k="tasks"]').getAttribute('aria-checked'), 'false');
   const waves = PLANS.map((plan) => new Set(tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w))));
   assert.equal(page.$$('.mapwave').length, waves.reduce((n, w) => n + w.size, 0));
-  assert.equal(page.$$('.mapland').length, PLANS.length);
-  assert.equal(page.$('.mapland .mono').textContent, String(seeded('full').estate.nodes['S1-P1'].land));
+  assert.equal(page.$$('.mapmerge').length, PLANS.length);
+  assert.equal(page.$('.mapmerge .mono').textContent, String(seeded('full').estate.nodes['S1-P1'].merge));
   page.$('[data-act="depth"][data-k="tasks"]').click();
   assert.equal(page.$$('.blk').length, openTasks('full').length);
 });
@@ -105,6 +105,7 @@ test('the filter card filters by state, by plan and by spec, and each filter cle
   page.$('[data-act="filter"]').click();
   const groups = page.$$('.pop h4').map((h) => h.textContent);
   assert.deepEqual(groups, ['Spec', 'Plan', 'State']);
+  assert.equal(page.$('[data-fk="st:done"]').closest('label').textContent.trim(), 'Done');
 
   check(page, 'st:ready');
   const ready = ids(page, '.blk');
@@ -143,7 +144,7 @@ test('a plan filter keeps only that plan and the state filter hides collapsed sp
   page.$('[data-act="filter"]').click();
   check(page, 'st:blocked');
   assert.equal(page.$$('.mapcard').length, 0);
-  check(page, 'st:landed');
+  check(page, 'st:done');
   assert.equal(page.$$('.mapcard').length, 1);
   assert.ok(ids(page, '.blk').includes('S1-P1-landed'));
 });
@@ -153,7 +154,7 @@ test('an archived spec collapses as a landed spec, and a click or Enter opens an
   const card = () => page.$('.mapcard');
   assert.equal(card().getAttribute('data-id'), 'OLD');
   assert.equal(card().getAttribute('aria-expanded'), 'false');
-  assert.ok(card().className.includes('tint-landed'));
+  assert.ok(card().className.includes('tint-done'));
   assert.equal(page.$$('.mapspec[data-id="OLD"]').length, 0);
   card().click();
   assert.equal(page.$$('.mapcard').length, 0);
@@ -283,8 +284,8 @@ test('rows alternate their fill and the current wave is selected', async () => {
 
 test('a plan without a landing wave is one row tall and draws no landing line', async () => {
   const page = await mapPage('full');
-  page.run(`${JSON.stringify(PLANS)}.forEach((id) => { delete store.estate.nodes[id].land; }); MAP.depth = 'plans'; draw()`);
-  assert.equal(page.$$('.mapland').length, 0);
+  page.run(`${JSON.stringify(PLANS)}.forEach((id) => { delete store.estate.nodes[id].merge; }); MAP.depth = 'plans'; draw()`);
+  assert.equal(page.$$('.mapmerge').length, 0);
   assert.equal(px(page.$('.blk[data-id="S1-P1"]'), 'height'), 20);
 });
 

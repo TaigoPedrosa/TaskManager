@@ -25,7 +25,7 @@ from taskmanager.engine import conditions
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
-from taskmanager.engine.landing.push import PUSH_TRIES
+from taskmanager.engine.merge.push import PUSH_TRIES
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -56,7 +56,7 @@ def refusing(monkeypatch: pytest.MonkeyPatch, *stderrs: str) -> list[str]:
 def other_job(claims: Claims, state: JobState = JobState.RUNNING) -> Job:
     add(claims, "Z")
     return claims.jobs.create(
-        Job(kind=JobKind.LAND, node_id="Z", repo="api", target="tm/S", state=state, step="push")
+        Job(kind=JobKind.MERGE, node_id="Z", repo="api", target="tm/S", state=state, step="merge")
     )
 
 
@@ -67,7 +67,7 @@ def test_tries_lost_to_a_moved_branch_run_one_more_round_then_ask_the_owner(
     pushes = refusing(monkeypatch, MOVED)
     job = pushing(claims)
 
-    assert landing._push(job) == "push"
+    assert landing._push(job) == "merge"
     assert (job.result["push_tries"], job.result["push_retried"]) == (0, True)
     assert not open_asks(claims)
 
@@ -144,7 +144,7 @@ def test_a_container_landing_that_lost_its_tries_to_a_moving_branch_runs_a_secon
     [job] = claims.jobs.for_node("P")
     job.result.update(push_tries=PUSH_TRIES, push_retried=False)
 
-    assert landing._move_branch(job, tmp_path, "verify") == "push"
+    assert landing._move_branch(job, tmp_path, "pushed", "merge", "checks") == "merge"
 
     assert (job.result["push_tries"], job.result["push_retried"]) == (0, True)
 
@@ -154,7 +154,7 @@ def test_a_landing_waiting_on_a_branch_lock_parks_on_tms_condition_and_lands_onc
 ) -> None:
     claims, landing = estate_with(tmp_path, TRUE, condition_ttl=1)
     api = plan_on_spec_branch(claims)
-    clock.into("taskmanager.engine.landing.jobs", "taskmanager.db.cache_repo")
+    clock.into("taskmanager.engine.merge.jobs", "taskmanager.db.cache_repo")
     holder = other_job(claims)
     assert claims.jobs.acquire_branch("api", "tm/S", holder.id)
     before = gitops.rev_parse(api, "tm/S")
@@ -166,7 +166,7 @@ def test_a_landing_waiting_on_a_branch_lock_parks_on_tms_condition_and_lands_onc
     assert (node.status, node.step_failures, node.merge_attempts) == (Status.REVIEWED, 0, 0)
     assert gitops.rev_parse(api, "tm/S") == before
     [wait] = claims.nodes.get_conditions("P")
-    assert wait.stage == ConditionStage.LANDING
+    assert wait.stage == ConditionStage.MERGE
     assert wait.needs == f"{conditions.BRANCH_LOCK}: api tm/S is held by another job"
     assert not Path(claims.jobs.get(job_id).worktree or "x").exists()  # type: ignore[union-attr]
     assert subprocess.run(wait.command, shell=True, cwd=claims.root, check=False).returncode == 1

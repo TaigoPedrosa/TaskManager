@@ -189,7 +189,7 @@ def test_every_lifecycle_column_round_trips(memory_estate: DatabaseManager) -> N
         step_failures=1,
         branch="tm/T1@1",
         requires=["figma"],
-        land_order=["core", "web"],
+        merge_order=["core", "web"],
     )
     repo.save_node(node)
     loaded = repo.get_node("T1")
@@ -270,7 +270,7 @@ def test_conditions_are_numbered_listed_in_order_and_removed(
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     first = repo.add_condition(Condition(node_id="T1", needs="staging up", command="true"))
     second = repo.add_condition(
-        Condition(node_id="T1", needs="gate green", command="exit 0", stage=ConditionStage.LANDING)
+        Condition(node_id="T1", needs="gate green", command="exit 0", stage=ConditionStage.MERGE)
     )
     assert (first.idx, second.idx) == (1, 2)
     assert repo.get_conditions("T1") == [first, second]

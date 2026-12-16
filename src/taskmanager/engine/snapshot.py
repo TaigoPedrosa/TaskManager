@@ -34,6 +34,7 @@ from taskmanager.core.status import (
     FindingState,
     JobKind,
     JobState,
+    Merge,
     Severity,
     Status,
 )
@@ -48,7 +49,7 @@ from taskmanager.db.node_repo import (
 )
 from taskmanager.db.runtime_repo import RuntimeRepository, row_key
 from taskmanager.db.utils import lease_alive
-from taskmanager.engine.chains import landing_chain, meeting, satisfied
+from taskmanager.engine.chains import meeting, merge_chain, satisfied
 from taskmanager.engine.config import ConfigStore, ProjectConfig
 from taskmanager.engine.rows import row_refusal
 from taskmanager.engine.stepgraph import SnapNode, Snapshot, migration_holders
@@ -130,6 +131,7 @@ def cycle_of(node: Node, sensitive: bool, findings: Sequence[Finding]) -> Cycle:
         fix_for=node.fix_for,
         claimed_from=node.claimed_from,
         review_cycles=node.review_cycles,
+        review_counted=node.review_counted,
         merge_attempts=node.merge_attempts,
         step_failures=node.step_failures,
         minors=any(f.severity == Severity.MINOR and f.state == FindingState.OPEN for f in findings),
@@ -137,6 +139,8 @@ def cycle_of(node: Node, sensitive: bool, findings: Sequence[Finding]) -> Cycle:
         investigations=node.investigations,
         resume_at=node.resume_at,
         fix_disputed=node.fix_disputed,
+        onto_target=node.merge == Merge.SPEC,
+        resync=bool(node.resync),
     )
 
 
@@ -161,12 +165,14 @@ def apply_cycle(node: Node, c: Cycle) -> Node:
             "outcome": c.outcome,
             "fix_for": c.fix_for,
             "review_cycles": c.review_cycles,
+            "review_counted": c.review_counted,
             "merge_attempts": c.merge_attempts,
             "step_failures": c.step_failures,
             "on_target": c.on_target,
             "investigations": c.investigations,
             "resume_at": c.resume_at,
             "fix_disputed": c.fix_disputed,
+            "resync": node.resync if c.resync else {},
             "updated_at": datetime.now(tz=UTC),
         }
     )
@@ -194,7 +200,7 @@ def roll_up_ancestors(
     land is landed already, one reaching DEFERRED or ABANDONED strands its dependents, and each
     move is ledgered. `arrived`: `node_id` has just come under its parent, so no ancestor's
     landing carried its code, whatever its status, and each is off its target until it lands
-    again. Every write that moves a node ends here, so this is also where a node left COMPLETED,
+    again. Every write that moves a node ends here, so this is also where a node left DONE,
     `node_id` included, loses its worktrees once the write commits."""
     # decisions imports this module, so importing it back at load time would be circular.
     from taskmanager.engine.decisions import open_stranded_decision, stranded_dependents
@@ -217,10 +223,11 @@ def roll_up_ancestors(
         ]
         current = ops.snapshots.cycle(parent)
         derived = rollup(current.status, statuses)
-        if derived == Status.IMPLEMENTED and ops.nothing_to_land(parent.id):
-            # Its code is on its target already, as a landing would have left it: a reviewed
-            # container still owes its one review there.
-            derived = Status.LANDED if current.review else Status.COMPLETED
+        if derived == Status.IMPLEMENTED and not current.review and ops.nothing_to_land(parent.id):
+            # Its code is on its target already, as a merge would have left it. A reviewed
+            # container still takes its review, of its children's merges there, before a merge
+            # that finds nothing to move.
+            derived = Status.DONE
         if derived != current.status:
             node_repo.save_node(apply_cycle(parent, replace(current, status=derived)))
             moved.append((parent.id, derived))
@@ -238,8 +245,8 @@ def roll_up_ancestors(
                 open_stranded_decision(ops, parent.id, derived, dependents)
         parents = node_repo.get_parent_ids(parent.id)
     own = node_repo.get_node(node_id)
-    completed = [i for i, s in moved if s == Status.COMPLETED]
-    if own is not None and stored_status(own) == Status.COMPLETED:
+    completed = [i for i, s in moved if s == Status.DONE]
+    if own is not None and stored_status(own) == Status.DONE:
         completed.append(node_id)
     # Removing a worktree cannot be rolled back, so it waits for the write to commit.
     for done in dict.fromkeys(completed):
@@ -253,9 +260,9 @@ def _top(snapshot: Snapshot, node_id: str, branches: ProjectConfig, repo: str | 
     while (parent := snapshot.nodes[root].parent) in snapshot.nodes and parent not in seen:
         root = parent
         seen.add(root)
-    land_on = snapshot.nodes[root].land_on
-    if land_on:
-        return land_on
+    merge_on = snapshot.nodes[root].merge_on
+    if merge_on:
+        return merge_on
     if repo is None:
         repo = snapshot.nodes[node_id].repo
     if repo is None:
@@ -405,7 +412,7 @@ class SnapshotBuilder:
         return Facts(
             lease=self._lease(node_id, data),
             job_needs_agent=any(
-                j.kind == JobKind.LAND and j.state == JobState.NEEDS_AGENT for j in jobs
+                j.kind == JobKind.MERGE and j.state == JobState.NEEDS_AGENT for j in jobs
             ),
             open_decision=bool(decisions),
             unsatisfied_edge=bool(work),
@@ -484,8 +491,10 @@ class SnapshotBuilder:
             busy=self._busy(node.id, data),
             literal_origin_main=any(names_origin_main(c) for c in commands),
             row_break=row_break,
-            land_on=None if (land_on := node.frontmatter.get("land_on")) is None else str(land_on),
-            land_order=tuple(node.land_order),
+            merge_on=None
+            if (merge_on := node.frontmatter.get("merge_on")) is None
+            else str(merge_on),
+            merge_order=tuple(node.merge_order),
             on_target=node.on_target,
         )
 
@@ -511,7 +520,7 @@ class DisplayView:
         data = self.snapshot.graph_data()
         stages = {ConditionStage.CLAIM}
         if next_action(cycle_in(self.snapshot, node)) == Action.MERGE:
-            stages.add(ConditionStage.LANDING)
+            stages.add(ConditionStage.MERGE)
         for condition in data.conditions.get(node.id, []):
             if condition.stage not in stages:
                 continue
@@ -664,7 +673,7 @@ def started_holders(snapshot: Snapshot, node_id: str, candidates: Iterable[str])
         if other.kind not in CONTAINERS
         and other.status != Status.READY
         # Code parked on a branch that was set aside never reaches a target, so it holds nothing.
-        and not any(snapshot.status(x) in EXITS for x in landing_chain(snapshot, other.id))
+        and not any(snapshot.status(x) in EXITS for x in merge_chain(snapshot, other.id))
         and not satisfied(snapshot, node_id, other.id)
     )
 
@@ -696,9 +705,7 @@ def children_holders(snapshot: Snapshot, node: Node) -> list[str]:
         return []
     data = snapshot.graph_data()
     unfinished = [
-        c
-        for c in snapshot.children(node.id)
-        if snapshot.status(c) not in EXITS | {Status.COMPLETED, Status.LANDED}
+        c for c in snapshot.children(node.id) if snapshot.status(c) not in EXITS | {Status.DONE}
     ]
     held: list[str] = []
     for child in unfinished:
@@ -714,7 +721,7 @@ def landing_next(snapshot: Snapshot, node: Node) -> bool:
     """Whether `node`'s next step is its landing: a merge to claim, or a landing job parked for
     an agent to take over."""
     jobs = snapshot.graph_data().jobs.get(node.id, [])
-    if any(j.kind == JobKind.LAND and j.state == JobState.NEEDS_AGENT for j in jobs):
+    if any(j.kind == JobKind.MERGE and j.state == JobState.NEEDS_AGENT for j in jobs):
         return True
     return next_action(cycle_in(snapshot, node)) == Action.MERGE
 
@@ -896,7 +903,7 @@ def wait_graph(snapshot: Snapshot) -> dict[str, set[str]]:
                 met += [
                     Wait(c, "children")
                     for c in snapshot.children(nid)
-                    if snapshot.status(c) not in SET_ASIDE | {Status.COMPLETED}
+                    if snapshot.status(c) not in SET_ASIDE | {Status.DONE}
                 ]
             labelled[nid] = [w for w in met if w.holder != nid]
             waits[nid] = {w.holder for w in labelled[nid]}

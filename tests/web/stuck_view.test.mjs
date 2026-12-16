@@ -31,7 +31,7 @@ test('the panel strip draws a stuck node as stuck with no wave and the pending l
   const page = await openPage({ variant: 'waitcycle', path: '/#/now?item=C-P-2' });
   try {
     await waitFor(() => page.eval(`!!document.querySelector('.strip .cell')`), 'the strip');
-    const cells = JSON.parse(await page.eval(`JSON.stringify([...document.querySelectorAll('.strip .cell')].filter((c) => c.querySelector('.nm').textContent !== 'Land').map((c) => [!!c.querySelector('.st-stuck'), !!c.querySelector('.wv')]))`));
+    const cells = JSON.parse(await page.eval(`JSON.stringify([...document.querySelectorAll('.strip .cell')].slice(0, -1).map((c) => [!!c.querySelector('.st-stuck'), !!c.querySelector('.wv')]))`));
     assert.ok(cells.length > 0);
     assert.ok(cells.every(([stuck, wave]) => stuck && !wave));
     const ahead = await page.eval(`[...document.querySelectorAll('#ahead .chip')].some((c) => c.dataset.id === 'C-P-2')`);

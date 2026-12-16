@@ -635,7 +635,7 @@
      "tests/unit/test_landing_push.py",
      "tests/unit/test_state_migration.py"
     ],
-    "land_start": [
+    "merge_start": [
      "tests/integration/test_cli_lifecycle.py",
      "tests/unit/test_state_migration.py"
     ]
@@ -14363,6 +14363,245 @@
     ],
     "rewritten": [
      "tests/unit/test_normal_key_paths.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0005_merge_words": {
+   "branches": 1.0,
+   "functions": {
+    "_gated_sync_units": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_holds": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_holds_ledger": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_rewrite_frontmatter": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_rewrite_jobs": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_rewrite_ledger": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_rewrite_stages": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "_sibling_audit": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
+    ],
+    "apply": [
+     "tests/integration/test_investigate_upgrade.py",
+     "tests/integration/test_merge_migrate.py",
+     "tests/integration/test_merge_restore.py",
+     "tests/integration/test_migrate_held_lease.py",
+     "tests/integration/test_migrate_lock_rows.py",
+     "tests/integration/test_routing_migration.py",
+     "tests/unit/test_archive.py",
+     "tests/unit/test_db_migrate_command.py",
+     "tests/unit/test_detached_heartbeat.py",
+     "tests/unit/test_landing_time_migration.py",
+     "tests/unit/test_merge_order_core.py",
+     "tests/unit/test_merge_owed.py",
+     "tests/unit/test_merge_words_done.py",
+     "tests/unit/test_merge_words_job.py",
+     "tests/unit/test_merge_words_keys.py",
+     "tests/unit/test_merge_words_stage.py",
+     "tests/unit/test_own_target_sync.py",
+     "tests/unit/test_retired_records.py",
+     "tests/unit/test_state_migration.py",
+     "tests/unit/test_state_migration_10.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_migration_12.py",
+     "tests/unit/test_state_migration_9.py",
+     "tests/unit/test_state_registry.py"
     ]
    }
   },
@@ -28132,7 +28371,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing": {
+  "taskmanager.engine.merge": {
    "branches": 1.0,
    "functions": {
     "main": [
@@ -28140,11 +28379,11 @@
     ]
    }
   },
-  "taskmanager.engine.landing.__main__": {
+  "taskmanager.engine.merge.__main__": {
    "branches": 1.0,
    "functions": {}
   },
-  "taskmanager.engine.landing.build": {
+  "taskmanager.engine.merge.build": {
    "branches": 1.0,
    "functions": {
     "BuildStep._build": [
@@ -28174,7 +28413,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.gate": {
+  "taskmanager.engine.merge.gate": {
    "branches": 0.8939,
    "functions": {
     "GateStep._baseline": [
@@ -28244,7 +28483,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.generated": {
+  "taskmanager.engine.merge.generated": {
    "branches": 1.0,
    "functions": {
     "_commands": [
@@ -28258,7 +28497,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.jobs": {
+  "taskmanager.engine.merge.jobs": {
    "branches": 0.7368,
    "functions": {
     "Jobs.__init__": [
@@ -28993,7 +29232,7 @@
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_sync_landing.py"
     ],
-    "Jobs.start_land": [
+    "Jobs.start_merge": [
      "tests/integration/test_cli_lifecycle.py",
      "tests/integration/test_investigate_flow.py",
      "tests/integration/test_land_first.py",
@@ -29038,7 +29277,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.push": {
+  "taskmanager.engine.merge.push": {
    "branches": 0.8605,
    "functions": {
     "PushStep._acquire": [
@@ -29287,7 +29526,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.resume": {
+  "taskmanager.engine.merge.resume": {
    "branches": 0.65,
    "functions": {
     "ResumeStep.resume": [
@@ -29301,7 +29540,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.stops": {
+  "taskmanager.engine.merge.stops": {
    "branches": 0.8125,
    "functions": {
     "Stops._blocked": [
@@ -29363,7 +29602,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.sync": {
+  "taskmanager.engine.merge.sync": {
    "branches": 0.75,
    "functions": {
     "SyncStep._sync": [
@@ -29382,7 +29621,7 @@
     ]
    }
   },
-  "taskmanager.engine.landing.verify": {
+  "taskmanager.engine.merge.verify": {
    "branches": 0.8889,
    "functions": {
     "VerifyStep._container_lines": [

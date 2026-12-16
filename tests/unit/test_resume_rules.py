@@ -7,7 +7,6 @@ from lifecycle_estate import (
     git,
     make_estate,
     on_branch,
-    push_main,
     stored,
     unsynced,  # noqa: F401
 )
@@ -16,7 +15,7 @@ from support.owned import job_tok
 from taskmanager.core.status import Action, JobState, Outcome, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -25,7 +24,7 @@ PASSING = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, time
 FAILING = Gate(failing_pattern=r"^(FAIL \S+)$", command="exit 1", junit=None, timeout=60)
 
 
-def estate(tmp_path: Path, gate: Gate) -> tuple[Claims, Landing]:
+def estate(tmp_path: Path, gate: Gate) -> tuple[Claims, MergeJobs]:
     repos = {"api": RepoConfig(push=True, gates={"main": gate})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     landing = attach_landing(claims, False)
@@ -33,60 +32,49 @@ def estate(tmp_path: Path, gate: Gate) -> tuple[Claims, Landing]:
     return claims, landing
 
 
-def stopped_on_conflict(claims: Claims, landing: Landing) -> str:
+def stopped_on_red(claims: Claims, landing: MergeJobs) -> str:
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
     on_branch(claims.root / "api", "tm/T1", "app.py", "branch\n")
-    push_main(claims.root / "api", "app.py", "main\n")
     job_id = claims.start("T1", "merger", "s1").job
     assert job_id is not None
     assert landing.run(job_id) == JobState.NEEDS_AGENT
     return job_id
 
 
-def resolve(claims: Claims) -> Path:
-    handed = claims.start("T1", "resolver", "s2")
-    assert handed.action == Action.MERGE and handed.worktree is not None
-    worktree = Path(handed.worktree)
-    (worktree / "app.py").write_text("both\n")
-    git(worktree, "add", "app.py")
-    git(worktree, "commit", "-q", "--no-edit")
-    return worktree
-
-
 def test_a_resume_records_what_it_resumed_from_before_the_run_starts(tmp_path: Path) -> None:
-    claims, landing = estate(tmp_path, PASSING)
-    job_id = stopped_on_conflict(claims, landing)
+    claims, landing = estate(tmp_path, FAILING)
+    job_id = stopped_on_red(claims, landing)
     stopped = claims.jobs.get(job_id)
     assert stopped is not None
-    resolve(claims)
+    claims.config.repos["api"] = RepoConfig(push=True, gates={"main": PASSING})
+    assert claims.start("T1", "resolver", "s2").action == Action.MERGE
 
     assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
 
     job = claims.jobs.get(job_id)
     assert job is not None
     assert job.result["resumed_from"] == {
-        "reason": "conflict",
+        "reason": "unattributed",
         "base_sha": stopped.result["base_sha"],
     }
 
 
 def test_a_second_stop_for_another_reason_is_not_charged(tmp_path: Path) -> None:
     claims, landing = estate(tmp_path, FAILING)
-    job_id = stopped_on_conflict(claims, landing)
-    resolve(claims)
+    job_id = stopped_on_red(claims, landing)
+    claims.config.repos["api"] = RepoConfig(push=True)
+    assert claims.start("T1", "resolver", "s2").action == Action.MERGE
 
     assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
 
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "unattributed"
+    assert job is not None and job.result["reason"] == "no gate"
     assert stored(claims, "T1").step_failures == 0
 
 
 def test_a_second_stop_that_repeats_the_first_is_charged(tmp_path: Path) -> None:
     claims, landing = estate(tmp_path, FAILING)
-    job_id = stopped_on_conflict(claims, landing)
-    resolve(claims)
-    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
+    job_id = stopped_on_red(claims, landing)
     assert claims.start("T1", "agent", "s3").action == Action.MERGE
 
     assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
@@ -96,9 +84,10 @@ def test_a_second_stop_that_repeats_the_first_is_charged(tmp_path: Path) -> None
 
 def test_a_resume_after_a_red_refuses_a_tracked_change_and_names_it(tmp_path: Path) -> None:
     claims, landing = estate(tmp_path, FAILING)
-    job_id = stopped_on_conflict(claims, landing)
-    worktree = resolve(claims)
-    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
+    job_id = stopped_on_red(claims, landing)
+    parked = claims.jobs.get(job_id)
+    assert parked is not None and parked.worktree is not None
+    worktree = Path(parked.worktree)
     assert claims.start("T1", "agent", "s3").action == Action.MERGE
     (worktree / "app.py").write_text("edited\n")
 

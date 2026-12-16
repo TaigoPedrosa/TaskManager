@@ -11,6 +11,7 @@ from rich.markup import escape
 
 from taskmanager.cli.app import app, db_app, harness_app
 from taskmanager.cli.common import (
+    _claims,
     _config_store,
     _emit,
     _get_container,
@@ -270,13 +271,32 @@ def db_migrate(
     clamps the stored limits, raises verify_timeout to the largest timeout taken out of a
     state.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken
     out. Every run lists each test_command row of an open node that breaks the row rule. Live
-    leases are kept; a land or sync job still running refuses it with nothing written."""
+    leases are kept, save that of a node whose code is merged with a review or fix still owed,
+    which moves to DONE with an `owed:` line on its :merge; every run then raises
+    decision-owed-review-<node> for each such line that has no decision yet. A merge or sync job
+    still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     config = ConfigStore(root)
     _migrate_hot(root, DatabaseManager(root / ".taskmanager"), config)
     if archive_path(root).exists():
         _migrate_archive(root, config)
+    _raise_owed_reviews(root)
+
+
+def raise_owed(root: Path) -> list[str]:
+    """The owner's decision on each node merged with a review or fix still owed that has none
+    yet; the ids raised."""
+    claims = _claims(root)
+    with _refusing():
+        return claims.ops.raise_owed_reviews(claims.recorded_squashes)
+
+
+def _raise_owed_reviews(root: Path) -> None:
+    # After every step has committed, and on every run, so one that stopped before raising them
+    # all raises the rest.
+    for decision_id in raise_owed(root):
+        print(f"Raised {escape(decision_id)}: its node is merged with a review or fix still owed")
 
 
 def _migrate_hot(root: Path, db: DatabaseManager, config: ConfigStore) -> None:
@@ -308,6 +328,10 @@ def _migrate_hot(root: Path, db: DatabaseManager, config: ConfigStore) -> None:
     except JobsRunning as exc:
         _stderr.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
+    # After the state commit, so a refused migration leaves config.yaml as it was; a failed write
+    # leaves the rerun to do it. Before the model reads the file, which refuses the old key.
+    with _user_errors():
+        hooks_renamed = config.hooks_as_merge()
     if found is None:
         print("state.db holds every state step: nothing to migrate")
     else:
@@ -321,6 +345,11 @@ def _migrate_hot(root: Path, db: DatabaseManager, config: ConfigStore) -> None:
         print(escape(line))
     if rewritten:
         print(f"Rewrote {', '.join(rewritten)} in config.yaml from Claude ids into tiers")
+    if hooks_renamed:
+        print(
+            "Rewrote after_land as after_merge in config.yaml; "
+            "the copy from before is config.yaml.bak"
+        )
     if found is not None:
         kept = db.live_leases()
         if len(kept) == 1:

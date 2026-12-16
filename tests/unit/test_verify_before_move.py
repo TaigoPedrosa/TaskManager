@@ -46,7 +46,7 @@ def test_a_top_landing_whose_verification_is_green_moves_the_target(tmp_path: Pa
     assert land(claims, landing)[1] == JobState.SUCCEEDED
 
     assert git(api, "show", "origin/main:feature.py") == "x = 1"
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
 
 
 def test_a_landing_runs_its_verifications_once_and_stores_the_run_as_the_landings(
@@ -85,7 +85,7 @@ def test_a_branch_already_on_its_target_lands_without_running_its_verifications(
     reviewed_task(claims)
     killed = tmp_path / "killed"
     git(api, "worktree", "add", "-q", "--detach", str(killed), "origin/main")
-    git(killed, "merge", "-q", "--no-ff", "-m", "merge(T1): land tm/T1 on main", "tm/T1")
+    git(killed, "merge", "-q", "--no-ff", "-m", "merge(T1): merge tm/T1 into main", "tm/T1")
     git(killed, "push", "-q", "origin", "HEAD:main")
     log = tmp_path / "runs.log"
     counting(claims, log)

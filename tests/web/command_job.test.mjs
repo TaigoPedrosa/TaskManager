@@ -53,6 +53,6 @@ test('an ended command job holds nothing, and the Merge cell still reads the lan
     assert.equal(await page.eval(q('.facts')), null);
     await page.eval(`[...document.querySelectorAll('.strip .cell')].find((c) => c.textContent.includes('Merge')).dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
     const tip = await page.eval(`document.getElementById('tip').textContent`);
-    assert.match(tip, /^landing succeeded\nstep verify\n/);
+    assert.match(tip, /^merge succeeded\nstep merge\n/);
   });
 });

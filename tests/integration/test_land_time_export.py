@@ -28,7 +28,7 @@ def landing(node: str, state: JobState, ident: str, hours: int) -> Job:
     start = START + timedelta(hours=hours)
     return Job(
         id=ident,
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id=node,
         repo="core",
         target="main",
@@ -64,7 +64,9 @@ def seeded(root: Path) -> None:
     jobs = closed_with_test(create_container(root)).get(JobRepository)
     jobs.create(landing("S-P-T", JobState.OWN_DEFECT, "land-first", 0))
     jobs.create(landing("S-P-T", JobState.SUCCEEDED, "land-second", 2))
-    jobs.create(Job(id="land-live", kind=JobKind.LAND, node_id="S-P-T", repo="core", target="main"))
+    jobs.create(
+        Job(id="land-live", kind=JobKind.MERGE, node_id="S-P-T", repo="core", target="main")
+    )
     jobs.create(Job(id="sync-1", kind=JobKind.SYNC, node_id="S-P-T", repo="core", target="main"))
 
 
@@ -93,7 +95,7 @@ def test_export_writes_each_ended_landing_oldest_first_with_its_times_and_phases
     assert first["heartbeat"] == "2026-01-01T00:05:00+00:00"
     assert first["phases"][0]["parts"][0]["served"] == "cached"
     assert "step" not in first and "worktree" not in first and "pid" not in first
-    assert json.loads((export / "_format.json").read_text())["version"] == 8
+    assert json.loads((export / "_format.json").read_text())["version"] == 9
 
 
 def test_restore_writes_each_landing_back_with_its_times_marked_restored_and_never_a_fold_base(

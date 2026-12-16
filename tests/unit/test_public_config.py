@@ -25,7 +25,7 @@ from taskmanager.core.status import Action, JobState, Status
 from taskmanager.engine import gates
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", timeout=60)
 
@@ -235,7 +235,7 @@ def test_a_gate_command_keeps_every_brace_that_names_no_placeholder() -> None:
     )
 
 
-def landing_estate(tmp_path: Path, gate_config: Gate = TRUE) -> tuple[Claims, Landing]:
+def landing_estate(tmp_path: Path, gate_config: Gate = TRUE) -> tuple[Claims, MergeJobs]:
     repos = {"api": RepoConfig(push=True, gates={"main": gate_config})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     return claims, attach_landing(claims)
@@ -254,7 +254,7 @@ def implemented(claims: Claims, node_id: str = "T1") -> Path:
     return worktree
 
 
-def land(claims: Claims, landing: Landing, node_id: str = "T1") -> tuple[str, JobState]:
+def land(claims: Claims, landing: MergeJobs, node_id: str = "T1") -> tuple[str, JobState]:
     merge = claims.start(node_id, "merger", "s1")
     assert merge.action == Action.MERGE and merge.job is not None, merge.reason
     return merge.job, landing.run(merge.job)
@@ -366,9 +366,7 @@ def test_a_task_in_the_repository_at_the_tm_root_is_cut_at_its_id(
 
 def reset_to_completed(claims: Claims, node_id: str) -> tuple[int, str]:
     git(claims.root / "api", "push", "-q", "origin", f"tm/{node_id}:main")
-    return tm(
-        claims.root, "task", "reset", node_id, "--to", "COMPLETED", "--note", "landed by hand"
-    )
+    return tm(claims.root, "task", "reset", node_id, "--to", "DONE", "--note", "landed by hand")
 
 
 def test_a_completed_landing_removes_its_worktree_unless_it_holds_uncommitted_work(
@@ -382,11 +380,11 @@ def test_a_completed_landing_removes_its_worktree_unless_it_holds_uncommitted_wo
 
     assert land(claims, landing, "T2")[1] == JobState.SUCCEEDED
 
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
     assert not clean.exists()
     assert str(clean) not in git(claims.root / "api", "worktree", "list")
     assert git(claims.root / "api", "branch", "--list", "tm/T1")
-    assert stored(claims, "T2").status == Status.COMPLETED
+    assert stored(claims, "T2").status == Status.DONE
     assert (dirty / "notes.txt").read_text() == "keep me\n"
 
 
@@ -403,5 +401,5 @@ def test_a_reset_to_completed_removes_the_worktree_unless_it_holds_uncommitted_w
 
     assert (code, "Traceback" in out) == (0, False), out
     assert not clean.exists()
-    assert stored(claims, "T2").status == Status.COMPLETED
+    assert stored(claims, "T2").status == Status.DONE
     assert (dirty / "notes.txt").read_text() == "keep me\n"

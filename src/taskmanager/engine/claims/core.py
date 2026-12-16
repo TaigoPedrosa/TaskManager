@@ -43,6 +43,8 @@ LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 
 # (source, base, carrier): see ClaimsSync._sync_pairs.
 SyncPair = tuple[str, str, str]
+# (source ref, branch, repository, gate): `gate` runs the repository's `parent` gate on the merge.
+SyncUnit = tuple[str, str, str, bool]
 
 
 _log = logging.getLogger(__name__)
@@ -94,10 +96,10 @@ def require_harness(harness: str, config: ProjectConfig) -> None:
         )
 
 
-class LandingJobs(Protocol):
-    def start_land(self, node_id: str) -> str: ...
+class MergeJobs(Protocol):
+    def start_merge(self, node_id: str) -> str: ...
 
-    def start_sync(self, node_id: str, pairs: list[SyncPair]) -> str: ...
+    def start_sync(self, node_id: str, units: list[SyncUnit]) -> str: ...
 
 
 class _UnmovedBranches:
@@ -146,7 +148,7 @@ class ClaimsCore:
         self.snapshots = snapshots
         self.conditions = conditions
         # Set by the landing engine when it is built: it needs these claims to move nodes.
-        self.landing: LandingJobs | None = None
+        self.landing: MergeJobs | None = None
         self._container: Container | None = None
         self.caps = Caps(
             fix_rounds_task=config.max_fix_rounds.task,

@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 from lifecycle_estate import add, make_estate, on_branch, push_main, unsynced  # noqa: F401
 from support.owned import job_tok
-from support.repos import git
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -24,8 +23,8 @@ from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing import jobs as jobs_module
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge import jobs as jobs_module
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -69,11 +68,11 @@ class FakeTime:
             self.mono += seconds
 
 
-def estate_with(tmp_path: Path, gate: Gate) -> tuple[Claims, Landing, FakeTime]:
+def estate_with(tmp_path: Path, gate: Gate) -> tuple[Claims, MergeJobs, FakeTime]:
     config = ProjectConfig(repos={"api": RepoConfig(push=True, gates={"main": gate})})
     claims = make_estate(tmp_path, config=config)
     fake = FakeTime()
-    landing = Landing(
+    landing = MergeJobs(
         claims.root,
         claims.config,
         claims,
@@ -111,7 +110,7 @@ def stored(claims: Claims, job_id: str) -> Job:
     return job
 
 
-def each_step_takes(landing: Landing, fake: FakeTime, seconds: float = STEP) -> None:
+def each_step_takes(landing: MergeJobs, fake: FakeTime, seconds: float = STEP) -> None:
     """Every step the runner runs starts after `seconds` of wall time, so each phase has a length
     and no two instants of the record coincide except where one phase ends as the next opens."""
     for name in ("_build", "_gate", "_push", "_verify"):
@@ -137,10 +136,9 @@ def test_a_green_landing_records_phases_that_chain_and_parts_timed_by_the_fake_c
     job = stored(claims, job_id)
     assert job.started_at == job.phases[0].started_at == T0
     assert [(p.step, p.outcome) for p in job.phases] == [
-        ("start", "gate"),
-        ("gate", "push"),
-        ("push", "verify"),
-        ("verify", "succeeded"),
+        ("merge-ref", "checks"),
+        ("checks", "merge"),
+        ("merge", "succeeded"),
     ]
     assert [p.started_at for p in job.phases[1:]] == [p.ended_at for p in job.phases[:-1]]
     assert job.ended_at == job.phases[-1].ended_at == T0 + timedelta(seconds=4 * STEP)
@@ -172,12 +170,11 @@ def test_a_red_tip_over_a_green_base_ends_own_defect_with_its_end(tmp_path: Path
     assert ("gate_tip", False) in parts and ("gate_base", True) in parts
 
 
-def test_a_conflict_parks_the_landing_and_a_resume_appends_phases_after_the_gap(
+def test_a_stop_parks_the_landing_and_a_resume_appends_phases_after_the_gap(
     tmp_path: Path,
 ) -> None:
-    claims, landing, fake = estate_with(tmp_path, GREEN)
+    claims, landing, fake = estate_with(tmp_path, Gate(failing_pattern=PATTERN, command="exit 1"))
     reviewed(claims)
-    push_main(claims.root / "api", "feature.py", "x = 2\n")
     each_step_takes(landing, fake)
     job_id = claimed(claims)
 
@@ -187,10 +184,7 @@ def test_a_conflict_parks_the_landing_and_a_resume_appends_phases_after_the_gap(
     assert parked.ended_at is None
     assert parked.phases[-1].outcome == "needs_agent"
     before = len(parked.phases)
-    worktree = Path(parked.worktree or "")
-    (worktree / "feature.py").write_text("x = 3\n")
-    git(worktree, "add", "feature.py")
-    git(worktree, "commit", "-q", "--no-edit")
+    claims.config.repos["api"] = RepoConfig(push=True, gates={"main": GREEN})
     claims.start("T1", "agent", "s2")
     fake.advance(100)
 
@@ -259,9 +253,9 @@ def test_a_gate_held_on_a_fifo_and_killed_by_a_release_closes_at_the_beaten_hear
     assert not runs.is_alive()
 
 
-def pushing_job(claims: Claims, landing: Landing) -> Job:
+def pushing_job(claims: Claims, landing: MergeJobs) -> Job:
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
-    job = landing._new_job(JobKind.LAND, "T1", "api", "main", {})
+    job = landing._new_job(JobKind.MERGE, "T1", "api", "main", {})
     job.phases.append(JobPhase(step="push", started_at=landing.clock()))
     assert claims.jobs.update(job)
     return job
@@ -272,7 +266,7 @@ def test_a_branch_lock_held_by_another_job_and_released_after_two_seconds_is_a_t
 ) -> None:
     claims, landing, fake = estate_with(tmp_path, GREEN)
     job = pushing_job(claims, landing)
-    other = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    other = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     assert claims.jobs.acquire_branch("api", "main", other.id)
     sleeps: list[float] = []
 
@@ -286,7 +280,10 @@ def test_a_branch_lock_held_by_another_job_and_released_after_two_seconds_is_a_t
     monkeypatch.setattr(landing, "_squash", lambda *_args, **_kwargs: JobState.NEEDS_AGENT)
     fake.tick = 0.0
 
-    assert landing._move_branch(job, claims.root / "api", "done") == JobState.NEEDS_AGENT
+    assert (
+        landing._move_branch(job, claims.root / "api", "done", "merge", "checks")
+        == JobState.NEEDS_AGENT
+    )
 
     (wait,) = stored(claims, job.id).phases[0].parts
     assert (wait.name, wait.lock, wait.ok) == ("lock_wait", "branch", True)
@@ -328,7 +325,7 @@ def test_a_baseline_another_landing_stores_while_this_one_waits_is_served_as_wai
     sha = gitops.rev_parse(api, "HEAD")
     job.result["base_sha"] = sha
     key = gates.baseline_key(GREEN, gitops.cone_of(api))
-    other = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    other = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     assert claims.jobs.acquire_branch("api", f"baseline/{sha}/{key}", other.id)
     sleeps: list[float] = []
 
@@ -369,7 +366,7 @@ def test_the_job_commands_and_task_get_print_a_landings_times(tmp_path: Path) ->
     for doc in (status, listed, on_task):
         assert doc["started_at"] == "2026-01-01T00:00:00Z"
         assert doc["ended_at"] == "2026-01-01T00:00:40Z"
-        assert (doc["phases"][0]["step"], doc["phases"][0]["outcome"]) == ("start", "gate")
+        assert (doc["phases"][0]["step"], doc["phases"][0]["outcome"]) == ("merge-ref", "checks")
         assert [q["name"] for q in doc["phases"][1]["parts"]] == ["verify", "gate_tip"]
     table = tm("job", "list")
     header = next(line for line in table.splitlines() if "Job ID" in line)

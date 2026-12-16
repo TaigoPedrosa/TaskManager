@@ -16,10 +16,10 @@ def _tm(root: Path, *args: str, stdin: str | None = None) -> str:
     return result.stdout
 
 
-def _spec(spec_id: str, land_on: str | None, *tasks: tuple[str, str]) -> str:
+def _spec(spec_id: str, merge_on: str | None, *tasks: tuple[str, str]) -> str:
     spec: dict[str, object] = {"id": spec_id, "title": spec_id}
-    if land_on:
-        spec["frontmatter"] = {"land_on": land_on}
+    if merge_on:
+        spec["frontmatter"] = {"merge_on": merge_on}
     return json.dumps(
         {
             "spec": spec,
@@ -53,16 +53,18 @@ def _snapshot(root: Path, into: Path) -> dict[str, bytes]:
     }
 
 
-def _built(land_on: str | None) -> Callable[[Path], None]:
+def _built(merge_on: str | None) -> Callable[[Path], None]:
     def build(root: Path) -> None:
-        _tm(root, "import", stdin=_spec("A", land_on, ("A1", "f"), ("A2", "g")))
+        _tm(root, "import", stdin=_spec("A", merge_on, ("A1", "f"), ("A2", "g")))
 
     return build
 
 
-def _started_a(tmp_path: Path, land_on: str | None) -> Path:
+def _started_a(tmp_path: Path, merge_on: str | None) -> Path:
     root = copied(
-        f"seam-import-{(land_on or 'main').replace('/', '-')}", _built(land_on), tmp_path / "estate"
+        f"seam-import-{(merge_on or 'main').replace('/', '-')}",
+        _built(merge_on),
+        tmp_path / "estate",
     )
     _tm(root, "task", "start", "A1", "--agent", "agent-a", "--session", "s")
     return root

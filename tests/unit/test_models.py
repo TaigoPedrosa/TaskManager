@@ -272,8 +272,8 @@ UNREADABLE_CYCLES = [
         id="resume-at-a-step",
     ),
     pytest.param(
-        {"status": Status.FAILED, "resume_at": Status.COMPLETED},
-        "resume_at COMPLETED",
+        {"status": Status.FAILED, "resume_at": Status.DONE},
+        "resume_at DONE",
         id="resume-at-completed",
     ),
     pytest.param(
@@ -316,7 +316,7 @@ def test_every_readable_cycle_shape_is_accepted() -> None:
         outcome=Outcome.MERGE_FAILED,
         fix_for=Outcome.MERGE_FAILED,
     )
-    for resume in (Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.LANDED):
+    for resume in (Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED):
         Node(id="T", kind=NodeKind.TASK, title="T", status=Status.FAILED, resume_at=resume)
     Node(
         id="T",

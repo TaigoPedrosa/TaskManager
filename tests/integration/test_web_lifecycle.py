@@ -72,7 +72,7 @@ def test_node_detail_carries_chains_dependencies_conditions_and_jobs(web: Web) -
     client, _root = web
     detail = client.get("/api/nodes/S1-P1-b").json()
     assert (detail["display"], detail["phase"]) == ("BLOCKED_BY_TASK", "QUEUED")
-    assert detail["node"]["landing_chain"] == ["S1-P1-b"]
+    assert detail["node"]["merge_chain"] == ["S1-P1-b"]
     assert detail["node"]["base_chain"] == ["main"]
     assert [(d["id"], d["status"], d["finished"]) for d in detail["dependency_details"]] == [
         ("S1-P1-a", "READY", False)
@@ -84,13 +84,13 @@ def test_detail_lists_conditions_with_their_stage_and_last_result(web: Web) -> N
     client, root = web
     res = client.post(
         "/api/nodes/S1-P1-a/conditions",
-        json={"needs": "staging up", "command": "true", "stage": "landing"},
+        json={"needs": "staging up", "command": "true", "stage": "merge"},
     )
     assert res.status_code == 201
     idx = res.json()["idx"]
     detail = client.get("/api/nodes/S1-P1-a").json()
     assert [(c["needs"], c["stage"], c["last_result"]) for c in detail["conditions"]] == [
-        ("staging up", "landing", None)
+        ("staging up", "merge", None)
     ]
     closed_with_test(create_container(root)).get(CacheRepository).put_condition(
         "S1-P1-a", idx, "true", 0
@@ -112,7 +112,7 @@ def test_a_prose_condition_is_refused(web: Web) -> None:
 
 def test_there_is_no_route_that_sets_a_status(web: Web) -> None:
     client, _root = web
-    res = client.post("/api/nodes/S1-P1-a/status", json={"status": "COMPLETED"})
+    res = client.post("/api/nodes/S1-P1-a/status", json={"status": "DONE"})
     assert res.status_code in (404, 405)
     assert repo(web[1]).get_node("S1-P1-a").status == Status.READY  # type: ignore[union-attr]
 
@@ -166,13 +166,13 @@ def test_patch_sets_flags_merge_requires_and_land_order_through_validation(web: 
         "/api/nodes/S1-P1-a", json={"merge": "parent", "fix": False, "requires": ["figma"]}
     )
     assert ok.status_code == 200, ok.text
-    assert client.patch("/api/nodes/S1-P1", json={"land_order": ["api", "web"]}).status_code == 200
+    assert client.patch("/api/nodes/S1-P1", json={"merge_order": ["api", "web"]}).status_code == 200
     refused = client.patch("/api/nodes/S1-P1-b", json={"review": False})
     assert refused.status_code == 400
     node_repo = repo(root)
     a = node_repo.get_node("S1-P1-a")
     assert a is not None and (a.merge.value, a.fix, a.requires) == ("parent", False, ["figma"])
-    assert node_repo.get_node("S1-P1").land_order == ["api", "web"]  # type: ignore[union-attr]
+    assert node_repo.get_node("S1-P1").merge_order == ["api", "web"]  # type: ignore[union-attr]
     assert node_repo.get_node("S1-P1-b").review is True  # type: ignore[union-attr]
 
 

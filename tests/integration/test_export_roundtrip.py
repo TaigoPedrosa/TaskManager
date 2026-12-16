@@ -183,7 +183,7 @@ def landed_and_rejected(root: Path) -> None:
     child = ops.add_task("C", plan, slug="C", merge="parent")
     node_repo = repo(root)
     for node_id, update in (
-        (child, {"status": Status.COMPLETED}),
+        (child, {"status": Status.DONE}),
         (plan, {"status": Status.REVIEWED, "outcome": Outcome.REJECT, "on_target": True}),
     ):
         node = node_repo.get_node(node_id)

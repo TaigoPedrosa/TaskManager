@@ -31,10 +31,10 @@ RAILS = "db/migrate/20240101000000_create_users.rb"
 
 
 class FakeLanding:
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         return f"job-{node_id}"
 
-    def start_sync(self, node_id: str, pairs: list[tuple[str, str, str]]) -> str:
+    def start_sync(self, node_id: str, units: list[tuple[str, str, str, bool]]) -> str:
         raise AssertionError("no sync is expected here")
 
 
@@ -219,7 +219,7 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
 ) -> None:
     claims = build(estate)
     claims.nodes.save_node(
-        Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"land_on": "release"})
+        Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"merge_on": "release"})
     )
     add(
         claims,

@@ -18,9 +18,9 @@ from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.claims.sweep import expire_jobs
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing import jobs as jobs_module
-from taskmanager.engine.landing import push as push_module
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge import jobs as jobs_module
+from taskmanager.engine.merge import push as push_module
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -53,7 +53,7 @@ def phase(
 def job_of(state: JobState, *phases: JobPhase, ended: float | None = None) -> Job:
     return Job(
         id="land-000000000001",
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id="N",
         repo=".",
         target="main",
@@ -281,11 +281,11 @@ def test_a_restored_landing_keeps_its_times_and_no_fold_takes_it_for_a_landing_h
 
 
 @pytest.fixture
-def clock_estate(tmp_path: Path) -> tuple[Claims, Landing, Ticking]:
+def clock_estate(tmp_path: Path) -> tuple[Claims, MergeJobs, Ticking]:
     config = ProjectConfig(repos={"api": RepoConfig(push=True, gates={"main": TRUE})})
     claims = make_estate(tmp_path, config=config)
     ticking = Ticking()
-    landing = Landing(
+    landing = MergeJobs(
         claims.root,
         claims.config,
         claims,
@@ -311,14 +311,14 @@ def reviewed(claims: Claims) -> None:
     )
 
 
-def land(claims: Claims, landing: Landing) -> tuple[str, JobState]:
+def land(claims: Claims, landing: MergeJobs) -> tuple[str, JobState]:
     started = claims.start("T1", "merger", "s1")
     assert started.job is not None, started.reason
     return started.job, landing.run(started.job)
 
 
 def test_a_landing_records_each_phase_and_its_timed_parts_and_ends_when_its_last_phase_closes(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     reviewed(claims)
@@ -329,16 +329,14 @@ def test_a_landing_records_each_phase_and_its_timed_parts_and_ends_when_its_last
     job = claims.jobs.get(job_id)
     assert job is not None
     assert [(p.step, p.outcome) for p in job.phases] == [
-        ("start", "gate"),
-        ("gate", "push"),
-        ("push", "verify"),
-        ("verify", "succeeded"),
+        ("merge-ref", "checks"),
+        ("checks", "merge"),
+        ("merge", "succeeded"),
     ]
     assert [[q.name for q in p.parts] for p in job.phases] == [
         [],
         ["verify", "gate_tip"],
         ["push"],
-        [],
     ]
     assert all(q.seconds is not None and q.ok for p in job.phases for q in p.parts)
     assert job.started_at is not None and job.started_at < job.phases[0].started_at
@@ -347,7 +345,7 @@ def test_a_landing_records_each_phase_and_its_timed_parts_and_ends_when_its_last
 
 
 def test_a_landing_that_adds_nothing_runs_its_rows_on_the_target_as_a_verify_part_of_its_last_phase(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
@@ -361,11 +359,11 @@ def test_a_landing_that_adds_nothing_runs_its_rows_on_the_target_as_a_verify_par
     job = claims.jobs.get(job_id)
     assert job is not None
     last = job.phases[-1]
-    assert (last.step, [(q.name, q.ok) for q in last.parts]) == ("verify", [("verify", True)])
+    assert (last.step, [(q.name, q.ok) for q in last.parts]) == ("merge", [("verify", True)])
 
 
 def test_a_stop_for_an_agent_closes_the_phase_and_the_part_it_stopped_in_without_ending_the_job(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     reviewed(claims)
@@ -373,7 +371,7 @@ def test_a_stop_for_an_agent_closes_the_phase_and_the_part_it_stopped_in_without
     assert started.job is not None
     job = claims.jobs.get(started.job)
     assert job is not None
-    job.phases.append(JobPhase(step="gate", started_at=at(1), parts=[part("gate_tip", None)]))
+    job.phases.append(JobPhase(step="checks", started_at=at(1), parts=[part("gate_tip", None)]))
 
     assert landing._needs_agent(job, "error") == JobState.NEEDS_AGENT
 
@@ -386,7 +384,7 @@ def test_a_stop_for_an_agent_closes_the_phase_and_the_part_it_stopped_in_without
 
 
 def test_a_defect_ends_the_landing_at_the_instant_its_phase_closes(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     reviewed(claims)
@@ -394,7 +392,7 @@ def test_a_defect_ends_the_landing_at_the_instant_its_phase_closes(
     assert started.job is not None
     job = claims.jobs.get(started.job)
     assert job is not None
-    job.phases.append(JobPhase(step="gate", started_at=at(1)))
+    job.phases.append(JobPhase(step="checks", started_at=at(1)))
 
     assert landing._own_defect(job, "red") == JobState.OWN_DEFECT
 
@@ -405,7 +403,7 @@ def test_a_defect_ends_the_landing_at_the_instant_its_phase_closes(
 
 
 def test_a_sync_job_records_no_phase_and_no_start(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
@@ -419,12 +417,12 @@ def test_a_sync_job_records_no_phase_and_no_start(
 
 
 def test_a_part_that_raises_closes_not_ok_and_the_error_goes_on(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
-    job = landing._new_job(JobKind.LAND, "T1", "api", "main", {})
-    job.phases.append(JobPhase(step="gate", started_at=at(1)))
+    job = landing._new_job(JobKind.MERGE, "T1", "api", "main", {})
+    job.phases.append(JobPhase(step="checks", started_at=at(1)))
 
     with pytest.raises(RuntimeError), landing._part(job, "gate_tip"):
         raise RuntimeError("gate crashed")
@@ -435,11 +433,11 @@ def test_a_part_that_raises_closes_not_ok_and_the_error_goes_on(
 
 
 def test_a_running_landings_beat_moves_the_stored_heartbeat_with_the_leases(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
-    job = landing._new_job(JobKind.LAND, "T1", "api", "main", {})
+    job = landing._new_job(JobKind.MERGE, "T1", "api", "main", {})
     before = job.heartbeat
     seen = threading.Event()
     monkeypatch.setattr(jobs_module, "HEARTBEAT_SECONDS", 0.01)
@@ -458,18 +456,18 @@ def test_a_running_landings_beat_moves_the_stored_heartbeat_with_the_leases(
     assert moved is not None and moved.heartbeat > before
 
 
-def base_job(claims: Claims, landing: Landing) -> Job:
+def base_job(claims: Claims, landing: MergeJobs) -> Job:
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     api = claims.root / "api"
-    job = landing._new_job(JobKind.LAND, "T1", "api", "main", {})
+    job = landing._new_job(JobKind.MERGE, "T1", "api", "main", {})
     job.worktree = str(api)
     job.result["base_sha"] = gitops.rev_parse(api, "HEAD")
-    job.phases.append(JobPhase(step="gate", started_at=at(1)))
+    job.phases.append(JobPhase(step="checks", started_at=at(1)))
     return job
 
 
 def test_a_baseline_run_is_timed_as_ran_then_cached_and_a_wait_for_another_runs_result_as_waited(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -478,7 +476,7 @@ def test_a_baseline_run_is_timed_as_ran_then_cached_and_a_wait_for_another_runs_
     landing._baseline(job, TRUE)
     key = gates.baseline_key(TRUE, gitops.cone_of(Path(job.worktree or "")))
     sha = str(job.result["base_sha"])
-    other = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    other = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     claims.jobs.acquire_branch("api", f"baseline/{sha}/{key}", other.id)
     cache = landing.cache
     cache_get = cache.get_baseline
@@ -497,7 +495,7 @@ def test_a_baseline_run_is_timed_as_ran_then_cached_and_a_wait_for_another_runs_
 
 
 def test_a_baseline_killed_at_its_timeout_is_timed_out_and_not_ok(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -511,7 +509,7 @@ def test_a_baseline_killed_at_its_timeout_is_timed_out_and_not_ok(
 
 
 def test_a_rerun_is_timed_as_a_gate_rerun_part_that_counts_in_the_gate_seconds(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -530,7 +528,7 @@ def ran(code: int) -> subprocess.CompletedProcess[str]:
 
 
 def test_a_push_to_the_local_repository_times_its_lock_wait_and_its_push(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -544,11 +542,11 @@ def test_a_push_to_the_local_repository_times_its_lock_wait_and_its_push(
 
 
 def test_a_push_that_never_gets_the_push_lock_ends_its_wait_not_ok_and_pushes_nothing(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
-    monkeypatch.setattr(Landing, "_acquire", staticmethod(lambda _held: False))
+    monkeypatch.setattr(MergeJobs, "_acquire", staticmethod(lambda _held: False))
 
     run = landing._publish(job, claims.root / "api", None, None)
 
@@ -557,7 +555,7 @@ def test_a_push_that_never_gets_the_push_lock_ends_its_wait_not_ok_and_pushes_no
 
 
 def test_a_push_to_a_remote_is_a_push_part_with_its_exit_code(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -570,14 +568,17 @@ def test_a_push_to_a_remote_is_a_push_part_with_its_exit_code(
 
 
 def test_a_branch_move_that_never_gets_the_branch_lock_parks_after_a_not_ok_lock_wait(
-    clock_estate: tuple[Claims, Landing, Ticking], monkeypatch: pytest.MonkeyPatch
+    clock_estate: tuple[Claims, MergeJobs, Ticking], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
     job.worktree = None
     monkeypatch.setattr(landing, "_lock", lambda _job: False)
 
-    assert landing._move_branch(job, claims.root / "api", "done") == JobState.CONDITION_UNMET
+    assert (
+        landing._move_branch(job, claims.root / "api", "done", "merge", "checks")
+        == JobState.CONDITION_UNMET
+    )
 
     (kept,) = job.phases[0].parts
     assert (kept.name, kept.lock, kept.ok) == ("lock_wait", "branch", False)
@@ -588,7 +589,7 @@ def test_a_branch_move_that_never_gets_the_branch_lock_parks_after_a_not_ok_lock
     [("true", True, False), ("false", False, False), ("sleep 5", False, True)],
 )
 def test_the_after_land_hook_is_timed_as_its_own_part_with_its_exit_and_timeout(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
     monkeypatch: pytest.MonkeyPatch,
     hook: str,
     ok: bool,
@@ -596,19 +597,19 @@ def test_the_after_land_hook_is_timed_as_its_own_part_with_its_exit_and_timeout(
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
-    claims.config.repos["api"] = RepoConfig(push=True, gates={"main": TRUE}, after_land=hook)
+    claims.config.repos["api"] = RepoConfig(push=True, gates={"main": TRUE}, after_merge=hook)
     monkeypatch.setattr(claims, "is_container", lambda _node: True)
     monkeypatch.setattr(claims, "note", lambda *args, **kwargs: None)
-    monkeypatch.setattr(push_module, "AFTER_LAND_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(push_module, "AFTER_MERGE_TIMEOUT_SECONDS", 0.3)
 
-    landing._after_land(job, claims.root / "api")
+    landing._after_merge(job, claims.root / "api")
 
     (kept,) = job.phases[0].parts
-    assert (kept.name, kept.ok, kept.timed_out) == ("after_land", ok, timed_out)
+    assert (kept.name, kept.ok, kept.timed_out) == ("after_merge", ok, timed_out)
 
 
 def test_a_sweep_that_expires_a_running_landing_closes_its_phase_and_ends_it(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, _ = clock_estate
     job = base_job(claims, landing)
@@ -623,12 +624,12 @@ def test_a_sweep_that_expires_a_running_landing_closes_its_phase_and_ends_it(
 
 
 def test_the_clocks_a_landing_is_given_are_the_ones_its_record_reads(
-    clock_estate: tuple[Claims, Landing, Ticking],
+    clock_estate: tuple[Claims, MergeJobs, Ticking],
 ) -> None:
     claims, landing, ticking = clock_estate
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
 
-    job = landing._new_job(JobKind.LAND, "T1", "api", "main", {})
+    job = landing._new_job(JobKind.MERGE, "T1", "api", "main", {})
 
     assert job.started_at == at(1)
     assert ticking.wall == 1

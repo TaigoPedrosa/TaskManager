@@ -24,8 +24,8 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing.push import PUSH_ERROR_LINES, PUSH_PAUSE_SECONDS
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge.push import PUSH_ERROR_LINES, PUSH_PAUSE_SECONDS
 
 UNREACHABLE = "fatal: unable to access 'origin': Could not resolve host: example.test"
 REFUSED = (
@@ -69,7 +69,7 @@ class FakeRemote:
         return ran("push", "-q", "origin", f"HEAD:refs/heads/{target}")
 
 
-def estate(tmp_path: Path) -> tuple[Claims, Landing, list[float]]:
+def estate(tmp_path: Path) -> tuple[Claims, MergeJobs, list[float]]:
     config = ProjectConfig(
         repos={
             "api": RepoConfig(
@@ -78,9 +78,15 @@ def estate(tmp_path: Path) -> tuple[Claims, Landing, list[float]]:
         }
     )
     claims = make_estate(tmp_path, config=config)
-    add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED)
+    add(
+        claims,
+        "T1",
+        status=Status.MERGING,
+        claimed_from=Status.REVIEWED,
+        outcome=Outcome.APPROVE,
+    )
     pauses: list[float] = []
-    landing = Landing(
+    landing = MergeJobs(
         claims.root,
         claims.config,
         claims,
@@ -92,10 +98,10 @@ def estate(tmp_path: Path) -> tuple[Claims, Landing, list[float]]:
     return claims, landing, pauses
 
 
-def pushing(claims: Claims) -> Job:
+def pushing(claims: Claims, kind: JobKind = JobKind.MERGE) -> Job:
     return claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=kind,
             node_id="T1",
             repo="api",
             target="main",
@@ -120,7 +126,7 @@ def test_push_after_two_unanswered_ls_remotes_pushes_on_the_third_try_and_record
     fake = remote(monkeypatch, ["", "", "base"])
     job = pushing(claims)
 
-    assert landing._push(job) == "verify"
+    assert landing._push(job) == "pushed"
 
     assert fake.pushes == ["main"]
     assert pauses == [PUSH_PAUSE_SECONDS, 2 * PUSH_PAUSE_SECONDS]
@@ -168,7 +174,7 @@ def test_push_to_a_moved_main_merges_it_in_and_gates_again_without_pushing(
     monkeypatch.setattr(gitops, "rev_parse", lambda repo, ref: "moved")
     job = pushing(claims)
 
-    assert landing._push(job) == "gate"
+    assert landing._push(job) == "checks"
 
     assert merged == ["origin/main"]
     assert job.result["base_sha"] == "moved"
@@ -199,7 +205,7 @@ def conflicting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gitops, "rev_parse", lambda repo, ref: "moved")
 
 
-def test_push_to_a_moved_main_that_conflicts_parks_with_the_moved_sha_as_the_baseline(
+def test_push_to_a_moved_main_that_conflicts_ends_as_target_moved_with_the_moved_sha_as_the_baseline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = estate(tmp_path)
@@ -207,15 +213,15 @@ def test_push_to_a_moved_main_that_conflicts_parks_with_the_moved_sha_as_the_bas
     conflicting(monkeypatch)
     job = pushing(claims)
 
-    assert landing._push(job) == JobState.NEEDS_AGENT
+    assert landing._push(job) == JobState.CONDITION_UNMET
 
     stored = claims.jobs.get(job.id)
     assert stored is not None
-    assert stored.result["reason"] == "conflict"
+    assert stored.result["reason"] == "target moved"
     assert stored.result["base_sha"] == "moved"
 
 
-def test_a_container_branch_that_moved_and_conflicts_parks_with_the_moved_sha_as_the_baseline(
+def test_a_container_branch_that_moved_and_conflicts_ends_as_target_moved_with_the_moved_sha_as_the_baseline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, _ = estate(tmp_path)
@@ -227,12 +233,36 @@ def test_a_container_branch_that_moved_and_conflicts_parks_with_the_moved_sha_as
     )
     job = pushing(claims)
 
-    assert landing._move_branch(job, Path(job.worktree or ""), "done") == JobState.NEEDS_AGENT
+    assert (
+        landing._move_branch(job, Path(job.worktree or ""), "done", "merge", "checks")
+        == JobState.CONDITION_UNMET
+    )
 
     stored = claims.jobs.get(job.id)
     assert stored is not None
-    assert stored.result["reason"] == "conflict"
+    assert stored.result["reason"] == "target moved"
     assert stored.result["base_sha"] == "moved"
+
+
+def test_a_sync_whose_container_branch_moved_and_conflicts_still_waits_for_an_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, landing, _ = estate(tmp_path)
+    conflicting(monkeypatch)
+    monkeypatch.setattr(
+        gitops,
+        "push",
+        lambda worktree, remote, target, lease=None: subprocess.CompletedProcess([], 1, "", ""),
+    )
+    job = pushing(claims, JobKind.SYNC)
+
+    assert (
+        landing._move_branch(job, Path(job.worktree or ""), "done", "push", "gate")
+        == JobState.NEEDS_AGENT
+    )
+
+    stored = claims.jobs.get(job.id)
+    assert stored is not None and stored.result["reason"] == "conflict"
 
 
 RELEASE = "release/x"
@@ -248,7 +278,7 @@ def spec_estate(tmp_path: Path, **repo: object) -> Claims:
     }
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     add(claims, "S", NodeKind.SPEC)
-    claims.ops.update_node("S", frontmatter_set={"land_on": RELEASE})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": RELEASE})
     add(
         claims,
         "T1",
@@ -261,7 +291,7 @@ def spec_estate(tmp_path: Path, **repo: object) -> Claims:
 
 
 def land_t1(claims: Claims) -> tuple[Job, JobState]:
-    landing = Landing(
+    landing = MergeJobs(
         claims.root,
         claims.config,
         claims,
@@ -297,12 +327,12 @@ def test_a_container_lands_locally_when_push_is_off(tmp_path: Path) -> None:
 
     assert git(api, "ls-remote", "origin", f"refs/heads/{RELEASE}") == ""
     assert git(api, "show", f"refs/heads/{RELEASE}:feature.py") == "x = 1"
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
 
 
-def test_after_land_still_runs_when_push_is_off(tmp_path: Path) -> None:
+def test_after_merge_still_runs_when_push_is_off(tmp_path: Path) -> None:
     marker = tmp_path / "hook.ran"
-    claims = spec_estate(tmp_path, after_land=f"touch {marker}")
+    claims = spec_estate(tmp_path, after_merge=f"touch {marker}")
     add(
         claims,
         "P",
@@ -313,7 +343,7 @@ def test_after_land_still_runs_when_push_is_off(tmp_path: Path) -> None:
         outcome=Outcome.APPROVE,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.DONE)
     on_branch(claims.root / "api", "tm/P", "feature.py", "x = 1\n")
     landing = attach_landing(claims)
     result = claims.start("P", "merger", "s1")

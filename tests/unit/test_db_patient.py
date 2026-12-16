@@ -71,7 +71,7 @@ def estate(tmp_path: Path) -> Iterator[DatabaseManager]:
     add(claims, "T1")
     db = claims.nodes.db
     JobRepository(db).create(
-        Job(id="j1", kind=JobKind.LAND, node_id="T1", repo="api", target="main", step="a")
+        Job(id="j1", kind=JobKind.MERGE, node_id="T1", repo="api", target="main", step="a")
     )
     take_lease(
         RuntimeRepository(db),
@@ -206,7 +206,7 @@ def test_a_thread_that_is_not_patient_fails_busy_at_once(tmp_path: Path) -> None
     root = claims.nodes.db.dir.parent
     ConfigStore(root).set("db.busy_timeout", "0")
     db = DatabaseManager(root / ".taskmanager")
-    JobRepository(db).create(Job(id="j1", kind=JobKind.LAND, node_id="T1", repo="api", target="m"))
+    JobRepository(db).create(Job(id="j1", kind=JobKind.MERGE, node_id="T1", repo="api", target="m"))
     job = JobRepository(db).get("j1")
     assert job is not None
     run = GateRun(0, frozenset(), "", seconds=1.0, cases=())

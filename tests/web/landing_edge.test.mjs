@@ -11,7 +11,7 @@ const DECISION = 'decision-release';
 const html = exportedFull((root) => {
   execFileSync(
     'uv',
-    ['run', 'tm', 'decision', 'add', 'Ship the release?', '--slug', 'release', '--blocks-landing', 'S1-P1-ready', '--blocks', 'S1-P1-blocked', '-C', root],
+    ['run', 'tm', 'decision', 'add', 'Ship the release?', '--slug', 'release', '--blocks-merge', 'S1-P1-ready', '--blocks', 'S1-P1-blocked', '-C', root],
     { cwd: ROOT, stdio: 'pipe' },
   );
 });
@@ -22,10 +22,10 @@ const held = (page, id) => page.eval(`JSON.stringify(openDecsFor(${JSON.stringif
 test('selecting a decision outlines the landing it holds apart from the steps it holds', async () => {
   const page = await openPage({ html, path: '/#/map' });
   try {
-    assert.deepEqual(await page.eval(`JSON.stringify(store.estate.decisions.find((d) => d.id === '${DECISION}').landing)`).then(JSON.parse), ['S1-P1-ready']);
+    assert.deepEqual(await page.eval(`JSON.stringify(store.estate.decisions.find((d) => d.id === '${DECISION}').merge)`).then(JSON.parse), ['S1-P1-ready']);
     await page.eval(`go({ item: '${DECISION}' })`);
     await waitFor(() => page.eval(`document.querySelectorAll('#map .bk').length === 2`), 'held nodes outlined');
-    assert.deepEqual((await outlined(page)).sort(), [['S1-P1-blocked', 'bk-edge', 'solid'], ['S1-P1-ready', 'bk-landing', 'double']]);
+    assert.deepEqual((await outlined(page)).sort(), [['S1-P1-blocked', 'bk-edge', 'solid'], ['S1-P1-ready', 'bk-merge', 'double']]);
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();
@@ -49,11 +49,11 @@ test('a decision on the landing holds the task only once merging is its next ste
   }
 });
 
-test("the task's relations tag the decision that holds only its landing", async () => {
+test("the task's relations tag the decision that holds only its merge", async () => {
   const page = await openPage({ html, path: '/#/now?item=S1-P1-ready&tab=relations' });
   try {
     await waitFor(() => page.eval(`!!document.querySelector('#pbody .rrow[data-id="${DECISION}"]')`), 'decision row drawn');
-    assert.equal(await page.eval(`document.querySelector('#pbody .rrow[data-id="${DECISION}"] .tag')?.textContent`), 'landing');
+    assert.equal(await page.eval(`document.querySelector('#pbody .rrow[data-id="${DECISION}"] .tag')?.textContent`), 'merge');
     await page.eval(`go({ item: 'S1-P1-blocked', tab: 'relations' })`);
     await waitFor(() => page.eval(`!!document.querySelector('#pbody .rrow[data-id="${DECISION}"]')`), 'blocked row drawn');
     assert.equal(await page.eval(`document.querySelector('#pbody .rrow[data-id="${DECISION}"] .tag')`), null);

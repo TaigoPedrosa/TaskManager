@@ -20,7 +20,7 @@ const sections = (page) => texts(page, '#pbody .sect h3');
 test('the overview lists each answered decision with its answer and the owner note as Markdown', async () => {
   const page = await open([
     { id: 'decision-D1', question: 'Ship the `wave`?', option: 'go', label: 'Go now', note: 'After **the freeze**.', stage: 'claim' },
-    { id: 'decision-D2', question: 'Land now?', option: null, label: 'a custom answer', note: '', stage: 'landing' },
+    { id: 'decision-D2', question: 'Land now?', option: null, label: 'a custom answer', note: '', stage: 'merge' },
   ]);
   try {
     assert.ok((await sections(page)).some((t) => t.startsWith('Decisions')));
@@ -29,7 +29,7 @@ test('the overview lists each answered decision with its answer and the owner no
     assert.ok(first.includes('decision-D1') && first.includes('Go now') && first.includes('After the freeze.'));
     assert.equal(await page.eval(`document.querySelectorAll('#pbody .crow strong').length > 0`), true);
     const second = rows.find((t) => t.includes('Land now?'));
-    assert.ok(second.includes('decision-D2 · landing') && second.includes('a custom answer'));
+    assert.ok(second.includes('decision-D2 · merge') && second.includes('a custom answer'));
   } finally {
     await page.close();
   }

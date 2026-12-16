@@ -61,7 +61,7 @@ def test_a_land_job_is_sent_without_its_result_and_a_command_job_with_only_its_c
     jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     land = jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=NODE,
             repo="core",
             target="main",
@@ -104,7 +104,7 @@ def test_a_live_rebuild_keeps_a_land_job_without_its_result(root: Path) -> None:
     jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
     land = jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=NODE,
             repo="core",
             target="main",

@@ -71,8 +71,8 @@ def _build_conditioned(root: Path, ops: Operations) -> None:
     ops.update_node(child_alpha, repo="alpha")
     child_zeta = ops.add_task("Zeta", container, slug="Z")
     ops.update_node(child_zeta, repo="zeta")
-    _set_status(root, child_alpha, Status.COMPLETED)
-    _set_status(root, child_zeta, Status.COMPLETED)
+    _set_status(root, child_alpha, Status.DONE)
+    _set_status(root, child_zeta, Status.DONE)
     _set_status(root, container, Status.IMPLEMENTED)
 
     ConfigStore(root).set("repo_order", "[zeta, alpha]")

@@ -26,12 +26,19 @@ def test_a_reset_back_into_review_is_refused_on_a_node_that_was_reviewed(
     tmp_path: Path, to: Status, outcome: Outcome | None
 ) -> None:
     claims = make_estate(tmp_path)
-    add(claims, "T1", status=Status.LANDED, review_cycles=1)
+    add(
+        claims,
+        "T1",
+        status=Status.FIXED,
+        outcome=Outcome.REJECT,
+        fix_for=Outcome.REJECT,
+        review_cycles=1,
+    )
 
     with pytest.raises(OperationError, match="another review without a count"):
         claims.reset("T1", to, "review it again", outcome)
 
-    assert stored(claims, "T1").status == Status.LANDED
+    assert stored(claims, "T1").status == Status.FIXED
 
 
 def test_a_reset_back_into_review_is_accepted_on_a_node_never_reviewed(tmp_path: Path) -> None:

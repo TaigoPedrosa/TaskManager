@@ -25,6 +25,8 @@ from taskmanager.cli.main import main
 from taskmanager.core.status import IN_STEP
 from taskmanager.db import DatabaseManager, state_registry
 from taskmanager.db.state_registry import steps
+from taskmanager.db.strip import write_document
+from taskmanager.engine import config as config_module
 from taskmanager.engine.config import ConfigStore
 
 CURRENT = "state.db holds every state step: nothing to migrate"
@@ -422,11 +424,11 @@ def test_migrate_rerun_after_a_failed_config_write_rewrites_the_config(
     config.write_text(_CLAUDE_CONFIG, encoding="utf-8")
     monkeypatch.setattr(sys, "argv", ["tm", "db", "migrate", "-C", str(tmp_path)])
 
-    def full_disk(self: ConfigStore, flat: dict[str, Any]) -> None:
+    def full_disk(path: Path, document: dict[str, Any]) -> None:
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as failing, pytest.raises(OSError, match="No space left"):
-        failing.setattr(ConfigStore, "_write", full_disk)
+        failing.setattr(config_module, "write_document", full_disk)
         main()
 
     assert _user_version(state_db) == 9
@@ -493,7 +495,7 @@ def test_config_rewrite_reads_and_writes_under_the_config_lock(
     store = ConfigStore(tmp_path)
     held: list[bool] = []
     seen: list[str] = []
-    locked, read, write = ConfigStore._locked, ConfigStore.read, ConfigStore._write
+    locked, load = ConfigStore._locked, ConfigStore._load
 
     @contextmanager
     def spy_locked(self: ConfigStore) -> Iterator[None]:
@@ -502,17 +504,17 @@ def test_config_rewrite_reads_and_writes_under_the_config_lock(
             yield
             held.pop()
 
-    def spy_read(self: ConfigStore) -> dict[str, Any]:
+    def spy_load(self: ConfigStore) -> dict[str, Any]:
         seen.append(f"read locked={bool(held)}")
-        return read(self)
+        return load(self)
 
-    def spy_write(self: ConfigStore, flat: dict[str, Any]) -> None:
+    def spy_write(path: Path, document: dict[str, Any]) -> None:
         seen.append(f"write locked={bool(held)}")
-        write(self, flat)
+        write_document(path, document)
 
     monkeypatch.setattr(ConfigStore, "_locked", spy_locked)
-    monkeypatch.setattr(ConfigStore, "read", spy_read)
-    monkeypatch.setattr(ConfigStore, "_write", spy_write)
+    monkeypatch.setattr(ConfigStore, "_load", spy_load)
+    monkeypatch.setattr(config_module, "write_document", spy_write)
 
     assert store.claude_ids_as_tiers() == ["models.default", "models.merge", "models.strong"]
     assert seen == ["read locked=True", "write locked=True"]

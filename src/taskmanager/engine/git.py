@@ -171,10 +171,11 @@ def is_ancestor(repo: Path, a: str, b: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
 
 
-def has_commit_titled(repo: Path, ref: str, prefix: str) -> bool:
-    """True when a commit reachable from `ref` has a subject starting with `prefix`; a git error
-    reads as none."""
-    res = _git(repo, "log", "-1", "--format=%H", "--fixed-strings", f"--grep={prefix}", ref)
+def has_commit_titled(repo: Path, ref: str, *prefixes: str) -> bool:
+    """True when a commit reachable from `ref` has a subject starting with one of `prefixes`; a
+    git error reads as none."""
+    greps = [f"--grep={p}" for p in prefixes]
+    res = _git(repo, "log", "-1", "--format=%H", "--fixed-strings", *greps, ref)
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
@@ -340,9 +341,9 @@ def ls_remote(
     return (fields[0] if res.returncode == 0 and fields else ""), res
 
 
-def rev_list(repo: Path, span: str) -> list[str]:
-    """The commits `span` (`a..b`) names, newest first; empty on a git error."""
-    res = _git(repo, "rev-list", span)
+def rev_list(repo: Path, span: str, *options: str) -> list[str]:
+    """The commits `span` (`a..b`) names under `options`, newest first; empty on a git error."""
+    res = _git(repo, "rev-list", *options, span)
     return res.stdout.split() if res.returncode == 0 else []
 
 

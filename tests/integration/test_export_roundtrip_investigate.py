@@ -77,7 +77,7 @@ def test_export_writes_a_nodes_investigation_count_and_where_it_resumes(
     tasks = exported(tmp_path / "src", tmp_path / "e")
     assert (tasks[failed]["investigations"], tasks[failed]["resume_at"]) == (0, "REVIEWED")
     assert (tasks[again]["investigations"], tasks[again]["resume_at"]) == (2, None)
-    assert json.loads((tmp_path / "e" / "_format.json").read_text())["version"] == 8
+    assert json.loads((tmp_path / "e" / "_format.json").read_text())["version"] == 9
 
 
 def test_restore_keeps_a_nodes_investigation_count_and_where_it_resumes(

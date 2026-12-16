@@ -1,15 +1,15 @@
 // The Now view: the stage board with Waiting on you, and Ahead below it.
 // Scroll offsets and Ahead's size live here because a redraw replaces every node.
 const NW = { left: 0, tops: {}, aheadH: null, aheadCol: false, rowOpen: {}, shifted: null };
-const NW_COLS = [['waiting', 'Waiting on you'], ['implement', 'Implement'], ['review', 'Review'], ['fix', 'Fix'], ['merge', 'Merge'], ['landed', 'Landed']];
+const NW_COLS = [['waiting', 'Waiting on you'], ['implement', 'Implement'], ['review', 'Review'], ['fix', 'Fix'], ['merge', 'Merge'], ['done', 'Done']];
 const NW_NEAR_WAVES = 6;
-const NW_LANDED_MS = 86400000;
+const NW_DONE_MS = 86400000;
 const NW_GAP = 8;
 const NW_ROW_GAP = 6;
 const NW_PANEL_DEFAULT = 640;
 
 function nwStateOf(t, E) {
-  return t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'landed' ? 'landed' : '');
+  return t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'done' ? 'done' : '');
 }
 
 // The "Waiting on you" column and the tab icon's dot read this one set.
@@ -24,7 +24,7 @@ function waitingItems(E = store.estate) {
 
 function nwBoard(E) {
   const now = store.now();
-  const c = { waiting: waitingItems(E), implement: [], review: [], fix: [], merge: [], landed: [] };
+  const c = { waiting: waitingItems(E), implement: [], review: [], fix: [], merge: [], done: [] };
   for (const t of Object.values(E.nodes)) {
     const s = nwStateOf(t, E);
     if (s === 'held' || s === 'failed') continue;
@@ -32,12 +32,13 @@ function nwBoard(E) {
     else if (s.endsWith('investigate')) c.fix.push({ t, st: s });
     else if (s.startsWith('queued-')) c[s.slice(7)]?.push({ t, st: s });
     else if (s === 'merge' || s === 'wait-merge') c.merge.push({ t, st: s });
-    else if (s === 'landed') {
+    else if (s === 'done') {
+      if (t.parent && isDone(E.nodes[t.parent])) continue;
       const m = runsOf(t.id, E).filter((r) => r.step === 'merge' && r.e).pop();
-      if (m && now - m.e < NW_LANDED_MS) c.landed.push({ t, st: s, at: m.e });
+      if (m && now - m.e < NW_DONE_MS) c.done.push({ t, st: s, at: m.e });
     }
   }
-  c.landed.sort((a, b) => b.at - a.at);
+  c.done.sort((a, b) => b.at - a.at);
   return c;
 }
 
@@ -60,8 +61,8 @@ function nwCard(x, col, E, now) {
     l3 = `<span class="mono sec">lease silent</span><span class="grow"></span><button class="btn sm heldb" data-now="takeback" data-id="${esc(t.id)}">Take back</button>`;
   } else if (x.st === 'failed') {
     time = last ? pnDur(now - (last.e ?? last.s)) : '';
-    l3 = '<span class="mono sec">landing failed</span>';
-  } else if (x.st === 'landed') {
+    l3 = '<span class="mono sec">merge failed</span>';
+  } else if (x.st === 'done') {
     time = pnT(x.at);
     l3 = `<span class="mono sec trunc">${esc(specOf(t.id, E))}</span>`;
   } else if (x.st === 'wait-merge' || x.st.startsWith('queued-')) {
@@ -69,7 +70,7 @@ function nwCard(x, col, E, now) {
     l3 = '<span class="mono sec">queued</span>';
   } else if (x.st === 'merge') {
     time = pnDur(now - live.s);
-    l3 = `${runChip(live)}<span class="mono sec">landing</span>`;
+    l3 = `${runChip(live)}<span class="mono sec">merging</span>`;
   } else {
     time = pnDur(now - live.s);
     const n = rs.filter((r) => r.step === x.st).length;

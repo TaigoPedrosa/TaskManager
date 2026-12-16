@@ -1,4 +1,4 @@
-"""Starting landing and sync jobs, the step table, launching a runner and the job record."""
+"""Starting merge and sync jobs, the step table, launching a runner and the job record."""
 
 import logging
 import os
@@ -22,7 +22,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
-from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncPair
+from taskmanager.engine.claims import LIVE_JOBS, Claims, SyncUnit
 from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate, ProjectConfig
 from taskmanager.engine.cuts import CutOwner
@@ -30,6 +30,12 @@ from taskmanager.engine.operations import OperationError
 
 HEARTBEAT_SECONDS = 30
 LOCK_WAIT_SECONDS = 120
+# A merge job's steps: the merge tree, the checks on it, and the move of the target.
+MERGE_REF = "merge-ref"
+CHECKS = "checks"
+MERGE = "merge"
+# What a step that built nothing new hands the merge step: the target already holds the branch.
+PUSHED = "pushed"
 LIVE = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 # The states a landing ends in for good; `needs_agent` is a stop, and a resume carries on from it.
 TERMINAL = frozenset({JobState.SUCCEEDED, JobState.OWN_DEFECT, JobState.CONDITION_UNMET})
@@ -90,7 +96,7 @@ class Jobs:
         claims = Claims.open(root, actor=actor)
         return cls(root, claims.config, claims, CacheRepository(claims.nodes.db), claims.jobs)
 
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         """Only a merge claim lands a node: anything else would push code no review passed, with
         no lease holding the node while it lands."""
         node = self.claims.node(node_id)
@@ -107,25 +113,23 @@ class Jobs:
                 409,
             )
         if any(
-            j.kind == JobKind.LAND and j.state in LIVE_JOBS for j in self.jobs.for_node(node_id)
+            j.kind == JobKind.MERGE and j.state in LIVE_JOBS for j in self.jobs.for_node(node_id)
         ):
             raise OperationError(f"{node_id} is already landing", 409)
         repos = self.claims.repos_of(node_id)
         job = self._new_job(
-            JobKind.LAND, node_id, repos[0], self.claims.target_of(node_id, repos[0]), {}
+            JobKind.MERGE, node_id, repos[0], self.claims.target_of(node_id, repos[0]), {}
         )
         self._launch(job)
         return job.id
 
-    def start_sync(self, node_id: str, pairs: list[SyncPair]) -> str:
-        # The node's own branch goes last: it takes its base in after the bases above it caught up.
-        own = self.claims.own_sync_unit(node_id)
-        units = [*self.claims.sync_units(pairs), *([own] if own else [])]
+    def start_sync(self, node_id: str, units: list[SyncUnit]) -> str:
+        """One job merging each of `units` in turn, in the order the claim computed them."""
         if not units:
             raise OperationError(f"{node_id} needs no sync", 409)
         if not self.claims.hold_for_sync(node_id):
             raise OperationError(f"{node_id} is held: its sync was not started", 409)
-        source, target, repo = units[0]
+        source, target, repo, _ = units[0]
         job = self._new_job(
             JobKind.SYNC,
             node_id,
@@ -191,12 +195,7 @@ class Jobs:
             _logger.exception("job %s: parking its lease failed again", job.id)
 
     def _land(self, job: Job) -> JobState:
-        steps = {
-            "start": self._build,
-            "gate": self._gate,
-            "push": self._push,
-            "verify": self._verify,
-        }
+        steps = {MERGE_REF: self._build, CHECKS: self._gate, MERGE: self._merge_step}
         while True:
             assert job.step is not None, "a landing job always has a step"
             phase = JobPhase(step=job.step, started_at=self.clock())
@@ -213,6 +212,15 @@ class Jobs:
             if not self.jobs.update(job):
                 return self._state(job)
 
+    def _merge_step(self, job: Job) -> str | JobState:
+        """The move of the target and the success that ends the job: a branch the target already
+        holds has nothing to move."""
+        if not job.result.get("already_landed"):
+            moved = self._push(job)
+            if moved != PUSHED:
+                return moved
+        return self._verify(job)
+
     def _new_job(
         self, kind: JobKind, node_id: str, repo: str, target: str, result: dict[str, Any]
     ) -> Job:
@@ -224,10 +232,10 @@ class Jobs:
                 repo=repo,
                 target=target,
                 state=JobState.RUNNING,
-                step="start",
+                step=MERGE_REF if kind == JobKind.MERGE else "start",
                 result=result,
                 heartbeat=now,
-                started_at=now if kind == JobKind.LAND else None,
+                started_at=now if kind == JobKind.MERGE else None,
             )
         )
 
@@ -239,7 +247,7 @@ class Jobs:
         with log.open("ab") as out:
             # The child records its own pid: a write from here could overwrite its first step.
             subprocess.Popen(
-                [sys.executable, "-m", "taskmanager.engine.landing", "run", job.id]
+                [sys.executable, "-m", "taskmanager.engine.merge", "run", job.id]
                 + ["--root", str(self.root)],
                 cwd=self.root,
                 stdin=subprocess.DEVNULL,
@@ -271,7 +279,7 @@ class Jobs:
             while not stop.wait(HEARTBEAT_SECONDS):
                 try:
                     self.claims.heartbeat(job.node_id)
-                    if job.kind == JobKind.LAND:
+                    if job.kind == JobKind.MERGE:
                         job.heartbeat = self.clock()
                         self.jobs.beat(job.id, job.heartbeat)
                 except Exception:
@@ -336,7 +344,7 @@ class Jobs:
                 if part.seconds is None:
                     part.seconds = round((now - part.started_at).total_seconds(), 1)
             phase.ended_at, phase.outcome = now, state.value
-        if job.kind == JobKind.LAND and state in TERMINAL:
+        if job.kind == JobKind.MERGE and state in TERMINAL:
             job.ended_at = now
         job.state = state
         job.result.update(result)
@@ -380,7 +388,16 @@ class Jobs:
         return self.root / job.repo
 
     def _subject(self, job: Job) -> str:
-        return f"merge({job.node_id}): land {self.claims.branch_of(job.node_id)} on {job.target}"
+        return f"merge({job.node_id}): merge {self.claims.branch_of(job.node_id)} into {job.target}"
+
+    def _merged_titles(self, job: Job) -> tuple[str, str]:
+        """The subject prefixes of an earlier merge of the node's branch, in the wording of a merge
+        made after the rename and of one made before it; git keeps both."""
+        branch = self.claims.branch_of(job.node_id)
+        return (
+            f"merge({job.node_id}): merge {branch} into ",
+            f"merge({job.node_id}): land {branch} on ",
+        )
 
     def _worktree_path(self, job: Job, suffix: str = "") -> Path:
         name = f"{job.id}-{suffix}" if suffix else job.id

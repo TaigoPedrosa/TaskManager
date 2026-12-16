@@ -213,7 +213,7 @@ test('stateChip draws each state label verbatim and the Ready tone class on read
   const labels = {
     implement: 'Implement', review: 'Review', fix: 'Fix', merge: 'Merge', 'wait-merge': 'Queued', 'queued-implement': 'Queued',
     'queued-review': 'Queued', 'queued-fix': 'Queued', 'queued-merge': 'Queued', waiting: 'Waiting on you', held: 'Held',
-    failed: 'Failed', landed: 'Landed', ready: 'Ready', blocked: 'Blocked',
+    failed: 'Failed', done: 'Done', ready: 'Ready', blocked: 'Blocked',
   };
   for (const [state, label] of Object.entries(labels)) {
     const host = mount(run(`stateChip('${state}')`));

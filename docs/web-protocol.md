@@ -6,18 +6,25 @@ HTTP reads. This is the contract a client of that server builds against.
 
 ## The estate document
 
-`GET /api/estate` returns the whole estate as one document: `{meta, nodes, runs, decisions, landings}`.
+`GET /api/estate` returns the whole estate as one document: `{meta, nodes, runs, decisions, merges}`.
 `meta` holds `estate` (the project name), `now`, `wave` (the next wave), `total`, `slots` (the
 dispatch width the projection assumed), `specs` (spec ids, open ones first) and `hash`. `nodes` is
-keyed by id; `runs`, `decisions` and `landings` are lists. Every view of
+keyed by id; `runs`, `decisions` and `merges` are lists. Every view of
 the page is drawn from it (`src/taskmanager/web/estate.py`).
 
-`landings` holds one entry per landing job that started, from the hot and archive stores, sorted
+A decision carries `holds`, the nodes it holds, and `merge`, those of them whose merge alone it
+holds.
+
+`merges` holds one entry per merge job that started, from the hot and archive stores, sorted
 by `started_at` then `id`: `id`, `node`, `repo`, `target`, `state`, `started_at`, `ended_at`,
-`phases` (as a job's `phases` below) and `rows`, the verification runs the landing made, each
+`phases` (as a job's `phases` below) and `rows`, the verification runs the merge job made, each
 `{node, row_key, label, started_at, seconds, passed, timed_out}`. `label` is the verification
 type and target path of the node's current row with that `row_key`, or `""` when none matches. A
 phase or part boundary changes an entry, so it changes the estate's `hash`; a heartbeat does not.
+
+A container's `merge` is the wave its merge runs at, or null while a child has no wave. A task's
+body ends its `base_chain` on its spec's target branch, which the strip's last cell, `merge-target`
+(labelled Merge), shows.
 
 Each node carries `state`, the string `tm task get <id> --json` prints as `state` (`READY`,
 `BLOCKED_BY_TASK`, `AWAITING_DECISION`, `IMPLEMENTING`, ...), beside `status`, the stored one. It
@@ -28,7 +35,7 @@ holder), `children` (outside work holding every unfinished child of a plan or sp
 `overlap` (a started node in the same lock domain holds a key conflicting with one of this node's), `closes` (a READY task that starting
 the node would make wait, closing a wait cycle) or `released` (a started node whose hold on this node's key discovery let go to break a wait cycle; a third entry names the cycle, and the hold ends no wait). A step's wave is placed after the merge of each
 blocker, unless that wait would close a cycle; a file waiter (`overlap` or `closes`) is placed after
-the merge of the holder, since both land on one branch: a key held in another plan or spec holds
+the merge of the holder, since both merge onto one branch: a key held in another plan or spec holds
 nothing.
 
 A node carries `files`, one row per file its keys name (`declared_files`, `shared_files` and the
@@ -56,7 +63,7 @@ An event's `type` is one of:
 
 - `steps`: a step claimed, heartbeaten, closed, released, stopped or swept, and a node reopened,
   reset, deferred, abandoned, rolled up or restored.
-- `landings`: a landing that landed, parked, was handed over, stopped again or held, a branch
+- `merges`: a merge that merged, parked, was handed over, stopped again or held, a branch
   synced, and a flaky gate.
 - `decisions`: a decision raised, answered, reopened, withdrawn or linked.
 - `findings`: a finding filed, closed, disputed, reopened or ruled.
@@ -100,8 +107,8 @@ An update's items, each with an `op`:
 | `node` | `node` | a node entry that is new or changed |
 | `run` | `run` | a run that is new or changed |
 | `decision` | `decision` | a decision that is new or changed |
-| `landing` | `landing` | a landing entry that is new or changed |
-| `drop` | `kind`, `id` | a `node`, `run`, `decision` or `landing` that is gone |
+| `merge` | `merge` | a merge entry that is new or changed |
+| `drop` | `kind`, `id` | a `node`, `run`, `decision` or `merge` that is gone |
 | `meta` | `meta` | `meta` changed beyond `now` and `hash` |
 | `window` | `name`, `events`, `total` | a window re-read after its subscription changed |
 | `event` | `names`, `event` | a new event that falls inside the open windows in `names` |
@@ -136,13 +143,13 @@ and `section` ops of an update. Each part is replaced whole when it changes, exc
 which is sent one `section` op per key.
 
 - `node`: the node's fields: `id`, `kind`, `title`, `status`, `display`, the step fields (`phase`,
-  `review`, `fix`, `merge`, `outcome`, `verdict`, `branch`, `requires`, the landing and base
+  `review`, `fix`, `merge`, `outcome`, `verdict`, `branch`, `requires`, the merge and base
   chains), `priority`, `ordinal`, `target_repo`, `acceptable_models` and `frontmatter`, whose
   attachments carry `size_bytes`.
 - `display`: the node's displayed status, as the row of the estate document shows it.
 - `phase`: the step the node is in, or `null` for a decision.
 - `dependency_details`: each node this one depends on, with `id`, `title`, `kind`, `status`,
-  `finished` and `stage` (`claim` or `landing`), plus `inherited_from` for an edge of an ancestor
+  `finished` and `stage` (`claim` or `merge`), plus `inherited_from` for an edge of an ancestor
   and `migration_chain` for the holder of its repository's chain.
 - `dependent_details`: each node that depends on this one, in the same fields.
 - `sections`: each section as `key`, `header`, `content` and `ordinal`.
@@ -158,9 +165,10 @@ which is sent one `section` op per key.
   `option`, `label`, `note` and `stage`, once under the nearest owner that waited on it.
 - `steps`: each claimed step with `action`, `agent`, `route`, `model`, `harness`, `started`,
   `ended`, `outcome`, `to`, `round` and `items`, one item per record the step wrote.
-- `jobs`: every job the node ever ran, a landing, a sync or a command a step detached. A landing
-  carries `started_at`, `ended_at` (null until it ends for good) and `phases`: each run of a step
-  with its `step`, `started_at`, `ended_at`, `outcome` and `parts`, the timed pieces (`name`,
+- `jobs`: every job the node ever ran, a merge, a sync or a command a step detached, each with its
+  `kind`. A merge carries `started_at`, `ended_at` (null until it ends for good) and `phases`: each
+  run of a step (`merge-ref`, `checks` or `merge`) with its `step`, `started_at`, `ended_at`,
+  `outcome` and `parts`, the timed pieces (`name`,
   `started_at`, `seconds`, `ok`, `timed_out`, and `served` or `lock` where the part has one). A
   job stored before the record, a sync and a command carry no times and `phases` of `[]`.
 - `lease`: the holder's `agent_id` and `last_heartbeat`, or `null`.

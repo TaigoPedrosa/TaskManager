@@ -40,7 +40,7 @@ function stToolbar(E) {
 const stTile = (icon, label, value, graph = '', second = '') =>
   `<div class="tile"><div class="tl">${I(icon, 's14')}${label}</div><div class="tv">${value}</div>${second ? `<div class="t2">${second}</div>` : ''}<div class="tg">${graph}</div></div>`;
 
-// Landing times are ms and read to the second, since a landing runs minutes where a step runs hours.
+// Merge times are ms and read to the second, since a merge runs minutes where a step runs hours.
 function stDurS(ms) {
   if (ms === null) return '';
   const x = Math.round(ms / 1000);
@@ -83,9 +83,9 @@ function stTiles(F, days) {
   const outcomes = [...ended].sort((x, y) => order.indexOf(x.state) - order.indexOf(y.state)).map((l) => `<i style="flex:1 1 0;max-width:8px;min-width:0;height:8px;${ended.length > 40 ? 'box-shadow:inset -1px 0 #fff' : 'border-radius:2px'};background:${lkState(l.state)[3]}" data-tip="${esc(l.node)}\n${esc(lkState(l.state)[2])}"></i>`).join('');
   const parked = F.landParked.length ? `<span class="ic st-${lkState('needs_agent')[0]}" data-tip="${lkState('needs_agent')[2]}" style="gap:4px;align-items:center">${I(lkState('needs_agent')[1], 's12')}${F.landParked.length}</span>` : '';
   return [
-    stTile('plane-landing', LANDK.lab.landed, F.lands.length, days.map((d) => `<i style="flex:1;height:${((F.landDay[d] || 0) / maxLand) * 100}%;min-height:1px;background:${F.landDay[d] ? 'var(--done)' : 'var(--rule)'}"></i>`).join('')),
+    stTile('plane-landing', LANDK.lab.merged, F.lands.length, days.map((d) => `<i style="flex:1;height:${((F.landDay[d] || 0) / maxLand) * 100}%;min-height:1px;background:${F.landDay[d] ? 'var(--done)' : 'var(--rule)'}"></i>`).join('')),
     stTile('clock', LANDK.lab.lead + kinds, med !== null ? pnDur(med) : '—', stTicks(kept, med, Math.max(1, ...kept), 'var(--blue)')),
-    stTile('timer', LANDK.lab.time, F.landMed !== null ? stDurS(F.landMed) : '—', stTicks(times, F.landMed, Math.max(1, ...times), 'var(--s-land)'), F.gateMed !== null ? `${LANDK.lab.gate.toLowerCase()} ${stDurS(F.gateMed)}` : ''),
+    stTile('timer', LANDK.lab.time, F.landMed !== null ? stDurS(F.landMed) : '—', stTicks(times, F.landMed, Math.max(1, ...times), 'var(--s-merge-job)'), F.gateMed !== null ? `${LANDK.lab.gate.toLowerCase()} ${stDurS(F.gateMed)}` : ''),
     stTile('git-merge', LANDK.lab.count, ended.length ? `${succeeded.length} of ${ended.length}` : '—', `<span style="display:flex;width:100%;gap:${ended.length > 40 ? 0 : 2}px">${outcomes}</span>`, parked),
     stTile('play', 'Agent time', pnDur(F.agent), stStack(F.byStep, F.agent || 1)),
     stTile('git-fork', 'Parallelism', F.par ? `${F.par.toFixed(1)}×` : '—', `<span class="stack" style="width:100%;background:var(--rule);border-radius:4px"><i style="width:${Math.min(1, F.par / 4) * 100}%;background:var(--sec)"></i></span>`),
@@ -99,14 +99,14 @@ function stDayChart(F, days, steps) {
   const cols = days.map((d) => {
     const v = F.byDayStep[d] || {};
     const ld = F.landingMsDay[d] || 0;
-    return `<div class="c" data-tip="${stDayLabel(d)}\n${steps.map((k) => `${STEP_LABEL[k]} ${pnDur(v[k] || 0)}`).join('\n')}\n${stSegLab('land')} ${stDurA(ld)}"><span>${steps.filter((k) => v[k]).map((k) => `<i style="height:${(v[k] / maxDay) * 150}px;background:${stColour(k)}"></i>`).join('')}</span>${ld ? `<i class="ld" style="height:${Math.max(2, (ld / maxDay) * 150)}px"></i>` : ''}</div>`;
+    return `<div class="c" data-tip="${stDayLabel(d)}\n${steps.map((k) => `${STEP_LABEL[k]} ${pnDur(v[k] || 0)}`).join('\n')}\n${stSegLab('merge-job')} ${stDurA(ld)}"><span>${steps.filter((k) => v[k]).map((k) => `<i style="height:${(v[k] / maxDay) * 150}px;background:${stColour(k)}"></i>`).join('')}</span>${ld ? `<i class="ld" style="height:${Math.max(2, (ld / maxDay) * 150)}px"></i>` : ''}</div>`;
   }).join('');
-  return `<div class="chart"><h3>Agent time per day${stLegend([...steps, 'land'])}</h3><div class="vb pair">${cols}</div><div class="vx">${days.map((d) => `<span>${stDayLabel(d)}</span>`).join('')}</div></div>`;
+  return `<div class="chart"><h3>Agent time per day${stLegend([...steps, 'merge-job'])}</h3><div class="vb pair">${cols}</div><div class="vx">${days.map((d) => `<span>${stDayLabel(d)}</span>`).join('')}</div></div>`;
 }
 
 function stLeadChart(F, steps) {
   const maxL = Math.max(1, ...F.lead.map((x) => x.v));
-  const keys = [...steps, ...['tasks', 'land', 'wait'].filter((k) => F.lead.some((x) => x.segs.some((g) => g[0] === k)))];
+  const keys = [...steps, ...['tasks', 'merge-job', 'wait'].filter((k) => F.lead.some((x) => x.segs.some((g) => g[0] === k)))];
   const rows = F.lead.map((x) => `<div class="hb" style="grid-template-columns:16px minmax(0,220px) minmax(0,1fr) 64px" ${stOpen(x.id)} data-tip="${esc(x.id)}\n${x.segs.map(([k, v]) => `${stSegLab(k)} ${stDurA(v)}`).join('\n')}"><span class="ic sec" data-tip="${LANDK.kinds[x.kind][1]}">${I(LANDK.kinds[x.kind][0], 's14')}</span><span class="mono trunc">${esc(x.id)}</span><span class="stack" style="width:${(x.v / maxL) * 100}%">${x.segs.map(([k, v]) => `<i style="flex:${v} 0 0;background:${stColour(k)}"></i>`).join('')}</span><span class="v">${pnDur(x.v)}</span></div>`).join('');
   return `<div class="chart"><h3>${LANDK.lab.lead}${stLegend(keys)}</h3><div class="cbody">${rows || '<span class="sec">—</span>'}</div></div>`;
 }
@@ -135,7 +135,7 @@ function stSpecTable(E, F) {
     const sp = span(n, E);
     return `<tr class="click" ${stOpen(s)}><td><span class="spname">${SI(nodeState(n, E), 's14')}<span class="trunc">${esc(s)}</span></span></td><td>${stSegbar(t ? d / t : 0)}</td><td>${d} / ${t}</td><td>${at ? pnDur(at) : '—'}</td><td>${ll !== null ? pnDur(ll) : '—'}</td><td>${sp ? (sp[0] === sp[1] ? sp[0] : `${sp[0]}–${sp[1]}`) : '—'}</td></tr>`;
   }).join('');
-  return `<div class="chart"><h3>By spec</h3><table class="tbl"><colgroup><col style="width:30%"><col style="width:100px"><col><col><col><col></colgroup><tr><th></th><th></th><th>${LANDK.lab.landed}</th><th>Agent time</th><th>Lead time</th><th>Waves</th></tr>${rows}</table></div>`;
+  return `<div class="chart"><h3>By spec</h3><table class="tbl"><colgroup><col style="width:30%"><col style="width:100px"><col><col><col><col></colgroup><tr><th></th><th></th><th>${LANDK.lab.merged}</th><th>Agent time</th><th>Lead time</th><th>Waves</th></tr>${rows}</table></div>`;
 }
 
 function stHarnessTable(F) {
@@ -152,9 +152,9 @@ function stSideCharts(F, days, steps) {
   const maxT = Math.max(1, ...tiers.map((t) => F.byTier[t][0]));
   const maxW = Math.max(1, ...F.waits.map((w) => w.v));
   const decIcon = (d) => (d.state === 'open' ? 'waiting' : d.state === 'withdrawn' ? 'withdrawn' : 'done');
-  const landed = days.map((d) => `<div class="c" data-tip="${stDayLabel(d)}\n${F.landDay[d] || 0} landed">${F.landDay[d] ? `<i style="height:${(F.landDay[d] / maxLand) * 140}px;background:var(--done)"></i><b>${F.landDay[d]}</b>` : ''}</div>`).join('');
+  const landed = days.map((d) => `<div class="c" data-tip="${stDayLabel(d)}\n${F.landDay[d] || 0} merged">${F.landDay[d] ? `<i style="height:${(F.landDay[d] / maxLand) * 140}px;background:var(--done)"></i><b>${F.landDay[d]}</b>` : ''}</div>`).join('');
   return `<div class="chart"><h3>Where agent time goes</h3>${steps.map((k) => `<div class="hb" data-tip="${STEP_LABEL[k]}\n${pnDur(F.byStep[k][0])} over ${F.byStep[k][1]} steps"><span class="hlab">${SI(k, 's14', '')}${STEP_LABEL[k]}</span><span class="stack"><i style="width:${(F.byStep[k][0] / maxS) * 100}%;background:${stColour(k)}"></i></span><span class="v">${pnDur(F.byStep[k][0])}</span><span class="c">${F.byStep[k][1]}</span></div>`).join('')}</div>
-   <div class="chart"><h3>${LANDK.lab.landed} per day</h3><div class="vb">${landed}</div><div class="vx">${days.map((d) => `<span>${+d.slice(8)}</span>`).join('')}</div></div>
+   <div class="chart"><h3>${LANDK.lab.merged} per day</h3><div class="vb">${landed}</div><div class="vx">${days.map((d) => `<span>${+d.slice(8)}</span>`).join('')}</div></div>
    <div class="chart"><h3>Longest waits</h3><div class="cbody">${F.waits.map((w) => `<div class="hb" style="grid-template-columns:16px minmax(0,1fr) minmax(0,1fr) 64px" ${stOpen(w.d.id)} data-tip="${esc(w.d.question)}">${SI(decIcon(w.d), 's14', '')}<span class="mono trunc">${esc(w.d.slug)}</span><span class="stack"><i style="width:${(w.v / maxW) * 100}%;background:${w.d.state === 'open' ? 'var(--needs)' : 'var(--grey)'}"></i></span><span class="v">${pnDur(w.v)}</span></div>`).join('') || '<span class="sec">—</span>'}</div></div>
    <div class="chart"><h3>By tier</h3>${tiers.map((t) => `<div class="hb"><span class="hlab">${I(TIER_ICON[t], 's14')}${t}</span><span class="stack"><i style="width:${(F.byTier[t][0] / maxT) * 100}%;background:var(--sec)"></i></span><span class="v">${pnDur(F.byTier[t][0])}</span><span class="c">${F.byTier[t][1]}</span></div>`).join('') || '<span class="sec">—</span>'}</div>`;
 }
@@ -282,7 +282,7 @@ const STATS_CSS = `
 .vb.pair .c{flex-direction:row;align-items:flex-end;justify-content:center;gap:3px}
 .vb.pair .c>span{display:flex;flex-direction:column-reverse;gap:2px;width:min(26px,60%)}
 .vb.pair .c>span i{width:100%}.vb.pair .c>span i:last-of-type{border-radius:4px 4px 0 0}
-.vb.pair .c>i.ld{width:min(10px,22%);border-radius:3px 3px 0 0;background:var(--s-land)}
+.vb.pair .c>i.ld{width:min(10px,22%);border-radius:3px 3px 0 0;background:var(--s-merge-job)}
 .tbl th.sticky{position:sticky;top:0;background:#fff;z-index:1}
 .tbl td.r,.tbl th.r{text-align:right}
 .segs.bar i{width:4px;height:10px}.segs i.g{background:var(--done)}

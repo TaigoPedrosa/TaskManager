@@ -35,7 +35,7 @@ HOMES = {
         "Blocker",
         "DecisionSpec",
         "LIVE_JOBS",
-        "LandingJobs",
+        "MergeJobs",
         "SyncPair",
         "UnknownHarness",
         "_FAILED_BECAUSE",

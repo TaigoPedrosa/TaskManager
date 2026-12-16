@@ -293,7 +293,8 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Rolled up to IMPLEMENTED",
         [],
     ),
-    ("rollup", {"to": "COMPLETED"}, EventType.STEPS, IconState.DONE, "Rolled up to COMPLETED", []),
+    ("rollup", {"to": "DONE"}, EventType.STEPS, IconState.DONE, "Rolled up to DONE", []),
+    ("rollup", {"to": "DONE"}, EventType.STEPS, IconState.DONE, "Rolled up to DONE", []),
     ("rollup", {"to": "LANDED"}, EventType.STEPS, IconState.DONE, "Rolled up to LANDED", []),
     (
         "rollup",
@@ -303,45 +304,53 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Rolled up to IMPLEMENTING",
         [],
     ),
-    ("restore", {"to": "COMPLETED"}, EventType.STEPS, IconState.DONE, "Restored as COMPLETED", []),
-    ("job land", {"event": "landed"}, EventType.LANDINGS, IconState.LANDED, "Landed", []),
+    ("restore", {"to": "DONE"}, EventType.STEPS, IconState.DONE, "Restored as DONE", []),
     (
-        "job land",
+        "db migrate",
+        {"from": "LANDED", "to": "DONE", "owed": "review"},
+        EventType.STEPS,
+        IconState.DONE,
+        "Upgraded from LANDED to DONE",
+        ["Its review is owed."],
+    ),
+    ("job merge", {"event": "merged"}, EventType.MERGES, IconState.DONE, "Merged", []),
+    (
+        "job merge",
         {"event": "own_defect"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.FAILED,
-        "Landing failed on its own defect",
+        "Merge failed on its own defect",
         [],
     ),
     (
-        "job land",
+        "job merge",
         {"event": "release_blocked"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.HELD,
-        "Landing held, release blocked",
+        "Merge held, release blocked",
         [],
     ),
-    ("job land", {"event": "expired"}, EventType.LANDINGS, IconState.HELD, "Landing expired", []),
+    ("job merge", {"event": "expired"}, EventType.MERGES, IconState.HELD, "Merge expired", []),
     (
         "job handover",
         {"job": 3, "agent": "m1"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.MERGE,
-        "Landing handed over",
+        "Merge handed over",
         ["Taken by `m1`."],
     ),
     (
         "job parked",
         {"job": 3, "reason": "gate red"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.HELD,
-        "Landing parked",
+        "Merge parked",
         ["gate red"],
     ),
     (
         "gate flaky",
         {"job": 3, "repo": "api", "ids": ["tests/test_a.py::test_x", "GATE mypy"]},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.NOTE,
         "Gate flaky: 2 tests passed on rerun",
         ["`tests/test_a.py::test_x`", "`GATE mypy`"],
@@ -349,23 +358,23 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
     (
         "job stopped again",
         {"step_failures": 2},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.HELD,
-        "Landing stopped again, 2 step failures",
+        "Merge stopped again, 2 step failures",
         [],
     ),
     (
         "job stopped again",
         {"event": "release", "to": "FAILED"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.FAILED,
-        "Landing stopped again, released",
+        "Merge stopped again, released",
         [],
     ),
     (
         "push on red",
         {"job": 3, "tip_failing": ["t::a"], "base_failing": ["t::a", "t::b"], "agent": "wf"},
-        EventType.LANDINGS,
+        EventType.MERGES,
         IconState.MERGE,
         "Pushed on red: 2 failures on the target",
         ["`t::a`"],
@@ -378,7 +387,26 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Claim refused",
         ["no lease"],
     ),
-    ("job sync", {"state": "succeeded"}, EventType.LANDINGS, IconState.DONE, "Branch synced", []),
+    ("job sync", {"state": "succeeded"}, EventType.MERGES, IconState.DONE, "Branch synced", []),
+    (
+        "job sync",
+        {
+            "state": "succeeded",
+            "units": [
+                {"kind": "dependency", "source": "origin/main", "branch": "tm/P", "repo": "api"},
+                {"kind": "own-branch", "source": "tm/P", "branch": "tm/X", "repo": "api"},
+                {"kind": "own-target", "source": "origin/main", "branch": "tm/S", "repo": "web"},
+            ],
+        },
+        EventType.MERGES,
+        IconState.DONE,
+        "Branch synced",
+        [
+            "Dependency: `origin/main` into `tm/P` in api.",
+            "Own base: `tm/P` into `tm/X` in api.",
+            "Own target: `origin/main` into `tm/S` in web.",
+        ],
+    ),
     (
         "decision_add",
         {"question": "Which?"},
@@ -803,7 +831,7 @@ class Estate:
         self.assets = root / ".taskmanager" / "assets"
 
     def add(self, node_id: str, kind: NodeKind = NodeKind.TASK, parent: str | None = None) -> None:
-        status = Status.COMPLETED if kind != NodeKind.DECISION else "OPEN"
+        status = Status.DONE if kind != NodeKind.DECISION else "OPEN"
         self.nodes.save_node(
             Node.model_validate(
                 {

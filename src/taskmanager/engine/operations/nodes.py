@@ -30,7 +30,7 @@ from taskmanager.db.runtime_repo import describe_conflicts, lock_row
 from taskmanager.engine.operations.core import (
     OperationError,
     OperationsCore,
-    _land_on,
+    _merge_on,
     check_slug,
     child_defaults,
     parse_merge,
@@ -68,7 +68,7 @@ class NodeWrites(OperationsCore):
         order: int = 0,
         review: bool = True,
         fix: bool = True,
-        land_on: str | None = None,
+        merge_on: str | None = None,
     ) -> str:
         self._validate_priority(priority)
         if slug:
@@ -87,7 +87,7 @@ class NodeWrites(OperationsCore):
                 review=review,
                 fix=fix,
                 merge=Merge.SPEC,
-                frontmatter=_land_on(land_on),
+                frontmatter=_merge_on(merge_on),
             )
             self._refuse_fix_without_review(node)
             self.node_repo.save_node(node)
@@ -100,7 +100,7 @@ class NodeWrites(OperationsCore):
                 "ordinal": order,
                 "review": review,
                 "fix": fix,
-                **_land_on(land_on),
+                **_merge_on(merge_on),
             },
         )
         return spec_id
@@ -115,7 +115,7 @@ class NodeWrites(OperationsCore):
         review: bool | None = None,
         fix: bool | None = None,
         merge: str | None = None,
-        land_on: str | None = None,
+        merge_on: str | None = None,
     ) -> str:
         self._validate_priority(priority)
         parent = self.node_repo.get_node(spec)
@@ -138,7 +138,7 @@ class NodeWrites(OperationsCore):
                     priority=priority,
                     ordinal=order,
                     status=Status.READY,
-                    frontmatter=_land_on(land_on),
+                    frontmatter=_merge_on(merge_on),
                 ),
                 self._reviewed_parent(parent),
                 config=self.rules(),
@@ -195,6 +195,9 @@ class NodeWrites(OperationsCore):
             check_slug(slug)
         parsed_merge = None if merge is None else parse_merge(merge)
         checked_keys(frontmatter or {}, ())
+        for key in frontmatter or {}:
+            if (retired := retired_key_refusal(key)) is not None:
+                raise OperationError(retired, 400)
         touched: set[str] = set()
         with self._checked(touched):
             task_id = self._new_id(f"{plan}-{slug}" if slug else None, f"{plan}-T")
@@ -249,7 +252,7 @@ class NodeWrites(OperationsCore):
         fix: bool | None = None,
         merge: str | None = None,
         requires: list[str] | None = None,
-        land_order: list[str] | None = None,
+        merge_order: list[str] | None = None,
         recut: Callable[[list[str]], Callable[[], None]] | None = None,
         token: str | None = None,
     ) -> dict[str, Any]:
@@ -310,15 +313,15 @@ class NodeWrites(OperationsCore):
             if requires is not None:
                 node.requires = requires
                 changed["requires"] = requires
-            if land_order is not None:
+            if merge_order is not None:
                 if node.kind not in CONTAINERS:
                     raise OperationError(
-                        "land_order orders a plan's or a spec's repositories; a task lands in its "
+                        "merge_order orders a plan's or a spec's repositories; a task lands in its "
                         "one target_repo",
                         400,
                     )
-                node.land_order = land_order
-                changed["land_order"] = land_order
+                node.merge_order = merge_order
+                changed["merge_order"] = merge_order
             if not changed:
                 raise OperationError("nothing to update", 400)
             self._refuse_fix_without_review(node)

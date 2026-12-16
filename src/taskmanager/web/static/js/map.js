@@ -3,7 +3,7 @@ const MAP_TOP = 64;
 const MAP_GUT = 64;
 const MAP_LANE = 112;
 const MAP_BW = 104;
-const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['stuck', 'No wave'], ['landed', 'Landed']];
+const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['stuck', 'No wave'], ['done', 'Done']];
 
 // The view's own state outlives a redraw: `f` maps a filter key (`sp:`, `pl:`, `st:` plus a value)
 // to true, `open` the landed specs shown expanded, `scroll` the map's [left, top].
@@ -11,10 +11,10 @@ const MAP = { depth: 'tasks', open: {}, f: {}, scroll: null };
 
 const mapBucket = (s) => (MDL_RUNNING.includes(s) || s.startsWith('queued') ? 'running' : s);
 // The outline class of a node that blocks the selected task, by the kind of block; with a
-// decision selected, of each node it holds, a landing it holds alone drawn as a landing edge.
+// decision selected, of each node it holds, a merge it holds alone drawn as a merge edge.
 const mapBlk = (id, E) => {
   const dec = E.decisions.find((d) => d.id === route.item);
-  if (dec) return dec.holds.includes(id) ? ` bk bk-${dec.landing.includes(id) ? 'landing' : 'edge'}` : '';
+  if (dec) return dec.holds.includes(id) ? ` bk bk-${dec.merge.includes(id) ? 'merge' : 'edge'}` : '';
   const hit = (E.nodes[route.item]?.blocked_by || []).find(([b]) => b === id);
   return hit ? ` bk bk-${hit[1]}` : '';
 };
@@ -37,9 +37,9 @@ function mapColumns(E) {
   let x = MAP_GUT + 16;
   for (const s of E.meta.specs.filter((id) => !fsp.length || fsp.includes(id))) {
     const sn = E.nodes[s];
-    const done = sn.archived || nodeState(sn, E) === 'landed';
+    const done = sn.archived || nodeState(sn, E) === 'done';
     if (done && !MAP.open[s]) {
-      if ((!fst.length || fst.includes('landed')) && (!fpl.length || sn.children.some((c) => fpl.includes(c)))) {
+      if ((!fst.length || fst.includes('done')) && (!fpl.length || sn.children.some((c) => fpl.includes(c)))) {
         cols.push({ spec: sn, collapsed: true, x, w: 132 });
         x += 148;
       }
@@ -81,7 +81,7 @@ const mapClear = `<div class="empty">${I('funnel', 's20')}<span>Nothing matches 
 function mapHead(c, E) {
   if (c.collapsed) {
     const [d, t] = progress(c.spec, E);
-    return `<button class="mapcard tint-landed${mapBlk(c.spec.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI('landed', 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
+    return `<button class="mapcard tint-done${mapBlk(c.spec.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI('done', 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
   }
   const g = c.g;
   const [d, t] = progress(g, E);
@@ -98,13 +98,13 @@ function mapBody(c, E) {
   const NOWW = E.meta.wave;
   const [a] = mapSpan(g, E);
   let out = '';
-  if (g.land) {
-    out += `<div class="mapland" style="left:${c.x}px;top:${MAP_TOP + (g.land - 1) * MAP_RH}px;width:${c.w}px" data-tip="lands at wave ${g.land}">${I('plane-landing', 's14')}<span class="mono">${g.land}</span></div>`;
+  if (g.merge) {
+    out += `<div class="mapmerge" style="left:${c.x}px;top:${MAP_TOP + (g.merge - 1) * MAP_RH}px;width:${c.w}px" data-tip="merges at wave ${g.merge}">${I('plane-landing', 's14')}<span class="mono">${g.merge}</span></div>`;
   }
   if (MAP.depth === 'plans') {
     const st = stateKey(nodeState(g, E));
-    const land = g.land ?? a;
-    out += `<button class="blk tint-${st}${route.item === g.id ? ' sel' : ''}" style="left:${c.x}px;top:${MAP_TOP + (a - 1) * MAP_RH + 2}px;width:${c.w}px;height:${Math.max(1, land - a) * MAP_RH - 4}px" data-act="open" data-id="${esc(g.id)}" aria-label="${esc(g.id)}"></button>`;
+    const end = g.merge ?? a;
+    out += `<button class="blk tint-${st}${route.item === g.id ? ' sel' : ''}" style="left:${c.x}px;top:${MAP_TOP + (a - 1) * MAP_RH + 2}px;width:${c.w}px;height:${Math.max(1, end - a) * MAP_RH - 4}px" data-act="open" data-id="${esc(g.id)}" aria-label="${esc(g.id)}"></button>`;
     const byWave = {};
     c.ts.forEach((t) => {
       if (stuckSched(t)) return;
@@ -280,8 +280,8 @@ const MAP_CSS = `
 .mapcard{position:absolute;top:8px;height:50px;border:1px solid var(--border);border-radius:6px;padding:6px 8px}
 .mapcardid{display:flex;gap:6px;align-items:center}
 .mapcard>.sec{display:block;margin-top:2px}
-.mapland{position:absolute;height:${MAP_RH}px;border-top:2px solid var(--done);display:flex;align-items:center;justify-content:flex-end;gap:4px;padding-right:4px;color:var(--done);z-index:1}
-.mapland .mono{font-size:11px}
+.mapmerge{position:absolute;height:${MAP_RH}px;border-top:2px solid var(--done);display:flex;align-items:center;justify-content:flex-end;gap:4px;padding-right:4px;color:var(--done);z-index:1}
+.mapmerge .mono{font-size:11px}
 .mapwave{position:absolute;display:flex;gap:3px;pointer-events:none}
 .blk{position:absolute;display:block;padding:0;border-radius:6px;border:1px solid rgba(27,31,35,.08);overflow:hidden;cursor:pointer}
 .blk:hover{border-color:rgba(27,31,35,.35)}
@@ -291,13 +291,13 @@ const MAP_CSS = `
 .bk-overlap{outline:2px dotted var(--needs)}
 .bk-children{outline:2px dashed var(--needs)}
 .bk-chain{outline:2px dashed var(--held)}
-.bk-landing{outline:3px double var(--needs)}
+.bk-merge{outline:3px double var(--needs)}
 .bk-released{outline:2px dotted var(--red)}
 .bk-closes{outline:2px solid var(--red);box-shadow:0 0 0 4px var(--bg),0 0 0 6px var(--red)}
 .mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}
-.tint-landed{background:#E9F5EE}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
+.tint-done{background:#E9F5EE}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
 .tint-held{background:#F3EEFB}.tint-stuck{background:repeating-linear-gradient(135deg,#fff 0 6px,#FCEDEC 6px 12px);border-color:var(--red)}.tint-waiting{background:#FDF1EA}.tint-fix{background:#FBF1E6}.tint-failed{background:#FCEDEC}.tint-blocked,.tint-ready,.tint-queued{background:#fff;border-color:var(--border)}
 `;
 if (document.head) {

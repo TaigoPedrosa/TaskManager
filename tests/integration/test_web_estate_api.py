@@ -49,7 +49,7 @@ def add_spec(db: DatabaseManager, spec_id: str, status: Status, completed_at: ob
             actor_id="tm",
             command="rollup",
             target_id=spec_id,
-            payload={"from": "READY", "to": "COMPLETED"},
+            payload={"from": "READY", "to": "DONE"},
         )
     )
 
@@ -60,7 +60,7 @@ def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> P
     shutil.copytree(estate_template, root, symlinks=True)
     with DatabaseManager(root / ".taskmanager") as db:
         add_spec(db, "LIVE", Status.READY, START)
-        add_spec(db, "OLD", Status.COMPLETED, START - 4 * DAY)
+        add_spec(db, "OLD", Status.DONE, START - 4 * DAY)
     tm(root, "spec", "archive", "OLD")
     for slug in ("again", "never", "old"):
         tm(

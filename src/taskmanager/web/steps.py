@@ -61,7 +61,7 @@ def steps_of(events: Sequence[LedgerEvent], store: str = "h") -> list[dict[str, 
         else:
             step["ended"] = e.timestamp.isoformat()
             step["end_id"] = f"{store}{e.id}"
-            step["outcome"] = payload.get("event")
+            step["outcome"] = payload.get("event") or None
             step["to"] = payload["to"]
             if step["outcome"] in _VERDICTS:
                 rounds += 1

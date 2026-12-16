@@ -5,9 +5,9 @@ import pytest
 from taskmanager.core.status import ON_TARGET, DecisionStatus, Merge, Status
 from taskmanager.engine.chains import (
     base_chain,
-    landing_chain,
     landing_target,
     meeting,
+    merge_chain,
     satisfied,
     sync_pairs,
 )
@@ -100,7 +100,7 @@ def test_base_chain_lists_the_branches_a_node_builds_on_nearest_first(
 def test_landing_chain_follows_the_code_up_to_the_node_that_lands_on_its_target(
     node: str, chain: list[str]
 ) -> None:
-    assert landing_chain(Tree(), node) == chain
+    assert merge_chain(Tree(), node) == chain
 
 
 @pytest.mark.parametrize(
@@ -128,16 +128,14 @@ def test_a_dependency_meets_the_dependent_where_its_code_reaches_a_base_branch(
 @pytest.mark.parametrize(
     ("x", "y", "statuses", "expected"),
     [
-        ("T2", "T1", {"T1": Status.COMPLETED}, True),
+        ("T2", "T1", {"T1": Status.DONE}, True),
         ("T2", "T1", {"T1": Status.MERGING}, False),
-        ("M", "T1", {"T1": Status.COMPLETED, "P": Status.COMPLETED}, False),
-        ("M", "T1", {"T1": Status.COMPLETED, "P": Status.COMPLETED, "S": Status.COMPLETED}, True),
-        ("G", "T1", {"T1": Status.COMPLETED, "P": Status.COMPLETED}, False),
-        ("T1", "M", {"M": Status.COMPLETED}, True),
+        ("M", "T1", {"T1": Status.DONE, "P": Status.DONE}, False),
+        ("M", "T1", {"T1": Status.DONE, "P": Status.DONE, "S": Status.DONE}, True),
+        ("G", "T1", {"T1": Status.DONE, "P": Status.DONE}, False),
+        ("T1", "M", {"M": Status.DONE}, True),
         ("T1", "M", {"M": Status.REVIEWED}, False),
-        ("U", "T1", {"S": Status.COMPLETED}, True),
-        ("M", "T1", {"T1": Status.COMPLETED, "P": Status.COMPLETED, "S": Status.LANDED}, True),
-        ("U", "T1", {"S": Status.LANDED}, True),
+        ("U", "T1", {"S": Status.DONE}, True),
         ("U", "T1", {"S": Status.MERGING}, False),
         ("T2", "T1", {"T1": Status.SUPERSEDED}, True),
         ("M", "T1", {"T1": Status.SUPERSEDED}, True),

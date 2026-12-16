@@ -31,7 +31,7 @@ def _landed_container(kind: NodeKind, on_target: bool) -> models.Node:
         id="C",
         kind=kind,
         title="C",
-        status=Status.LANDED if on_target else Status.READY,
+        status=Status.DONE if on_target else Status.READY,
     )
 
 

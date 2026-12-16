@@ -34,7 +34,7 @@ _EVENT_OF: dict[Action, Event] = {
     Action.FIX: Event.COMPLETE,
     Action.INVESTIGATE: Event.COMPLETE,
     Action.REVIEW: Event.APPROVE,
-    Action.MERGE: Event.LANDED,
+    Action.MERGE: Event.MERGED,
 }
 _ACTION_OF_STATUS: dict[Status, Action] = {
     Status.IMPLEMENTING: Action.IMPLEMENT,

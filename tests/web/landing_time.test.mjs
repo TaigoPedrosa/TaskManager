@@ -41,16 +41,16 @@ test('the Landed, Landing time and Landings tiles show the figures of the landin
   const data = landingEstate('default');
   const page = await openStats(data);
   try {
-    const landed = data.estate.runs.filter((r) => r.step === 'merge' && r.outcome === 'landed').length;
-    assert.equal((await tile(page, 'Landed')).v, String(landed));
-    const time = await tile(page, 'Landing time');
+    const landed = data.estate.runs.filter((r) => r.step === 'merge' && r.outcome === 'merged').length;
+    assert.equal((await tile(page, 'Merged')).v, String(landed));
+    const time = await tile(page, 'Merge time');
     assert.equal(time.v, await dur(page, fixture.expect.active));
     assert.equal(time.t2, `gate ${await dur(page, fixture.expect.gate)}`);
-    const ended = data.estate.landings.filter((l) => l.ended_at);
+    const ended = data.estate.merges.filter((l) => l.ended_at);
     const won = ended.filter((l) => l.state === 'succeeded').length;
-    const landings = await tile(page, 'Landings');
+    const landings = await tile(page, 'Merges');
     assert.equal(landings.v, `${won} of ${ended.length}`);
-    assert.equal(landings.t2.trim(), String(data.estate.landings.filter((l) => !l.ended_at).length));
+    assert.equal(landings.t2.trim(), String(data.estate.merges.filter((l) => !l.ended_at).length));
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();
@@ -63,7 +63,7 @@ test('the day chart draws a landing bar beside the agent stack on each day that 
   try {
     assert.ok(await page.eval(`${chartOf('Agent time per day')}.querySelectorAll('.vb.pair .c > i.ld').length`) > 0);
     assert.equal(await page.eval(`getComputedStyle(${q('.vb.pair .c > i.ld')}).backgroundColor`), 'rgb(74, 93, 115)');
-    assert.ok((await texts(page, `.chart .lg`)).some((t) => t.endsWith('Land')));
+    assert.ok((await texts(page, `.chart .lg`)).some((t) => t.endsWith('Merge job')));
   } finally {
     await page.close();
   }
@@ -78,7 +78,7 @@ test('the day chart draws a landing bar beside the agent stack on each day that 
 test('Slowest landings draws each state with its icon, the parked and expired landings among them', async () => {
   const page = await openStats(landingEstate('default'));
   try {
-    const rows = await page.eval(`[...${chartOf('Slowest landings')}.querySelectorAll('.hb')].map((r) => [r.dataset.id, r.querySelector('.ic').dataset.tip])`);
+    const rows = await page.eval(`[...${chartOf('Slowest merges')}.querySelectorAll('.hb')].map((r) => [r.dataset.id, r.querySelector('.ic').dataset.tip])`);
     assert.deepEqual([...new Set(rows.map((r) => r[1]))].sort(), ['expired', 'own defect', 'parked', 'succeeded']);
     assert.equal(rows.find((r) => r[1] === 'parked')[0], 'S1-P1-merging');
     assert.equal(rows.find((r) => r[1] === 'expired')[0], 'S1-P1-queued');
@@ -93,11 +93,11 @@ test('Slowest checks lists the verification rows the landings ran with their run
   const page = await openStats(data);
   try {
     const rows = await page.eval(`[...${chartOf('Slowest checks')}.querySelectorAll('tr.click')].map((r) => [...r.children].map((c) => c.textContent.trim()))`);
-    const nodes = [...new Set(data.estate.landings.filter((l) => l.rows.length).map((l) => l.node))].sort();
+    const nodes = [...new Set(data.estate.merges.filter((l) => l.rows.length).map((l) => l.node))].sort();
     assert.deepEqual(rows.map((r) => r[1]).sort(), nodes);
     const label = fixture.landing.rows[0].label;
     assert.ok(rows.every((r) => r[0] === label));
-    const failing = data.estate.landings.filter((l) => l.rows.some((w) => !w.passed)).map((l) => l.node);
+    const failing = data.estate.merges.filter((l) => l.rows.some((w) => !w.passed)).map((l) => l.node);
     assert.deepEqual(rows.filter((r) => r[4] !== '0').map((r) => r[1]), [...new Set(failing)]);
   } finally {
     await page.close();
@@ -148,7 +148,7 @@ const page_figures = (page) => page.eval(`${qa('#pbody .job .jf > span')}.map((s
 
 test('a timeline merge bar draws a band per phase and per parked stretch of its landing', async () => {
   const data = landingEstate('default');
-  const landing = data.estate.landings.find((l) => l.node === 'S1-P3-t');
+  const landing = data.estate.merges.find((l) => l.node === 'S1-P3-t');
   const page = await openTimeline(data);
   try {
     const bar = '.sp[aria-label="S1-P3-t Merge"]';

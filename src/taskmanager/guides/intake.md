@@ -1,6 +1,6 @@
 # Taking in outside work
 
-For the agent turning a request from outside tm (a ticket, an issue, a message) or a defect report against work that already landed into specs, tasks and decisions, so nothing that changes the plan lives only in chat.
+For the agent turning a request from outside tm (a ticket, an issue, a message) or a defect report against work that already merged into specs, tasks and decisions, so nothing that changes the plan lives only in chat.
 
 tm reads no tracker. Whatever the source is, its words enter the estate as an attachment, or verbatim in the spec's `source` section when `taskmanager:init` starts the work, and everything tm acts on is a node, a section or a decision.
 
@@ -27,26 +27,26 @@ tm attach <spec-id> <file> --source <uri> --caption "<what it is>"
 
 ## 3. A defect against completed work
 
-A node that is `COMPLETED` has landed. Never reset it, and never reopen a landed task: the defect is new work. When that work belongs under a `COMPLETED` spec or plan, `tm task reopen` on that container takes it; the landed task stays as it is.
+A node that is `DONE` has merged. Never reset it, and never reopen a merged task: the defect is new work. When that work belongs under a `DONE` spec or plan, `tm task reopen` on that container takes it; the merged task stays as it is.
 
 A finished spec is archived on its own after a while. Read an archived node with `tm render <id> --archived`, and run `tm spec unarchive <spec-id>` before attaching to it or writing under it.
 
 1. **Attach the evidence first.** Screenshots, logs and links to a running system can expire. `tm attach <node-id> <file> --source <uri>` onto the completed node, before anything else.
-2. **Read the code that ran.** Find the build or commit the reporter actually used and read the code there, not on the branch or the target's tip. A task's `:merge` entry names the branch it landed on its container; the commit on the target is the `squash: <repo> <sha>` line in the container's `:merge`.
+2. **Read the code that ran.** Find the build or commit the reporter actually used and read the code there, not on the branch or the target's tip. A task's `:merge` entry names the branch it merged onto its container; the commit on the target is the `squash: <repo> <sha>` line in the container's `:merge`.
 3. **Treat the reporter's attribution as a hypothesis.** Who or what the report blames is a lead to check, not a finding.
 4. **Group the points.** Points that name the same ids, screens or records are one defect until the code says otherwise.
 5. **Triage every point into exactly one class:**
 
 | Class | What tm gets |
 |:--|:--|
-| this work's defect | a new task whose `context` names the completed node and its landing merge, with a test that fails before the fix |
+| this work's defect | a new task whose `context` names the completed node and its merge commit, with a test that fails before the fix |
 | another node's defect | a task under that node's spec, or a decision when its owner must rule |
-| pre-existing, not caused by any landed node | its own node, independent of the report |
+| pre-existing, not caused by any merged node | its own node, independent of the report |
 | by design | a decision quoting the ruling it follows; no code |
 | environment or data | a line in your report to whoever sent you; no node |
 | cannot reproduce | a line naming what is missing to reproduce it; no node until it arrives |
 
-6. **Scope nobody tested is not a pass.** A caveat that some path, platform or data set was never exercised becomes a node that exercises it, or a condition the landing waits on.
+6. **Scope nobody tested is not a pass.** A caveat that some path, platform or data set was never exercised becomes a node that exercises it, or a condition the merge waits on.
 
 Every point ends as a node, a decision, or a line in your report. None ends as a chat message.
 

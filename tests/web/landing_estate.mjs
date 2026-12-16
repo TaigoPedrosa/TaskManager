@@ -42,14 +42,14 @@ export function landingEstate(variant = 'default') {
   const runs = [
     work('S1-P1-landed', 'implement', a(30), a(29), 'complete'),
     work('S1-P1-landed', 'review', a(28.5), a(28), 'approve'),
-    merge('S1-P1-landed', 1, a(27) - MIN, a(27) + 11 * MIN, 'landed'),
+    merge('S1-P1-landed', 1, a(27) - MIN, a(27) + 11 * MIN, 'merged'),
     work('S2-P-t', 'implement', a(22), a(21), 'complete'),
     merge('S2-P-t', 1, a(20) - MIN, a(20) + 11 * MIN, 'own_defect'),
-    merge('S2-P-t', 2, a(19) - MIN, a(19) + 11 * MIN, 'landed'),
-    merge('S2-P', 1, a(17) - MIN, a(17) + 11 * MIN, 'landed'),
-    merge('S2', 1, a(10) - MIN, a(10) + 11 * MIN, 'landed'),
+    merge('S2-P-t', 2, a(19) - MIN, a(19) + 11 * MIN, 'merged'),
+    merge('S2-P', 1, a(17) - MIN, a(17) + 11 * MIN, 'merged'),
+    merge('S2', 1, a(10) - MIN, a(10) + 11 * MIN, 'merged'),
     work('S1-P3-t', 'implement', a(8), a(7), 'complete'),
-    merge('S1-P3-t', 1, a(6) - MIN, a(6) + 11 * MIN, 'landed'),
+    merge('S1-P3-t', 1, a(6) - MIN, a(6) + 11 * MIN, 'merged'),
     work('S1-P1-queued', 'implement', a(14), a(13), 'complete'),
     merge('S1-P1-queued', 1, a(12) - MIN, a(12) + 5 * MIN, 'release'),
     merge('S1-P1-merging', 1, now - 20 * MIN, null, 'running'),
@@ -69,6 +69,6 @@ export function landingEstate(variant = 'default') {
     empty: [],
   }[variant];
   data.estate.runs = runs.sort((x, y) => Date.parse(x.start) - Date.parse(y.start) || (x.id < y.id ? -1 : 1));
-  data.estate.landings = landings.sort((x, y) => Date.parse(x.started_at) - Date.parse(y.started_at) || (x.id < y.id ? -1 : 1));
+  data.estate.merges = landings.sort((x, y) => Date.parse(x.started_at) - Date.parse(y.started_at) || (x.id < y.id ? -1 : 1));
   return data;
 }

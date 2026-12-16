@@ -51,16 +51,14 @@ def _open_tasks_under(s: Snapshot, node_id: str) -> list[str]:
     return [
         d
         for d in s.counted_descendants(node_id)
-        if s.nodes[d].kind == NodeKind.TASK and s.status(d) != Status.COMPLETED
+        if s.nodes[d].kind == NodeKind.TASK and s.status(d) != Status.DONE
     ]
 
 
 def _is_open_task(s: Snapshot, node_id: str) -> bool:
     node = s.nodes[node_id]
     return (
-        node.kind == NodeKind.TASK
-        and node.status != Status.COMPLETED
-        and node.status not in SET_ASIDE
+        node.kind == NodeKind.TASK and node.status != Status.DONE and node.status not in SET_ASIDE
     )
 
 

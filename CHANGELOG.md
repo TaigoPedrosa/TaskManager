@@ -3,10 +3,24 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.31] - Unreleased
 
 ### Changed
 
+- tm says merge where it said land, and `DONE` is the one end state: `COMPLETED` and `LANDED`
+  are gone. The keys are `merge_on`, `merge_order` and `repos.<repo>.after_merge`, the flags
+  `--merge-on`, `--merge-order`, `tm decision add --blocks-merge` and `tm decision block
+  --merge`, the command `tm merge start`, the job kind `merge` with the steps `merge-ref`, `checks`
+  and `merge`, and the finding source and condition stage `merge`. `tm decision get --json` prints
+  `merge_blocked`, and the web estate lists `merges` and a decision's `merge`. An old spelling
+  given as input is refused like any unknown value.
+- A container is reviewed and fixed on its own branch `tm/<container-id>` before it merges. tm
+  syncs the target into that branch where the target moved on, the one review reads it, and the
+  container then merges once onto its target.
+- `tm db migrate` rewrites every stored status, key, job, finding source and condition stage to
+  the new names. A node that was merged with a review still owed becomes `DONE` with an `owed:`
+  line in its `:merge` section, and tm raises a `decision-owed-review-<node-id>` decision naming
+  the owed review; a rerun raises only the decisions that are missing.
 - tm's own state schema changes are named steps: `state.db` and `archive.db` record each step
   they applied, so schema changes from separate branches land in any order. `tm db migrate`
   brings an estate from 0.3.30 or earlier through its old migrations, records what its schema

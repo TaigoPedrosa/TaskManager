@@ -15,6 +15,7 @@ from taskmanager.core.enums import LedgerCommand, NodeKind, RelationType
 from taskmanager.core.models import LedgerEvent
 from taskmanager.core.status import Event
 from taskmanager.db.ledger_repo import LedgerRepository
+from taskmanager.db.schema import OWED_MOVE_COMMAND
 from taskmanager.engine.decisions import read_decision
 from taskmanager.web.archived import Stores
 from taskmanager.web.steps import steps_of
@@ -24,7 +25,7 @@ MAX_EVENTS: Final = 5000
 
 class EventType(StrEnum):
     STEPS = "steps"
-    LANDINGS = "landings"
+    MERGES = "merges"
     DECISIONS = "decisions"
     FINDINGS = "findings"
     CHECKS = "checks"
@@ -40,7 +41,6 @@ class IconState(StrEnum):
     FIX = "fix"
     MERGE = "merge"
     RUNNING = "running"
-    LANDED = "landed"
     DONE = "done"
     READY = "ready"
     BLOCKED = "blocked"
@@ -150,26 +150,45 @@ def _released(c: _Ctx) -> Reading:
     return IconState.READY, "Released", []
 
 
-def _landed(c: _Ctx) -> Reading:
+def _merged(c: _Ctx) -> Reading:
     event = c.p["event"]
-    if event == Event.LANDED:
-        return IconState.LANDED, "Landed", []
+    if event == Event.MERGED:
+        return IconState.DONE, "Merged", []
     if event == Event.OWN_DEFECT:
-        return IconState.FAILED, "Landing failed on its own defect", []
+        return IconState.FAILED, "Merge failed on its own defect", []
     if event == Event.RELEASE_BLOCKED:
-        return IconState.HELD, "Landing held, release blocked", []
-    return IconState.HELD, f"Landing {event}", []
+        return IconState.HELD, "Merge held, release blocked", []
+    return IconState.HELD, f"Merge {event}", []
 
 
 def _stopped_again(c: _Ctx) -> Reading:
     if "to" in c.p:
-        return IconState.FAILED, "Landing stopped again, released", []
-    return IconState.HELD, f"Landing stopped again, {c.p['step_failures']} step failures", []
+        return IconState.FAILED, "Merge stopped again, released", []
+    return IconState.HELD, f"Merge stopped again, {c.p['step_failures']} step failures", []
+
+
+_SYNC_KINDS: Final = {
+    "own-target": "Own target",
+    "own-branch": "Own base",
+    "dependency": "Dependency",
+}
+
+
+def _synced(c: _Ctx) -> Reading:
+    # A sync recorded before its units were stored names none.
+    lines = [
+        f"{_SYNC_KINDS[u['kind']]}: `{u['source']}` into `{u['branch']}` in {u['repo']}"
+        + (f", resolved by an agent in `{u['resolved'][:12]}`." if "resolved" in u else ".")
+        for u in c.p.get("units", [])
+    ]
+    if c.p.get("review") == "owed":
+        return IconState.WAITING, "Branch synced, its resolution owes a review", lines
+    return IconState.DONE, "Branch synced", lines
 
 
 def _rolled_up(c: _Ctx) -> Reading:
     to = c.p["to"]
-    done = to in ("IMPLEMENTED", "COMPLETED", "LANDED")
+    done = to in ("IMPLEMENTED", "DONE", "LANDED")
     return (IconState.DONE if done else IconState.READY), f"Rolled up to {to}", []
 
 
@@ -240,19 +259,27 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
         EventType.STEPS,
         lambda c: (IconState.DONE, f"Restored as {c.p['to']}", []),
     ),
-    # landings
-    "job land": (EventType.LANDINGS, _landed),
+    OWED_MOVE_COMMAND: (
+        EventType.STEPS,
+        lambda c: (
+            IconState.DONE,
+            f"Upgraded from {c.p['from']} to {c.p['to']}",
+            [f"Its {c.p['owed']} is owed."],
+        ),
+    ),
+    # merges
+    "job merge": (EventType.MERGES, _merged),
     "job handover": (
-        EventType.LANDINGS,
-        lambda c: (IconState.MERGE, "Landing handed over", [f"Taken by `{c.p['agent']}`."]),
+        EventType.MERGES,
+        lambda c: (IconState.MERGE, "Merge handed over", [f"Taken by `{c.p['agent']}`."]),
     ),
     "job parked": (
-        EventType.LANDINGS,
-        lambda c: (IconState.HELD, "Landing parked", [c.p["reason"]]),
+        EventType.MERGES,
+        lambda c: (IconState.HELD, "Merge parked", [c.p["reason"]]),
     ),
-    "job stopped again": (EventType.LANDINGS, _stopped_again),
+    "job stopped again": (EventType.MERGES, _stopped_again),
     LedgerCommand.GATE_FLAKY: (
-        EventType.LANDINGS,
+        EventType.MERGES,
         lambda c: (
             IconState.NOTE,
             f"Gate flaky: {len(c.p['ids'])} tests passed on rerun",
@@ -260,14 +287,14 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
         ),
     ),
     "push on red": (
-        EventType.LANDINGS,
+        EventType.MERGES,
         lambda c: (
             IconState.MERGE,
             f"Pushed on red: {len(c.p['base_failing'])} failures on the target",
             [f"`{i}`" for i in c.p["tip_failing"]],
         ),
     ),
-    "job sync": (EventType.LANDINGS, _static(IconState.DONE, "Branch synced")),
+    "job sync": (EventType.MERGES, _synced),
     # decisions
     LedgerCommand.DECISION_ADD: (
         EventType.DECISIONS,

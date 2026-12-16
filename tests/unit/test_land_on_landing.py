@@ -28,7 +28,7 @@ from taskmanager.core.status import Action, JobKind, JobState, Merge, Outcome, S
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError
 
 RELEASE = "release/x"
@@ -45,12 +45,12 @@ def push_branch(repo: Path, branch: str, path: str, content: str | None) -> str:
     return sha
 
 
-def released(tmp_path: Path, gate: Gate = TRUE) -> tuple[Claims, Landing]:
+def released(tmp_path: Path, gate: Gate = TRUE) -> tuple[Claims, MergeJobs]:
     """Spec S lands on release/x. A condition's result is cached for a second only."""
     repos = {"api": RepoConfig(push=True, gates={"main": gate})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos, condition_ttl=1))
     add(claims, "S", NodeKind.SPEC)
-    claims.ops.update_node("S", frontmatter_set={"land_on": RELEASE})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": RELEASE})
     return claims, attach_landing(claims)
 
 
@@ -71,7 +71,7 @@ def reviewed(claims: Claims, node_id: str, content: str | None, base: str = "ori
         on_branch(api, f"tm/{node_id}", "feature.py", content, base=base)
 
 
-def land(claims: Claims, landing: Landing, node_id: str) -> tuple[Job, JobState]:
+def land(claims: Claims, landing: MergeJobs, node_id: str) -> tuple[Job, JobState]:
     result = claims.start(node_id, "merger", "s1")
     assert result.action == Action.MERGE, result.reason
     assert result.job is not None
@@ -109,9 +109,9 @@ def test_a_top_landing_gates_with_gates_main_and_pushes_its_spec_s_target_leavin
     job, state = land(claims, landing, "T1")
 
     assert (state, job.target) == (JobState.SUCCEEDED, RELEASE)
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
     assert git(api, "log", "-1", "--format=%s", f"origin/{RELEASE}") == (
-        f"merge(T1): land tm/T1 on {RELEASE}"
+        f"merge(T1): merge tm/T1 into {RELEASE}"
     )
     assert git(api, "show", f"origin/{RELEASE}:feature.py") == "x = 1"
     assert log.read_text().split() == [RELEASE]
@@ -166,9 +166,9 @@ class FakeRemote:
 @pytest.mark.parametrize(
     ("head", "step", "pushed", "merged"),
     [
-        ("base", "verify", [RELEASE], []),
-        ("", "verify", [RELEASE], []),
-        ("moved", "gate", [], [f"origin/{RELEASE}"]),
+        ("base", "pushed", [RELEASE], []),
+        ("", "pushed", [RELEASE], []),
+        ("moved", "checks", [], [f"origin/{RELEASE}"]),
     ],
     ids=["unmoved", "not-on-origin-yet", "moved"],
 )
@@ -190,11 +190,11 @@ def test_a_top_push_reads_moves_or_creates_the_target_on_origin(
     monkeypatch.setattr(gitops, "rev_parse", lambda repo, ref: "moved")
     job = claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target=RELEASE,
-            step="push",
+            step="merge",
             worktree=str(claims.root / "land"),
             result={"base_sha": "base"},
         )
@@ -267,7 +267,7 @@ def test_a_landing_creating_its_target_parks_on_the_red_default_branch_it_merged
     assert not remote_head(api, RELEASE)
 
 
-def two_defaults(tmp_path: Path) -> tuple[Claims, Landing]:
+def two_defaults(tmp_path: Path) -> tuple[Claims, MergeJobs]:
     """Plan P, with no spec, holds A in `api` (default branch trunk) and W in `web` (main)."""
     config = ProjectConfig(
         repo_order=["api", "web"],
@@ -288,8 +288,8 @@ def two_defaults(tmp_path: Path) -> tuple[Claims, Landing]:
         outcome=Outcome.APPROVE,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.DONE)
     return claims, attach_landing(claims)
 
 
@@ -330,17 +330,17 @@ def test_a_container_s_landing_is_proved_and_its_empty_diff_read_per_repository_
     on_branch(web, "tm/P", "w.py", "w\n")
     assert not claims.ops.nothing_to_land("P")
     with pytest.raises(OperationError, match="tm/P is not on main in web: land it first"):
-        claims.reset("P", Status.LANDED, "landed by hand")
+        claims.reset("P", Status.DONE, "landed by hand")
     git(web, "push", "-q", "origin", "tm/P:main")
-    assert claims.reset("P", Status.LANDED, "landed by hand") == Status.LANDED
+    assert claims.reset("P", Status.DONE, "landed by hand") == Status.DONE
 
 
 def test_a_sync_from_the_top_reads_each_repository_s_own_target(tmp_path: Path) -> None:
     claims, landing = two_defaults(tmp_path)
     api, web = claims.root / "api", claims.root / "web"
-    add(claims, "Q", NodeKind.PLAN, review=True, fix=True, status=Status.COMPLETED)
+    add(claims, "Q", NodeKind.PLAN, review=True, fix=True, status=Status.DONE)
     for task, repo in (("QA", "api"), ("QW", "web")):
-        add(claims, task, parent="Q", repo=repo, merge=Merge.PARENT, status=Status.COMPLETED)
+        add(claims, task, parent="Q", repo=repo, merge=Merge.PARENT, status=Status.DONE)
     add(claims, "X", parent="P", repo="api", merge=Merge.PARENT, depends=("Q",))
     branch_at(api, "tm/P", "origin/trunk")
     branch_at(web, "tm/P")
@@ -355,32 +355,31 @@ def test_a_sync_from_the_top_reads_each_repository_s_own_target(tmp_path: Path) 
     assert first.job is not None
     job = claims.jobs.get(first.job)
     assert job is not None
-    assert job.result["units"] == [["origin/trunk", "tm/P", "api"], ["origin/main", "tm/P", "web"]]
+    assert job.result["units"] == [
+        ["origin/trunk", "tm/P", "api", True],
+        ["origin/main", "tm/P", "web", True],
+    ]
     assert landing.run(first.job) == JobState.SUCCEEDED
     assert git(api, "show", "tm/P:q.py") == git(web, "show", "tm/P:q.py") == "q"
 
 
-def test_a_review_of_a_plan_landed_on_its_target_reads_that_target_on_origin(
+def test_a_review_of_a_plan_reads_its_own_branch_against_the_target_it_merges_onto(
     tmp_path: Path,
 ) -> None:
     claims, _ = released(tmp_path)
     push_branch(claims.root / "api", RELEASE, "landed.txt", "landed\n")
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", review=False, fix=False, status=Status.DONE)
 
     result = claims.start("P", "reviewer", "s1")
 
-    assert (result.action, result.branch, result.base) == (
-        Action.REVIEW,
-        f"origin/{RELEASE}",
-        RELEASE,
-    )
+    assert (result.action, result.branch, result.base) == (Action.REVIEW, "tm/P", RELEASE)
 
 
-def test_a_review_of_a_container_landed_across_targets_names_each_repository_s_own(
+def test_a_review_of_a_container_across_targets_names_each_repository_s_own(
     tmp_path: Path,
 ) -> None:
-    """Plan P landed on api's trunk and web's main, web landing first."""
+    """Plan P merges onto api's trunk and web's main, web first."""
     config = ProjectConfig(
         repo_order=["web", "api"],
         repos={
@@ -390,9 +389,9 @@ def test_a_review_of_a_container_landed_across_targets_names_each_repository_s_o
     )
     claims = make_estate(tmp_path, repos=("api", "web"), config=config)
     push_branch(claims.root / "api", "trunk", "trunk.txt", "t\n")
-    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.DONE)
 
     res = CliRunner().invoke(
         cli_app,
@@ -402,7 +401,7 @@ def test_a_review_of_a_container_landed_across_targets_names_each_repository_s_o
     assert res.exit_code == 0, res.output
     claim = json.loads(res.output)
     assert (claim["action"], claim["repos"]) == ("review", ["web", "api"])
-    assert (claim["branch"], claim["base"]) == ("origin/main", "main")
+    assert (claim["branch"], claim["base"]) == ("tm/P", "main")
     assert claim["bases"] == {"web": "main", "api": "trunk"}
 
 
@@ -417,9 +416,9 @@ def test_a_claim_prints_each_repository_s_remote_and_none_where_it_has_none(
         },
     )
     claims = make_estate(tmp_path, repos=("api", "web"), config=config)
-    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", merge=Merge.PARENT, status=Status.DONE)
 
     res = CliRunner().invoke(
         cli_app,

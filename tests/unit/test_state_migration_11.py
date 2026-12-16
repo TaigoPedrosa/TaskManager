@@ -62,7 +62,7 @@ def _schema_10(db_file: Path) -> None:
             ("REOPENED", "READY", None, 0),
             ("STILL-OPEN", "FAILED", None, 0),
             ("WITHDRAWN", "FAILED", None, 0),
-            ("OTHER", "DEFERRED", None, 0),
+            ("OTHER", "DEFERRED", None, 1),
             ("NONE", "IMPLEMENTED", None, 0),
             ("LANDED", "REVIEWING", "LANDED", 1),
         ]
@@ -115,6 +115,16 @@ def _schema_10(db_file: Path) -> None:
         )
         conn.execute(
             "INSERT INTO file_locks (file_path, task_id, lock_type) VALUES ('.:a.py', 'LANDED', "
+            "'write')"
+        )
+        conn.execute(
+            "INSERT INTO leases (task_id, agent_id, session_id, account_id, worktree_path, "
+            "branch_name, acquired_at, last_heartbeat, ttl_seconds, action, review_hash, model, "
+            "token) VALUES ('NONE', 'a', 's', 'acc', '/wt', 'tm/NONE', "
+            "'2000-01-01 00:00:00', '2000-01-01 00:00:00', 1, 'implement', 'h', 'strong', 't')"
+        )
+        conn.execute(
+            "INSERT INTO file_locks (file_path, task_id, lock_type) VALUES ('.:b.py', 'NONE', "
             "'write')"
         )
         conn.execute("PRAGMA user_version = 10")
@@ -174,12 +184,15 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
     estate: Path,
 ) -> None:
     state_db = estate / ".taskmanager" / "state.db"
+    # The merge words step moves the review claimed from LANDED to DONE and releases its lease,
+    # and `tm db migrate` raises decision-owed-review-LANDED on it.
     tables = {
-        "nodes": f"SELECT {_COLUMNS_V10} FROM nodes ORDER BY id",
-        "nodes_fts": "SELECT rowid, * FROM nodes_fts ORDER BY rowid",
-        "leases": f"SELECT {_LEASE_COLUMNS} FROM leases",
-        "file_locks": "SELECT file_path, task_id FROM file_locks",
-        "node_sections": "SELECT * FROM node_sections",
+        "nodes": f"SELECT {_COLUMNS_V10} FROM nodes WHERE id NOT LIKE '%LANDED' ORDER BY id",
+        "nodes_fts": "SELECT rowid, * FROM nodes_fts WHERE node_id NOT LIKE '%LANDED' "
+        "ORDER BY rowid",
+        "leases": f"SELECT {_LEASE_COLUMNS} FROM leases WHERE task_id <> 'LANDED'",
+        "file_locks": "SELECT file_path, task_id FROM file_locks WHERE task_id <> 'LANDED'",
+        "node_sections": "SELECT * FROM node_sections WHERE node_id <> 'LANDED'",
     }
     before = {name: _rows(state_db, query) for name, query in tables.items()}
     assert all(before.values())
@@ -188,7 +201,9 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
     _migrate(estate)
 
     assert migrated_through_every_step(state_db)
-    assert {name: _rows(state_db, query) for name, query in tables.items()} == before
+    after = tables | {"nodes": tables["nodes"].replace("land_order", "merge_order")}
+    assert {name: _rows(state_db, query) for name, query in after.items()} == before
+    assert _rows(state_db, "SELECT status FROM nodes WHERE id = 'LANDED'") == [("DONE",)]
 
 
 def test_migration_11_counts_each_failure_of_a_node_the_owner_answered_as_an_investigation(
@@ -255,7 +270,7 @@ def test_after_migration_11_a_failed_node_is_claimed_into_its_investigation(esta
         )
 
 
-@pytest.mark.parametrize("status", ["READY", "IMPLEMENTED", "REVIEWED", "FIXED", "LANDED"])
+@pytest.mark.parametrize("status", ["READY", "IMPLEMENTED", "REVIEWED", "FIXED"])
 def test_after_migration_11_resume_at_takes_a_stable_status(migrated: Path, status: str) -> None:
     state_db = migrated / ".taskmanager" / "state.db"
 
@@ -265,7 +280,8 @@ def test_after_migration_11_resume_at_takes_a_stable_status(migrated: Path, stat
 
 
 @pytest.mark.parametrize(
-    "status", ["IMPLEMENTING", "MERGING", "INVESTIGATING", "COMPLETED", "FAILED", "DEFERRED", ""]
+    "status",
+    ["IMPLEMENTING", "MERGING", "INVESTIGATING", "LANDED", "COMPLETED", "FAILED", "DEFERRED", ""],
 )
 def test_after_migration_11_resume_at_refuses_anything_else(migrated: Path, status: str) -> None:
     state_db = migrated / ".taskmanager" / "state.db"

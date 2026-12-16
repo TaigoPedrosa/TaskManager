@@ -49,7 +49,7 @@ def build(root: Path) -> None:
             (f"{OLD}-plan", NodeKind.PLAN),
             (f"{OLD}-task", NodeKind.TASK),
         ):
-            nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
+            nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.DONE))
             if parent is not None:
                 nodes.add_relation(
                     NodeRelation(
@@ -63,7 +63,7 @@ def build(root: Path) -> None:
                 actor_id="tm",
                 command="rollup",
                 target_id=OLD,
-                payload={"from": "READY", "to": "COMPLETED"},
+                payload={"from": "READY", "to": "DONE"},
             )
         )
     args = owned_args(root, ("spec", "archive", OLD))

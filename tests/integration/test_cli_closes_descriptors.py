@@ -24,7 +24,8 @@ from taskmanager.core.status import JobKind, JobState
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.di.container import TaskManagerProvider, create_container
-from taskmanager.engine import archive, command, conditions, doctor, gates, landing
+from taskmanager.engine import archive, command, conditions, doctor, gates
+from taskmanager.engine import merge as merge_runner
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.operations import OperationError
@@ -127,9 +128,9 @@ def make_job(root: Path, kind: JobKind) -> str:
 
 
 def test_the_landing_job_runner_leaves_no_connection_open(root: Path) -> None:
-    job_id = make_job(root, JobKind.LAND)
+    job_id = make_job(root, JobKind.MERGE)
     with leaving_nothing_open(root):
-        assert landing.main(["run", job_id, "--root", str(root)]) == 0
+        assert merge_runner.main(["run", job_id, "--root", str(root)]) == 0
 
 
 def test_the_command_job_runner_leaves_no_connection_open(
@@ -227,7 +228,7 @@ def test_each_job_runner_closes_the_claims_it_opened(
     root: Path, closed_claims: list[Claims], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sys, "argv", ["command"])
-    assert landing.main(["run", make_job(root, JobKind.LAND), "--root", str(root)]) == 0
+    assert merge_runner.main(["run", make_job(root, JobKind.MERGE), "--root", str(root)]) == 0
     assert len(closed_claims) == 1
     assert command.main(["run", make_job(root, JobKind.COMMAND), "--root", str(root)]) == 0
     assert len(closed_claims) == 2

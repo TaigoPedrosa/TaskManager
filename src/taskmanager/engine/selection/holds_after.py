@@ -20,18 +20,18 @@ from taskmanager.engine.stepgraph import Snapshot
 
 
 def ordered_repos(
-    found: set[str], land_order: Sequence[str], repo_order: Sequence[str]
+    found: set[str], merge_order: Sequence[str], repo_order: Sequence[str]
 ) -> list[str]:
-    """`found`, `land_order` first, then `repo_order`, then by name -- the one ordering
+    """`found`, `merge_order` first, then `repo_order`, then by name -- the one ordering
     `Operations.repos_of` (a single live node) and `repos_of` below (a whole snapshot) both sort
     by, so a container's repository order never depends on which of the two read it."""
-    order = [*land_order, *repo_order]
+    order = [*merge_order, *repo_order]
     return sorted(found, key=lambda r: (order.index(r) if r in order else len(order), r))
 
 
 def repos_of(snap: Snapshot, node_id: str, repo_order: Sequence[str] = ()) -> list[str]:
     """A task's target repository; a container's, the repositories of its counted descendants in
-    landing order (`land_order`, then `repo_order`, then by name)."""
+    landing order (`merge_order`, then `repo_order`, then by name)."""
     data = snap.graph_data()
     node = data.nodes.get(node_id)
     if node is None:
@@ -43,7 +43,7 @@ def repos_of(snap: Snapshot, node_id: str, repo_order: Sequence[str] = ()) -> li
         for d in snap.counted_descendants(node_id)
         if (child := data.nodes.get(d)) is not None and child.target_repo
     }
-    return ordered_repos(found, node.land_order, repo_order)
+    return ordered_repos(found, node.merge_order, repo_order)
 
 
 def _locked_files(node_id: str, action: Action | None, snap: Snapshot) -> list[LockKey]:
@@ -117,7 +117,7 @@ def _condition_reason_cached(
     data = snap.graph_data()
     stages = {ConditionStage.CLAIM}
     if action == Action.MERGE:
-        stages.add(ConditionStage.LANDING)
+        stages.add(ConditionStage.MERGE)
     for condition in data.conditions.get(node.id, []):
         if condition.stage not in stages:
             continue

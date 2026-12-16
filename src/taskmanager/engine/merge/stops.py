@@ -10,7 +10,7 @@ from taskmanager.engine import conditions, gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
-from taskmanager.engine.landing.jobs import Jobs
+from taskmanager.engine.merge.jobs import Jobs
 from taskmanager.engine.selection.holds_before import stop_slug
 
 # Stops no agent clears: only the owner sets a gate, gives it tests, restores a branch or removes
@@ -53,7 +53,7 @@ class Stops(Jobs):
         job is handed to an agent only once it is answered."""
         doing = (
             f"landing {job.node_id} on {job.target}"
-            if job.kind == JobKind.LAND
+            if job.kind == JobKind.MERGE
             else f"syncing {job.result.get('source')} into {job.target} for {job.node_id}"
         )
         ends = [f"{side} run:\n{detail[side]}" for side in ("tip", "base") if side in detail]
@@ -81,7 +81,7 @@ class Stops(Jobs):
                 "abandon|Abandon the node|the parked job is expired first|abandon",
             ],
             slug=stop_slug(job.id, n),
-            blocks_landing=[job.node_id],
+            blocks_merge=[job.node_id],
         )
 
     def _own_defect(self, job: Job, finding: str) -> JobState:
@@ -94,6 +94,22 @@ class Stops(Jobs):
     def _blocked(self, job: Job, why: str, **extra: Any) -> JobState:
         self._remove_worktree(job)
         if not self._end(job, JobState.CONDITION_UNMET, why=why, **extra):
+            return self._state(job)
+        self.claims.landing_blocked(job.node_id, f"{job.repo}: {why}")
+        return JobState.CONDITION_UNMET
+
+    def _conflict(self, job: Job) -> JobState:
+        """A merge job resolves no conflict: its branch was synced with the target at the claim,
+        so a conflict means the target moved since, and the next claim syncs again. Only a sync
+        hands its conflict to an agent."""
+        if job.kind == JobKind.SYNC:
+            return self._needs_agent(job, "conflict")
+        return self._target_moved(job)
+
+    def _target_moved(self, job: Job) -> JobState:
+        self._remove_worktree(job)
+        why = f"{job.target} moved since the claim synced {job.node_id}"
+        if not self._end(job, JobState.CONDITION_UNMET, reason="target moved", why=why):
             return self._state(job)
         self.claims.landing_blocked(job.node_id, f"{job.repo}: {why}")
         return JobState.CONDITION_UNMET
@@ -115,7 +131,7 @@ class Stops(Jobs):
                 needs=f"{gates.RED_TARGET}: {job.repo} {red} at {sha[:12]} fails the "
                 f"{len(failing)} test(s) this landing fails",
                 command=gates.red_target_command(self.root, job.repo, sha, key, red, remote=remote),
-                stage=ConditionStage.LANDING,
+                stage=ConditionStage.MERGE,
             )
         )
         mark = {
@@ -136,7 +152,7 @@ class Stops(Jobs):
                 idx=0,
                 needs=f"{conditions.BRANCH_LOCK}: {job.repo} {job.target} is held by another job",
                 command=conditions.branch_lock_command(self.root, job.repo, job.target),
-                stage=ConditionStage.LANDING,
+                stage=ConditionStage.MERGE,
             )
         )
         return self._blocked(job, f"another job holds the lock of {job.target}")

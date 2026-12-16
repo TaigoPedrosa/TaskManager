@@ -19,7 +19,7 @@ from taskmanager.db.job_repo import JobRepository, _row_to_job
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.assets import ASSET_NAME_RE
-from taskmanager.engine.chains import base_chain, landing_chain, satisfied
+from taskmanager.engine.chains import base_chain, merge_chain, satisfied
 from taskmanager.engine.decisions.model import answered_decisions
 from taskmanager.engine.snapshot import (
     DisplayView,
@@ -82,15 +82,17 @@ def lifecycle_fields(n: Node, view: DisplayView) -> dict[str, Any]:
         "fix_for": n.fix_for.value if n.fix_for else None,
         "claimed_from": n.claimed_from.value if n.claimed_from else None,
         "review_cycles": n.review_cycles,
+        "review_counted": n.review_counted,
         "merge_attempts": n.merge_attempts,
         "step_failures": n.step_failures,
         "investigations": n.investigations,
         "resume_at": n.resume_at.value if n.resume_at else None,
         "fix_disputed": n.fix_disputed,
+        "resync": n.resync,
         "branch": n.branch or f"tm/{n.id}",
         "requires": n.requires,
-        "land_order": n.land_order,
-        "landing_chain": landing_chain(view.snapshot, n.id),
+        "merge_order": n.merge_order,
+        "merge_chain": merge_chain(view.snapshot, n.id),
         # The chain's last entry names the branch it lands on at the top, not the sentinel.
         "base_chain": [*base_chain(view.snapshot, n.id)[:-1], view.snapshot.nodes[n.id].top],
         "superseded_by": view.superseded_by(n.id),
@@ -167,7 +169,7 @@ def dependent_details(
 
 def _stage(view: DisplayView, source_id: str, target_id: str) -> str:
     landing = view.snapshot.landing_edge(source_id, target_id)
-    return (ConditionStage.LANDING if landing else ConditionStage.CLAIM).value
+    return (ConditionStage.MERGE if landing else ConditionStage.CLAIM).value
 
 
 def lease_dict(lease: Lease | None) -> dict[str, Any] | None:
@@ -313,7 +315,7 @@ def refresh_relations(
     view: DisplayView, data: GraphData, bodies: Mapping[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     """`dependency_details`, `dependent_details`, `decisions`, and `node` with every one of its own
-    `lifecycle_fields` (display, phase, landing_chain, base_chain, ...) and the top-level display
+    `lifecycle_fields` (display, phase, merge_chain, base_chain, ...) and the top-level display
     and phase, recomputed for a watched body whose `rev` did not move. All of it reads the view
     already built for this rebuild, at no query cost, and a neighbour landing or a chain's holder
     or merge target changing can move any of these fields with this node's own row untouched.

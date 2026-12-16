@@ -79,7 +79,7 @@ def test_completed_and_set_aside_tasks_are_left_out_and_an_empty_document_prints
     root = estate
     assert _shape(_import(root, {"spec": {"id": "S", "title": "S"}})) == []
 
-    done = {**_task("S-A"), "status": "COMPLETED"}
+    done = {**_task("S-A"), "status": "DONE"}
     dropped = {**_task("S-X"), "status": "ABANDONED"}
     seed_import(root, {"spec": {"id": "S", "title": "S"}, "plans": [_plan("S-P", done, dropped)]})
     plan = {"id": "S-P", "tasks": [_task("S-B", "S-A", "S-X"), _task("S-C", "S-B")]}

@@ -19,11 +19,11 @@ from test_gate_attribution import script as owner_script  # noqa: F401
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import NodeVerification
-from taskmanager.core.status import JobState
+from taskmanager.core.status import JobKind, JobState
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing.resume import RESUME_AT
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge.resume import RESUME_AT
 
 FAILED = r"^FAILED (\S+)$"
 # Prints the ids red.txt lists at the ref the row reads, as a pytest summary does.
@@ -60,7 +60,7 @@ def row(claims: Claims, command: str = ROW) -> None:
     )
 
 
-def landing_of(claims: Claims, files: dict[str, str], command: str = ROW) -> tuple[Landing, str]:
+def landing_of(claims: Claims, files: dict[str, str], command: str = ROW) -> tuple[MergeJobs, str]:
     landing, job_id = claimed(claims, "T1", files)
     row(claims, command)
     return landing, job_id
@@ -164,4 +164,4 @@ def test_a_rerun_past_its_timeout_at_the_target_stops_on_the_gate_timeout(
 
 
 def test_a_target_red_resumes_at_the_gate() -> None:
-    assert RESUME_AT["target red"] == "gate"
+    assert RESUME_AT[JobKind.MERGE]["target red"] == "checks"

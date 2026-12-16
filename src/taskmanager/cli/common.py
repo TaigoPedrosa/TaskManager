@@ -30,7 +30,7 @@ from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_due
 from taskmanager.engine.claims import Claims, UnknownHarness, require_harness
 from taskmanager.engine.config import ConfigError, ConfigStore
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.search import SearchError
 from taskmanager.engine.snapshot import DisplayView, display_view, phase_of, stored_status
@@ -72,12 +72,14 @@ def _emit(data: Any, as_yaml: bool = False) -> None:
 # A restore reads only exports carrying one of these markers; an export without one came from a
 # pre-lifecycle tm, whose statuses and gated edges this version does not store. Versions 1 and 2
 # store `merge: main`, which restore reads as `spec`. Versions 1 to 3 carry no `on_target`, so a
-# restored node is on its target only at the LANDED or COMPLETED it states. Versions 1 to 4 carry
-# no `completed_at`, so a restored COMPLETED node counts as completed at its restore. Versions 1 to
-# 5 predate tiers, so a Claude id in their model lists or `models.*` is read as its tier. Versions
-# 1 to 6 carry no `investigations` or `resume_at`, so a restored node has had no investigation
-# and has none due. Versions 1 to 7 carry no `landings`, so a restored node has no landing record.
-EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 8}
+# restored node is on its target only at the DONE it states, a LANDED one moved to DONE included.
+# Versions 1 to 4 carry no `completed_at`, so a restored finished node counts as completed at its
+# restore. Versions 1 to 5 predate tiers, so a Claude id in their model lists or `models.*` is
+# read as its tier. Versions 1 to 6 carry no `investigations` or `resume_at`, so a restored node
+# has had no investigation and has none due. Versions 1 to 7 carry no `landings`, so a restored
+# node has no landing record. Versions 1 to 8 name the end state COMPLETED, which a restore reads
+# as DONE.
+EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 9}
 
 
 # Config keys whose value holds only on the machine that set it: an export leaves them out, and
@@ -179,7 +181,7 @@ def _claims(root: Path, agent: str | None = None) -> Claims:
     """Claims wired to the landing engine, which a merge claim starts its job through; the
     ledger names `agent` as the actor of every event they record, `cli` without one."""
     _refuse_pre_lifecycle(root)
-    claims = Landing.open(root, actor=agent).claims
+    claims = MergeJobs.open(root, actor=agent).claims
     _close_on_exit(claims.close)
     return claims
 

@@ -53,18 +53,26 @@ def _stored_tree(conn: sqlite3.Connection) -> Snapshot:
     for node_id, kind, status, merge, repo, frontmatter in conn.execute(
         "SELECT id, kind, status, merge, target_repo, frontmatter_json FROM nodes"
     ):
-        land_on = json.loads(frontmatter).get("land_on")
+        stored = json.loads(frontmatter)
+        # The merge words step renames the key, and a database may not hold it yet.
+        merge_on = stored.get("merge_on", stored.get("land_on"))
         nodes[node_id] = SnapNode(
             id=node_id,
             kind=NodeKind(kind),
             parent=parents.get(node_id),
             merge=Merge(merge),
-            status=DecisionStatus(status) if kind == NodeKind.DECISION else Status(status),
+            # A database below the merge words step stores the end state as COMPLETED, and code
+            # on its target with its review owed as LANDED: each is on its target, as DONE is.
+            status=DecisionStatus(status)
+            if kind == NodeKind.DECISION
+            else Status("DONE" if status in ("COMPLETED", "LANDED") else status),
             repo=repo,
-            land_on=None if land_on is None else str(land_on),
+            merge_on=None if merge_on is None else str(merge_on),
         )
     root = _estate_root(conn)
-    branches = ConfigStore(root).branches() if root else ProjectConfig()
+    # The hook rename is written only once every state step has committed.
+    stored = ConfigStore(root).read_in_merge_words() if root else {}
+    branches = ProjectConfig(repos=stored.get("repos", {}))
     return with_tops(Snapshot(nodes=nodes, edges=[]), branches)
 
 

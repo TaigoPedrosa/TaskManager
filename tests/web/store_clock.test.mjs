@@ -96,16 +96,16 @@ function drawn(url) {
 }
 const idle = (page, id, cls) => page.$(`[data-id="${id}"] ${cls}`).textContent.trim();
 
-test('the Now board ages a decision card and drops a landing past a day with no new frame', () => {
+test('the Now board ages a decision card and drops a Done card past a day with no new frame', () => {
   const { page, clock } = drawn('/now');
   const card = () => idle(page, 'decision-keep', '.l1 .mono.sec');
   const before = card();
-  assert.ok(page.$('.col[data-col="landed"] [data-id="S1-P1-landed"]'));
+  assert.ok(page.$('.col[data-col="done"] [data-id="S1-P1-landed"]'));
   clock.t += 25 * 3600000;
   page.run('store.on && draw()');
   assert.notEqual(card(), before);
   assert.equal(card(), page.run('pnDur(store.now() - Date.parse(store.estate.decisions.find((d) => d.id === "decision-keep").raised))'));
-  assert.ok(!page.$('.col[data-col="landed"] [data-id="S1-P1-landed"]'));
+  assert.ok(!page.$('.col[data-col="done"] [data-id="S1-P1-landed"]'));
 });
 
 test('the Decisions ledger ages an open decision with no new frame', () => {

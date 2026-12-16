@@ -38,10 +38,12 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
     git(core, "add", "a.py")
     git(core, "commit", "-q", "-m", "branch a")
     git(core, "checkout", "-q", "main")
-    (core / "a.py").write_text("main\n")
-    git(core, "add", "a.py")
-    git(core, "commit", "-q", "-m", "main a")
-    git(core, "push", "origin", "main")
+    for key, value in (
+        ("command", "exit 1"),
+        ("failing_pattern", r"^(FAIL \S+)$"),
+    ):
+        done = tm(estate, "config", "set", f"repos.core.gates.parent.{key}", value)
+        assert done.exit_code == 0, done.output
     for step in (
         lambda: tm(estate, "task", "complete", "S1-P1-t"),
         lambda: tm(estate, "task", "review", "S1-P1-t", "--approve", "--clean"),
@@ -63,4 +65,6 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
         steps = client.get("/api/nodes/S1-P1-t").json()["steps"]
 
     assert [(s["action"], s["ended"]) for s in steps][-1] == ("merge", None)
-    assert steps[-1]["items"] == [{"kind": "job parked", "job": merge["job"], "reason": "conflict"}]
+    assert steps[-1]["items"] == [
+        {"kind": "job parked", "job": merge["job"], "reason": "unattributed"}
+    ]

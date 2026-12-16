@@ -755,13 +755,13 @@ async def test_a_landed_dependency_refreshes_a_watched_dependents_body(estate: E
     hub, session = await started(estate, watch=["B"])
     assert _socket(session).sent[-1]["bodies"]["B"]["dependency_details"][0]["status"] == "READY"
 
-    estate.update("A", status=Status.COMPLETED)
+    estate.update("A", status=Status.DONE)
     await hub.refresh()
 
     dep_item = next(
         i for i in ops(_socket(session).sent[-1], "body") if i["part"] == "dependency_details"
     )
-    assert dep_item["value"][0]["status"] == "COMPLETED"
+    assert dep_item["value"][0]["status"] == "DONE"
     assert dep_item["value"][0]["finished"] is True
 
 
@@ -780,7 +780,7 @@ async def test_an_ancestors_merge_change_refreshes_a_watched_nodes_chains(estate
         i for i in ops(_socket(session).sent[-1], "body") if i["id"] == "T" and i["part"] == "node"
     )
     assert node_item["value"]["base_chain"] == ["P", "S", "main"]
-    assert node_item["value"]["landing_chain"] == ["T", "P", "S"]
+    assert node_item["value"]["merge_chain"] == ["T", "P", "S"]
 
 
 # -- refused frames ---------------------------------------------------------------------------

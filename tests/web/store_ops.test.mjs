@@ -8,11 +8,11 @@ const NOW = fixture.now;
 
 const landing = (id, startedAt, extra = {}) => ({ ...fixture.landing, id, started_at: startedAt, ...extra });
 
-const snapshot = (landings = []) => ({
+const snapshot = (merges = []) => ({
   type: 'snapshot',
   re: 1,
   hash: 'h0',
-  estate: { meta: { estate: 'e', now: NOW, hash: 'h0', specs: ['S'] }, nodes: {}, runs: [], decisions: [], ...(landings && { landings }) },
+  estate: { meta: { estate: 'e', now: NOW, hash: 'h0', specs: ['S'] }, nodes: {}, runs: [], decisions: [], ...(merges && { merges }) },
   windows: { timeline: { events: [], total: 0 } },
   bodies: {},
 });
@@ -50,7 +50,7 @@ function quietly(fn) {
 test('a frame from another build reloads the page once and applies nothing', () => {
   const { page, socket, get, calls } = started();
   const before = get('store.estate');
-  socket.message({ ...update({ op: 'landing', landing: landing('land-a', '2026-01-01T02:00:00Z') }, { op: 'meta', meta: { estate: 'other' } }), bundle: 'another-build' });
+  socket.message({ ...update({ op: 'merge', merge: landing('land-a', '2026-01-01T02:00:00Z') }, { op: 'meta', meta: { estate: 'other' } }), bundle: 'another-build' });
   socket.message({ ...snapshot([landing('land-z', '2026-01-01T03:00:00Z')]), bundle: 'another-build' });
   assert.equal(page.window.location.reloads, 1);
   assert.deepEqual(get('store.estate'), before);
@@ -70,24 +70,24 @@ test('an op the page has no handler for on a matching build throws and resubscri
 test('a landing op that throws resubscribes once with reset', () => {
   const { socket, get } = started(null);
   const sent = socket.sent.length;
-  const errors = quietly(() => socket.message(update({ op: 'landing', landing: landing('land-a', '2026-01-01T02:00:00Z') })));
+  const errors = quietly(() => socket.message(update({ op: 'merge', merge: landing('land-a', '2026-01-01T02:00:00Z') })));
   assert.equal(errors.length, 1);
   assert.equal(socket.sent.length, sent + 1);
   assert.equal(socket.sent.at(-1).reset, true);
-  assert.equal(get('store.estate.landings'), null);
+  assert.equal(get('store.estate.merges'), null);
 });
 
 test('a landing op upserts by start then id, replaces in place, and a drop removes it', () => {
   const { socket, get } = started();
   socket.message(update(
-    { op: 'landing', landing: landing('land-b', '2026-01-01T02:00:00Z') },
-    { op: 'landing', landing: landing('land-c', '2026-01-01T01:00:00Z') },
-    { op: 'landing', landing: landing('land-a', '2026-01-01T02:00:00Z') },
+    { op: 'merge', merge: landing('land-b', '2026-01-01T02:00:00Z') },
+    { op: 'merge', merge: landing('land-c', '2026-01-01T01:00:00Z') },
+    { op: 'merge', merge: landing('land-a', '2026-01-01T02:00:00Z') },
   ));
-  assert.deepEqual(get('store.estate.landings.map((x) => x.id)'), ['land-c', 'land-a', 'land-b']);
-  socket.message(update({ op: 'landing', landing: landing('land-a', '2026-01-01T02:00:00Z', { state: 'own_defect' }) }));
-  assert.deepEqual(get('store.estate.landings.map((x) => x.state)'), ['succeeded', 'own_defect', 'succeeded']);
-  assert.deepEqual(get('store.estate.landings[1].phases'), fixture.landing.phases);
-  socket.message(update({ op: 'drop', kind: 'landing', id: 'land-c' }));
-  assert.deepEqual(get('store.estate.landings.map((x) => x.id)'), ['land-a', 'land-b']);
+  assert.deepEqual(get('store.estate.merges.map((x) => x.id)'), ['land-c', 'land-a', 'land-b']);
+  socket.message(update({ op: 'merge', merge: landing('land-a', '2026-01-01T02:00:00Z', { state: 'own_defect' }) }));
+  assert.deepEqual(get('store.estate.merges.map((x) => x.state)'), ['succeeded', 'own_defect', 'succeeded']);
+  assert.deepEqual(get('store.estate.merges[1].phases'), fixture.landing.phases);
+  socket.message(update({ op: 'drop', kind: 'merge', id: 'land-c' }));
+  assert.deepEqual(get('store.estate.merges.map((x) => x.id)'), ['land-a', 'land-b']);
 });

@@ -177,7 +177,6 @@ def _claim(
             "base": result.base,
             "bases": result.bases,
             "remotes": result.remotes,
-            "squashes": result.squashes,
             "sparse": result.sparse,
             "worktree": result.worktree,
             "worktrees": result.worktrees,
@@ -185,6 +184,7 @@ def _claim(
             # On stdout, never stderr: a dispatcher reads `--json 2>&1` as one document.
             **({"codegraph": result.codegraph} if result.codegraph else {}),
             **({"uncommitted": result.uncommitted} if result.uncommitted else {}),
+            **({"ranges": result.ranges} if result.ranges else {}),
             **({"answered_since_verdict": answered} if answered is not None else {}),
             **({"ruled": ruled} if ruled else {}),
             **({"decisions": decisions} if decisions else {}),

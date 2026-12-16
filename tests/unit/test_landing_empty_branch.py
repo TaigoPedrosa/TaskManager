@@ -41,7 +41,7 @@ def test_a_task_landing_killed_after_its_push_still_resumes_as_landed(tmp_path: 
     verification(claims, "T1", "api/feature.py")
     killed = tmp_path / "killed"
     git(api, "worktree", "add", "-q", "--detach", str(killed), "origin/main")
-    git(killed, "merge", "-q", "--no-ff", "-m", "merge(T1): land tm/T1 on main", "tm/T1")
+    git(killed, "merge", "-q", "--no-ff", "-m", "merge(T1): merge tm/T1 into main", "tm/T1")
     git(killed, "push", "-q", "origin", "HEAD:main")
 
     job_id, state = land(claims, landing)
@@ -49,7 +49,7 @@ def test_a_task_landing_killed_after_its_push_still_resumes_as_landed(tmp_path: 
     assert state == JobState.SUCCEEDED
     job = claims.jobs.get(job_id)
     assert job is not None and job.result["already_landed"] is True
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
     git(api, "fetch", "-q", "origin")
     assert merges_of(api, "T1") == 1
 
@@ -85,7 +85,8 @@ def test_a_landing_that_reaches_verify_with_no_earlier_run_verifies_the_target_a
     assert started.job is not None
     job = claims.jobs.get(started.job)
     assert job is not None
-    job.step = "verify"
+    job.step = "merge"
+    job.result["already_landed"] = True
     claims.jobs.update(job)
 
     state = landing.run(started.job)
@@ -106,7 +107,8 @@ def test_a_red_verify_on_the_target_keeps_its_report_in_the_verify_run_and_names
     assert started.job is not None
     job = claims.jobs.get(started.job)
     assert job is not None
-    job.step = "verify"
+    job.step = "merge"
+    job.result["already_landed"] = True
     claims.jobs.update(job)
 
     assert landing.run(started.job) == JobState.OWN_DEFECT

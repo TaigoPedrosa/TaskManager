@@ -25,7 +25,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, JobState, Merge, Outcome, Status
 from taskmanager.engine.config import ConfigStore, Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import generated
+from taskmanager.engine.merge import generated
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -78,7 +78,9 @@ def test_a_lockfile_conflict_is_rebuilt_through_generated_and_lands(tmp_path: Pa
     assert git(api, "show", "origin/main:deps.in") == "branch"
 
 
-def test_a_conflict_with_a_file_no_glob_matches_stops_for_an_agent(tmp_path: Path) -> None:
+def test_a_conflict_with_a_file_no_glob_matches_ends_the_job_as_target_moved(
+    tmp_path: Path,
+) -> None:
     claims, landing = landing_estate(tmp_path, {"deps.lock": REBUILD})
     api = claims.root / "api"
     reviewed(claims, "T1")
@@ -88,13 +90,12 @@ def test_a_conflict_with_a_file_no_glob_matches_stops_for_an_agent(tmp_path: Pat
 
     job_id, state = land(claims, landing, "T1")
 
-    assert state == JobState.NEEDS_AGENT
+    assert state == JobState.CONDITION_UNMET
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "conflict"
-    assert "<<<<<<<" in (Path(job.worktree) / "deps.lock").read_text()
+    assert job is not None and job.result["reason"] == "target moved"
 
 
-def test_a_command_that_fails_leaves_the_conflict_for_an_agent(tmp_path: Path) -> None:
+def test_a_command_that_fails_ends_the_job_as_target_moved(tmp_path: Path) -> None:
     claims, landing = landing_estate(tmp_path, {"deps.lock": "exit 3"})
     api = claims.root / "api"
     reviewed(claims, "T1")
@@ -102,11 +103,9 @@ def test_a_command_that_fails_leaves_the_conflict_for_an_agent(tmp_path: Path) -
 
     job_id, state = land(claims, landing, "T1")
 
-    assert state == JobState.NEEDS_AGENT
+    assert state == JobState.CONDITION_UNMET
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "conflict"
-    assert "<<<<<<<" in (Path(job.worktree) / "deps.lock").read_text()
-    assert "deps.lock" in git(Path(job.worktree), "diff", "--name-only", "--diff-filter=U")
+    assert job is not None and job.result["reason"] == "target moved"
 
 
 def test_a_target_that_moves_during_the_gate_is_merged_in_and_its_lockfile_conflict_rebuilt(
@@ -141,7 +140,7 @@ def test_a_sync_conflict_on_a_generated_file_is_rebuilt(tmp_path: Path) -> None:
     claims, _ = landing_estate(tmp_path, {"deps.lock": REBUILD})
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     on_branch(api, "tm/P", "deps.in", "plan\n")
     on_branch(api, "tm/P", "deps.lock", "plan lock\n")

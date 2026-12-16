@@ -107,7 +107,6 @@ def test_a_step_is_claimed_closed_and_released_only_by_the_agent_and_token_that_
         "base",
         "bases",
         "remotes",
-        "squashes",
         "sparse",
         "worktree",
         "worktrees",
@@ -331,12 +330,12 @@ def test_condition_add_and_remove_and_prose_is_refused(root: Path) -> None:
         "--command",
         "true",
         "--stage",
-        "landing",
+        "merge",
     )
     assert added.exit_code == 0, added.output
     conditions = get(root, "S1-P1-a")["conditions"]
     assert [(c["needs"], c["command"], c["stage"]) for c in conditions] == [
-        ("staging up", "true", "landing")
+        ("staging up", "true", "merge")
     ]
     idx = str(conditions[0]["idx"])
     assert tm(root, "task", "condition", "remove", "S1-P1-a", idx).exit_code == 0
@@ -357,7 +356,7 @@ def test_condition_add_and_remove_and_prose_is_refused(root: Path) -> None:
 
 def test_task_update_sets_flags_merge_requires_and_land_order(root: Path) -> None:
     (root / "web" / ".git").mkdir(parents=True)
-    plan = tm(root, "task", "update", "S1-P1", "--review", "--fix", "--land-order", "core,web")
+    plan = tm(root, "task", "update", "S1-P1", "--review", "--fix", "--merge-order", "core,web")
     assert plan.exit_code == 0, plan.output
     tm(root, "task", "add", "d", "--plan", "S1-P1", "--slug", "d")
     task = tm(
@@ -380,7 +379,7 @@ def test_task_update_sets_flags_merge_requires_and_land_order(root: Path) -> Non
         "parent",
         ["figma", "browser"],
     )
-    assert get(root, "S1-P1")["land_order"] == ["core", "web"]
+    assert get(root, "S1-P1")["merge_order"] == ["core", "web"]
     refused = tm(root, "task", "update", "S1-P1-a", "--no-review")
     assert refused.exit_code == 1 and "fix needs review" in refused.output, refused.output
     assert get(root, "S1-P1-a")["review"] is True
@@ -418,10 +417,10 @@ def test_a_verb_naming_nothing_it_can_act_on_prints_it_and_exits_1(root: Path) -
         assert res.exit_code == 2 and "No such command" in res.output
     res = tm(root, "job", "status", "nope")
     assert res.exit_code == 1 and "nope" in res.output
-    res = tm(root, "land", "start", "NOPE")
+    res = tm(root, "merge", "start", "NOPE")
     assert res.exit_code == 1 and "NOPE" in res.output
     tm(root, "task", "add", "c", "--plan", "S1-P1", "--slug", "c", "--merge", "parent")
-    res = tm(root, "task", "reset", "S1-P1-c", "--to", "COMPLETED", "--note", "done by hand")
+    res = tm(root, "task", "reset", "S1-P1-c", "--to", "DONE", "--note", "done by hand")
     assert res.exit_code == 1 and "no target_repo" in res.output, res.output
     assert get(root, "S1-P1-c")["status"] == "READY"
     bad = tm(
@@ -465,7 +464,7 @@ def test_task_get_reads_a_merge_the_job_needs_an_agent_for(root: Path) -> None:
     assert node is not None
     node.status, node.claimed_from = Status.MERGING, Status.IMPLEMENTED
     node_repo.save_node(node)
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-b", repo="core", target="main"))
+    job = jobs.create(Job(kind=JobKind.MERGE, node_id="S1-P1-b", repo="core", target="main"))
     assert get(root, "S1-P1-b")["next_action"] is None
     jobs.set_state(job.model_copy(update={"state": JobState.NEEDS_AGENT}))
     assert get(root, "S1-P1-b")["next_action"] == "merge"
@@ -476,7 +475,7 @@ def test_job_status_waits_while_the_job_runs_and_returns_once_it_leaves_running(
 ) -> None:
     clock.into("taskmanager.cli.commands.job", "taskmanager.cli.common")
     jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-a", repo="core", target="main"))
+    job = jobs.create(Job(kind=JobKind.MERGE, node_id="S1-P1-a", repo="core", target="main"))
 
     began = clock.monotonic()
     res = tm(root, "job", "status", job.id, "--wait", "2")
@@ -508,7 +507,7 @@ def test_land_start_on_a_node_no_merge_claim_holds_pushes_nothing(root: Path) ->
     for status in ("READY", "IMPLEMENTED"):
         if status != "READY":
             tm(root, "task", "reset", "S1-P1-a", "--to", status, "--note", "repair")
-        res = tm(root, "land", "start", "S1-P1-a")
+        res = tm(root, "merge", "start", "S1-P1-a")
         assert res.exit_code == 1 and "merge claim" in res.output, res.output
 
     assert git(core, "ls-remote", "origin", "refs/heads/main") == before
@@ -521,7 +520,7 @@ def test_job_resume_in_another_agents_name_or_under_another_claims_token_is_refu
 ) -> None:
     assert start(root, "S1-P1-a")[0] == 0
     jobs = JobRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="S1-P1-a", repo="core", target="main"))
+    job = jobs.create(Job(kind=JobKind.MERGE, node_id="S1-P1-a", repo="core", target="main"))
     jobs.set_state(
         job.model_copy(update={"state": JobState.NEEDS_AGENT, "result": {"reason": "conflict"}})
     )

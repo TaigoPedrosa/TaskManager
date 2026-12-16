@@ -75,8 +75,8 @@ def test_each_way_into_failed_stores_where_it_resumes(
     assert next_action(failed) == Action.INVESTIGATE
 
 
-def test_a_fix_off_landed_rejection_has_no_step_after_an_investigation() -> None:
-    c = Cycle(S.REVIEWING, claimed_from=S.LANDED, fix=False)
+def test_a_fix_off_rejection_onto_the_target_has_no_step_after_an_investigation() -> None:
+    c = Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, fix=False, onto_target=True)
     failed = _resume(c, E.REJECT)
     assert failed.status == S.FAILED
     assert failed.resume_at is None

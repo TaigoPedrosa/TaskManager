@@ -131,12 +131,12 @@ def test_a_plan_whose_tasks_wait_only_on_siblings_stays_ready_and_names_no_one(
     assert plans.state() != DisplayStatus.BLOCKED_BY_TASK
 
 
-def test_a_landed_task_does_not_lift_the_hold_on_the_plan_and_a_sibling_wait_names_only_the_outside(
+def test_a_done_task_does_not_lift_the_hold_on_the_plan_and_a_sibling_wait_names_only_the_outside(
     plans: Plans,
 ) -> None:
     first = plans.outside("1", "a.py")
     held = plans.inside("held", "a.py")
-    plans.inside("done", "done.py", status=Status.LANDED)
+    plans.inside("done", "done.py", status=Status.DONE)
     plans.inside("after", "after.py", depends=(held,))
 
     assert plans.holders() == [first]

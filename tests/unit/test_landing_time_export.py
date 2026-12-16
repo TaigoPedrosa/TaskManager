@@ -31,7 +31,7 @@ def landing(node: str, state: JobState, ident: str, hours: int) -> Job:
     start = START + timedelta(hours=hours)
     return Job(
         id=ident,
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id=node,
         repo="core",
         target="main",

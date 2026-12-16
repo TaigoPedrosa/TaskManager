@@ -230,8 +230,8 @@ def test_an_invalid_value_in_a_containers_second_repository_leaves_the_first_unc
         review_cycles=1,
     )
     with_frontmatter(claims, "P", bad="..")
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "B", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "B", parent="P", repo="web", merge=Merge.PARENT, status=Status.DONE)
     on_branch(claims.root / "api", "tm/P", "a.py", "a\n")
     on_branch(claims.root / "web", "tm/P", "b.py", "b\n")
     before = {r: (refs(claims.root / r), worktree_entries(claims.root / r)) for r in ("api", "web")}

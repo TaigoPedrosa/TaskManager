@@ -36,13 +36,12 @@ def _same_claim(at: str, breaks: str) -> tuple[str, str]:
     return " ".join(at.split()).casefold(), " ".join(breaks.split()).casefold()
 
 
-def filed_tips(claims: ClaimsCore, node_id: str, landed: bool = False) -> dict[str, str] | None:
-    """The commit each of `node_id`'s repositories holds at the ref a finding is filed against:
-    its branch, or for a review of landed code, the target it landed on."""
+def filed_tips(claims: ClaimsCore, node_id: str) -> dict[str, str] | None:
+    """The commit each of `node_id`'s repositories holds on its branch, which a finding is filed
+    against."""
     tips: dict[str, str] = {}
     for repo in claims.repos_of(node_id):
-        ref = claims.target_ref(node_id, repo) if landed else claims.branch_of(node_id)
-        if sha := gitops.rev_parse(claims.root / repo, ref):
+        if sha := gitops.rev_parse(claims.root / repo, claims.branch_of(node_id)):
             tips[repo] = sha
     return tips or None
 
@@ -59,8 +58,8 @@ class ClaimsFindings(ClaimsCore):
     ) -> Finding:
         if not at.strip() or not breaks.strip():
             raise OperationError("a finding names where it is (--at) and what breaks (--breaks)")
-        held, lease = self._held(node_id, (Status.REVIEWING,), agent, token)
-        tip = filed_tips(self, node_id, held.claimed_from == Status.LANDED)
+        _, lease = self._held(node_id, (Status.REVIEWING,), agent, token)
+        tip = filed_tips(self, node_id)
         with self.nodes.transaction():
             self._still_held(node_id, lease, agent, token)
             same = _same_claim(at, breaks)
@@ -118,7 +117,7 @@ class ClaimsFindings(ClaimsCore):
         """Closes finding `number` with the commit that fixed it, or disputes it with the evidence
         that refutes it: the implement or fix step holding `node_id` answers its findings, and the
         fix step of its container answers those left open by a completed child."""
-        if Status(self.node(node_id).status) == Status.COMPLETED:
+        if Status(self.node(node_id).status) == Status.DONE:
             holder, lease = self._containers_fix(node_id, number, agent, token)
         else:
             holder = node_id
@@ -141,7 +140,7 @@ class ClaimsFindings(ClaimsCore):
             f.number == number and f.state == FindingState.OPEN
             for f in self.nodes.get_findings(node_id)
         ):
-            raise OperationError(f"{node_id} is COMPLETED and holds no open finding {number}", 409)
+            raise OperationError(f"{node_id} is DONE and holds no open finding {number}", 409)
         for parent_id in self.nodes.get_parent_ids(node_id):
             parent = self.node(parent_id)
             lease = self.runtime.get_lease(parent_id)
@@ -149,7 +148,7 @@ class ClaimsFindings(ClaimsCore):
                 self.own(parent_id, lease, agent, token)
                 return parent_id, lease
         raise OperationError(
-            f"{node_id} is COMPLETED: only the fix of its container answers its findings", 409
+            f"{node_id} is DONE: only the fix of its container answers its findings", 409
         )
 
     def reopen_finding(

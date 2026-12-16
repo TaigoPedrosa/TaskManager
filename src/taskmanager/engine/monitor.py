@@ -232,7 +232,7 @@ class Monitor:
         held: dict[tuple[str, int], tuple[ConditionStage, datetime]] = {}
         for node_id, conditions in data.conditions.items():
             node = data.nodes[node_id]
-            if node.status in EXITS or node.status == Status.COMPLETED:
+            if node.status in EXITS or node.status == Status.DONE:
                 continue
             if not _in_scope(snap, node, specs):
                 continue

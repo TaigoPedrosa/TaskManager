@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 runner = CliRunner()
 AGENT = ("--agent", "agent-a")
@@ -99,7 +99,7 @@ def root_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(autouse=True)
 def runner_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # A merge claim spawns its own runner process; `land` runs the job in this one.
-    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda self, job: None)
 
 
 def start(root: Path, node: str) -> dict[str, Any]:
@@ -179,7 +179,7 @@ def test_the_held_task_lists_its_exclusive_lock_and_domain(root: Path) -> None:
 def test_the_plan_branch_gate_passes_after_the_closed_task_lands(root: Path) -> None:
     step = start(root, T2)
     assert step["action"] == "merge"
-    landing = Landing.open(root)
+    landing = MergeJobs.open(root)
     closed_with_test(landing.claims)
     landing.run(step["job"])
 

@@ -27,6 +27,7 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 
 runner = CliRunner()
 GATE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true")
+RED = Gate(failing_pattern=r"^(FAIL \S+)$", command="exit 1")
 
 
 def tm_json(claims: Claims, *args: str) -> dict[str, object]:
@@ -45,9 +46,9 @@ def two_repos(tmp_path: Path, sparse: list[str] | None) -> Claims:
     push_files(claims.root / "api", FILES)
     add(claims, "S", NodeKind.SPEC, review=True, fix=True)
     with_frontmatter(claims, "S", alvo="A")
-    add(claims, "T1", parent="S", repo="api", status=Status.COMPLETED)
-    add(claims, "T2", parent="S", repo="web", status=Status.COMPLETED)
-    claims.nodes.save_node(stored(claims, "S").model_copy(update={"status": Status.LANDED}))
+    add(claims, "T1", parent="S", repo="api", status=Status.DONE)
+    add(claims, "T2", parent="S", repo="web", status=Status.DONE)
+    claims.nodes.save_node(stored(claims, "S").model_copy(update={"status": Status.IMPLEMENTED}))
     return claims
 
 
@@ -100,11 +101,10 @@ def test_review_and_handed_over_claims_print_each_sparse_repositorys_cone(
     empty = two_repos(tmp_path / "empty", ["cobertura/{missing}"])
     assert empty.start("S", "r1", "s1").sparse == {"api": []}
 
-    landing_claims, landing = landing_estate(tmp_path / "land", GATE)
+    landing_claims, landing = landing_estate(tmp_path / "land", RED)
     api = landing_claims.root / "api"
     reviewed(landing_claims, "T1", "A")
     on_branch(api, "tm/T1", "relacoes/r.yaml", "branch\n")
-    push_main(api, "relacoes/r.yaml", "main\n")
     started = landing_claims.start("T1", "merger", "s1")
     assert started.action == Action.MERGE and started.sparse == {}
     assert started.job is not None

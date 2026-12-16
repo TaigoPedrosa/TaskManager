@@ -1,4 +1,4 @@
-"""Resuming a stopped landing job at the step its reason names."""
+"""Resuming a stopped merge or sync job at the step its reason names."""
 
 from pathlib import Path
 from typing import Literal
@@ -7,27 +7,46 @@ from taskmanager.core.models import GateRun, Job, LedgerEvent
 from taskmanager.core.status import JobKind, JobState
 from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
-from taskmanager.engine.landing.stops import Stops
+from taskmanager.engine.merge.jobs import CHECKS, MERGE, MERGE_REF
+from taskmanager.engine.merge.stops import Stops
 from taskmanager.engine.operations import OperationError
 
-# Every reason a job stops for an agent, and where its resume picks up. A resolved conflict is
-# gated like any merge; an `error` starts over, since nothing after it can be trusted. A
-# `verify timeout` stopped on the merge tree, which the gate step runs the rows on again; so does
-# a `target red`, whose rows the target's fix turns green.
+# Every reason a job stops for an agent, and where its resume picks up, per kind of job. A
+# resolved conflict is checked like any merge; an `error` starts over, since nothing after it can
+# be trusted. A `verify timeout` stopped on the merge tree, which the checks step runs the rows on
+# again; so does a `target red`, whose rows the target's fix turns green.
 RESUME_AT = {
-    "conflict": "gate",
-    "unattributed": "gate",
-    "no gate": "gate",
-    "no tests": "gate",
-    "gate timeout": "gate",
-    "red": "gate",
-    "parent red": "gate",
-    "push_failed": "push",
-    "error": "start",
-    "no branch": "start",
-    "verify timeout": "gate",
-    "target red": "gate",
+    JobKind.MERGE: {
+        "unattributed": CHECKS,
+        "no gate": CHECKS,
+        "no tests": CHECKS,
+        "gate timeout": CHECKS,
+        "red": CHECKS,
+        "parent red": CHECKS,
+        "push_failed": MERGE,
+        "error": MERGE_REF,
+        "no branch": MERGE_REF,
+        "verify timeout": CHECKS,
+        "target red": CHECKS,
+    },
+    JobKind.SYNC: {
+        "conflict": "gate",
+        "unattributed": "gate",
+        "no gate": "gate",
+        "no tests": "gate",
+        "gate timeout": "gate",
+        "red": "gate",
+        "parent red": "gate",
+        "push_failed": "push",
+        "error": "start",
+        "no branch": "start",
+        "verify timeout": "gate",
+        "target red": "gate",
+    },
 }
+# The step a job of each kind begins at and the step its `--push` resumes at.
+FIRST_STEP = {JobKind.MERGE: MERGE_REF, JobKind.SYNC: "start"}
+PUSH_STEP = {JobKind.MERGE: MERGE, JobKind.SYNC: "push"}
 
 
 class ResumeStep(Stops):
@@ -73,10 +92,9 @@ class ResumeStep(Stops):
             stopped = self._push_verdict(job, tip_failing, base_failing)
             if stopped is not None:
                 return stopped
-        step = "push" if push else RESUME_AT.get(reason, "start")
-        dirty = (
-            gitops.tracked_changes(Path(job.worktree)) if job.worktree and step != "start" else []
-        )
+        first = FIRST_STEP[job.kind]
+        step = PUSH_STEP[job.kind] if push else RESUME_AT[job.kind].get(reason, first)
+        dirty = gitops.tracked_changes(Path(job.worktree)) if job.worktree and step != first else []
         if dirty:
             raise OperationError(
                 f"the worktree {job.worktree} has tracked changes not committed ({', '.join(dirty)}): "
@@ -95,7 +113,7 @@ class ResumeStep(Stops):
             )
         # Removed only after the compare-and-swap below is won: a resume that loses it must not
         # delete the worktree the winner is building in.
-        stale = job.worktree if step == "start" else None
+        stale = job.worktree if step == first else None
         if stale:
             job.worktree = None
         job.step = step

@@ -14,8 +14,8 @@ from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
-from taskmanager.engine.landing.jobs import LOCK_WAIT_SECONDS
-from taskmanager.engine.landing.stops import Stops
+from taskmanager.engine.merge.jobs import LOCK_WAIT_SECONDS, MERGE
+from taskmanager.engine.merge.stops import Stops
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.verification import failed_rows
 
@@ -57,7 +57,7 @@ class GateStep(Stops):
             which = "parent"
             gate = self._gate_config(job.repo, which)
             if gate is None:
-                return "push"
+                return MERGE
         if not gate.names_failures():
             return self._needs_agent(
                 job,
@@ -146,7 +146,7 @@ class GateStep(Stops):
         cone = claims.sparse_dirs(spec_id, repo)
         job = Job(
             id=f"gate-run-{uuid.uuid4().hex[:8]}",
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=spec_id,
             repo=repo,
             target=claims.target_of(spec_id, repo),
@@ -194,7 +194,7 @@ class GateStep(Stops):
                     self._ledger_flaky(job, flaky)
                     failing = failing - set(flaky)
                     if not failing:
-                        return "push"
+                        return MERGE
                     tip = replace(tip, failing=failing)
             at_base = self._base_rerun(job, gate, failing)
             if isinstance(at_base, JobState):
@@ -208,7 +208,7 @@ class GateStep(Stops):
                 return self._no_tests(job, base=base)
         verdict = gates.attribute(tip, base)
         if verdict == "push":
-            return "push"
+            return MERGE
         if verdict == "own_defect":
             added = sorted((tip.failing or frozenset()) - (base.failing or frozenset()))
             why = f"adding {', '.join(added)}" if added else f"green on {job.target}"
@@ -254,16 +254,16 @@ class GateStep(Stops):
         if which == "main":
             job.result[GREEN_TIP] = {"tests_ran": tip.tests_ran}
         if not slow or not gate.rerun:
-            return "push"
+            return MERGE
         alone = self._rerun(job, gate, worktree, slow)
         if isinstance(alone, JobState):
             return alone
         if alone is None:
-            return "push"
+            return MERGE
         seconds = {key: case.seconds for case in alone.cases for key in (case.id, case.name)}
         over = sorted((i, seconds[i]) for i in slow if seconds.get(i, 0.0) > gate.test_budget)
         if not over:
-            return "push"
+            return MERGE
         return self._own_defect(
             job,
             "\n".join(

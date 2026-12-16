@@ -129,7 +129,7 @@ def container_fix_estate(memory_estate: DatabaseManager) -> Estate:
     world.add(
         "DONE",
         parent="P",
-        status=Status.COMPLETED,
+        status=Status.DONE,
         frontmatter={"declared_files": ["api/shared.py"]},
     )
     world.add("OTHER", parent="S", frontmatter={"declared_files": ["api/shared.py"]}, priority=1)

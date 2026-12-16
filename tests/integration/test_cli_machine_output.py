@@ -31,7 +31,7 @@ def _tm(root: Path, *args: str) -> Any:
 def _job(root: Path, node_id: str, state: JobState) -> str:
     jobs = closed_with_test(create_container(root)).get(JobRepository)
     return jobs.create(
-        Job(kind=JobKind.LAND, node_id=node_id, repo=".", target="main", state=state)
+        Job(kind=JobKind.MERGE, node_id=node_id, repo=".", target="main", state=state)
     ).id
 
 
@@ -149,7 +149,7 @@ def _timed_landing(root: Path) -> str:
     lock = PhasePart(name="lock_wait", started_at=start, seconds=3.0, ok=True, lock="branch")
     return jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="SPEC-PLAN-A",
             repo=".",
             target="main",

@@ -8,7 +8,7 @@ from support.schemas import pre_registry, without_step
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.status import JobState
+from taskmanager.core.status import JobKind, JobState
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.state_registry import applied_through, steps
@@ -16,6 +16,7 @@ from taskmanager.db.state_registry import applied_through, steps
 JOB_COLUMNS = {"started_at", "ended_at", "phases_json"}
 RESULT_COLUMNS = {"started_at", "seconds"}
 STORED_AT = "2026-12-01 10:00:00"
+JOBS_STEPS = ("0001_job_times", "0005_merge_words")
 
 
 def columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -24,8 +25,8 @@ def columns(conn: sqlite3.Connection, table: str) -> set[str]:
 
 def stored_estate(estate: Path, version: int | None) -> sqlite3.Connection:
     """The estate taken back to pre-registry schema `version`, or with None to a registry one
-    lacking the job times step, holding a live lease, a landed job and a result row written in
-    that schema."""
+    lacking the steps that rewrite `jobs`, holding a live lease, a land job and a result row
+    written in that schema."""
     conn = sqlite3.connect(estate / ".taskmanager" / "state.db")
     conn.execute("INSERT INTO nodes (id, kind, title, status) VALUES ('T', 'task', 'T', 'READY')")
     conn.execute(
@@ -40,7 +41,8 @@ def stored_estate(estate: Path, version: int | None) -> sqlite3.Connection:
     )
     conn.execute("DELETE FROM jobs")
     if version is None:
-        without_step(conn, "0001_job_times")
+        for name in reversed(JOBS_STEPS):
+            without_step(conn, name)
     else:
         pre_registry(conn, version)
     conn.execute(
@@ -84,7 +86,7 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
     lacked = [
         s.name
         for s in steps()
-        if s.name == "0001_job_times"
+        if s.name in JOBS_STEPS
         or (version is not None and (s.legacy_version is None or s.legacy_version > version))
     ]
     assert took == [f"state.db took the state step {name}" for name in lacked]
@@ -105,5 +107,10 @@ def test_a_migration_keeps_a_live_lease_whole_and_a_stored_land_job_readable(
     assert result == [("abc", 1, "land-1", None, None)]
     job = JobRepository(closed_with_test(DatabaseManager(estate / ".taskmanager"))).get("land-1")
     assert job is not None
-    assert (job.state, job.step, job.result) == (JobState.SUCCEEDED, "verify", {"next": "done"})
+    assert (job.kind, job.state, job.step, job.result) == (
+        JobKind.MERGE,
+        JobState.SUCCEEDED,
+        "merge",
+        {"next": "done"},
+    )
     assert (job.started_at, job.ended_at, job.phases) == (None, None, [])

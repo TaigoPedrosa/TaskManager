@@ -379,7 +379,7 @@ test('the left column, tiles, rules and bars are laid out as drawn', async () =>
 test('the Agent time tile leaves out the landing phases inside a merge run', async () => {
   const data = landingEstate('default');
   const now = nowOf(data);
-  const phases = data.estate.landings.flatMap((l) => l.phases.map((p) => ({ node: l.node, s: Date.parse(p.started_at), e: p.ended_at ? Date.parse(p.ended_at) : Date.parse(p.started_at) })));
+  const phases = data.estate.merges.flatMap((l) => l.phases.map((p) => ({ node: l.node, s: Date.parse(p.started_at), e: p.ended_at ? Date.parse(p.ended_at) : Date.parse(p.started_at) })));
   const runs = data.estate.runs.map((r) => ({ node: r.node, s: Date.parse(r.start), e: r.end ? Date.parse(r.end) : now }));
   const inside = (r) => phases.filter((p) => p.node === r.node).reduce((a, p) => a + Math.max(0, Math.min(r.e, p.e) - Math.max(r.s, p.s)), 0);
   const want = runs.filter((r) => r.e >= now - 864e5).reduce((a, r) => a + (Math.min(r.e, now) - Math.max(r.s, now - 864e5)) - inside({ ...r, s: Math.max(r.s, now - 864e5) }), 0);
@@ -394,7 +394,7 @@ test('the Agent time tile leaves out the landing phases inside a merge run', asy
 
 test('a merge bar draws one band segment per phase and parked stretch of its landing and its tip adds active, gate and parked time', async () => {
   const data = landingEstate('default');
-  const landing = data.estate.landings.find((l) => l.node === 'S1-P3-t');
+  const landing = data.estate.merges.find((l) => l.node === 'S1-P3-t');
   const page = await open(data);
   try {
     const bar = '.sp[aria-label="S1-P3-t Merge"]';

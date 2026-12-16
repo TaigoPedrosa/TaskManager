@@ -111,7 +111,7 @@ def _children_all_completed(ops: Operations, node_id: str) -> bool:
         if (child := ops.node_repo.get_node(c)) is not None
         and (s := stored_status(child)) not in EXITS
     ]
-    return bool(counted) and all(s == Status.COMPLETED for s in counted)
+    return bool(counted) and all(s == Status.DONE for s in counted)
 
 
 def _open_decisions_on(ops: Operations, node_id: str) -> list[str]:

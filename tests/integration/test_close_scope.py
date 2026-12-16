@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 runner = CliRunner()
 AGENT = ("--agent", "agent-a")
@@ -90,7 +90,7 @@ def root_fixture(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture(autouse=True)
 def runner_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
     # A merge claim spawns its own runner process; `land` runs the job in this one.
-    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda self, job: None)
 
 
 def start(root: Path, node: str) -> dict[str, Any]:
@@ -165,7 +165,7 @@ def test_a_python_file_that_does_not_parse_is_refused_with_its_parse_error(root:
 def land(root: Path, node: str) -> None:
     step = start(root, node)
     assert step["action"] == "merge"
-    landing = Landing.open(root)
+    landing = MergeJobs.open(root)
     closed_with_test(landing.claims)
     landing.run(step["job"])
 
@@ -186,7 +186,6 @@ def rejected_plan_fix(root: Path, plan: str) -> dict[str, Any]:
     ok(root, "verify", "run", inner, "--ref", f"tm/{inner}")
     ok(root, "task", "complete", inner, *AGENT, "--token", step["token"])
     land(root, inner)
-    land(root, plan)
     assert start(root, plan)["action"] == "review"
     ok(root, "finding", "add", plan, "--at", f"{CONF}:Config", "--breaks", "wrong", "--blocking")
     ok(root, "task", "review", plan, "--reject")

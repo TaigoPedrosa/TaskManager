@@ -299,7 +299,7 @@ def test_restore_of_a_current_export_says_nothing_of_retired_records(
 def archived_estate(root: Path) -> None:
     nodes = closed_with_test(create_container(root)).get(NodeRepository)
     for node_id, kind in (("Z", NodeKind.SPEC), ("Z-T", NodeKind.TASK)):
-        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
+        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.DONE))
     nodes.add_relation(
         NodeRelation(source_id="Z", target_id="Z-T", relation_type=RelationType.CONTAINS)
     )

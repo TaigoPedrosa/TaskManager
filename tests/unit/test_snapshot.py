@@ -218,9 +218,9 @@ def test_a_test_command_naming_origin_main_is_flagged(
         (lambda e: None, False),
         (lambda e: e.lease("T"), True),
         (lambda e: e.lease("T", age=timedelta(hours=1)), False),
-        (lambda e: e.job("T", JobKind.LAND, JobState.RUNNING), True),
-        (lambda e: e.job("T", JobKind.LAND, JobState.NEEDS_AGENT), True),
-        (lambda e: e.job("T", JobKind.LAND, JobState.SUCCEEDED), False),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.RUNNING), True),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.NEEDS_AGENT), True),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.SUCCEEDED), False),
         (lambda e: e.job("T", JobKind.SYNC, JobState.OWN_DEFECT), False),
     ],
     ids=[
@@ -333,7 +333,7 @@ def test_applying_a_cycle_round_trips_through_storage(world: Estate) -> None:
             claimed_from=Status.FAILED,
             outcome=Outcome.MERGE_FAILED,
             investigations=2,
-            resume_at=Status.LANDED,
+            resume_at=Status.FIXED,
         ),
         Cycle(status=Status.FAILED, investigations=3),
     ],
@@ -460,7 +460,7 @@ def test_facts_tell_a_live_lease_from_an_expired_one(
 
 def test_facts_see_a_landing_job_waiting_for_an_agent(world: Estate) -> None:
     world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    world.job("T", JobKind.LAND, JobState.NEEDS_AGENT)
+    world.job("T", JobKind.MERGE, JobState.NEEDS_AGENT)
     assert world.facts("T").job_needs_agent is True
 
 
@@ -489,7 +489,7 @@ def test_facts_see_an_open_decision_on_the_node_or_any_ancestor(
         (Status.READY, True),
         (Status.MERGING, True),
         (Status.FAILED, True),
-        (Status.COMPLETED, False),
+        (Status.DONE, False),
         (Status.SUPERSEDED, False),
     ],
 )
@@ -601,7 +601,7 @@ def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(world: Es
         ([Status.READY, Status.READY], False),
         ([Status.READY, Status.ABANDONED], False),
         ([Status.READY, Status.IMPLEMENTING], True),
-        ([Status.COMPLETED, Status.READY], True),
+        ([Status.DONE, Status.READY], True),
     ],
 )
 def test_facts_see_a_container_whose_descendant_has_started(

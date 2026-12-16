@@ -128,7 +128,7 @@ def candidates(
         if waiting is not None:
             lease = data.leases.get(node.id)
             if lease is not None and lease.ttl_seconds is None:
-                job_action = Action.MERGE if waiting.kind == JobKind.LAND else Action.SYNC
+                job_action = Action.MERGE if waiting.kind == JobKind.MERGE else Action.SYNC
                 decisions = parked_job_decisions(snap, node.id, waiting)
                 if decisions:
                     hold(node.id, f"awaiting decision {', '.join(decisions)}")

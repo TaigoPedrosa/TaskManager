@@ -23,13 +23,13 @@ from taskmanager.db import connection
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine import gates
-from taskmanager.engine import landing as landing_module
+from taskmanager.engine import merge as merge_runner
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import worktree_entries
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing import jobs as jobs_module
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge import jobs as jobs_module
 from taskmanager.engine.operations import OperationError
 
 GATE = Gate(command="true", failing_pattern=PATTERN, timeout=60)
@@ -41,7 +41,7 @@ def cache_of(claims: Claims) -> CacheRepository:
 
 def parked_on_error(
     estate: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Claims, Landing, str, Path]:
+) -> tuple[Claims, MergeJobs, str, Path]:
     """A landing that stopped with reason `error` after its worktree was added, handed to an
     agent; its gate step works again on the next try."""
     claims = open_estate(estate, GATE)
@@ -129,9 +129,9 @@ def test_the_landing_process_turns_sigterm_into_an_exit(
             return JobState.SUCCEEDED
 
     previous = signal.getsignal(signal.SIGTERM)
-    monkeypatch.setattr(Landing, "open", lambda _root, actor=None: Stub())
+    monkeypatch.setattr(MergeJobs, "open", lambda _root, actor=None: Stub())
     try:
-        landing_module.main(["run", "job-1", "--root", str(tmp_path)])
+        merge_runner.main(["run", "job-1", "--root", str(tmp_path)])
     finally:
         signal.signal(signal.SIGTERM, previous)
 
@@ -154,11 +154,11 @@ def test_the_landing_module_run_as_a_script_exits_with_the_status_of_main(
             return JobState.SUCCEEDED
 
     previous = signal.getsignal(signal.SIGTERM)
-    monkeypatch.setattr(Landing, "open", lambda _root, actor=None: Stub())
+    monkeypatch.setattr(MergeJobs, "open", lambda _root, actor=None: Stub())
     monkeypatch.setattr(sys, "argv", ["landing", "run", "job-1", "--root", str(tmp_path)])
     try:
         with pytest.raises(SystemExit) as exit_:
-            runpy.run_module("taskmanager.engine.landing", run_name="__main__")
+            runpy.run_module("taskmanager.engine.merge", run_name="__main__")
     finally:
         signal.signal(signal.SIGTERM, previous)
 
@@ -170,7 +170,7 @@ def test_a_failed_heartbeat_does_not_end_the_ones_after_it(
     estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims = open_estate(estate, GATE)
-    landing = Landing(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
+    landing = MergeJobs(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
     beats: list[str] = []
     second = threading.Event()
 
@@ -191,7 +191,7 @@ def baseline_job(claims: Claims) -> Job:
     add(claims, "T1")
     return claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -216,7 +216,7 @@ def test_a_baseline_is_cached_only_when_it_says_what_the_target_does(
     estate: Path, monkeypatch: pytest.MonkeyPatch, run: GateRun, is_cached: bool
 ) -> None:
     claims = open_estate(estate, GATE)
-    landing = Landing(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
+    landing = MergeJobs(claims.root, claims.config, claims, cache_of(claims), claims.jobs, False)
     monkeypatch.setattr(landing, "_run_gate", lambda *_args, **_kwargs: run)
     job = baseline_job(claims)
 
@@ -232,7 +232,7 @@ def test_a_baseline_is_cached_only_when_it_says_what_the_target_does(
 def test_a_baseline_another_landing_runs_is_waited_for_on_the_landing_s_clock(
     estate: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock, served: bool
 ) -> None:
-    clock.into("taskmanager.engine.landing.jobs", "taskmanager.engine.landing.gate")
+    clock.into("taskmanager.engine.merge.jobs", "taskmanager.engine.merge.gate")
     claims = open_estate(estate, GATE)
     cache = cache_of(claims)
     job = baseline_job(claims)
@@ -248,7 +248,7 @@ def test_a_baseline_another_landing_runs_is_waited_for_on_the_landing_s_clock(
         if served:
             cache.put_baseline("api", sha, key, theirs)
 
-    landing = Landing(claims.root, claims.config, claims, cache, claims.jobs, False, sleep=sleep)
+    landing = MergeJobs(claims.root, claims.config, claims, cache, claims.jobs, False, sleep=sleep)
     monkeypatch.setattr(landing, "_run_gate", lambda *_args, **_kwargs: ours)
 
     found = landing._baseline(job, GATE)
@@ -325,7 +325,9 @@ def holder(estate: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Holder]:
     held.conn.close()
 
 
-def lock_after_gate(landing: Landing, holder: Holder, monkeypatch: pytest.MonkeyPatch) -> list[Job]:
+def lock_after_gate(
+    landing: MergeJobs, holder: Holder, monkeypatch: pytest.MonkeyPatch
+) -> list[Job]:
     """Takes the write lock as the gate step returns; the job as it was stored just before."""
     real_gate = landing._gate
     before: list[Job] = []

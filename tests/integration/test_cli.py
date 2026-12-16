@@ -235,7 +235,7 @@ def test_set_refuses_a_key_that_names_a_node_field(graph: Path) -> None:
 
     for key, named, absent in [
         ("title=x", "TITLE argument", "--title"),
-        ("land_order=a", "this command has no option for it", "--land-order"),
+        ("merge_order=a", "this command has no option for it", "--merge-order"),
     ]:
         res = tm(graph, "task", "add", "V", "--plan", "SPEC-PLAN", "--slug", "t3", "--set", key)
         assert res.exit_code != 0
@@ -354,7 +354,7 @@ def test_spec_and_plan_list_and_get_show_the_display_beside_the_stored_status(
     nodes = closed_with_test(create_container(graph)).get(NodeRepository)
     task = nodes.get_node("SPEC2-PLAN3-D")
     assert task is not None
-    task.status = Status.COMPLETED
+    task.status = Status.DONE
     nodes.save_node(task)
     ops = closed_with_test(create_container(graph)).get(Operations)
     # No repository here for the git check to read: the plan's code counts as still to land.

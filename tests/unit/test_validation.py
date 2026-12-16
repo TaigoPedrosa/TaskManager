@@ -134,7 +134,7 @@ def test_a_refused_retarget_names_the_steps_that_set_the_branch_aside_from_its_s
 @pytest.mark.parametrize(
     ("status", "advice"),
     [
-        (Status.COMPLETED, "its code has landed; file a new task to land on P"),
+        (Status.DONE, "its code has landed; file a new task to land on P"),
         (Status.SUPERSEDED, "its replacement carries the work; change where that lands"),
     ],
 )
@@ -189,11 +189,11 @@ def test_a_literal_origin_main_refusal_names_the_target_the_node_lands_on() -> N
 @pytest.mark.parametrize(
     ("node", "refused"),
     [
-        (SnapNode("S", SPEC, land_on="release/2"), False),
-        (SnapNode("S", SPEC, land_on="a..b"), True),
-        (SnapNode("S", SPEC, land_on=""), True),
-        (SnapNode("P", PLAN, land_on="release/2"), True),
-        (SnapNode("T", TASK, land_on="release/2"), True),
+        (SnapNode("S", SPEC, merge_on="release/2"), False),
+        (SnapNode("S", SPEC, merge_on="a..b"), True),
+        (SnapNode("S", SPEC, merge_on=""), True),
+        (SnapNode("P", PLAN, merge_on="release/2"), True),
+        (SnapNode("T", TASK, merge_on="release/2"), True),
     ],
     ids=["spec", "invalid-name", "empty", "on-a-plan", "on-a-task"],
 )
@@ -219,7 +219,7 @@ def test_a_changed_land_on_rechecks_every_cut_branch_landing_at_the_top_below_th
     assert rules(before, after, {"S"}, replace(branches, cut_from={"T": "release/2"})) == []
 
 
-COMPLETED_P = SnapNode("P", PLAN, status=Status.COMPLETED)
+COMPLETED_P = SnapNode("P", PLAN, status=Status.DONE)
 BUSY_P = SnapNode("P", PLAN, status=Status.REVIEWING, busy=True)
 HOLDERS = [
     COMPLETED_P,
@@ -249,7 +249,7 @@ HOLDERS = [
             SnapNode("T", TASK, parent="P"),
         ),
         (
-            SnapNode("T", TASK, parent="P", status=Status.COMPLETED),
+            SnapNode("T", TASK, parent="P", status=Status.DONE),
             SnapNode("T", TASK, parent="P"),
         ),
     ],
@@ -277,7 +277,7 @@ def test_a_child_arriving_under_a_set_aside_container_is_told_to_reopen_it(
 
 def test_nothing_arrives_under_a_container_whose_ancestor_completed() -> None:
     before = snap(
-        SnapNode("S", SPEC, status=Status.COMPLETED),
+        SnapNode("S", SPEC, status=Status.DONE),
         SnapNode("P", PLAN, parent="S"),
     )
     after = with_node(before, SnapNode("T", TASK, parent="P"))
@@ -288,14 +288,14 @@ def test_a_completed_container_arriving_with_its_children_in_one_write_is_accept
     before = snap()
     after = snap(
         COMPLETED_P,
-        SnapNode("T", TASK, parent="P", status=Status.COMPLETED),
+        SnapNode("T", TASK, parent="P", status=Status.DONE),
     )
     assert rules(before, after, {"P", "T"}) == []
 
 
 def test_a_child_already_under_a_completed_container_may_be_edited() -> None:
-    before = snap(COMPLETED_P, SnapNode("T", TASK, parent="P", status=Status.COMPLETED))
-    after = with_node(before, SnapNode("T", TASK, parent="P", status=Status.COMPLETED, repo="x"))
+    before = snap(COMPLETED_P, SnapNode("T", TASK, parent="P", status=Status.DONE))
+    after = with_node(before, SnapNode("T", TASK, parent="P", status=Status.DONE, repo="x"))
     assert rules(before, after, {"T"}) == []
 
 
@@ -362,24 +362,17 @@ def test_a_decision_is_not_held_to_node_flag_rules() -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "claimed_from", "review", "refused"),
-    [
-        (Status.LANDED, None, False, True),
-        (Status.LANDED, None, True, False),
-        (Status.COMPLETED, None, False, False),
-        (Status.REVIEWING, Status.LANDED, False, True),
-        (Status.REVIEWING, Status.LANDED, True, False),
-        (Status.REVIEWING, Status.IMPLEMENTED, False, False),
-    ],
+    ("status", "claimed_from"),
+    [(Status.DONE, None), (Status.REVIEWING, Status.IMPLEMENTED)],
 )
-def test_review_off_is_refused_only_on_a_node_at_landed_or_in_a_step_claimed_from_it(
-    status: Status, claimed_from: Status | None, review: bool, refused: bool
+def test_turning_review_off_is_refused_at_no_status(
+    status: Status, claimed_from: Status | None
 ) -> None:
     before = snap(SnapNode("P", PLAN, status=status, claimed_from=claimed_from))
     after = snap(
-        SnapNode("P", PLAN, status=status, claimed_from=claimed_from, review=review, fix=review)
+        SnapNode("P", PLAN, status=status, claimed_from=claimed_from, review=False, fix=False)
     )
-    assert rules(before, after, {"P"}) == ([("P", 11)] if refused else [])
+    assert rules(before, after, {"P"}) == []
 
 
 def test_rule_10_reads_the_nearest_reviewed_ancestor() -> None:

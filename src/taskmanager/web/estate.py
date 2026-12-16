@@ -35,7 +35,7 @@ from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.db.utils import lease_alive, parse_db_datetime
 from taskmanager.engine.archive import FINISHED
-from taskmanager.engine.chains import landing_chain, meeting
+from taskmanager.engine.chains import meeting, merge_chain
 from taskmanager.engine.claims import squash_lines
 from taskmanager.engine.config import TIERS, ConfigStore, ProjectConfig, project_name
 from taskmanager.engine.decisions import read_decision
@@ -62,7 +62,7 @@ _logger = logging.getLogger(__name__)
 GIT_TIMEOUT: Final = 10
 
 # A run ending on one of these finished its step; any other ending is retried in the same instance.
-_FINISHING: Final = frozenset({Event.COMPLETE, Event.APPROVE, Event.REJECT, Event.LANDED})
+_FINISHING: Final = frozenset({Event.COMPLETE, Event.APPROVE, Event.REJECT, Event.MERGED})
 _OPEN: Final = ("running", "held")
 # The ending a step's best case reaches, as `simulate` assumes it.
 _SUCCESS: Final = {
@@ -70,7 +70,7 @@ _SUCCESS: Final = {
     Action.FIX: Event.COMPLETE,
     Action.INVESTIGATE: Event.COMPLETE,
     Action.REVIEW: Event.APPROVE,
-    Action.MERGE: Event.LANDED,
+    Action.MERGE: Event.MERGED,
 }
 _IN_STEP_ACTION: Final = {
     Status.IMPLEMENTING: Action.IMPLEMENT,
@@ -135,7 +135,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
     work = [i for i, n in nodes.items() if n.kind != NodeKind.DECISION]
 
     deps, dependents, missing = _depends_on(stores, nodes)
-    landing = _landing_edges(stores)
+    merge_edges = _merge_edges(stores)
     blocked = {i: _blocked(nodes[i], home[i], missing.get(i, [])) for i in work}
     sections = {k: v for s in reversed(stores) for k, v in _sections(s).items()}
     events = {k: v for s in stores for k, v in _events(s, home).items()}
@@ -158,7 +158,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         if not freed & knot:
             for node_id in knot & instances.keys():
                 _strand(instances[node_id])
-    hist_max, total, lands = _place(
+    hist_max, total, merges = _place(
         instances,
         nodes,
         home,
@@ -177,7 +177,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             dependents,
             blocked[node_id],
             instances[node_id],
-            lands.get(node_id),
+            merges.get(node_id),
             _files(nodes[node_id], home, sections, git),
             _failing(nodes[node_id], home[node_id], last),
         )
@@ -189,7 +189,9 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
         if node.kind == NodeKind.DECISION:
             with _at(node_id):
                 decisions.append(
-                    _decision(node, home, dependents, landing, sections, events.get(node_id, []))
+                    _decision(
+                        node, home, dependents, merge_edges, sections, events.get(node_id, [])
+                    )
                 )
 
     document: dict[str, Any] = {
@@ -213,8 +215,8 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             key=lambda r: (datetime.fromisoformat(r["start"]), r["id"][0], int(r["id"][1:])),
         ),
         "decisions": decisions,
-        "landings": sorted(
-            (e for st in stores for e in _landings(st)),
+        "merges": sorted(
+            (e for st in stores for e in _merges(st)),
             key=lambda e: (datetime.fromisoformat(e["started_at"]), e["id"]),
         ),
     }
@@ -250,15 +252,15 @@ def _depends_on(
     return deps, dependents, missing
 
 
-def _landing_edges(stores: list[_Store]) -> set[tuple[str, str]]:
-    """Every `depends_on` pair that holds only its source's landing, in either store."""
+def _merge_edges(stores: list[_Store]) -> set[tuple[str, str]]:
+    """Every `depends_on` pair that holds only its source's merge, in either store."""
     found = {e for s in stores for e in s.snap.graph_data().landing_edges}
     with stores[1].db.get_state_connection() as conn:
         found.update(
             conn.execute(
                 "SELECT source_id, target_id FROM external_relations "
                 "WHERE relation_type = ? AND stage = ?",
-                (RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
+                (RelationType.DEPENDS_ON.value, ConditionStage.MERGE.value),
             ).fetchall()
         )
     return found
@@ -311,21 +313,21 @@ def _events(store: _Store, home: Mapping[str, _Store]) -> dict[str, list[LedgerE
 _JSON_TIME: Final = TypeAdapter(datetime)
 
 
-def _landings(store: _Store) -> list[dict[str, Any]]:
-    """One entry per `land` job that started, with the rows its landing ran: two queries, however
+def _merges(store: _Store) -> list[dict[str, Any]]:
+    """One entry per `merge` job that started, with the rows it ran: two queries, however
     many jobs the store holds."""
     with store.db.get_state_connection() as conn:
         jobs = [
             _row_to_job(r)
             for r in conn.execute(
-                f"SELECT {_JOB_COLUMNS} FROM jobs WHERE kind = 'land' AND started_at IS NOT NULL "
+                f"SELECT {_JOB_COLUMNS} FROM jobs WHERE kind = 'merge' AND started_at IS NOT NULL "
                 "ORDER BY rowid"
             ).fetchall()
         ]
         results = conn.execute(
             "SELECT ran_by, node_id, row_key, started_at, seconds, passed, timed_out "
             "FROM verification_results WHERE ran_by IN "
-            "(SELECT id FROM jobs WHERE kind = 'land' AND started_at IS NOT NULL) ORDER BY id"
+            "(SELECT id FROM jobs WHERE kind = 'merge' AND started_at IS NOT NULL) ORDER BY id"
         ).fetchall()
     verifications = store.snap.graph_data().verifications
     labels = {
@@ -541,7 +543,7 @@ def _place(
     blocked: Mapping[str, list[list[str]]],
     last_k: int,
 ) -> tuple[int, int, dict[str, int | None]]:
-    """Every instance's wave, then `meta.wave - 1`, `meta.total` and each container's `land`."""
+    """Every instance's wave, then `meta.wave - 1`, `meta.total` and each container's `merge`."""
 
     def snap(node_id: str) -> Snapshot:
         return home[node_id].snap
@@ -639,14 +641,16 @@ def _place(
             wave = inst.wave
             for run in inst.runs:
                 run["wave"] = inst.wave
-    lands: dict[str, int | None] = {}
+    merges: dict[str, int | None] = {}
     for node_id, node in nodes.items():
         if node.kind in CONTAINERS:
             kids = snap(node_id).children(node_id)
-            landed = max((merged(c) for c in kids), default=0)
-            lands[node_id] = landed + 1 if landed and not any(has_stuck(c) for c in kids) else None
+            merged_at = max((merged(c) for c in kids), default=0)
+            merges[node_id] = (
+                merged_at + 1 if merged_at and not any(has_stuck(c) for c in kids) else None
+            )
     total = max([hist_max + 1, *(i.wave for insts in instances.values() for i in insts)])
-    return hist_max, total, lands
+    return hist_max, total, merges
 
 
 def _node(
@@ -656,7 +660,7 @@ def _node(
     dependents: Mapping[str, list[str]],
     blocked_by: list[list[str]],
     instances: list[_Instance],
-    land: int | None,
+    merge: int | None,
     files: list[list[Any]],
     failing: int,
 ) -> dict[str, Any]:
@@ -682,7 +686,7 @@ def _node(
         "repo": node.target_repo,
         "target": snap.top(node.id),
         "branch": node.branch or f"tm/{node.id}",
-        "land": land,
+        "merge": merge,
         "sched": [[None if i.state == "stuck" else i.wave, i.step, i.state] for i in instances],
         "files": files,
         "findings_open": sum(
@@ -702,7 +706,7 @@ def _decision(
     node: Node,
     home: Mapping[str, _Store],
     dependents: Mapping[str, list[str]],
-    landing: set[tuple[str, str]],
+    merge_edges: set[tuple[str, str]],
     sections: Mapping[tuple[str, str], str],
     events: list[LedgerEvent],
 ) -> dict[str, Any]:
@@ -729,7 +733,7 @@ def _decision(
         "withdrawn_reason": data.withdrawn_reason,
         "attachments": node.frontmatter.get("attachments") or [],
         "holds": holds,
-        "landing": [h for h in holds if (h, node.id) in landing],
+        "merge": [h for h in holds if (h, node.id) in merge_edges],
         "subject": subject,
         "spec": _top_of(about, home) if about is not None and about in home else None,
         "previous": _previous_answer(events),
@@ -782,7 +786,7 @@ def _files(
         return []
     if repo is None:
         return [[p, False, s] for p, s in scopes.items()]
-    if snap.on_target(landing_chain(snap, node.id)[-1]):
+    if snap.on_target(merge_chain(snap, node.id)[-1]):
         found = _nearest_squash(node.id, repo, home, sections)
         added = git.added(repo, found) if found else frozenset()
         return [[p, added is not None and p in added, s] for p, s in scopes.items()]

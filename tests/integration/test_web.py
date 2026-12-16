@@ -273,7 +273,7 @@ SEEDED_DISPLAY = {
     "T-WAITING-REVIEW": "WAITING_REVIEW",
     "T-WAITING-FIX": "WAITING_FIX",
     "T-WAITING-MERGE": "WAITING_MERGE",
-    "T-COMPLETED": "COMPLETED",
+    "T-DONE": "DONE",
     "T-FAILED": "FAILED",
     "T-DEFERRED": "DEFERRED",
     "T-ABANDONED": "ABANDONED",
@@ -333,7 +333,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
     add_task("T-WAITING-REVIEW", Status.IMPLEMENTED)
     add_task("T-WAITING-FIX", Status.REVIEWED, outcome=Outcome.REJECT)
     add_task("T-WAITING-MERGE", Status.REVIEWED, outcome=Outcome.APPROVE)
-    add_task("T-COMPLETED", Status.COMPLETED)
+    add_task("T-DONE", Status.DONE)
     add_task("T-FAILED", Status.FAILED)
     add_task("T-DEFERRED", Status.DEFERRED)
     add_task("T-ABANDONED", Status.ABANDONED)
@@ -408,9 +408,7 @@ def _add_container_graphs(node_repo: NodeRepository) -> None:
     node_repo.add_relation(
         NodeRelation(source_id="S", target_id="S-P1", relation_type=RelationType.CONTAINS)
     )
-    node_repo.save_node(
-        Node(id="S-P1-T1", kind=NodeKind.TASK, title="Task", status=Status.COMPLETED)
-    )
+    node_repo.save_node(Node(id="S-P1-T1", kind=NodeKind.TASK, title="Task", status=Status.DONE))
     node_repo.add_relation(
         NodeRelation(source_id="S-P1", target_id="S-P1-T1", relation_type=RelationType.CONTAINS)
     )
@@ -433,7 +431,7 @@ def _add_container_graphs(node_repo: NodeRepository) -> None:
         )
     )
     # The page shows Open/Answered/Withdrawn for a decision dependency rather than the stored
-    # NOT_STARTED/COMPLETED/ABANDONED, so the detail carries the dependency's own kind.
+    # NOT_STARTED/DONE/ABANDONED, so the detail carries the dependency's own kind.
     node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task"))
     node_repo.save_node(
         Node(
@@ -527,7 +525,7 @@ def test_node_detail_lists_every_section(client: TestClient) -> None:
 
 
 def test_node_bodies_carry_repo_and_models_for_filtering(client: TestClient) -> None:
-    completed = client.get("/api/nodes/T-COMPLETED").json()
+    completed = client.get("/api/nodes/T-DONE").json()
     implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
 
     assert completed["node"]["target_repo"] == "core"

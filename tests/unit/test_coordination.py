@@ -266,9 +266,9 @@ def test_a_job_gets_an_id_and_reads_back_whole(db: DatabaseManager) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
     job = jobs.create(
-        Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", step="build")
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", step="build")
     )
-    assert job.id.startswith("land-")
+    assert job.id.startswith("merge-")
     assert jobs.get(job.id) == job
     assert jobs.get("land-missing") is None
 
@@ -294,7 +294,7 @@ def test_a_job_that_left_the_live_states_takes_no_more_progress_or_racing_state(
 ) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main"))
+    job = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main"))
     live = {JobState.RUNNING, JobState.NEEDS_AGENT}
     assert jobs.set_state(job.model_copy(update={"state": JobState.EXPIRED}), live) is True
 
@@ -309,10 +309,10 @@ def test_jobs_are_listed_per_node_and_by_waiting_for_an_agent(db: DatabaseManage
     _task(db, "T1")
     _task(db, "T2")
     jobs = JobRepository(db)
-    running = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main"))
+    running = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main"))
     waiting = jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="web",
             target="main",
@@ -330,7 +330,9 @@ def test_jobs_are_listed_per_node_and_by_waiting_for_an_agent(db: DatabaseManage
 def test_every_job_state_is_stored(db: DatabaseManager, state: JobState) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", state=state))
+    job = jobs.create(
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", state=state)
+    )
     assert jobs.get(job.id) == job
 
 
@@ -341,7 +343,7 @@ def test_the_schema_refuses_an_unknown_job_kind_or_state(
     db: DatabaseManager, column: str, value: str
 ) -> None:
     _task(db, "T1")
-    job = JobRepository(db).create(Job(kind=JobKind.LAND, node_id="T1", repo="c", target="main"))
+    job = JobRepository(db).create(Job(kind=JobKind.MERGE, node_id="T1", repo="c", target="main"))
     with db.get_state_connection() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(f"UPDATE jobs SET {column} = ? WHERE id = ?", (value, job.id))
 
@@ -349,8 +351,8 @@ def test_the_schema_refuses_an_unknown_job_kind_or_state(
 def test_a_branch_lock_has_one_holder_at_a_time(db: DatabaseManager) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    first = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
-    second = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
+    first = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
+    second = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
     assert jobs.acquire_branch("core", "tm/P", first.id) is True
     assert jobs.acquire_branch("core", "tm/P", first.id) is True
     assert jobs.acquire_branch("core", "tm/P", second.id) is False
@@ -366,8 +368,8 @@ def test_a_branch_lock_held_by_a_job_no_longer_running_is_taken_over(
 ) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    dead = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
-    live = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
+    dead = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
+    live = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
     assert jobs.acquire_branch("core", "tm/P", dead.id)
     jobs.set_state(dead.model_copy(update={"state": JobState.NEEDS_AGENT}))
     assert jobs.acquire_branch("core", "tm/P", live.id) is True

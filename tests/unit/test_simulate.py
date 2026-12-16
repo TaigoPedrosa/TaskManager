@@ -136,8 +136,8 @@ def test_a_node_already_mid_step_is_wave_one_marked_in_flight(world: Estate) -> 
 
 def test_an_in_flight_containers_repos_follow_repo_order(world: Estate) -> None:
     world.add("P", NodeKind.PLAN, status=Status.REVIEWING, claimed_from=Status.IMPLEMENTED)
-    world.add("A", parent="P", target_repo="alpha", status=Status.COMPLETED)
-    world.add("Z", parent="P", target_repo="zeta", status=Status.COMPLETED)
+    world.add("A", parent="P", target_repo="alpha", status=Status.DONE)
+    world.add("Z", parent="P", target_repo="zeta", status=Status.DONE)
 
     waves = simulate(
         world.snap(), depth=1, size=10, max_strong=10, specs=None, repo_order=["zeta", "alpha"]
@@ -282,7 +282,7 @@ def test_a_reviewed_task_appears_as_implement_then_review_then_merge(world: Esta
     ]
     assert action_of(waves[0], "T1").status_after == Status.IMPLEMENTED
     assert action_of(waves[1], "T1").status_after == Status.REVIEWED
-    assert action_of(waves[2], "T1").status_after == Status.COMPLETED
+    assert action_of(waves[2], "T1").status_after == Status.DONE
 
 
 def test_a_task_with_review_off_skips_straight_from_implement_to_merge(world: Estate) -> None:
@@ -296,7 +296,7 @@ def test_a_task_with_review_off_skips_straight_from_implement_to_merge(world: Es
 # -- a plan's rollup and its own review, exactly as core.rollup decides --------------------------
 
 
-def test_a_task_under_a_plan_lands_on_the_plan_and_the_plan_lands_before_its_one_review(
+def test_a_task_under_a_plan_lands_on_the_plan_and_the_plan_is_reviewed_before_its_one_merge(
     world: Estate,
 ) -> None:
     world.add("P", NodeKind.PLAN, review=True, fix=True)
@@ -309,15 +309,15 @@ def test_a_task_under_a_plan_lands_on_the_plan_and_the_plan_lands_before_its_one
         Action.REVIEW,
         Action.MERGE,
     ]
-    assert action_of(waves[2], "T1").status_after == Status.COMPLETED
+    assert action_of(waves[2], "T1").status_after == Status.DONE
     # The plan rolls up to IMPLEMENTED the moment its only child lands, in that same wave.
     assert (action_of(waves[3], "P").action, action_of(waves[3], "P").status_after) == (
-        Action.MERGE,
-        Status.LANDED,
+        Action.REVIEW,
+        Status.REVIEWED,
     )
     assert (action_of(waves[4], "P").action, action_of(waves[4], "P").status_after) == (
-        Action.REVIEW,
-        Status.COMPLETED,
+        Action.MERGE,
+        Status.DONE,
     )
 
 
@@ -332,7 +332,7 @@ def test_a_dependent_appears_the_wave_after_its_dependency_merges(world: Estate)
 
     assert waves[0].held == ["T1: waits on D"]
     assert [e.id for w in waves[:3] for e in w.entries if e.id == "D"] == ["D", "D", "D"]
-    assert action_of(waves[2], "D").status_after == Status.COMPLETED
+    assert action_of(waves[2], "D").status_after == Status.DONE
     assert action_of(waves[3], "T1").action == Action.IMPLEMENT
 
 
@@ -397,10 +397,10 @@ def test_a_grandparent_is_re_derived_after_a_deeper_changed_node_moves_its_sibli
     world: Estate, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]
 ) -> None:
     # The real `rollup` never lets a container's roll-up alone move its parent, so this stands
-    # in for a rule that does: a container is COMPLETED once every child is.
+    # in for a rule that does: a container is DONE once every child is.
     def rollup_when_all_children_are_done(current: Status, children: list[Status]) -> Status:
-        done = {Status.COMPLETED, Status.IMPLEMENTED}
-        return Status.COMPLETED if children and all(c in done for c in children) else current
+        done = {Status.DONE, Status.IMPLEMENTED}
+        return Status.DONE if children and all(c in done for c in children) else current
 
     monkeypatch.setattr(simulate_module, "rollup", rollup_when_all_children_are_done)
     world.add("S", NodeKind.SPEC)
@@ -411,9 +411,9 @@ def test_a_grandparent_is_re_derived_after_a_deeper_changed_node_moves_its_sibli
     snap = world.snap()
     nodes = dict(snap.nodes)
     nodes["P1"] = replace(nodes["P1"], status=Status.IMPLEMENTED)
-    nodes["T2"] = replace(nodes["T2"], status=Status.COMPLETED)
+    nodes["T2"] = replace(nodes["T2"], status=Status.DONE)
 
     simulate_module._roll_up(nodes, dict(snap.graph_data().nodes), snap, order)
 
-    assert nodes["P2"].status == Status.COMPLETED
-    assert nodes["S"].status == Status.COMPLETED
+    assert nodes["P2"].status == Status.DONE
+    assert nodes["S"].status == Status.DONE

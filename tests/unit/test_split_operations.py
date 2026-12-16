@@ -11,7 +11,7 @@ CORE_NAMES = {
     "VerifiedSet",
     "_CONFLICT_RULES",
     "_SLUG_RE",
-    "_land_on",
+    "_merge_on",
     "_log",
     "check_slug",
     "child_defaults",

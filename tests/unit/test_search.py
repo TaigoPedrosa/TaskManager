@@ -120,9 +120,9 @@ def test_vector_search_kind_and_status_filtering(estate: Path) -> None:
 
     nodes = [
         Node(id="TASK-OPEN", kind=NodeKind.TASK, title="Task Open", status=Status.READY),
-        Node(id="TASK-DONE", kind=NodeKind.TASK, title="Task Done", status=Status.COMPLETED),
+        Node(id="TASK-DONE", kind=NodeKind.TASK, title="Task Done", status=Status.DONE),
         Node(id="PLAN-OPEN", kind=NodeKind.PLAN, title="Plan Open", status=Status.IMPLEMENTED),
-        Node(id="PLAN-DONE", kind=NodeKind.PLAN, title="Plan Done", status=Status.COMPLETED),
+        Node(id="PLAN-DONE", kind=NodeKind.PLAN, title="Plan Done", status=Status.DONE),
     ]
     for n in nodes:
         repo.save_node(n)
@@ -141,16 +141,16 @@ def test_vector_search_kind_and_status_filtering(estate: Path) -> None:
     assert {r["node_id"] for r in task_results} == {"TASK-OPEN", "TASK-DONE"}
     assert all(r["kind"] == "task" for r in task_results)
 
-    done_results = engine.search(query="", query_vector=target_vec, statuses=["COMPLETED"], limit=5)
+    done_results = engine.search(query="", query_vector=target_vec, statuses=["DONE"], limit=5)
     assert len(done_results) == 2
     assert {r["node_id"] for r in done_results} == {"TASK-DONE", "PLAN-DONE"}
-    assert all(r["status"] == "COMPLETED" for r in done_results)
+    assert all(r["status"] == "DONE" for r in done_results)
 
     combined_results = engine.search(
         query="",
         query_vector=target_vec,
         kinds=["plan"],
-        statuses=["COMPLETED"],
+        statuses=["DONE"],
         limit=5,
     )
     assert len(combined_results) == 1

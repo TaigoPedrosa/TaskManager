@@ -37,7 +37,7 @@ from taskmanager.engine import gates, selection
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.close import reads_hash
 from taskmanager.engine.claims.codegraph import CODEGRAPH_INIT_TIMEOUT, codegraph_lines
-from taskmanager.engine.claims.core import LandingJobs, UnknownHarness, _log, require_harness
+from taskmanager.engine.claims.core import MergeJobs, UnknownHarness, _log, require_harness
 from taskmanager.engine.claims.findings import ClaimsFindings
 from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.claims.sweep import ClaimsSweep
@@ -118,7 +118,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         data = snap.graph_data()
         stages = [
             ConditionStage.CLAIM,
-            *([ConditionStage.LANDING] if action == Action.MERGE else []),
+            *([ConditionStage.MERGE] if action == Action.MERGE else []),
         ]
         for stage in stages:
             # A node with none of this stage's conditions is met by definition: skip the runner
@@ -205,14 +205,18 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         # A FAILED node has no branch to sync, and a sync job there could never end.
         pairs = [] if action == Action.INVESTIGATE else self._sync_pairs(node.id, snap)
         units = self.sync_units(pairs) if pairs else []
+        # The node's own branch goes last: it takes its target in after the bases above it caught
+        # up. A container whose code is on its target already has nothing to take in.
+        if self.is_container(node) and action in (Action.REVIEW, Action.MERGE):
+            units += [] if node.on_target else self.own_target_units(node.id)
         own = self.own_sync_unit(node.id)
         units += [own] if own else []
         if units:
-            # A dependency landed below a branch this node builds on, or the node's own branch
-            # lacks what its base gained while it waited: that branch catches up before any step
-            # starts on it, never after.
-            job = self._landing().start_sync(node.id, pairs)
-            branches = ", ".join(dict.fromkeys(base for _, base, _ in units))
+            # A dependency landed below a branch this node builds on, the node's own branch
+            # lacks what its base gained while it waited, or a container's target moved past its
+            # branch: that branch catches up before any step starts on it, never after.
+            job = self._merge_jobs().start_sync(node.id, units)
+            branches = ", ".join(dict.fromkeys(branch for _, branch, _, _ in units))
             return ClaimResult(Action.BLOCKED, f"syncing {branches}", job=job)
         return self._claim(node, cycle, action, agent, session, ttl, worktree_dir, snap, harness)
 
@@ -274,7 +278,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         lease = self.runtime.get_lease(node.id)
         if job is None or lease is None or lease.ttl_seconds is not None:
             return None
-        action = Action.MERGE if job.kind == JobKind.LAND else Action.SYNC
+        action = Action.MERGE if job.kind == JobKind.MERGE else Action.SYNC
         decisions = parked_job_decisions(self.snapshots.build(), node.id, job)
         if decisions:
             return ClaimResult(Action.BLOCKED, f"awaiting decision {', '.join(decisions)}")
@@ -334,7 +338,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             task_id=node.id,
             agent_id=agent,
             session_id=session,
-            branch_name=self._step_branch(after, action),
+            branch_name=self.branch_of(node.id),
             ttl_seconds=ttl or self.ttl_for(action),
             action=cast(LeaseAction, action),
             review_hash=self._findings_hash(node.id) if action == Action.REVIEW else None,
@@ -537,8 +541,17 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
     ) -> ClaimResult:
         if action == Action.INVESTIGATE:
             return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
-        branch = self._step_branch(node, action)
+        branch = self.branch_of(node.id)
         repos = self.step_repos(node, action)
+        # The review of a sync an agent resolved after the approve reads that merge alone, in the
+        # repositories it moved: the rest of the branch had its review.
+        ranges = (
+            {repo: [f"{sha}^!" for sha in shas] for repo, shas in node.resync.items()}
+            if action == Action.REVIEW
+            else {}
+        )
+        if ranges:
+            repos = [repo for repo in repos if repo in ranges]
         # Before any branch moves or tree is cut, so a refused value undoes the claim whole.
         cones = {repo: self.sparse_dirs(node.id, repo) for repo in repos}
         worktree: str | None = None
@@ -547,7 +560,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             worktree, worktrees = self._cut(
                 node, repos, worktree_dir, token, fix=action == Action.FIX, cones=cones
             )
-        job = self._landing().start_land(node.id) if action == Action.MERGE else None
+        job = self._merge_jobs().start_merge(node.id) if action == Action.MERGE else None
         bases = {repo: self.base_of(node.id, repo) for repo in repos}
         return ClaimResult(
             action,
@@ -563,11 +576,11 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             worktrees,
             bases=bases,
             remotes={repo: self.config.remote(repo) for repo in repos},
-            squashes=self.squashes_of(node, action, repos),
             sparse=self._sparse_map(action, worktrees, cones),
+            ranges=ranges,
         )
 
-    def _landing(self) -> LandingJobs:
+    def _merge_jobs(self) -> MergeJobs:
         if self.landing is None:
             raise OperationError("no landing engine is attached to these claims", 500)
         return self.landing

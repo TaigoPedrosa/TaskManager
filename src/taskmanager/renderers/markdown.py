@@ -192,7 +192,7 @@ class MarkdownRenderer:
 
     @staticmethod
     def _landing_line(job: Job, now: datetime) -> str:
-        if job.kind != JobKind.LAND:
+        if job.kind != JobKind.MERGE:
             return ""
         started = job.started_at.isoformat() if job.started_at else "—"
         times = (
@@ -209,7 +209,7 @@ class MarkdownRenderer:
     def _decisions(self, node_id: str) -> list[str]:
         lines: list[str] = []
         for d in answered_decisions_of(self.node_repo, node_id):
-            where = " (landing)" if d["stage"] == "landing" else ""
+            where = " (merge)" if d["stage"] == "merge" else ""
             lines.append(f"- `{d['id']}`{where}: {d['question']}")
             lines.append(f"  Chosen `{d['option'] or 'custom'}`: {d['label']}")
             lines.extend(f"  > {row}" if row else "  >" for row in d["note"].splitlines())
@@ -221,7 +221,7 @@ class MarkdownRenderer:
             for dep in self.node_repo.landing_dependencies(node_id)
             if (d := self.node_repo.get_node(dep)) is not None
         ]
-        return ["\n".join(["### Landing held by", *lines])] if lines else []
+        return ["\n".join(["### Merge held by", *lines])] if lines else []
 
     def _superseded(self, node: Node) -> list[str]:
         # Ahead of every section, so a superseded node's old deferral reads as history.
@@ -233,7 +233,7 @@ class MarkdownRenderer:
     def _children_with_open_findings(self, node: Any) -> list[str]:
         # Read from each child's findings on every render, never copied into a section. A child
         # with fix off completes with them open, and its parent's review is where they are fixed;
-        # one still short of COMPLETED has its own fix round coming.
+        # one still short of DONE has its own fix round coming.
         lines: list[str] = []
         for child_id in self.node_repo.get_children(node.id):
             child = self.node_repo.get_node(child_id)
@@ -242,7 +242,7 @@ class MarkdownRenderer:
                 for f in self.node_repo.get_findings(child_id)
                 if f.state == FindingState.OPEN
             ]
-            if child is not None and child.status == Status.COMPLETED and open_:
+            if child is not None and child.status == Status.DONE and open_:
                 numbers = ", ".join(f"#{n}" for n in open_)
                 lines.append(
                     f"- `{child.id}` ({child.title}): {numbers} in `tm finding list {child.id} --open`"
@@ -266,7 +266,7 @@ class MarkdownRenderer:
             parts.append("## Custom answers\n\nNot allowed; pick one of the options above.")
         landing = set(self.node_repo.landing_blocked(node.id))
         held = [
-            f"- `{n}`: its landing" if n in landing else f"- `{n}`"
+            f"- `{n}`: its merge" if n in landing else f"- `{n}`"
             for n in self.node_repo.get_blocked_by(node.id)
         ]
         if held:

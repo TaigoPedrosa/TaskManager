@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 import pytest
 import yaml
 from click.testing import Result
-from lifecycle_estate import add, gated, git, make_repo, on_branch, push_main
+from lifecycle_estate import add, gated, make_repo, on_branch, push_main
 from support.clock import FakeClock
 from support.closing import closed_with_test
 from typer.testing import CliRunner
@@ -535,7 +535,7 @@ def test_a_container_claim_reads_each_repositorys_declared_files_in_that_reposit
         "A",
         parent="P",
         repo="api",
-        status=Status.COMPLETED,
+        status=Status.DONE,
         files=["src/a.py"],
         checks=False,
     )
@@ -544,10 +544,12 @@ def test_a_container_claim_reads_each_repositorys_declared_files_in_that_reposit
         "W",
         parent="P",
         repo="web",
-        status=Status.COMPLETED,
+        status=Status.DONE,
         files=["src/w.py"],
         checks=False,
     )
+    for repo in ("api", "web"):
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n")
 
     result = claims.start("P", "fixer", "s1")
 
@@ -706,12 +708,13 @@ def test_a_container_review_claim_prints_one_ready_line_per_repository(
     codegraph: FakeCodegraph, estate: Path
 ) -> None:
     claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
-    push_main(claims.root / "web", "web.txt", "web\n")
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
-    shas = [git(claims.root / repo, "rev-parse", "origin/main") for repo in ("api", "web")]
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
+    shas = [
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n") for repo in ("api", "web")
+    ]
 
     lines, _ = review_claim(claims, "P")
 
@@ -726,14 +729,14 @@ def lease_of(claims: Claims, node_id: str) -> dict[str, Any]:
     return json.loads(got.output)["lease"]
 
 
-def test_a_lease_names_the_squashes_a_container_review_reads(
+def test_a_container_reviews_lease_names_its_repositories_and_no_squash(
     codegraph: FakeCodegraph, estate: Path
 ) -> None:
     claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
     claims.nodes.save_section(
         NodeSection(
             node_id="P",
@@ -747,8 +750,7 @@ def test_a_lease_names_the_squashes_a_container_review_reads(
     started = claims.start("P", "reviewer", "s1")
 
     lease = lease_of(claims, "P")
-    assert started.squashes == {"api": "aaaa111", "web": "bbbb222"}
-    assert lease["squashes"] == started.squashes
+    assert "squashes" not in lease
     assert lease["repos"] == started.repos == ["api", "web"]
 
 
@@ -765,9 +767,12 @@ def test_a_lease_names_the_agent_action_bases_remotes_and_worktrees_of_a_contain
         review=True,
         status=Status.REVIEWED,
         outcome=Outcome.REJECT,
+        review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
+    for repo in ("api", "web"):
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n")
 
     started = claims.start("P", "fixer", "s1", worktree_dir=claims.root / ".wt")
 
@@ -796,9 +801,10 @@ def test_a_lease_lists_only_the_repositories_a_container_claim_cut(
         review=True,
         status=Status.REVIEWED,
         outcome=Outcome.MERGE_FAILED,
+        review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
     on_branch(claims.root / "api", claims.branch_of("P"), "a.txt", "a\n")
 
     started = claims.start("P", "dev", "s1", worktree_dir=claims.root / ".wt")

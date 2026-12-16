@@ -11,8 +11,7 @@ class Status(StrEnum):
     FIXED = "FIXED"
     MERGING = "MERGING"
     INVESTIGATING = "INVESTIGATING"
-    LANDED = "LANDED"
-    COMPLETED = "COMPLETED"
+    DONE = "DONE"
     FAILED = "FAILED"
     DEFERRED = "DEFERRED"
     ABANDONED = "ABANDONED"
@@ -29,17 +28,15 @@ STABLE: frozenset[Status] = frozenset(
         Status.IMPLEMENTED,
         Status.REVIEWED,
         Status.FIXED,
-        Status.LANDED,
-        Status.COMPLETED,
+        Status.DONE,
         Status.FAILED,
     }
 )
 # A set-aside child can never complete, so a container's rollup counts it on neither side.
 SET_ASIDE = EXITS
-# Code on its landing target: completed, or landed with its one review still owed.
-ON_TARGET: frozenset[Status] = frozenset({Status.LANDED, Status.COMPLETED})
-# Held only before a node's code lands. A container lands before its review, so the review and
-# fix statuses can come either side of its landing.
+ON_TARGET: frozenset[Status] = frozenset({Status.DONE})
+# Held only before a node's code merges. A task's fix of the minor findings its approve left open
+# runs after its merge, so the review and fix statuses can come either side of it.
 BEFORE_LANDING: frozenset[Status] = frozenset(
     {Status.READY, Status.IMPLEMENTING, Status.IMPLEMENTED}
 )
@@ -65,7 +62,7 @@ class Merge(StrEnum):
 class Phase(StrEnum):
     QUEUED = "QUEUED"
     DISPATCHED = "DISPATCHED"
-    COMPLETED = "COMPLETED"
+    DONE = "DONE"
     FAILED = "FAILED"
     DEFERRED = "DEFERRED"
     ABANDONED = "ABANDONED"
@@ -79,8 +76,7 @@ class DisplayStatus(StrEnum):
     FIXING = "FIXING"
     MERGING = "MERGING"
     INVESTIGATING = "INVESTIGATING"
-    COMPLETED = "COMPLETED"
-    LANDED = "LANDED"
+    DONE = "DONE"
     FAILED = "FAILED"
     DEFERRED = "DEFERRED"
     ABANDONED = "ABANDONED"
@@ -112,7 +108,7 @@ class Event(StrEnum):
     COMPLETE = "complete"
     APPROVE = "approve"
     REJECT = "reject"
-    LANDED = "landed"
+    MERGED = "merged"
     OWN_DEFECT = "own_defect"
     RELEASE = "release"
     RELEASE_BLOCKED = "release_blocked"
@@ -120,7 +116,7 @@ class Event(StrEnum):
 
 
 class JobKind(StrEnum):
-    LAND = "land"
+    MERGE = "merge"
     SYNC = "sync"
     # A command a step runs detached under its own lease: tm's process, never a step of its own.
     COMMAND = "command"
@@ -141,7 +137,7 @@ class JobState(StrEnum):
 
 class ConditionStage(StrEnum):
     CLAIM = "claim"
-    LANDING = "landing"
+    MERGE = "merge"
 
 
 class DecisionEffect(StrEnum):
@@ -160,7 +156,7 @@ class Severity(StrEnum):
 
 class FindingSource(StrEnum):
     REVIEW = "review"
-    LANDING = "landing"
+    MERGE = "merge"
 
 
 class FindingState(StrEnum):

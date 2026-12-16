@@ -76,8 +76,8 @@ def test_a_task_under_a_plan_blocked_by_an_unlanded_spec_waits_for_the_spec_merg
 
     nodes = seed.build()
 
-    assert nodes[other]["status"] == "COMPLETED"
-    assert nodes["O1"]["status"] != "COMPLETED"
+    assert nodes[other]["status"] == "DONE"
+    assert nodes["O1"]["status"] != "DONE"
     assert nodes[waiting]["state"] == "BLOCKED_BY_TASK"
     assert nodes[waiting]["blocked_by"] == [["O1", "inherited"]]
     assert nodes["S1-P1"]["blocked_by"] == [["O1", "edge"]]

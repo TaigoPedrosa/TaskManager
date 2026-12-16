@@ -87,7 +87,7 @@ def read_graph(db: DatabaseManager) -> GraphData:
                 "ORDER BY rowid ASC"
             ).fetchall():
                 relations[RelationType(rel_type)].append((source, target))
-                if stage == ConditionStage.LANDING:
+                if stage == ConditionStage.MERGE:
                     landing_edges.add((source, target))
 
             verifications: dict[str, list[NodeVerification]] = {}

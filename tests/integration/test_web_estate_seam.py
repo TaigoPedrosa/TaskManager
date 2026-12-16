@@ -125,7 +125,7 @@ def built(seeded_copies: Callable[[str], Path], identity: None) -> Built:
         (f"{PLAN}-landed", "implement", "complete", "agent-a", "sonnet", "standard"),
         (f"{PLAN}-landed", "review", "reject", "reviewer", "sonnet", "standard"),
         (f"{PLAN}-merging", "review", "approve", "reviewer", "sonnet", "standard"),
-        (f"{PLAN}-landed", "merge", "landed", "merger", "sonnet", "standard"),
+        (f"{PLAN}-landed", "merge", "merged", "merger", "sonnet", "standard"),
         (f"{PLAN}-failing", "implement", "release", "agent-x", "sonnet", "standard"),
         (f"{PLAN}-held", "implement", "held", "agent-held", "sonnet", "standard"),
         (f"{PLAN}-reviewing", "review", "running", "reviewer", "opus", "strong"),
@@ -228,15 +228,15 @@ def test_a_task_held_by_an_open_decision_is_placed_past_the_last_simulated_wave(
     assert waiting["merge"] == waiting["implement"] + 1
 
 
-def test_a_container_lands_the_wave_after_its_last_child_merges(built: Built) -> None:
+def test_a_container_merges_the_wave_after_its_last_child_merges(built: Built) -> None:
     nodes = built.estate["nodes"]
     plan = nodes[PLAN]
     child_merges = [built.waves(c)["merge"] for c in plan["children"] if "merge" in built.waves(c)]
 
-    assert plan["land"] == max(child_merges) + 1
-    assert nodes["S1"]["land"] == built.waves(PLAN)["merge"] + 1
-    assert nodes["S1"]["land"] > plan["land"]
-    assert nodes["OLD"]["land"] is None
+    assert plan["merge"] == max(child_merges) + 1
+    assert nodes["S1"]["merge"] == built.waves(PLAN)["merge"] + 1
+    assert nodes["S1"]["merge"] > plan["merge"]
+    assert nodes["OLD"]["merge"] is None
 
 
 def test_the_total_reaches_the_last_scheduled_wave(built: Built) -> None:

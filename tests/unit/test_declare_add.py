@@ -116,8 +116,7 @@ def test_add_refuses_a_path_a_task_holding_a_live_claim_declares(estate: Path) -
     ("repo", "kind", "status"),
     [
         ("api", NodeKind.TASK, Status.READY),
-        ("api", NodeKind.TASK, Status.LANDED),
-        ("api", NodeKind.TASK, Status.COMPLETED),
+        ("api", NodeKind.TASK, Status.DONE),
         ("api", NodeKind.TASK, Status.ABANDONED),
         ("web", NodeKind.TASK, Status.IMPLEMENTED),
         ("api", NodeKind.PLAN, Status.IMPLEMENTED),

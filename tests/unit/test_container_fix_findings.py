@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from lifecycle_estate import (
     add,
+    branch_at,
     commit,
     gated,
     make_estate,
@@ -25,10 +26,20 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def estate(tmp_path: Path) -> Claims:
-    """Plan P reviewed and rejected, with child C completed while its finding #1 stayed open."""
+    """Plan P reviewed and rejected on its branch, with child C completed while its finding #1
+    stayed open."""
     claims = make_estate(tmp_path, config=gated("api"))
-    add(claims, "P", NodeKind.PLAN, review=True, status=Status.REVIEWED, outcome=Outcome.REJECT)
-    add(claims, "C", parent="P", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(
+        claims,
+        "P",
+        NodeKind.PLAN,
+        review=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+        review_cycles=1,
+    )
+    branch_at(claims.root / "api", "tm/P")
+    add(claims, "C", parent="P", merge=Merge.PARENT, status=Status.DONE)
     claims.nodes.add_finding(
         Finding(node_id="C", severity=Severity.BLOCKING, at="api/a.py:f", breaks="it breaks")
     )

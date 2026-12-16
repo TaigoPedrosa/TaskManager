@@ -81,7 +81,7 @@ class Estate:
                 actor_id="tm",
                 command="rollup",
                 target_id=spec_id,
-                payload={"from": "READY", "to": "COMPLETED"},
+                payload={"from": "READY", "to": "DONE"},
             )
         )
 
@@ -107,7 +107,7 @@ class Estate:
 @pytest.fixture
 def archived(estate: Path) -> Generator[Estate]:
     built = Estate(estate)
-    built.spec("OLD", Status.COMPLETED)
+    built.spec("OLD", Status.DONE)
     built.completed("OLD", datetime.now(tz=UTC) - timedelta(days=4))
     built.spec("LIVE", Status.READY)
     tm(estate, "spec", "archive", "OLD")
@@ -133,7 +133,7 @@ def test_api_estate_holds_the_live_and_the_archived_specs(archived: Estate) -> N
 
 
 def test_the_web_leaves_a_finished_spec_hot_with_automatic_archival_off(hot: Estate) -> None:
-    hot.spec("OLD", Status.COMPLETED)
+    hot.spec("OLD", Status.DONE)
     hot.completed("OLD", datetime.now(tz=UTC) - timedelta(days=4))
     ConfigStore(hot.root).set("archive.automatically_after_hours", "0")
 
@@ -177,7 +177,7 @@ def test_ws_snapshot_carries_each_nodes_archived_flag(archived: Estate) -> None:
 def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
     hot: Estate,
 ) -> None:
-    hot.spec("SOON", Status.COMPLETED)
+    hot.spec("SOON", Status.DONE)
     hot.spec("LIVE", Status.READY)
     now = [datetime(2026, 10, 8, 12, 0, tzinfo=UTC)]
     hot.completed("SOON", now[0] - timedelta(days=3) + timedelta(hours=1))
@@ -208,7 +208,7 @@ def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
 
 
 def test_hub_rebuilds_when_only_the_ledger_records_a_completion(hot: Estate) -> None:
-    hot.spec("DONE", Status.COMPLETED)
+    hot.spec("DONE", Status.DONE)
     now = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
     hub = hot.hub(clock=lambda: now)
 
@@ -259,7 +259,7 @@ def test_the_web_archive_reads_the_archive_store(estate: Path) -> None:
 def test_a_rebuild_with_no_boundary_passed_and_no_archive_change_skips_the_archive_work(
     hot: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hot.spec("OLD", Status.COMPLETED)
+    hot.spec("OLD", Status.DONE)
     hot.spec("LIVE", Status.READY)
     now = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
     hot.completed("OLD", now - timedelta(days=4))
@@ -295,7 +295,7 @@ def test_a_rebuild_with_no_boundary_passed_and_no_archive_change_skips_the_archi
 def test_a_spec_due_but_not_archived_is_tried_again_once_a_minute_not_on_every_rebuild(
     hot: Estate, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hot.spec("STUCK", Status.COMPLETED)
+    hot.spec("STUCK", Status.DONE)
     clock = {"now": datetime(2026, 10, 8, 12, 0, tzinfo=UTC)}
     hot.completed("STUCK", clock["now"] - timedelta(days=4))
     hub = hot.hub(clock=lambda: clock["now"])
@@ -324,7 +324,7 @@ def test_a_spec_due_but_not_archived_is_tried_again_once_a_minute_not_on_every_r
 
 
 def test_a_rebuild_reads_the_archive_again_once_it_changes(hot: Estate) -> None:
-    hot.spec("LATER", Status.COMPLETED)
+    hot.spec("LATER", Status.DONE)
     now = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
     hot.completed("LATER", now)
     ConfigStore(hot.root).set("archive.automatically_after_hours", "0")
@@ -342,7 +342,7 @@ def test_a_rebuild_reads_the_archive_again_once_it_changes(hot: Estate) -> None:
 
 
 def test_rows_the_archive_takes_in_never_travel_as_new_events(hot: Estate) -> None:
-    hot.spec("SOON", Status.COMPLETED)
+    hot.spec("SOON", Status.DONE)
     hot.spec("LIVE", Status.READY)
     now = [datetime(2026, 10, 8, 12, 0, tzinfo=UTC)]
     hot.completed("SOON", now[0] - timedelta(days=3) + timedelta(hours=1))
@@ -375,10 +375,10 @@ def test_rows_the_archive_takes_in_never_travel_as_new_events(hot: Estate) -> No
 
 
 def test_a_watched_archived_body_keeps_its_steps_across_builds(hot: Estate) -> None:
-    hot.spec("OLD", Status.COMPLETED)
+    hot.spec("OLD", Status.DONE)
     for command, payload in (
         ("task start", {"action": "implement", "agent": "a1", "from": "READY"}),
-        ("task complete", {"from": "IMPLEMENTING", "to": "COMPLETED", "event": "complete"}),
+        ("task complete", {"from": "IMPLEMENTING", "to": "DONE", "event": "complete"}),
     ):
         hot.ledger.append(
             LedgerEvent(actor_id="a1", command=command, target_id="OLD-task", payload=payload)

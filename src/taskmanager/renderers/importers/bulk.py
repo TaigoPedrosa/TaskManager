@@ -105,7 +105,7 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
             "conditions",
             "findings",
             "notes",
-            "land_order",
+            "merge_order",
             "branch",
             "outcome",
             "verdict",
@@ -118,6 +118,7 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
             "investigations",
             "resume_at",
             "fix_disputed",
+            "resync",
         }
     )
     STEP_WRITTEN_KEYS = frozenset(
@@ -134,6 +135,7 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
             "fix_for",
             "claimed_from",
             "fix_disputed",
+            "resync",
         }
     )
     UNSTARTED = frozenset({Status.READY, DecisionStatus.OPEN})
@@ -321,8 +323,8 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
         repo_dir = self.node_repo.db.taskmanager_dir.parent / repo
         if not (repo_dir / ".git").exists():
             return []
-        land_on = spec.frontmatter.get("land_on") if spec else None
-        top = str(land_on or self.ops.landing_branch(node.id, repo))
+        merge_on = spec.frontmatter.get("merge_on") if spec else None
+        top = str(merge_on or self.ops.landing_branch(node.id, repo))
         above = [n for n in (parent, spec) if n is not None]
         refs = itertools.chain(
             (f"refs/heads/{c.branch or f'tm/{c.id}'}" for c in self._landed_on(node, above)),
@@ -617,5 +619,5 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 self._store(self._stage(data, restoring=True))
             for node_id in sorted(declared):
                 node = self.node_repo.get_node(node_id)
-                if node is not None and stored_status(node) == Status.COMPLETED:
+                if node is not None and stored_status(node) == Status.DONE:
                     self.node_repo.db.after_commit(partial(self.ops.drop_worktrees, node_id))

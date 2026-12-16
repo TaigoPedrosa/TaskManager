@@ -110,7 +110,7 @@ def runner_of(job_id: str) -> Iterator[subprocess.Popen[bytes]]:
             sys.executable,
             "-c",
             "import sys; sys.stdin.read()",
-            "taskmanager.engine.landing",
+            "taskmanager.engine.merge",
             "run",
             job_id,
         ],
@@ -229,6 +229,22 @@ def test_a_running_job_whose_runner_has_not_recorded_its_pid_holds_the_migration
     assert user_version(state_db) == 10
 
 
+def test_a_refused_migration_leaves_the_after_land_hook_in_config_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    state_db = schema_10_estate(tmp_path)
+    config = tmp_path / ".taskmanager" / "config.yaml"
+    config.write_text(CONFIG + "repos:\n    .:\n        after_land: echo done\n")
+    before = config.read_text()
+    hold(state_db, "J1", "N1", None)
+
+    code, _ = tm_migrate(tmp_path, monkeypatch, capsys)
+
+    assert code == 1
+    assert config.read_text() == before
+    assert not config.with_name("config.yaml.bak").exists()
+
+
 def _ps_unanswered(monkeypatch: pytest.MonkeyPatch) -> None:
     """`ps` that would never answer: it raises at its bound rather than letting time pass, and
     fails the test if it is run without one."""
@@ -339,7 +355,7 @@ def test_job_process_alive_matches_the_runner_of_that_job_only() -> None:
 
 
 def _job(job_id: str, pid: int) -> Job:
-    return Job(id=job_id, kind=JobKind.LAND, node_id="N1", repo="core", target="main", pid=pid)
+    return Job(id=job_id, kind=JobKind.MERGE, node_id="N1", repo="core", target="main", pid=pid)
 
 
 def test_stopping_a_job_signals_its_runner_and_spares_a_pid_running_anything_else() -> None:

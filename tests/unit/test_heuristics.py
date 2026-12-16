@@ -237,7 +237,7 @@ def test_strategy_overrides(
         kind=NodeKind.TASK,
         title="Completed Subtask",
         priority=50,
-        status=Status.COMPLETED,
+        status=Status.DONE,
     )
     task_finish = Node(id="TASK-FINISH", kind=NodeKind.TASK, title="Closing Task", priority=50)
     node_repo.save_node(task_c_done)

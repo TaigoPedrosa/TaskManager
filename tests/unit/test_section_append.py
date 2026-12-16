@@ -136,7 +136,7 @@ def landing(tmp_path: Path, action: Action) -> Claims:
 
 
 class _NoLanding:
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         return "job-1"
 
 

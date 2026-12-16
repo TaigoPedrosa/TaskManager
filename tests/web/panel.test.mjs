@@ -156,7 +156,7 @@ test('dragging the edge resizes the panel between 420 px and 80 % of the viewpor
 test('a task strip shows only the steps it has, with the wave label in the top row and no step name truncated at 640 px', async () => {
   const page = await open('full', 'S1-P1-fixing');
   try {
-    assert.deepEqual(await texts(page, '.strip .cell .c1 .nm'), ['Implement', 'Review', 'Fix', 'Merge', 'Land']);
+    assert.deepEqual(await texts(page, '.strip .cell .c1 .nm'), ['Implement', 'Review', 'Fix', 'Merge', 'Merge']);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.strip .cell')].map((c) => !!c.querySelector('.c1 > .wv'))`), [true, true, true, true, true]);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.strip .cell')].map((c) => c.querySelector('.c2 .wv'))`), [null, null, null, null, null]);
     const widths = await page.eval(`[...document.querySelectorAll('.strip .c1 .nm')].map((n) => [n.scrollWidth, n.clientWidth])`);
@@ -204,7 +204,7 @@ test('the Merge cell draws the record the landing runner wrote: its start, end, 
   try {
     await focus(page);
     const phases = job.phases.map((p) => `\n${p.step} 0s ${p.outcome.replace(/_/g, ' ')}`).join('');
-    assert.equal(await tip(page), `landing succeeded\nstep verify\nstarted ${stamp(job.started_at)}\nended ${stamp(job.ended_at)}\nactive 0s\nparked 0s\nlock 0s${phases}`);
+    assert.equal(await tip(page), `merge succeeded\nstep merge\nstarted ${stamp(job.started_at)}\nended ${stamp(job.ended_at)}\nactive 0s\nparked 0s\nlock 0s${phases}`);
   } finally {
     await page.close();
   }
@@ -214,7 +214,7 @@ test('the Merge cell draws the record the landing runner wrote: its start, end, 
   const bare = await openData(d, 'S1-P1-landed');
   try {
     await focus(bare);
-    assert.equal(await tip(bare), 'landing succeeded\nstep verify');
+    assert.equal(await tip(bare), 'merge succeeded\nstep merge');
   } finally {
     await bare.close();
   }
@@ -429,7 +429,7 @@ test('every body part the server sends is drawn in the panel', async () => {
     notes: async () => { await tab('overview'); return texts(page, '#pbody .mdx').then((t) => t.includes('Totals sum the rows the sources report.')); },
     decisions: async () => { await tab('overview'); return texts(page, '#pbody .crow').then((t) => t.some((x) => x.includes('Ship the wave?') && x.includes('Go now') && x.includes('Ship it after the freeze.'))); },
     steps: async () => { await tab('findings'); return text(page, '#pbody .sect h3').then((t) => t.startsWith('Review round 1')); },
-    jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('landing succeeded'))`),
+    jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('merge succeeded'))`),
     lease: async () => text(page, '.facts .v .chip').then((t) => t.includes('agent-lease')),
     wait_cycle: async () => {
       const knot = await open('waitcycle', 'C-P-2');
@@ -501,9 +501,9 @@ test('a landed task\'s Jobs tab draws the job header, its figures, its phase bar
     const stamp = `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} ${at.getDate()} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
     assert.deepEqual(await texts(page, '#pbody .job .jh > .mono'), ['land-0123456789ab', 'core → main', stamp]);
     assert.deepEqual(await jobFigures(page), [['Active', '5m 20s'], ['Gate', '3m 25s'], ['Lock', '4s'], ['Parked', '5m 00s']]);
-    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Gate 3m 00s', 'Parked 5m 00s', 'Gate 1m 00s', 'Verify 1m 00s']);
-    assert.deepEqual((await jobBar(page)).map(([, bg]) => bg), ['var(--p-start)', 'var(--p-gate)', 'var(--p-parked)', 'var(--p-gate)', 'var(--p-verify)']);
-    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .job .jph')].map((r) => [r.children[1].textContent, r.children[3].textContent])`), [['Merge tree', '20s'], ['Gate', '3m 00s'], ['Gate', '1m 00s'], ['Verify', '1m 00s']]);
+    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Checks 3m 00s', 'Parked 5m 00s', 'Checks 1m 00s', 'Merge 1m 00s']);
+    assert.deepEqual((await jobBar(page)).map(([, bg]) => bg), ['var(--p-start)', 'var(--p-gate)', 'var(--p-parked)', 'var(--p-gate)', 'var(--p-push)']);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .job .jph')].map((r) => [r.children[1].textContent, r.children[3].textContent])`), [['Merge tree', '20s'], ['Checks', '3m 00s'], ['Checks', '1m 00s'], ['Merge', '1m 00s']]);
     assert.deepEqual(await jobParts(page), [
       ['Lock wait', 'branch', '4s', 'ic st-done'],
       ['Gate tip', '', '2m 00s', 'ic st-failed'],
@@ -526,7 +526,7 @@ test('a parked job counts the stretch since its gate stopped for an agent, up to
   }), 'S1-P1-landed', { tab: 'jobs' });
   try {
     assert.deepEqual(await jobFigures(page), [['Active', '3m 20s'], ['Gate', '2m 30s'], ['Lock', '4s'], ['Parked', '8m 20s']]);
-    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Gate 3m 00s', 'Parked 8m 20s']);
+    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Checks 3m 00s', 'Parked 8m 20s']);
     assert.equal(await page.eval(`document.querySelector('#pbody .job .jh .ic').dataset.tip`), 'parked');
     assert.equal(await page.eval(`document.querySelectorAll('#pbody .job .jph .ic')[0].dataset.tip`), 'parked');
   } finally {
@@ -737,7 +737,7 @@ test('the edge handle resizes with the arrow keys', async () => {
   }
 });
 
-test('step names stay whole at the narrowest panel, and rounds and the Land target show', async () => {
+test('step names stay whole at the narrowest panel, and rounds and the Merge target show', async () => {
   const page = await open('full', 'S1-P1-fixing');
   try {
     await page.eval(`document.documentElement.style.setProperty('--pw', '420px')`);

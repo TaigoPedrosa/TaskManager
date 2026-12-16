@@ -9,7 +9,7 @@ from taskmanager.engine.claims.core import (
     LIVE_JOBS,
     Blocker,
     DecisionSpec,
-    SyncPair,
+    SyncUnit,
     UnknownHarness,
     require_harness,
 )
@@ -40,7 +40,7 @@ __all__ = [
     "Blocker",
     "Claims",
     "DecisionSpec",
-    "SyncPair",
+    "SyncUnit",
     "UnknownHarness",
     "require_harness",
     "squash_lines",

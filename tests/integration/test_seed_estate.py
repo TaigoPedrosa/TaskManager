@@ -73,7 +73,7 @@ def test_the_empty_variant_holds_no_nodes(built: Path) -> None:
 def test_the_full_variant_holds_one_run_of_each_outcome(full: dict[str, Any]) -> None:
     outcomes = {r["outcome"] for r in full["estate"]["runs"]}
 
-    assert {"complete", "reject", "approve", "landed", "release", "held"} <= outcomes
+    assert {"complete", "reject", "approve", "merged", "release", "held"} <= outcomes
 
 
 def test_the_full_variant_holds_a_decision_in_each_state(full: dict[str, Any]) -> None:
@@ -113,7 +113,7 @@ def test_the_full_variant_holds_a_node_in_every_state_the_prototype_demo_shows(
         return any(r["end"] is None for r in runs(full, node=node, step=step, **match))
 
     def landed(node: str) -> bool:
-        return nodes[node]["status"] in ("COMPLETED", "LANDED")
+        return nodes[node]["status"] == "DONE"
 
     def landed_within_a_day(node: str) -> bool:
         merges = runs(full, node=node, step="merge")
@@ -169,7 +169,7 @@ def test_the_overflow_variant_holds_more_landed_tasks_than_the_lead_list_shows(
     landed = {
         r["node"]
         for r in overflow["estate"]["runs"]
-        if r["step"] == "merge" and r["outcome"] == "landed"
+        if r["step"] == "merge" and r["outcome"] == "merged"
     }
 
     assert len(landed) >= 22

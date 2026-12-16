@@ -13,10 +13,9 @@ const mdlRun = (r) => ({ ...r, s: Date.parse(r.start), e: r.end ? Date.parse(r.e
 // A key it lacks reads as itself, so a renamed step shows as its new key until it is added here.
 const LANDK = {
   steps: {
-    start: ['Merge tree', 'var(--p-start)'],
-    gate: ['Gate', 'var(--p-gate)'],
-    push: ['Push', 'var(--p-push)'],
-    verify: ['Verify', 'var(--p-verify)'],
+    'merge-ref': ['Merge tree', 'var(--p-start)'],
+    checks: ['Checks', 'var(--p-gate)'],
+    merge: ['Merge', 'var(--p-push)'],
     parked: ['Parked', 'var(--p-parked)'],
   },
   parts: {
@@ -26,11 +25,11 @@ const LANDK = {
     verify: ['Checks', null],
     lock_wait: ['Lock wait', 'lock'],
     push: ['Push', null],
-    after_land: ['After land', null],
+    after_merge: ['After merge', null],
   },
-  segs: { tasks: ['Tasks', 'var(--s-tasks)'], land: ['Land', 'var(--s-land)'] },
+  segs: { tasks: ['Tasks', 'var(--s-tasks)'], 'merge-job': ['Merge job', 'var(--s-merge-job)'] },
   states: {
-    succeeded: ['landed', 'plane-landing', 'succeeded', 'var(--done)'],
+    succeeded: ['done', 'plane-landing', 'succeeded', 'var(--done)'],
     own_defect: ['failed', 'octagon-x', 'own defect', 'var(--red)'],
     expired: ['held', 'timer-off', 'expired', 'var(--held)'],
     needs_agent: ['waiting', 'circle-pause', 'parked', 'var(--needs)'],
@@ -38,8 +37,10 @@ const LANDK = {
     condition_unmet: ['blocked', 'lock', 'condition unmet', 'var(--grey)'],
   },
   kinds: { task: ['box', 'Tasks'], plan: ['list-tree', 'Plans'], spec: ['file-text', 'Specs'] },
-  lab: { landed: 'Landed', time: 'Landing time', count: 'Landings', slow: 'Slowest landings', rows: 'Slowest checks', lead: 'Lead time', active: 'Active', gate: 'Gate', lock: 'Lock', parked: 'Parked' },
+  lab: { merged: 'Merged', time: 'Merge time', count: 'Merges', slow: 'Slowest merges', rows: 'Slowest checks', lead: 'Lead time', active: 'Active', gate: 'Gate', lock: 'Lock', parked: 'Parked' },
 };
+// A run that ended in a merge, in the ledger's wording since the rename and before it.
+const mdlMerged = (outcome) => outcome === 'merged';
 const lkStep = (k) => LANDK.steps[k] || [k, 'var(--grey)'];
 const lkPart = (name) => LANDK.parts[name] || [name, null];
 const lkState = (st) => LANDK.states[st] || ['pending', 'circle', st, 'var(--grey)'];
@@ -49,7 +50,7 @@ const lkSeg = (k) => LANDK.segs[k] || [STEP_LABEL[k] || k, `var(--s-${k})`];
 // the phases' durations (an open one counts to `now` while the job runs), `parked` the stretch after
 // each phase that stopped for an agent, `gate` and `lock` the seconds of the parts with that role. A
 // landing with no phases holds none of them, so each is null, never 0. Times are ms. `j` is an entry
-// of the estate's `landings`, or a job of a body's `jobs`, whose `rows` are absent.
+// of the estate's `merges`, or a job of a body's `jobs`, whose `rows` are absent.
 function mdlLanding(j, now) {
   const phases = (j.phases || []).map((p) => ({
     k: p.step,
@@ -110,11 +111,11 @@ function specOf(id, E = store.estate) {
   return ancestors(id, E)[0] || id;
 }
 
-const isDone = (t) => t.status === 'COMPLETED' || t.status === 'LANDED';
+const isDone = (t) => t.status === 'DONE';
 
-// A landing hold holds only its own node, and only once that node's next step is its landing: a
-// merge to claim, or a parked landing job, which the server shows as awaiting a decision.
-function landingNext(n) {
+// A merge hold holds only its own node, and only once that node's next step is its merge: a
+// merge to claim, or a parked merge job, which the server shows as awaiting a decision.
+function mergeNext(n) {
   if (!n) return false;
   if (n.status === 'MERGING') return n.state === 'AWAITING_DECISION';
   return n.sched.find((x) => x[2] === 'planned')?.[1] === 'merge';
@@ -122,14 +123,14 @@ function landingNext(n) {
 
 function openDecsFor(id, E = store.estate) {
   const up = ancestors(id, E);
-  const holds = (d, h) => (d.landing || []).includes(h) ? h === id && landingNext(E.nodes[id]) : h === id || up.includes(h);
+  const holds = (d, h) => (d.merge || []).includes(h) ? h === id && mergeNext(E.nodes[id]) : h === id || up.includes(h);
   return E.decisions.filter((d) => d.state === 'open' && d.holds.some((h) => holds(d, h)));
 }
 
 const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every(isDone));
 
 function taskState(t, E = store.estate) {
-  if (isDone(t)) return 'landed';
+  if (isDone(t)) return 'done';
   if (t.status === 'FAILED') {
     const step = t.sched.find((x) => x[1] === 'investigate' && x[2] !== 'done');
     if (!step) return 'failed';
@@ -152,7 +153,7 @@ function ownState(n, E = store.estate) {
   const live = runsOf(n.id, E).find((r) => r.e === null);
   if (live) return live.outcome === 'held' ? 'held' : live.step;
   const next = n.sched.find((x) => x[2] === 'planned');
-  if (!next || !tasksOf(n.id, E).every((t) => taskState(t, E) === 'landed')) return null;
+  if (!next || !tasksOf(n.id, E).every((t) => taskState(t, E) === 'done')) return null;
   return next[1] === 'merge' ? 'wait-merge' : `queued-${next[1]}`;
 }
 
@@ -161,8 +162,8 @@ function nodeState(n, E = store.estate) {
   const own = ownState(n, E);
   if (own) return own;
   const ts = tasksOf(n.id, E).map((t) => taskState(t, E));
-  if (!ts.length) return n.archived || n.status === 'COMPLETED' || n.status === 'LANDED' ? 'landed' : 'ready';
-  if (ts.every((s) => s === 'landed')) return 'landed';
+  if (!ts.length) return n.archived || isDone(n) ? 'done' : 'ready';
+  if (ts.every((s) => s === 'done')) return 'done';
   for (const s of ['failed', 'waiting', 'held', 'stuck']) if (ts.includes(s)) return s;
   if (ts.some((s) => MDL_RUNNING.includes(s) || s.startsWith('queued'))) return 'implement';
   return ts.includes('ready') ? 'ready' : 'blocked';
@@ -192,7 +193,7 @@ function span(n, E = store.estate) {
   if (!ts.length) return [now, now];
   const ws = ts.map((t) => (t.sched.length ? schedWaves(t) : [now])).filter((w) => w.length);
   if (!ws.length) return null;
-  return [Math.min(...ws.map((w) => w[0])), n.land || Math.max(...ws.map((w) => w[w.length - 1]))];
+  return [Math.min(...ws.map((w) => w[0])), n.merge || Math.max(...ws.map((w) => w[w.length - 1]))];
 }
 
 // The map's rows: a node in a wait cycle ends in the row past the last wave.
@@ -203,7 +204,7 @@ function mapSpan(n, E = store.estate) {
   if (!ts.length) return [now, now];
   const first = (t) => (t.sched.length ? schedWaves(t)[0] ?? band : now);
   const last = (t) => (stuckSched(t) ? band : t.sched.length ? schedWaves(t).at(-1) : now);
-  return [Math.min(...ts.map(first)), n.land || Math.max(...ts.map(last))];
+  return [Math.min(...ts.map(first)), n.merge || Math.max(...ts.map(last))];
 }
 
 const rel = (id, ctx) => (ctx && id.startsWith(`${ctx}-`) ? id.slice(ctx.length + 1) : id);
@@ -226,7 +227,7 @@ function stripCells(t, E = store.estate) {
     else if (xs.some((x) => x[2] === 'stuck')) s = 'stuck';
     else if (xs.some((x) => x[2] === 'planned')) s = blocked ? 'blocked' : 'pending';
     else if (k === 'review' && last?.outcome === 'reject') s = 'findings';
-    else if (k === 'merge') s = last?.outcome === 'landed' ? 'landed' : last?.outcome === 'own_defect' ? 'failed' : 'done';
+    else if (k === 'merge') s = last?.outcome === 'own_defect' ? 'failed' : 'done';
     else s = 'done';
     return {
       k,
@@ -242,8 +243,8 @@ function stripCells(t, E = store.estate) {
   const sp = E.nodes[specOf(t.id, E)];
   if (sp.id !== t.id) {
     const l = runsOf(sp.id, E).filter((r) => r.step === 'merge').pop();
-    const s = sp.status === 'LANDED' || (isDone(sp) && l?.outcome === 'landed') ? 'landed' : l && l.e === null ? 'merge' : 'pending';
-    cells.push({ k: 'land', s, waves: [sp.land], run: null, rounds: 0, findings: 0, into: null, cur: false });
+    const s = isDone(sp) && mdlMerged(l?.outcome) ? 'done' : l && l.e === null ? 'merge' : 'pending';
+    cells.push({ k: 'merge-target', s, waves: [sp.merge], run: null, rounds: 0, findings: 0, into: null, cur: false });
   }
   return cells;
 }
@@ -295,7 +296,7 @@ function figures(win, filters = {}, E = store.estate) {
   const b = win.to;
   const m = mdlRunMatch(filters, E);
   const end = Math.min(b, NOW);
-  const all = E.landings.map((l) => mdlLanding(l, NOW));
+  const all = E.merges.map((l) => mdlLanding(l, NOW));
   // A landing's phases are not agent time, whoever's runs they sit in. A phase hands to the next one
   // with a gap of well under a millisecond that only the timestamp's rounding turns into a piece of
   // agent time, so a phase that did not stop for an agent runs up to the next phase's start.
@@ -322,7 +323,7 @@ function figures(win, filters = {}, E = store.estate) {
   }
   if (ce !== null) busy += ce - cs;
   const lands = runs
-    .filter((r) => r.step === 'merge' && r.outcome === 'landed' && r.e >= a && r.e <= b)
+    .filter((r) => r.step === 'merge' && mdlMerged(r.outcome) && r.e >= a && r.e <= b)
     .filter((r, i, arr) => !arr.some((o, j) => j > i && o.node === r.node));
   // A merge run splits into the agent's part and the landing's.
   const segsOf = (rr, t, segs) => {
@@ -332,7 +333,7 @@ function figures(win, filters = {}, E = store.estate) {
       if (x.step === 'merge') {
         const ld = mdlOverlap(x.s, xe, cut[x.node]);
         segs.push(['merge', xe - x.s - ld]);
-        if (ld) segs.push(['land', ld]);
+        if (ld) segs.push(['merge-job', ld]);
       } else segs.push([x.step, xe - x.s]);
       t = Math.max(t, xe);
     });

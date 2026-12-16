@@ -643,7 +643,7 @@ def test_plan_list_reports_the_state_its_tasks_add_up_to(
     for task_id in ("S1-P1-a", "S1-P1-b"):
         node = node_repo.get_node(task_id)
         assert node is not None
-        node.status = Status.COMPLETED
+        node.status = Status.DONE
         node_repo.save_node(node)
     roll_up_ancestors(ops_with_code_to_land(tmp_path, monkeypatch), "S1-P1-a")
     rows = json.loads(runner.invoke(app, ["plan", "list", "--json", "-C", str(tmp_path)]).stdout)
@@ -750,13 +750,13 @@ def test_reimporting_a_document_keeps_the_progress_it_does_not_state(db: Databas
                 {
                     "id": "P",
                     "title": "P",
-                    "tasks": [{"id": "P-1", "title": "a", "status": "COMPLETED", "priority": 20}],
+                    "tasks": [{"id": "P-1", "title": "a", "status": "DONE", "priority": 20}],
                 }
             ],
         }
     )
     stated = repo.get_node("P-1")
-    assert stated is not None and stated.status == Status.COMPLETED and stated.priority == 20
+    assert stated is not None and stated.status == Status.DONE and stated.priority == 20
 
 
 def test_a_document_that_states_checks_replaces_them_and_verify_can_list_and_remove(
@@ -869,15 +869,15 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
     set_status("S1-P1-a", Status.IMPLEMENTED)
     assert (spec_row()["status"], spec_row()["state"]) == ("READY", "IMPLEMENTING")
     for task_id in ("S1-P1-a", "S1-P2-b"):
-        set_status(task_id, Status.COMPLETED)
+        set_status(task_id, Status.DONE)
         roll_up_ancestors(ops, task_id)
     assert (spec_row()["status"], spec_row()["state"]) == ("READY", "IMPLEMENTING")
     for plan_id in ("S1-P1", "S1-P2"):
-        set_status(plan_id, Status.COMPLETED)
+        set_status(plan_id, Status.DONE)
     roll_up_ancestors(ops, "S1-P1")
-    assert (spec_row()["status"], spec_row()["state"]) == ("IMPLEMENTED", "WAITING_MERGE")
+    assert (spec_row()["status"], spec_row()["state"]) == ("IMPLEMENTED", "WAITING_REVIEW")
     get_out = runner.invoke(app, ["spec", "get", "S1", "-C", root]).stdout
-    assert "Status: IMPLEMENTED" in get_out and "State: WAITING_MERGE" in get_out
+    assert "Status: IMPLEMENTED" in get_out and "State: WAITING_REVIEW" in get_out
 
 
 def test_render_recursive_walks_spec_to_plans_to_tasks_in_order(tmp_path: Path) -> None:

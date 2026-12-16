@@ -230,7 +230,7 @@ EXPECTED = [
         ["Claimed by `merger` on sonnet."],
     ),
     ("h46", "section_append", "S1-P1-landed", "edits", "Entry added to section merge", "h45", []),
-    ("h47", "job land", "S1-P1-landed", "landings", "Landed", "h45", []),
+    ("h47", "job merge", "S1-P1-landed", "merges", "Merged", "h45", []),
     (
         "h48",
         "task start",
@@ -240,7 +240,7 @@ EXPECTED = [
         "h48",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h49", "job parked", "S1-P1-merging", "landings", "Landing parked", "h48", ["conflict"]),
+    ("h49", "job parked", "S1-P1-merging", "merges", "Merge parked", "h48", ["unattributed"]),
     (
         "h50",
         "task start",
@@ -521,7 +521,7 @@ EXPECTED = [
     ),
     ("h104", "section_append", "S2-P-t", "edits", "Entry added to section merge", "h103", []),
     ("h105", "rollup", "S2-P", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h106", "job land", "S2-P-t", "landings", "Landed", "h103", []),
+    ("h106", "job merge", "S2-P-t", "merges", "Merged", "h103", []),
     (
         "h107",
         "task start",
@@ -533,18 +533,7 @@ EXPECTED = [
     ),
     ("h108", "section_append", "S2-P", "edits", "Entry added to section merge", "h107", []),
     ("h109", "rollup", "S2", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h110", "job land", "S2-P", "landings", "Landed", "h107", []),
-    (
-        "h111",
-        "task start",
-        "S2",
-        "steps",
-        "Merge started",
-        "h111",
-        ["Claimed by `merger` on sonnet."],
-    ),
-    ("h112", "section_append", "S2", "edits", "Entry added to section merge", "h111", []),
-    ("h113", "job land", "S2", "landings", "Landed", "h111", []),
+    ("h110", "job merge", "S2-P", "merges", "Merged", "h107", []),
     (
         "h114",
         "task start",
@@ -577,7 +566,7 @@ EXPECTED = [
     ),
     ("h120", "section_append", "S1-P3-t", "edits", "Entry added to section merge", "h119", []),
     ("h121", "rollup", "S1-P3", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h122", "job land", "S1-P3-t", "landings", "Landed", "h119", []),
+    ("h122", "job merge", "S1-P3-t", "merges", "Merged", "h119", []),
     ("h123", "config set", None, "edits", "Config `repos.core.gates.parent.command` set", None, []),
     (
         "h124",
@@ -621,7 +610,7 @@ def window(seeded: Seeded) -> list[dict[str, Any]]:
 
 
 def shape(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
-    """What each event says, in no order: a landing's `job land` event is written after the job
+    """What each event says, in no order: a landing's `job merge` event is written after the job
     leaves `running`, so it and the next CLI write take either id, and an id says nothing else.
     A run names the event that started it."""
     started = {row[0]: row[1:5] for row in rows}

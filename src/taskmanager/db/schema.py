@@ -2,8 +2,8 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable
-from typing import Any, Final
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Final, NamedTuple
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models.verification import NodeVerification
@@ -32,7 +32,7 @@ _CYCLE_STATUSES_V10: Final = (
     "'MERGING', 'LANDED', 'COMPLETED', 'FAILED', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'"
 )
 _CYCLE_STATUSES: Final = _CYCLE_STATUSES_V10.replace("'MERGING', ", "'MERGING', 'INVESTIGATING', ")
-_FINDING_SOURCES: Final = "'review', 'landing'"
+_FINDING_SOURCES_V6: Final = "'review', 'landing'"
 _SEVERITIES: Final = "'blocking', 'minor'"
 _FINDING_STATES: Final = "'open', 'closed', 'disputed'"
 _RULINGS: Final = "'upheld', 'dismissed', 'minor'"
@@ -144,7 +144,7 @@ _CLAIM_READY_COLUMN: Final = "claim_ready_at TIMESTAMP"
 _FINDINGS_SQL_V6 = f"""CREATE TABLE IF NOT EXISTS node_findings (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number > 0),
-    source TEXT NOT NULL CHECK (source IN ({_FINDING_SOURCES})),
+    source TEXT NOT NULL CHECK (source IN ({_FINDING_SOURCES_V6})),
     severity TEXT NOT NULL CHECK (severity IN ({_SEVERITIES})),
     at TEXT NOT NULL CHECK (trim(at) <> ''),
     breaks TEXT NOT NULL CHECK (trim(breaks) <> ''),
@@ -538,6 +538,213 @@ def claude_ids_as_tiers_in_nodes(conn: sqlite3.Connection, among: str = "nodes")
         conn.execute(
             "UPDATE nodes_fts SET frontmatter_text = ? WHERE node_id = ?",
             (json.dumps(frontmatter), node_id),
+        )
+
+
+# What a landing job's steps and recorded phases were called, for the step that renames them and
+# for a restore of an export that holds the old names.
+JOB_STEP_RENAMES: Final = {
+    "start": "merge-ref",
+    "gate": "checks",
+    "push": "merge",
+    "verify": "merge",
+}
+PHASE_PART_RENAMES: Final = {"after_land": "after_merge"}
+# The sources a finding's CHECK takes once a merge job's findings say `merge`. A merge job wrote
+# its own name as the finding's `at` too, renamed with the source.
+MERGE_FINDING_SOURCES: Final = "'review', 'merge'"
+FINDING_AT_RENAMES: Final = {"landing": "merge"}
+
+
+def job_step_case() -> str:
+    """An SQL expression reading a landing job's old step as its new name."""
+    arms = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in JOB_STEP_RENAMES.items())
+    return f"CASE WHEN kind = 'land' THEN CASE step {arms} ELSE step END ELSE step END"
+
+
+def phases_in_merge_words(raw: str) -> str:
+    """A job's recorded phases, as JSON, with the steps and parts renamed."""
+    phases = json.loads(raw)
+    for phase in phases:
+        phase["step"] = JOB_STEP_RENAMES.get(phase["step"], phase["step"])
+        for part in phase.get("parts", []):
+            part["name"] = PHASE_PART_RENAMES.get(part["name"], part["name"])
+    return json.dumps(phases)
+
+
+def _completed_as_done(value: Any) -> Any:
+    if value == "COMPLETED":
+        return "DONE"
+    if isinstance(value, list):
+        return [_completed_as_done(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _completed_as_done(v) for k, v in value.items()}
+    return value
+
+
+def merge_words_in_ledger(conn: sqlite3.Connection, among: str = "ledger_events") -> None:
+    """The ledger rows `among` names, an SQL row source holding `ledger_events`' columns (by
+    default every row), in the merge words: each `COMPLETED` in the payload and diff is `DONE`,
+    the command `job land` is `job merge` and the payload event `landed` is `merged`."""
+    for column in ("payload_json", "diff_json"):
+        rows = conn.execute(
+            f"SELECT id, {column} FROM (SELECT * FROM {among}) WHERE {column} LIKE '%COMPLETED%'"
+        ).fetchall()
+        conn.executemany(
+            f"UPDATE ledger_events SET {column} = ? WHERE id = ?",
+            [(json.dumps(_completed_as_done(json.loads(raw))), row_id) for row_id, raw in rows],
+        )
+    landings = conn.execute(
+        f"SELECT id, payload_json FROM (SELECT * FROM {among}) WHERE command = 'job land'"
+    ).fetchall()
+    for row_id, raw in landings:
+        payload = json.loads(raw)
+        if payload.get("event") == "landed":
+            payload["event"] = "merged"
+        conn.execute(
+            "UPDATE ledger_events SET command = 'job merge', payload_json = ? WHERE id = ?",
+            (json.dumps(payload), row_id),
+        )
+
+
+OWED_LINE: Final = "owed: {owed} (migrated from {status})"
+# Group 1 is what is owed, `review` or `fix`; group 2 the status the node held before the merge
+# words.
+OWED_RE: Final = re.compile(r"^owed: (review|fix) \(migrated from ([A-Z]+)\)$", re.MULTILINE)
+# The ledger command of a node's move to DONE with its review or fix owed, and its actor, who
+# also raises the owner's decision on it.
+OWED_MOVE_COMMAND: Final = "db migrate"
+OWED_ACTOR: Final = "tm-db-migrate"
+_OWING_CONTAINER: Final = frozenset({"REVIEWED", "FIXING", "FIXED"})
+_STANDS_AT_CLAIMED_FROM: Final = frozenset({"REVIEWING", "MERGING"})
+_STANDS_AT_RESUME_AT: Final = frozenset({"FAILED", "INVESTIGATING"})
+
+
+class OwedMove(NamedTuple):
+    node_id: str
+    # The status it held before the move.
+    status: str
+    # `review` or `fix`, as `owed_step` reads it.
+    owed: str
+    at: str
+
+
+def owed_step(
+    kind: str,
+    status: str,
+    claimed_from: str | None,
+    resume_at: str | None,
+    on_target: bool,
+    outcome: str | None,
+) -> str | None:
+    """What a node stored before the merge words still owes on code already on its target:
+    `review` when it stands at `LANDED`, or is a container on its target at a post-merge review or
+    fix of that code, at whichever step it stands; `fix` when that review approved it, as its
+    `outcome` keeps through the fix of the minor findings left; None when it owes neither."""
+    if "LANDED" in (status, claimed_from, resume_at):
+        return "review"
+    if kind not in ("plan", "spec") or not on_target:
+        return None
+    if status in _STANDS_AT_RESUME_AT:
+        at = resume_at
+    elif status in _STANDS_AT_CLAIMED_FROM:
+        at = claimed_from
+    else:
+        at = status
+    if at not in _OWING_CONTAINER:
+        return None
+    return "fix" if outcome == "approve" else "review"
+
+
+def with_owed_line(merge: str, owed: str, status: str) -> str:
+    """A `:merge` section's content with what a node that was at `status` owes added as its own
+    paragraph."""
+    line = OWED_LINE.format(owed=owed, status=status)
+    return f"{merge}\n\n{line}" if merge else line
+
+
+def owed_moves(rows: Iterable[Sequence[Any]]) -> list[OwedMove]:
+    """The move of each node that owes a review or fix, as `owed_step` reads it, from rows of
+    `id, kind, status, claimed_from, resume_at, on_target, outcome`."""
+    now = to_db_timestamp()
+    return [
+        OwedMove(node_id, status, step, now)
+        for node_id, kind, status, claimed_from, resume_at, on_target, outcome in rows
+        if (step := owed_step(kind, status, claimed_from, resume_at, on_target, outcome))
+    ]
+
+
+def owed_as_done(conn: sqlite3.Connection) -> list[OwedMove]:
+    """Each node that owes a review or fix, as `owed_step` reads it, moved to `DONE` now with
+    its lease released, its live jobs expired and what it owes written on its `:merge`."""
+    owed = owed_moves(
+        conn.execute(
+            "SELECT id, kind, status, claimed_from, resume_at, on_target, outcome "
+            "FROM nodes ORDER BY id"
+        ).fetchall()
+    )
+    move_owed(conn, owed)
+    return owed
+
+
+def move_owed(conn: sqlite3.Connection, owed: list[OwedMove]) -> None:
+    """Each of `owed`'s nodes moved to `DONE` with its lease released, its live jobs expired
+    and what it owes written on its `:merge`."""
+    for node_id, status, step, now in owed:
+        conn.execute(
+            "UPDATE nodes SET status = 'DONE', claimed_from = NULL, resume_at = NULL, "
+            "on_target = 1, updated_at = ? WHERE id = ?",
+            (now, node_id),
+        )
+        # Foreign keys are off while a migration runs, so the locks do not follow the lease.
+        conn.execute("DELETE FROM file_locks WHERE task_id = ?", (node_id,))
+        conn.execute("DELETE FROM leases WHERE task_id = ?", (node_id,))
+        conn.execute(
+            "UPDATE jobs SET state = 'expired', ended_at = ? "
+            "WHERE node_id = ? AND state IN ('running', 'needs_agent')",
+            (now, node_id),
+        )
+        held = conn.execute(
+            "SELECT content FROM node_sections WHERE node_id = ? AND section_key = 'merge'",
+            (node_id,),
+        ).fetchone()
+        if held is None:
+            conn.execute(
+                "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+                "SELECT ?, 'merge', COALESCE(MAX(ordinal), 0) + 1, '## Merge', ? "
+                "FROM node_sections WHERE node_id = ?",
+                (node_id, with_owed_line("", step, status), node_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE node_sections SET content = ? WHERE node_id = ? AND section_key = 'merge'",
+                (with_owed_line(held[0], step, status), node_id),
+            )
+        conn.execute(
+            "UPDATE nodes_fts SET content_text = (SELECT COALESCE(GROUP_CONCAT(content, ' '), '') "
+            "FROM (SELECT content FROM node_sections WHERE node_id = ? ORDER BY ordinal)) "
+            "WHERE node_id = ?",
+            (node_id, node_id),
+        )
+
+
+def record_owed_moves(ledger: sqlite3.Connection, moves: list[OwedMove]) -> None:
+    """One ledger event for each move `ledger` holds none for yet, so a migration retried after
+    its ledger write committed and its state write did not records each move once."""
+    for node_id, status, step, now in moves:
+        ledger.execute(
+            "INSERT INTO ledger_events (timestamp, actor_id, command, target_id, payload_json, "
+            "diff_json) SELECT ?, ?, ?, ?, ?, '{}' WHERE NOT EXISTS (SELECT 1 FROM ledger_events "
+            "WHERE command = ? AND target_id = ?)",
+            (
+                now,
+                OWED_ACTOR,
+                OWED_MOVE_COMMAND,
+                node_id,
+                json.dumps({"from": status, "to": "DONE", "owed": step}),
+                OWED_MOVE_COMMAND,
+                node_id,
+            ),
         )
 
 

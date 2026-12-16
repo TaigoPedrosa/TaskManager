@@ -40,8 +40,8 @@ def seeded(root: Path) -> None:
     # plan too, or that dependency and b's own containment close a cycle.
     ops.add_task("b", plan, slug="b", merge=Merge.PARENT, depends_on=[a])
     ops.update_node(a, review=True)
-    ops.update_node(plan, land_order=["api", "web"])
-    ops.add_condition(a, "staging up", CHECK, ConditionStage.LANDING)
+    ops.update_node(plan, merge_order=["api", "web"])
+    ops.add_condition(a, "staging up", CHECK, ConditionStage.MERGE)
 
 
 def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
@@ -53,7 +53,7 @@ def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
     assert json.loads((out / "_format.json").read_text()) == EXPORT_FORMAT
     plan = json.loads((out / "S1-P1.json").read_text())["plans"][0]
     a, b = plan["tasks"]
-    assert (plan["status"], plan["review"], plan["fix"], plan["land_order"]) == (
+    assert (plan["status"], plan["review"], plan["fix"], plan["merge_order"]) == (
         "READY",
         True,
         True,
@@ -66,7 +66,7 @@ def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
         "parent",
         ["figma"],
     )
-    assert a["conditions"] == [{"needs": "staging up", "command": CHECK, "stage": "landing"}]
+    assert a["conditions"] == [{"needs": "staging up", "command": CHECK, "stage": "merge"}]
     assert b["depends_on"] == ["S1-P1-a"]
 
 
@@ -293,8 +293,8 @@ def reset(root: Path, node: str, status: str) -> None:
 def source_estate(root: Path) -> None:
     repository(root, "tm/S", "tm/S-A", "tm/S-B", "tm/S-A-1", "tm/S-B-1")
     planned(root, "S-A", "S-B", "S-C")
-    reset(root, "S-A-1", "COMPLETED")
-    reset(root, "S-B-1", "COMPLETED")
+    reset(root, "S-A-1", "DONE")
+    reset(root, "S-B-1", "DONE")
     reset(root, "S-B", "IMPLEMENTED")
 
 
@@ -305,8 +305,8 @@ def target_estate(root: Path) -> None:
 def completed_spec_estate(root: Path) -> None:
     repository(root, "tm/S", "tm/S-A", "tm/S-A-1")
     planned(root, "S-A")
-    reset(root, "S-A-1", "COMPLETED")
-    reset(root, "S", "COMPLETED")
+    reset(root, "S-A-1", "DONE")
+    reset(root, "S", "DONE")
 
 
 def exported_source(tmp_path: Path) -> Path:
@@ -337,13 +337,13 @@ def test_restore_rebuilds_a_spec_whose_completed_plan_precedes_its_other_plans(
     assert code == 0, output
     assert {n: status_of(target, n) for n in ("S", "S-A", "S-B", "S-C")} == {
         "S": "READY",
-        "S-A": "COMPLETED",
+        "S-A": "DONE",
         "S-B": "IMPLEMENTED",
         "S-C": "READY",
     }
     assert {n: status_of(target, n) for n in ("S-A-1", "S-B-1", "S-C-1")} == {
-        "S-A-1": "COMPLETED",
-        "S-B-1": "COMPLETED",
+        "S-A-1": "DONE",
+        "S-B-1": "DONE",
         "S-C-1": "READY",
     }
     e2 = tmp_path / "e2"
@@ -358,7 +358,7 @@ def test_restore_rebuilds_a_spec_whose_completed_plan_precedes_its_other_plans(
     assert "tm/S-A-1" in git(target, "branch", "--list", "tm/S-A-1")
     code, output = tm(target, "task", "add", "late", "--plan", "S-A")
     assert code == 1
-    assert "S-A is COMPLETED; reopen S-A first, or file a new plan instead" in output
+    assert "S-A is DONE; reopen S-A first, or file a new plan instead" in output
 
 
 def test_restore_refuses_a_plan_under_a_spec_the_root_held_completed_before_it(
@@ -371,7 +371,7 @@ def test_restore_refuses_a_plan_under_a_spec_the_root_held_completed_before_it(
     code, output = tm(target, "restore", str(e1))
 
     assert code == 1
-    assert "S-B: S is COMPLETED; reopen S first, or file a new plan instead" in output
+    assert "S-B: S is DONE; reopen S first, or file a new plan instead" in output
     assert tm(target, "task", "get", "S-B")[0] != 0
 
 

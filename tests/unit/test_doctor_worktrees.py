@@ -95,7 +95,7 @@ def test_doctor_keeps_a_tree_locked_by_hand_or_by_a_live_owner(
         )
         conn.execute(
             "INSERT INTO jobs (id, kind, node_id, repo, target, state, pid, heartbeat) "
-            "VALUES ('J1', 'land', 'T', 'core', 'main', 'running', 4242, '2026-01-01T00:00:00')"
+            "VALUES ('J1', 'merge', 'T', 'core', 'main', 'running', 4242, '2026-01-01T00:00:00')"
         )
     monkeypatch.setattr("taskmanager.engine.cuts.job_process_alive", lambda _id, _pid: True)
 

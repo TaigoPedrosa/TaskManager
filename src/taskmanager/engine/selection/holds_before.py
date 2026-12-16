@@ -6,7 +6,7 @@ from taskmanager.engine.stepgraph import Snapshot
 
 _LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
 # A command job runs under its step's lease, which holds the node itself.
-_HOLDING_KINDS = frozenset({JobKind.LAND, JobKind.SYNC})
+_HOLDING_KINDS = frozenset({JobKind.MERGE, JobKind.SYNC})
 
 
 def _set_aside_ancestor(snap: Snapshot, node_id: str) -> str | None:
@@ -36,7 +36,7 @@ def parked_job_decisions(snap: Snapshot, node_id: str, job: Job) -> list[str]:
     """The open decisions a parked job waits behind before it is handed to an agent: whatever
     holds a landing's merge step, and for a sync only the decisions its own stop raised on the
     node's landing, since any other block on the landing leaves a sync to run."""
-    if job.kind == JobKind.LAND:
+    if job.kind == JobKind.MERGE:
         return open_decisions(snap, node_id, Action.MERGE)
     prefix = f"decision-{stop_slug(job.id, 0)[:-1]}"
     return [

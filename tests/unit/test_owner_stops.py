@@ -29,7 +29,7 @@ from taskmanager.engine import selection
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
 from taskmanager.engine.decisions import read_decision
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -41,9 +41,9 @@ OPTIONS = [
 ]
 
 
-def ungated(claims: Claims) -> Landing:
+def ungated(claims: Claims) -> MergeJobs:
     """A landing engine reading a config with no main gate, so its job stops on `no gate`."""
-    return Landing(
+    return MergeJobs(
         claims.root, configured(None), claims, CacheRepository(claims.nodes.db), claims.jobs, False
     )
 
@@ -69,7 +69,7 @@ def events(claims: Claims, command: str) -> list[dict[str, Any]]:
     ]
 
 
-def parked_on_no_gate(estate: Path) -> tuple[Claims, Landing, str]:
+def parked_on_no_gate(estate: Path) -> tuple[Claims, MergeJobs, str]:
     claims = open_estate(estate, GATED)
     _, job_id = claimed(claims, "T1", {"feature.py": "x = 1\n"})
     landing = ungated(claims)
@@ -182,7 +182,7 @@ def test_setting_a_parked_node_aside_expires_its_job_and_drops_its_worktree_firs
     worktree = Path(job.worktree).resolve()
     assert worktree in registered(claims)
     ruling = claims.ops.add_decision(
-        "Set T1 aside?", options=[f"go|Go|sets it aside|{effect}"], blocks_landing=["T1"]
+        "Set T1 aside?", options=[f"go|Go|sets it aside|{effect}"], blocks_merge=["T1"]
     )
 
     claims.ops.answer_decision(ruling, "go")
@@ -221,7 +221,7 @@ def test_a_parked_job_an_agent_holds_is_a_running_step_and_refuses_the_abandon(
     claims.ops.answer_decision(ask.id, "fixed")
     assert claims.start("T1", "agent", "s1").job == job_id
     ruling = claims.ops.add_decision(
-        "Abandon T1?", options=["go|Go|abandons it|abandon"], blocks_landing=["T1"]
+        "Abandon T1?", options=["go|Go|abandons it|abandon"], blocks_merge=["T1"]
     )
 
     with pytest.raises(OperationError, match="while a step runs"):

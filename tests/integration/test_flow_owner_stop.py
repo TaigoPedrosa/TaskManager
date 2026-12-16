@@ -15,7 +15,7 @@ from typer.testing import CliRunner, Result
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 runner = CliRunner()
 SPEC = "S1"
@@ -48,7 +48,7 @@ def build(root: Path) -> None:
 @pytest.fixture(name="root")
 def root_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # A merge claim spawns its own runner process; the test runs the job in this one.
-    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda self, job: None)
     return copied("owner-stop-flow", build, tmp_path / "estate")
 
 
@@ -88,7 +88,7 @@ def test_a_landing_stopped_for_the_owner_lands_once_the_owner_answers_fixed(root
     landing = start(root)
     assert landing["action"] == "merge"
     ok(root, "config", "set", f"{GATE}.command", "true")
-    lander = Landing.open(root)
+    lander = MergeJobs.open(root)
     closed_with_test(lander.claims)
     lander.run(landing["job"])
 
@@ -100,7 +100,7 @@ def test_a_landing_stopped_for_the_owner_lands_once_the_owner_answers_fixed(root
     assert len(asked) == 1
     full = json.loads(ok(root, "decision", "get", asked[0]["id"], "--json").stdout)
     assert [o["key"] for o in full["decision"]["options"]] == ["fixed", "abandon"]
-    assert full["landing_blocked"] == [NODE]
+    assert full["merge_blocked"] == [NODE]
     assert full["blocked_tasks"] == [NODE]
     assert landing["job"] in full["title"]
     assert "no gate" in full["title"]
@@ -114,8 +114,8 @@ def test_a_landing_stopped_for_the_owner_lands_once_the_owner_answers_fixed(root
     resumed = start(root)
     assert (resumed["action"], resumed["job"]) == ("merge", landing["job"])
     ok(root, "job", "resume", resumed["job"])
-    lander = Landing.open(root)
+    lander = MergeJobs.open(root)
     closed_with_test(lander.claims)
     lander.run(resumed["job"])
     assert job_of(root, landing["job"])["state"] == "succeeded"
-    assert json.loads(ok(root, "task", "get", NODE, "--json").stdout)["status"] == "COMPLETED"
+    assert json.loads(ok(root, "task", "get", NODE, "--json").stdout)["status"] == "DONE"

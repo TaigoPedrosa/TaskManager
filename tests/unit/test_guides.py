@@ -461,19 +461,25 @@ def test_dispatch_guide_names_every_models_config_key(rendered: Callable[[str], 
 def test_merge_guide_has_a_row_for_every_reason_a_job_stops_for_an_agent(
     rendered: Callable[[str], str],
 ) -> None:
-    from taskmanager.engine import landing
-    from taskmanager.engine.landing.resume import RESUME_AT
-    from taskmanager.engine.landing.stops import OWNER_STOPS
+    from taskmanager.core.status import JobKind
+    from taskmanager.engine import merge as merge_runner
+    from taskmanager.engine.merge.resume import RESUME_AT
+    from taskmanager.engine.merge.stops import OWNER_STOPS
 
-    source = "".join(p.read_text() for p in Path(landing.__file__).parent.glob("*.py"))
+    source = "".join(p.read_text() for p in Path(merge_runner.__file__).parent.glob("*.py"))
     stops = set(re.findall(r'_needs_agent\(\s*job,\s*"([^"]+)"', source))
     assert {"gate timeout", "unattributed"} <= stops - OWNER_STOPS
     assert OWNER_STOPS <= stops
-    assert stops - set(RESUME_AT) == set()
+    assert stops - set(RESUME_AT[JobKind.MERGE]) - set(RESUME_AT[JobKind.SYNC]) == set()
     text = rendered("merge")
-    missing = [reason for reason in sorted(stops - OWNER_STOPS) if f"| `{reason}` |" not in text]
-    assert missing == []
-    assert [reason for reason in sorted(OWNER_STOPS) if f"| `{reason}` |" in text] == []
+
+    def has_entry(reason: str) -> bool:
+        return re.search(rf"^- `{reason}`: ", text, re.MULTILINE) is not None
+
+    assert [reason for reason in sorted(stops - OWNER_STOPS) if not has_entry(reason)] == []
+    assert [reason for reason in sorted(OWNER_STOPS) if has_entry(reason)] == []
+    assert "conflict" not in RESUME_AT[JobKind.MERGE]
+    assert has_entry("target moved")
 
 
 def test_no_guide_or_brief_asks_for_red_checks() -> None:

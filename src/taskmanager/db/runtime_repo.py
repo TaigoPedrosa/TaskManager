@@ -228,8 +228,8 @@ class RuntimeRepository:
                 conn.execute(
                     """
                     UPDATE nodes SET status = ?, claimed_from = ?, outcome = ?, fix_for = ?,
-                        review_cycles = ?, merge_attempts = ?, step_failures = ?,
-                        investigations = ?, resume_at = ?, updated_at = ?
+                        review_cycles = ?, review_counted = ?, merge_attempts = ?,
+                        step_failures = ?, investigations = ?, resume_at = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -238,6 +238,7 @@ class RuntimeRepository:
                         node.outcome.value if node.outcome else None,
                         node.fix_for.value if node.fix_for else None,
                         node.review_cycles,
+                        int(node.review_counted),
                         node.merge_attempts,
                         node.step_failures,
                         node.investigations,

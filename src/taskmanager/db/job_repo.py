@@ -94,7 +94,7 @@ class JobRepository:
         return [
             j
             for j in self.for_node(node_id)
-            if j.kind == JobKind.LAND
+            if j.kind == JobKind.MERGE
             and j.repo == repo
             and j.state == JobState.SUCCEEDED
             and not j.result.get(RESTORED)
@@ -203,7 +203,7 @@ class JobRepository:
                 for part in phase.parts:
                     if part.seconds is None:
                         part.seconds = round((phase.ended_at - part.started_at).total_seconds(), 1)
-            if job.kind == JobKind.LAND:
+            if job.kind == JobKind.MERGE:
                 job.ended_at = at
             job.state = JobState.EXPIRED
             return self.set_state(job, _LIVE)

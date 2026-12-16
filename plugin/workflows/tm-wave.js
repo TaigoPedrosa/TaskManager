@@ -1,6 +1,6 @@
 export const meta = {
   name: 'tm-wave',
-  description: 'Choose claimable tm nodes, claim each one\'s next step, run it, and stop: tm task start names the step and its model, an agent does it and closes it, a landing runs as a tm job, and the next run claims the next step',
+  description: 'Choose claimable tm nodes, claim each one\'s next step, run it, and stop: tm task start names the step and its model, an agent does it and closes it, a merge runs as a tm job, and the next run claims the next step',
   whenToUse: 'One dispatcher run: tm guide dispatch lists its arguments and their defaults. session is required.',
   phases: [
     { title: 'Discover', detail: '`tm wave discover` chooses the batch', model: 'haiku' },
@@ -8,8 +8,8 @@ export const meta = {
     { title: 'Implement' },
     { title: 'Review' },
     { title: 'Fix' },
-    { title: 'Land', detail: 'tm job status until a landing or sync leaves running', model: 'haiku' },
-    { title: 'Land agent', detail: 'a landing or sync tm stopped for an agent' },
+    { title: 'Merge', detail: 'tm job status until a merge or sync leaves running', model: 'haiku' },
+    { title: 'Merge agent', detail: 'a merge or sync tm stopped for an agent' },
   ],
 }
 
@@ -32,9 +32,9 @@ for (const key of Object.keys(RETIRED)) {
 // the installed tm lacks, so the first op compares them. Kept equal to pyproject.toml's version.
 const PLUGIN_VERSION = '0.3.30'
 const SPECS = A.specs || []
-// A hold on a landing is stored on the node, so discovery needs no list of ids from the caller.
+// A hold on a merge is stored on the node, so discovery needs no list of ids from the caller.
 if (A.holdMerge !== undefined) {
-  throw new Error('args.holdMerge is no longer read: hold a landing with a decision that blocks it, tm decision block <decision-id> --landing --tasks <ids>')
+  throw new Error('args.holdMerge is no longer read: hold a merge with a decision that blocks it, tm decision block <decision-id> --merge --tasks <ids>')
 }
 
 // The tm root a bare command runs against; a caller with no fixed estate path leaves this out
@@ -76,10 +76,10 @@ const MAX_POLLS = 8
 // tm task start-result exits with the claim's own code once it has one, and with these two before.
 const START_RUNNING = 4
 const START_DEAD = 5
-const TERMINAL = new Set(['COMPLETED', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'])
+const TERMINAL = new Set(['DONE', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'])
 const CLAIMED = { implement: 'IMPLEMENTING', review: 'REVIEWING', fix: 'FIXING', investigate: 'INVESTIGATING' }
 const ACTIONS = ['implement', 'review', 'fix', 'investigate', 'merge', 'sync']
-const PHASE = { version: 'Discover', run: 'Discover', discover: 'Discover', unreserve: 'Claim', read: 'Claim', rules: 'Claim', start: 'Claim', release: 'Claim', job: 'Land' }
+const PHASE = { version: 'Discover', run: 'Discover', discover: 'Discover', unreserve: 'Claim', read: 'Claim', rules: 'Claim', start: 'Claim', release: 'Claim', job: 'Merge' }
 const WORK_PHASE = { implement: 'Implement', review: 'Review', fix: 'Fix', investigate: 'Investigate' }
 
 // The plugin registers the runner as taskmanager:tm-op, and a copy under a project's or user's own
@@ -238,9 +238,9 @@ const clip = v => String((typeof v === 'string' ? v : JSON.stringify(v)) ?? '').
 // preferred type is not known to serve goes to the default instead.
 const pickType = (type, requires = []) => (requires.every(x => (CAPS[type] || []).includes(x)) ? type : undefined)
 
-// Only these: run() and work() read status, next_action, outcome and merge off what this
+// Only these: run() and work() read status, next_action, outcome, merge and review_cycles off what this
 // returns, and nothing else -- a node's sections and job logs are the bulk of the row.
-const READ_FIELDS = 'status,next_action,outcome,merge'
+const READ_FIELDS = 'status,next_action,outcome,merge,review_cycles'
 
 async function read(n) {
   const r = await opJson('read', n.id, `${TM} task get ${q(n.id)} --json --fields ${READ_FIELDS}`)
@@ -269,6 +269,16 @@ async function lineage(n) {
     for (const t of tasks) if (!ids.includes(t)) ids.push(t)
   }
   return ids
+}
+
+// The repositories among `repos` where `branch` exists, read from the shared clones; null when
+// the runner's output cannot be trusted.
+async function branchIn(n, branch, repos) {
+  const probe = repos.map(r => `git -C ${q(ROOT)}/${q(r)} rev-parse --verify -q refs/heads/${q(branch)} >/dev/null && echo ${q(r)}`)
+  const r = await op('read', n.id, checked(`{ ${probe.join('; ')}; true; }`), CHECKED, { valid: m => cksum(m[1]) === m[2] })
+  if (!r || r.exit !== 0) return null
+  const named = r.m[1].split('\n').map(l => l.trim()).filter(Boolean)
+  return named.every(r => repos.includes(r)) ? new Set(named) : null
 }
 
 // Only this claim's own lease is released: tm refuses --agent and --token for any other, so a
@@ -307,7 +317,6 @@ async function granted(n) {
     bases: l.bases,
     base: repos.length ? (l.bases || {})[repos[0]] : undefined,
     remotes: l.remotes,
-    squashes: l.squashes || {},
     sparse: l.sparse || {},
     job: null,
     codegraph: [],
@@ -400,7 +409,7 @@ async function claimOf(n, r, trail) {
   return d
 }
 
-// Only these: land() reads state, kind, repo, target, step and worktree off what this returns,
+// Only these: merge() reads state, kind, repo, target, step and worktree off what this returns,
 // and from result only next and resumed -- a stopped job's own summary is the bulk of its row, and
 // the merge agent reads that itself with `tm job status`.
 const JOB_FIELDS = 'state,kind,repo,target,step,worktree,result.next,result.resumed'
@@ -528,16 +537,15 @@ async function workIn(n, c, s, trail, trees) {
   const refOf = r => s.merge === 'parent' || !remoteOf(r) ? baseOf(r) : `${remoteOf(r)}/${baseOf(r)}`
   let type = AGENT_TYPE[repos[0]]
   let body
+  // A review claimed with `ranges` reads only the merge of each sync an agent resolved after the
+  // approve. One claimed from FIXED re-reviews a fix, never widening past the open findings,
+  // unless it is a container's first review: a merge's fix left it with none.
+  const resync = c.action === 'review' && Object.keys(c.ranges || {}).length > 0
+  const again = !resync && c.action === 'review' && s.status === 'FIXED' && (n.kind === 'task' || s.review_cycles !== 0)
   const parts = []
   if (c.action === 'review') {
-    // Only a sensitive fix is reviewed again, container or task, and that review never widens past
-    // the open findings.
-    const again = s.status === 'FIXED'
-    const landed = s.status === 'LANDED'
-    const container = !again && n.kind !== 'task'
-    type = REVIEWER[container ? 'container' : again ? 'rereview' : 'task']
-    // The state under review, checked out detached in each repository: the target a landed node
-    // squashed onto, or the node's own branch.
+    const container = n.kind !== 'task'
+    type = REVIEWER[again ? 'rereview' : container ? 'container' : 'task']
     const wtDir = await treeDir()
     if (!wtDir) {
       await release(n, trail, 'the worktree directory could not be read', c.token)
@@ -552,46 +560,51 @@ async function workIn(n, c, s, trail, trees) {
       trees.set(path, r)
       return path
     }
-    const stateOf = r => (landed ? refOf(r) : q(c.branch))
-    // A landing that squashed names its commit, which holds the whole node however far the target
-    // has moved since. A container landed as merges is read through every landing merge under it,
-    // each against its first parent; a grep names no revision, so a merge that is not there prints
-    // nothing rather than failing.
-    const squashes = c.squashes || {}
-    const merged = landed && !again && repos.some(r => !squashes[r])
-    const family = merged ? await lineage(n) : []
-    if (!family) {
-      await release(n, trail, 'the nodes under it could not be read', c.token)
+    // A container's review reads every repository it touched, and its branch is absent where its
+    // children merged straight onto the target: there the target is checked out, and what they
+    // merged is read through each merge of a node under it, against its first parent. A grep
+    // names no revision, so a merge that is not there prints nothing rather than failing.
+    const held = container ? await branchIn(n, c.branch, repos) : new Set(repos)
+    const family = held && repos.every(r => held.has(r)) ? [] : held && await lineage(n)
+    if (!held || !family) {
+      await release(n, trail, held ? 'the nodes under it could not be read' : `the repositories holding ${c.branch} could not be read`, c.token)
       return read(n)
     }
-    const rangeOf = r => again || !landed
+    const stateOf = r => (held.has(r) ? q(c.branch) : refOf(r))
+    const rangeOf = r => held.has(r)
       ? `diff ${q(refOf(r))}...HEAD`
-      : squashes[r]
-        ? `show ${q(squashes[r])}`
-        : `log -p --diff-merges=first-parent -E --grep '^merge[(](${family.map(literal).join('|')})[)]: land [^ ]+ on ${literal(baseOf(r))}$' HEAD --`
+      : `log -p --diff-merges=first-parent -E --grep '^merge[(](${family.map(literal).join('|')})[)]: (land [^ ]+ on|merge [^ ]+ into) ${literal(baseOf(r))}$' HEAD --`
     const sparse = c.sparse || {}
     const cone = (r, role) => sparse[r] ? `, then git -C ${treeOf(r, role)} sparse-checkout set --cone -- ${sparse[r].map(q).join(' ')}` : ''
     const cut = (rs, role = '') => `Worktree${rs.length > 1 ? 's' : ''}, detached at the state under review: ${rs.map(r => `${r} at ${treeOf(r, role)}, cut with git -C ${ROOT}/${q(r)} worktree add --no-checkout --detach ${treeOf(r, role)} ${stateOf(r)}${cone(r, role)}, then git -C ${treeOf(r, role)} reset --hard -q`).join('; ')}. Read only there, and remove each with git worktree remove before you end.`
     const cmds = (rs, role = '') => rs.map(r => `git -C ${treeOf(r, role)} ${rangeOf(r)}`).join('; ')
-    const range = (rs, role = '') => `${landed ? `what ${n.id} landed on ${[...new Set(rs.map(refOf))].join(' and ')}` : `the whole diff of ${c.branch} from its base`}, in ${rs.length > 1 ? 'each repository it touched' : rs[0]}: ${cmds(rs, role)}.`
+    const absent = rs => rs.filter(r => !held.has(r))
+    const range = (rs, role = '') => `${[
+      ...(absent(rs).length < rs.length ? [`the whole diff of ${c.branch} from its base`] : []),
+      ...(absent(rs).length ? [`what the nodes under ${n.id} merged straight onto ${[...new Set(absent(rs).map(refOf))].join(' and ')}, where ${c.branch} is absent`] : []),
+    ].join(', and ')}, in ${rs.length > 1 ? 'each repository it touched' : rs[0]}: ${cmds(rs, role)}.`
     const method = 'Method: the defect recipe in tm guide review, every question on every change; a review skill your harness has may run as well, never instead.'
     const seamMethod = 'Method: the defect recipe in tm guide review, asked of what is true only between the repositories; a review skill your harness has may run as well, never instead.'
     const record = end => `Findings: record each one with ${TM} finding add ${n.id} ${owner(n, c.token)} --blocking or --minor --at "<file>:<symbol>" --breaks "<what breaks>"; ${end}`
     const askOwner = 'A question the code cannot answer is not a finding: name it in your reply.'
-    if (again) {
+    if (resync) {
+      // Each range is `<sha>^!`, the commit alone; quoted, since `^` is a glob in some shells.
+      const merges = repos.flatMap(r => (c.ranges[r] || []).map(m => `git -C ${treeOf(r, '')} log -p --remerge-diff '${q(m.replace(/\^!$/, ''))}^!'`))
+      body = `Scope: only the merge commit of each sync an agent resolved on ${c.branch} after its approve, whose remerge diff shows what the resolution changed: ${merges.join('; ')}. The rest of the branch had its review.\n${cut(repos)}\n${method}\n${record('with none, close with --clean.')}`
+    } else if (again) {
       body = `Scope: judge only the findings ${TM} finding list ${n.id} shows with their answers, a failed landing's included. You read the whole diff of ${c.branch} from its base (${cmds(repos)}). Establish each closure by reading the fix, and open one that still holds again with ${TM} finding reopen ${n.id} <n> ${owner(n, c.token)}. Record no finding of your own; with none still holding, close with --clean.`
       body += `\n${cut(repos)}`
-    } else if (landed && container && repos.length > 1) {
+    } else if (container && repos.length > 1) {
       // One reviewer per repository records findings and never closes; the seam reviewer sees them all and closes.
       for (const r of repos) {
         parts.push({
           repo: r,
-          prompt: `${head(n, c, model, 'review', { closes: false, lists: true })}\nRepository: ${r}\nScope: ${range([r])} This is a container review of one repository: read it as a whole, as it stands on its target.\n${cut([r])}\n${method}\n${record('with none, record nothing.')}\n${askOwner} Never release the step: the seam reviewer shares its lease and raises it.`,
+          prompt: `${head(n, c, model, 'review', { closes: false, lists: true })}\nRepository: ${r}\nScope: ${range([r])} This is a container review of one repository: read it as a whole, as its merge will put it on its target.\n${cut([r])}\n${method}\n${record('with none, record nothing.')}\n${askOwner} Never release the step: the seam reviewer shares its lease and raises it.`,
         })
       }
       body = `Scope: ${range(repos, '-seam')} This is the seam review: the repository reviewers recorded their findings with ${TM} finding add, listed by ${TM} finding list ${n.id}. Read what is true only between repositories: a producer and its consumer that do not agree, a field written on one side and never read on the other.\n${cut(repos, '-seam')}\n${seamMethod}\n${record('with none, close with --clean once no reviewer recorded one either.')}`
     } else {
-      body = `Scope: ${range(repos)}${container ? ' This is a container review: read every part whole, as it stands on its target, and what is true between its parts as well.' : ''}\n${cut(repos)}\n${method}\n${record('with none, close with --clean.')}`
+      body = `Scope: ${range(repos)}${container ? ' This is a container review: read every part whole, as its merge will put it on its target, and what is true between its parts as well.' : ''}\n${cut(repos)}\n${method}\n${record('with none, close with --clean.')}`
     }
   } else {
     // An investigation reads the estate, so tm cuts it no worktree.
@@ -618,7 +631,7 @@ async function workIn(n, c, s, trail, trees) {
     // A repository reviewer never releases, so a question it names reaches the owner only through the seam reviewer's prompt.
     body += `\nRepository reviewers' replies, which may name a question the code cannot answer; release the step with it as a decision, as tm guide review says:\n${reviewed.map((x, i) => `- ${parts[i].repo}: ${clip(x)}`).join('\n')}`
   }
-  const headOf = () => head(n, c, model, c.action, { again: c.action === 'review' && s.status === 'FIXED', lists: n.kind !== 'task' })
+  const headOf = () => head(n, c, model, c.action, { again, lists: n.kind !== 'task' })
   const r = await agent(`${headOf()}\n${body}`, opts)
   trail.push(`${c.action} on ${model}: ${r === null ? 'the agent died' : clip(r)}`)
   let after = await read(n)
@@ -640,7 +653,7 @@ const resumes = j => Number(j['result.resumed'] || 0)
 // tm parks the lease of a job stopped for an agent and refuses `tm job resume` to anyone a claim
 // did not hand it to, so an agent is dispatched only on the claim that handed the job over; any
 // other stop returns to run(), whose next claim is that hand-over.
-async function land(n, c, trail, handed) {
+async function merge(n, c, trail, handed) {
   let id = c.job
   for (let poll = 0; poll < MAX_POLLS; poll++) {
     const j = await job(n, id, true)
@@ -661,8 +674,8 @@ async function land(n, c, trail, handed) {
 Job: ${id}, a ${j.kind} of ${j.repo} onto ${j.target}, stopped at ${j.step}
 Worktree: ${j.worktree} — the one tm built for this job. Work only there, and never cd in a Bash command.${coneLines(c, () => j.worktree)}
 Output: ${TM} job status ${id} prints what stopped it.
-${j.kind === 'land' ? `When the merge fails what the target does not, close with ${TM} job resume ${id} ${owner(n, c.token)} --own-defect "<finding>" instead, the finding naming the failing test or verification, its command, result.base_sha and the path of the job's log.` : ''}`,
-      { label: `${c.action}-agent:${n.id}`, phase: 'Land agent', model, agentType: pickType(undefined, n.requires) })
+${j.kind === 'merge' ? `When the merge fails what the target does not, close with ${TM} job resume ${id} ${owner(n, c.token)} --own-defect "<finding>" instead, the finding naming the failing test or verification, its command, result.base_sha and the path of the job's log.` : ''}`,
+      { label: `${c.action}-agent:${n.id}`, phase: 'Merge agent', model, agentType: pickType(undefined, n.requires) })
     trail.push(`${c.action} agent: ${r === null ? 'died' : clip(r)}`)
     const k = await job(n, id, false)
     // A job resumed and stopped again is parked and counted by tm itself; releasing it too would
@@ -701,7 +714,7 @@ async function run(n) {
     }
     // A merge claim of a node already MERGING, and every sync claim, is a hand-over of a stopped job.
     const handed = c.action === 'sync' || (c.action === 'merge' && s.status === 'MERGING')
-    await land(n, c.action === 'blocked' ? { ...c, action: 'sync' } : c, trail, handed)
+    await merge(n, c.action === 'blocked' ? { ...c, action: 'sync' } : c, trail, handed)
     const after = await read(n)
     return end(after ? after.status : 'unreadable')
   } catch (e) {

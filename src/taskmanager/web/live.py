@@ -62,7 +62,7 @@ from taskmanager.web.events import (
 
 _MAX_WATCH: Final = 200
 type WindowName = Literal["timeline", "item"]
-_KINDS: Final = ("node", "run", "decision", "landing")
+_KINDS: Final = ("node", "run", "decision", "merge")
 # Meta fields every build moves, so a build that changed nothing else sends no `meta` op.
 _MOVING: Final = frozenset({"now", "hash"})
 
@@ -137,7 +137,7 @@ class _Index:
     node: Mapping[str, Any]
     run: Mapping[str, Any]
     decision: Mapping[str, Any]
-    landing: Mapping[str, Any]
+    merge: Mapping[str, Any]
     meta: Mapping[str, Any]
 
     def entry(self, node_id: str) -> Any:
@@ -152,7 +152,7 @@ def _index(document: Mapping[str, Any]) -> _Index:
         document["nodes"],
         {r["id"]: r for r in document["runs"]},
         {d["id"]: d for d in document["decisions"]},
-        {x["id"]: x for x in document["landings"]},
+        {x["id"]: x for x in document["merges"]},
         {k: v for k, v in document["meta"].items() if k not in _MOVING},
     )
 

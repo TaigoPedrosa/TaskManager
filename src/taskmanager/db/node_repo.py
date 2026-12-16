@@ -36,8 +36,9 @@ from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 _NODE_COLUMNS = (
     "id, kind, title, status, priority, ordinal, target_repo, acceptable_models, "
     "frontmatter_json, claimed_from, review, fix, merge, outcome, verdict, fix_for, "
-    "review_cycles, merge_attempts, step_failures, branch, requires, land_order, "
-    "created_at, updated_at, on_target, investigations, resume_at, fix_disputed"
+    "review_cycles, merge_attempts, step_failures, branch, requires, merge_order, "
+    "created_at, updated_at, on_target, investigations, resume_at, fix_disputed, review_counted, "
+    "resync_json"
 )
 
 
@@ -63,12 +64,14 @@ _UPDATED_COLUMNS = (
     "step_failures",
     "branch",
     "requires",
-    "land_order",
+    "merge_order",
     "updated_at",
     "on_target",
     "investigations",
     "resume_at",
     "fix_disputed",
+    "review_counted",
+    "resync_json",
 )
 # The node's position in the dispatch cycle, which only the lifecycle's writers move.
 _CYCLE_COLUMNS = frozenset(
@@ -85,6 +88,8 @@ _CYCLE_COLUMNS = frozenset(
         "investigations",
         "resume_at",
         "fix_disputed",
+        "review_counted",
+        "resync_json",
     }
 )
 
@@ -138,7 +143,7 @@ class NodeRepository:
             conn.execute(
                 f"""
                 INSERT INTO nodes ({_NODE_COLUMNS})
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET {assignments};
                 """,
                 (
@@ -163,13 +168,15 @@ class NodeRepository:
                     node.step_failures,
                     node.branch,
                     json.dumps(node.requires),
-                    json.dumps(node.land_order),
+                    json.dumps(node.merge_order),
                     to_db_timestamp(node.created_at),
                     to_db_timestamp(node.updated_at),
                     int(node.on_target),
                     node.investigations,
                     node.resume_at.value if node.resume_at else None,
                     int(node.fix_disputed),
+                    int(node.review_counted),
+                    json.dumps(node.resync, sort_keys=True),
                 ),
             )
             cursor = conn.execute(
@@ -454,7 +461,7 @@ class NodeRepository:
             rows = conn.execute(
                 "SELECT target_id FROM node_relations WHERE source_id = ? AND relation_type = ? "
                 "AND stage = ? ORDER BY rowid ASC",
-                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
+                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.MERGE.value),
             ).fetchall()
             return [r[0] for r in rows]
 
@@ -464,7 +471,7 @@ class NodeRepository:
             rows = conn.execute(
                 "SELECT source_id FROM node_relations WHERE target_id = ? AND relation_type = ? "
                 "AND stage = ? ORDER BY rowid ASC",
-                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.LANDING.value),
+                (node_id, RelationType.DEPENDS_ON.value, ConditionStage.MERGE.value),
             ).fetchall()
             return [r[0] for r in rows]
 
@@ -629,13 +636,15 @@ class NodeRepository:
                 "step_failures": row[18],
                 "branch": row[19],
                 "requires": json.loads(row[20]),
-                "land_order": json.loads(row[21]),
+                "merge_order": json.loads(row[21]),
                 "created_at": parse_db_datetime(row[22]),
                 "updated_at": parse_db_datetime(row[23]),
                 "on_target": bool(row[24]),
                 "investigations": row[25],
                 "resume_at": row[26],
                 "fix_disputed": bool(row[27]),
+                "review_counted": bool(row[28]),
+                "resync": json.loads(row[29]),
             }
         )
 

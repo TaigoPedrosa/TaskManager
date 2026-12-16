@@ -158,13 +158,18 @@ def _write_v2_estate(taskmanager_dir: Path) -> None:
         conn.close()
 
 
+def _v2_name(status: Status) -> str:
+    """The status as schema 2 stored it: the end state was COMPLETED."""
+    return "COMPLETED" if status is Status.DONE else status.value
+
+
 def _seed_every_v2_status(taskmanager_dir: Path) -> None:
     conn = sqlite3.connect(taskmanager_dir / "state.db")
     try:
         conn.execute("PRAGMA foreign_keys = ON")
         # A deleted first row leaves a rowid gap, so a copy that renumbers rowids shows.
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('GAP', 'task', 'gap')")
-        cycle = [s for s in Status if s not in (Status.LANDED, Status.INVESTIGATING)]
+        cycle = [s for s in Status if s is not Status.INVESTIGATING]
         for i, status in enumerate(cycle):
             conn.execute(
                 "INSERT INTO nodes (id, kind, title, status, priority, ordinal, target_repo, "
@@ -173,7 +178,7 @@ def _seed_every_v2_status(taskmanager_dir: Path) -> None:
                 "created_at, updated_at) VALUES (?, 'task', ?, ?, ?, ?, 'backend', '{\"k\": 1}', "
                 "'READY', 1, 0, 'parent', 'reject', 'needs work', 'reject', 2, 1, 1, ?, "
                 "'[\"gpu\"]', '[\"a\"]', '2026-01-01 00:00:00', '2026-01-02 00:00:00')",
-                (f"T{i:02}", f"task {status}", status.value, 10 + i, i, f"tm/T{i:02}"),
+                (f"T{i:02}", f"task {status}", _v2_name(status), 10 + i, i, f"tm/T{i:02}"),
             )
         for status in DecisionStatus:
             conn.execute(
@@ -227,6 +232,13 @@ def _raw_rows(state_db: Path) -> dict[str, list[tuple[object, ...]]]:
 _STATUS_AT = 4
 _CLAIMED_FROM_AT = 10
 _MERGE_AT = 13
+_FIX_FOR_AT = 16
+# `rev` once schema 5, 11 and 13 have added `on_target`, `investigations`, `resume_at` and
+# `fix_disputed` after it, with `updated_at` before it.
+_REV_AFTER_AT = -5
+_UPDATED_AFTER_AT = -6
+# What a migration that stamps its writes reads as now.
+_STAMP = "2026-12-01T09:30:00+00:00"
 
 
 def _as_migrated(
@@ -236,8 +248,10 @@ def _as_migrated(
     schema 5's `on_target` is set on a node landed, completed or in a review claimed from LANDED,
     whose `rev` that write moves on by one; schema 11's `investigations` and `resume_at` follow
     it unset, since these rows hold no answered failure; schema 13's `fix_disputed` unset;
-    schema 14's `stage` on every relation, each holding every step; and schema 22's proof of each
-    verification row, whose insert moves its node's `rev` on by one."""
+    schema 14's `stage` on every relation, each holding every step; schema 22's proof of each
+    verification row, whose insert moves its node's `rev` on by one; and the merge words step's
+    `review_counted`, set on a review claimed from IMPLEMENTED or from a rejection's fix, and its
+    `resync_json`, empty on every node."""
     proofs: dict[object, int] = {}
     for row in rows["node_verifications"]:
         proofs[row[1]] = proofs.get(row[1], 0) + 1
@@ -260,11 +274,73 @@ def _as_migrated(
             0,
         )
 
+    def _done(r: tuple[object, ...]) -> tuple[object, ...]:
+        """The merge words step reads a COMPLETED node as DONE."""
+        status = "DONE" if r[_STATUS_AT] == "COMPLETED" else r[_STATUS_AT]
+        return (*r[:_STATUS_AT], status, *r[_STATUS_AT + 1 :])
+
+    # These rows hold no failed node and no container on its target, so a node owes its review
+    # only at LANDED or claimed from it.
+    owed = {
+        str(r[1]): str(r[_STATUS_AT])
+        for r in rows["nodes"]
+        if "LANDED" in (r[_STATUS_AT], r[_CLAIMED_FROM_AT])
+    }
+
+    def _owed_done(r: tuple[object, ...]) -> tuple[object, ...]:
+        """The merge words step moves a node whose review is owed to DONE now, out of its step; its
+        update and the `:merge` section it writes each move its `rev` on by one."""
+        if r[1] not in owed:
+            return r
+        rev = r[_REV_AFTER_AT]
+        assert isinstance(rev, int)
+        return (
+            *r[:_STATUS_AT],
+            "DONE",
+            *r[_STATUS_AT + 1 : _CLAIMED_FROM_AT],
+            None,
+            *r[_CLAIMED_FROM_AT + 1 : _UPDATED_AFTER_AT],
+            _STAMP,
+            rev + 2,
+            *r[_REV_AFTER_AT + 1 :],
+        )
+
+    def _review_counted(r: tuple[object, ...]) -> int:
+        return int(
+            r[_STATUS_AT] == "REVIEWING"
+            and (
+                r[_CLAIMED_FROM_AT] == "IMPLEMENTED"
+                or (r[_CLAIMED_FROM_AT] == "FIXED" and r[_FIX_FOR_AT] == "reject")
+            )
+        )
+
+    def _ordinal(node_id: str) -> int:
+        held = [int(str(r[2])) for r in rows["node_sections"] if r[0] == node_id]
+        return max(held, default=0) + 1
+
     return {
         **rows,
-        "nodes": [schema_5(r) for r in rows["nodes"]],
+        "nodes": [
+            (*_owed_done(_done(schema_5(r))), _review_counted(r), "{}") for r in rows["nodes"]
+        ],
+        "node_sections": [
+            *rows["node_sections"],
+            *(
+                (
+                    node_id,
+                    "merge",
+                    _ordinal(node_id),
+                    "## Merge",
+                    f"owed: review (migrated from {was})",
+                )
+                for node_id, was in sorted(owed.items())
+            ),
+        ],
         "node_relations": [(*r, "claim") for r in rows["node_relations"]],
-        "jobs": [(*r, None, None, "[]") for r in rows["jobs"]],
+        "jobs": [
+            (r[0], "merge" if r[1] == "land" else r[1], *r[2:], None, None, "[]")
+            for r in rows["jobs"]
+        ],
     }
 
 
@@ -287,9 +363,9 @@ def test_migrate_schema_2_estate_keeps_every_row_and_column_but_merge_main_uncha
     _build_v2_seeded_estate(old)
     before = _raw_rows(old / "state.db")
     seeded = {row[4] for row in before["nodes"]}
-    assert seeded == {
-        s.value for s in Status if s not in (Status.LANDED, Status.INVESTIGATING)
-    } | set(DecisionStatus)
+    assert seeded == {_v2_name(s) for s in Status if s is not Status.INVESTIGATING} | set(
+        DecisionStatus
+    )
     assert {row[_MERGE_AT] for row in before["nodes"]} == {"parent", "main"}
 
     with DatabaseManager(old) as db:
@@ -333,24 +409,17 @@ def test_migrate_schema_2_estate_on_a_foreign_keys_on_build_keeps_every_child_ro
     [("LANDED", None), ("REVIEWING", "LANDED")],
     ids=["landed-node", "review-claimed-from-landed"],
 )
-def test_migrate_schema_2_estate_then_write_landed_succeeds(
+def test_migrate_schema_2_estate_then_write_landed_is_refused(
     tmp_path: Path, status: str, claimed_from: str | None
 ) -> None:
     old = tmp_path / "old"
     _build_v2_seeded_estate(old)
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
-        _write_landed(old / "state.db", status, claimed_from)
 
     with DatabaseManager(old) as db:
         assert db.migrate_state() == 2
 
-    _write_landed(old / "state.db", status, claimed_from)
-    conn = sqlite3.connect(old / "state.db")
-    try:
-        row = conn.execute("SELECT status, claimed_from FROM nodes WHERE id = 'T00'").fetchone()
-    finally:
-        conn.close()
-    assert row == (status, claimed_from)
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
+        _write_landed(old / "state.db", status, claimed_from)
 
 
 def _build_v3_estate(taskmanager_dir: Path) -> None:
@@ -447,7 +516,7 @@ def test_migrate_schema_3_estate_rewrites_main_to_spec_and_changes_nothing_else(
 ) -> None:
     # Both migrations of this estate stamp their proofs, so the two dumps compare at one instant.
     for stamps in (state_schema, state_registry):
-        monkeypatch.setattr(stamps, "to_db_timestamp", lambda: "2026-12-01T09:30:00+00:00")
+        monkeypatch.setattr(stamps, "to_db_timestamp", lambda: _STAMP)
     old = tmp_path / "old"
     _build_v3_estate(old)
     state_db = old / "state.db"
@@ -797,7 +866,7 @@ _ESTATE_COMMANDS: dict[str, list[str]] = {
     "gate": ["gate", "run", "api", "--spec", "S1"],
     "note": ["note", "list", "S1"],
     "job": ["job", "status", "J1"],
-    "land": ["land", "start", "S1"],
+    "merge": ["merge", "start", "S1"],
     "next": ["next"],
     "render": ["render", "S1"],
     "export": ["export", "exported"],
@@ -1020,7 +1089,7 @@ def test_rev_unchanged_by_job_writes(memory_estate: DatabaseManager) -> None:
 
     jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="backend",
             target="main",

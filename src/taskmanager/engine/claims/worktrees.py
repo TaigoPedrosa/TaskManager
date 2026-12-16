@@ -8,7 +8,7 @@ from subprocess import CalledProcessError
 from typing import Any
 
 from taskmanager.core.models import Node
-from taskmanager.core.status import Action, Outcome, Status
+from taskmanager.core.status import Action, Outcome
 from taskmanager.engine import git as gitops
 from taskmanager.engine import sparse
 from taskmanager.engine.claims.core import ClaimsCore, _log, _nothing
@@ -29,27 +29,17 @@ def _aside_of(worktree: Path) -> Path:
 
 
 class ClaimsWorktrees(ClaimsCore):
-    def _step_branch(self, node: Node, action: Action) -> str:
-        """The branch a step works on: the node's own, or for a review of landed code, the
-        target it landed on in its first repository."""
-        if action == Action.REVIEW and node.claimed_from == Status.LANDED:
-            return self.target_ref(node.id, next(iter(self.repos_of(node.id)), None))
-        return self.branch_of(node.id)
-
-    @staticmethod
-    def _past_landing(node: Node, action: Action) -> bool:
-        """A container's review of its landed target, or the fix of what that review found: both
-        work in every repository its code landed in, whether its own branch is there or not."""
-        if action == Action.REVIEW:
-            return node.claimed_from == Status.LANDED
-        return action == Action.FIX and node.fix_for in (Outcome.REJECT, Outcome.APPROVE)
-
     def step_repos(self, node: Node, action: Action) -> list[str]:
-        """The repositories a step works in: a container's own, narrowed before landing to those
-        where its branch exists."""
+        """The repositories a step works in: a container's own, narrowed to those where its
+        branch exists. Its review reads every one, since where the branch is absent the children
+        that merged straight onto the target are what it reviews, and so does the fix of what
+        that review found, which cuts the branch from the target there."""
         repos = self.repos_of(node.id)
-        if self.is_container(node) and not self._past_landing(node, action):
-            branch = self._step_branch(node, action)
+        reviewed = action == Action.REVIEW or (
+            action == Action.FIX and node.fix_for in (Outcome.REJECT, Outcome.APPROVE)
+        )
+        if self.is_container(node) and not reviewed:
+            branch = self.branch_of(node.id)
             repos = [r for r in repos if gitops.rev_parse(self.root / r, f"refs/heads/{branch}")]
         return repos
 
@@ -116,12 +106,6 @@ class ClaimsWorktrees(ClaimsCore):
                 except OperationError:
                     cones[repo] = None
         return self._sparse_map(action, worktrees, cones)
-
-    def squashes_of(self, node: Node, action: Action, repos: list[str]) -> dict[str, str]:
-        if action != Action.REVIEW or node.claimed_from != Status.LANDED:
-            return {}
-        recorded = self.recorded_squashes(node.id)
-        return {repo: recorded[repo] for repo in repos if repo in recorded}
 
     def recorded_squashes(self, node_id: str) -> dict[str, str]:
         """The latest `squash: <repo> <sha>` line of the node's `:merge` section per repository:

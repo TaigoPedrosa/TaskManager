@@ -7,7 +7,7 @@ import typer
 from rich import print
 from rich.markup import escape
 
-from taskmanager.cli.app import job_app, land_app
+from taskmanager.cli.app import job_app, merge_app
 from taskmanager.cli.common import (
     _JSON_OPTION,
     _YAML_OPTION,
@@ -23,12 +23,12 @@ from taskmanager.cli.common import (
 )
 from taskmanager.core.status import JobState
 from taskmanager.db.job_repo import JobRepository
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 
-def _landing(root: Path, agent: str | None = None) -> Landing:
+def _merge_jobs(root: Path, agent: str | None = None) -> MergeJobs:
     _refuse_pre_lifecycle(root)
-    landing = Landing.open(root, actor=agent)
+    landing = MergeJobs.open(root, actor=agent)
     _close_on_exit(landing.claims.close)
     return landing
 
@@ -94,7 +94,7 @@ def job_log(
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Print a job's log, or one gate or verify run of a landing's, in full."""
-    landing = _landing(_get_root(path))
+    landing = _merge_jobs(_get_root(path))
     with _refusing():
         text = landing.read_log(job_id, run)
     sys.stdout.write(text)
@@ -143,12 +143,12 @@ def job_resume(
     ] = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """How an agent finishes a landing or sync job that stopped for it."""
+    """How an agent finishes a merge or sync job that stopped for it."""
     if own_defect is not None and push:
         raise typer.BadParameter("--own-defect and --push contradict each other")
     if not push and (tip_failing is not None or base_failing is not None):
         raise typer.BadParameter("--tip-failing and --base-failing go with --push")
-    landing = _landing(_get_root(path), agent)
+    landing = _merge_jobs(_get_root(path), agent)
     with _refusing():
         state = landing.resume(
             job_id,
@@ -162,13 +162,13 @@ def job_resume(
     print(f"[green]Job {job_id}: {state.value}[/green]")
 
 
-@land_app.command("start")
-def land_start(
+@merge_app.command("start")
+def merge_start(
     node_id: str,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Start the landing of a node a merge claim holds, as a detached job, and print its id."""
-    landing = _landing(_get_root(path))
+    """Start the merge of a node a merge claim holds, as a detached job, and print its id."""
+    landing = _merge_jobs(_get_root(path))
     with _refusing():
-        job_id = landing.start_land(node_id)
+        job_id = landing.start_merge(node_id)
     sys.stdout.write(f"{job_id}\n")

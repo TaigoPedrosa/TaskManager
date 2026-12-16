@@ -33,13 +33,13 @@ def test_a_node_outside_a_knot_keeps_its_waves(tmp_path: Path) -> None:
         assert all(isinstance(wave, int) for wave, _, _ in nodes[node_id]["sched"])
 
 
-def test_a_container_over_a_knot_node_has_no_land_wave_and_its_own_steps_are_stuck(
+def test_a_container_over_a_knot_node_has_no_merge_wave_and_its_own_steps_are_stuck(
     tmp_path: Path,
 ) -> None:
     nodes = _nodes(tmp_path)
 
     for plan in ("C-P",):
-        assert nodes[plan]["land"] is None
+        assert nodes[plan]["merge"] is None
         planned = [s for s in nodes[plan]["sched"] if s[2] != "done"]
         assert planned
         assert all(wave is None and state == "stuck" for wave, _, state in planned)

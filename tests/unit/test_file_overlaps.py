@@ -21,10 +21,10 @@ def _task(task_id: str, *paths: str) -> dict[str, object]:
     return {"id": task_id, "title": task_id, "frontmatter": {"declared_files": list(paths)}}
 
 
-def _spec(spec_id: str, plan_tasks: list[dict[str, object]], land_on: str | None = None) -> dict:
+def _spec(spec_id: str, plan_tasks: list[dict[str, object]], merge_on: str | None = None) -> dict:
     spec: dict[str, object] = {"id": spec_id, "title": spec_id}
-    if land_on:
-        spec["frontmatter"] = {"land_on": land_on}
+    if merge_on:
+        spec["frontmatter"] = {"merge_on": merge_on}
     return {
         "spec": spec,
         "plans": [{"id": f"{spec_id}-P", "title": f"{spec_id}-P", "tasks": plan_tasks}],
@@ -71,9 +71,9 @@ def test_siblings_of_one_plan_print_nothing(estate: Path) -> None:
 
 
 def test_a_container_on_another_target_prints_nothing(estate: Path) -> None:
-    assert _run(estate, _spec("A", [_task("A1", "f")], land_on="release/1.0")).exit_code == 0
+    assert _run(estate, _spec("A", [_task("A1", "f")], merge_on="release/1.0")).exit_code == 0
 
-    result = _run(estate, _spec("B", [_task("B1", "f")], land_on="release/2.0"))
+    result = _run(estate, _spec("B", [_task("B1", "f")], merge_on="release/2.0"))
 
     assert result.exit_code == 0, result.stderr
     assert _overlaps(result.stdout) == []
@@ -107,7 +107,7 @@ def test_a_failure_computing_the_lines_leaves_the_import_committed_and_exits_zer
 
 
 def test_a_completed_task_of_another_spec_is_no_overlap(estate: Path) -> None:
-    done = {**_task("A1", "f"), "status": "COMPLETED"}
+    done = {**_task("A1", "f"), "status": "DONE"}
     seed_import(estate, _spec("A", [done]))
 
     result = _run(estate, _spec("B", [_task("B1", "f")]))

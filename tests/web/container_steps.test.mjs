@@ -25,20 +25,20 @@ async function withPage(fn) {
   }
 }
 
-const task = (id, parent, status = 'COMPLETED') => ({ id, kind: 'task', status, parent, children: [], deps: [], sched: [], findings_open: 0, verify_failing: 0 });
+const task = (id, parent, status = 'DONE') => ({ id, kind: 'task', status, parent, children: [], deps: [], sched: [], findings_open: 0, verify_failing: 0 });
 const plan = (extra = {}) => ({ id: 'P', kind: 'plan', status: 'READY', parent: null, children: ['P-t'], deps: [], sched: [], findings_open: 0, verify_failing: 0, ...extra });
 const live = (step, outcome = 'running') => ({ node: 'P', step, round: 1, start: '2026-03-10T09:00:00.000Z', end: null, outcome });
 const world = (p, runs = [], t = task('P-t', 'P')) => ({ nodes: { P: p, 'P-t': t }, runs, decisions: [], meta: { wave: 1 } });
 const own = (p, runs) => stateOf(p, world(p, runs));
 
-test('the full seed holds a plan whose landing runs and a spec landed and under its own review', () => {
+test('the full seed holds a plan whose landing runs and a spec under its own review before its merge', () => {
   const { estate } = seeded('full');
   const live = (id) => estate.runs.filter((r) => r.node === id && r.end === null).map((r) => r.step);
   assert.equal(estate.nodes['S1-P3'].status, 'MERGING');
   assert.deepEqual(live('S1-P3'), ['merge']);
   assert.equal(estate.nodes['S2'].status, 'REVIEWING');
   assert.deepEqual(live('S2'), ['review']);
-  assert.ok(estate.runs.some((r) => r.node === 'S2' && r.step === 'merge' && r.outcome === 'landed'));
+  assert.ok(!estate.runs.some((r) => r.node === 'S2' && r.step === 'merge'));
   assert.deepEqual(estate.nodes['S1-P3'].children, ['S1-P3-t']);
 });
 
@@ -49,7 +49,7 @@ test('a plan or spec with a live run of its own reads that step, and the seed ke
   assert.equal(got.S2, 'review');
   assert.deepEqual(
     ['S2-P', 'S2-P-t', 'S1-P3-t', 'S1-P2', 'S1-P1-held', 'S1-P1-merging', 'S1-P1-queued', 'S1-P1-reviewing'].map((id) => got[id]),
-    ['landed', 'landed', 'landed', 'blocked', 'held', 'merge', 'wait-merge', 'review'],
+    ['done', 'done', 'done', 'blocked', 'held', 'merge', 'wait-merge', 'review'],
   );
 });
 
@@ -75,7 +75,7 @@ test('a plan with its own step planned rolls up from its tasks while one has not
 });
 
 test('a plan with nothing of its own planned or running rolls up from its tasks', () => {
-  assert.equal(own(plan(), []), 'landed');
+  assert.equal(own(plan(), []), 'done');
 });
 
 test('a failed plan reads failed', () => {
@@ -94,7 +94,7 @@ test('the Now board puts S1-P3 in Merge and S2 in Review, each card naming its k
 
 test('the Now board lists a plan in Landed for its own landing within 24 hours, and in no other column for its tasks', async () => {
   await withPage(async (page) => {
-    assert.ok((await ids(page, 'landed')).includes('S2-P'));
+    assert.ok((await ids(page, 'done')).includes('S2-P'));
     for (const col of ['implement', 'review', 'fix', 'merge'])
       for (const id of await ids(page, col)) assert.ok(!['S1', 'S1-P1', 'S1-P2'].includes(id), `${id} in ${col}`);
   });

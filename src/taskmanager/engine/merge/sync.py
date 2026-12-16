@@ -8,8 +8,8 @@ from taskmanager.engine import gates
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
-from taskmanager.engine.landing.gate import GateStep
-from taskmanager.engine.landing.push import PushStep
+from taskmanager.engine.merge.gate import GateStep
+from taskmanager.engine.merge.push import PushStep
 from taskmanager.engine.operations import OperationError
 
 
@@ -17,24 +17,29 @@ class SyncStep(PushStep, GateStep):
     def _sync(self, job: Job) -> JobState:
         units = job.result["units"]
         while int(job.result["done"]) < len(units):
-            source, target, repo = units[int(job.result["done"])]
+            source, target, repo, gate = units[int(job.result["done"])]
             job.repo, job.target, job.result["source"] = repo, target, source
-            stopped = self._sync_unit(job)
+            stopped = self._sync_unit(job, gate)
             if stopped is not None:
                 return stopped
             job.result["done"] = int(job.result["done"]) + 1
             job.result.pop("push_tries", None)
+            job.result.pop("conflicted", None)
             job.step = "start"
             if not self.jobs.update(job):
                 return self._state(job)
         if not self._end(job, JobState.SUCCEEDED):
             return self._state(job)
-        self.claims.sync_done(job.node_id)
+        self.claims.sync_done(
+            job.node_id,
+            [(s, t, r, bool(g)) for s, t, r, g in units],
+            {int(i): str(sha) for i, sha in job.result.get("resolved", {}).items()},
+        )
         return JobState.SUCCEEDED
 
-    def _sync_unit(self, job: Job) -> JobState | None:
-        """Merges the source into one container branch in one repository, gates it with the
-        repository's `parent` gate when one is configured, and moves the branch by
+    def _sync_unit(self, job: Job, gated: bool) -> JobState | None:
+        """Merges the source into one branch in one repository, gates it with the repository's
+        `parent` gate when the unit is `gated` and one is configured, and moves the branch by
         compare-and-swap. None when the unit is done."""
         repo_dir, source = self._dir(job), str(job.result["source"])
         while True:
@@ -57,10 +62,11 @@ class SyncStep(PushStep, GateStep):
                 landed = self.jobs.list_jobs(None, {JobState.SUCCEEDED})
                 since = self._squash_tip(job, landed, job.target, source)
                 if not self._merge(job, worktree, source, subject, since):
+                    job.result["conflicted"] = True
                     return self._needs_agent(job, "conflict")
                 job.step = "gate"
             elif job.step == "gate":
-                gate = self._gate_config(job.repo, "parent")
+                gate = self._gate_config(job.repo, "parent") if gated else None
                 if gate is not None:
                     worktree = Path(self._require_worktree(job))
                     run = self._run_gate(gate, job, worktree)
@@ -72,16 +78,28 @@ class SyncStep(PushStep, GateStep):
                         return self._red_merge(job, gate, run)
                 job.step = "push"
             else:
-                moved = self._move_branch(job, Path(self._require_worktree(job)), "done")
+                moved = self._move_branch(
+                    job, Path(self._require_worktree(job)), "done", "push", "gate"
+                )
                 if isinstance(moved, JobState):
                     return moved
                 if moved == "done":
                     self._remove_worktree(job)
+                    own = job.target == self.claims.branch_of(job.node_id)
+                    if job.result.get("conflicted") and own:
+                        resolved = job.result.setdefault("resolved", {})
+                        resolved[str(job.result["done"])] = self._merge_commit(job)
                     return None
                 job.step = moved
             job.heartbeat = self.clock()
             if not self.jobs.update(job):
                 return self._state(job)
+
+    def _merge_commit(self, job: Job) -> str:
+        """The sync's merge commit on the branch it moved: the first commit on its first-parent
+        line past where the job cut it, since a resolution concludes the merge in progress."""
+        span = f"{job.result['base_sha']}..refs/heads/{job.target}"
+        return gitops.rev_list(self._dir(job), span, "--first-parent")[-1]
 
     def _red_merge(self, job: Job, gate: Gate, tip: GateRun) -> JobState:
         """A red merge goes to an agent for the failures neither parent has; a failure a parent
@@ -135,7 +153,7 @@ class SyncStep(PushStep, GateStep):
                     "fixed|The cause is fixed|the next sync agent resumes the job",
                     "abandon|Abandon the node|the parked job is expired first|abandon",
                 ],
-                blocks_landing=[job.node_id],
+                blocks_merge=[job.node_id],
             )
         except OperationError as exc:
             return f"decision-{slug} ({exc})"

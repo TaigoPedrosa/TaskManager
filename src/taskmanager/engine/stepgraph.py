@@ -9,7 +9,7 @@ from taskmanager.core.enums import CONTAINERS, NodeKind
 from taskmanager.core.lockscope import LockKey, Release
 from taskmanager.core.status import EXITS, ON_TARGET, SET_ASIDE, DecisionStatus, Merge, Status
 from taskmanager.db.graph_reader import GraphData
-from taskmanager.engine.chains import base_chain, landing_chain, meet, meeting, satisfied
+from taskmanager.engine.chains import base_chain, meet, meeting, merge_chain, satisfied
 from taskmanager.engine.config import DEFAULT_BRANCH, ProjectConfig
 
 Graph = dict[str, set[str]]
@@ -35,15 +35,16 @@ class SnapNode:
     # The first stored test_command that breaks the row rule, as its refusal text; it holds the
     # node's next claim.
     row_break: str | None = None
-    # Its own `land_on:` frontmatter as written; validation refuses it anywhere but on a spec.
-    land_on: str | None = None
-    # Its `land_order` as stored: the repositories a plan or a spec lands in, first to last.
-    land_order: tuple[str, ...] = ()
-    # The branch its chain lands on at the top: its spec's `land_on`, else its repository's
+    # Its own `merge_on:` frontmatter as written; validation refuses it anywhere but on a spec.
+    merge_on: str | None = None
+    # Its `merge_order` as stored: the repositories a plan or a spec lands in, first to last.
+    merge_order: tuple[str, ...] = ()
+    # The branch its chain lands on at the top: its spec's `merge_on`, else its repository's
     # `default_branch`.
     top: str = DEFAULT_BRANCH
-    # Its code reached its landing target and nothing has moved it back before landing since. A
-    # reviewed container lands before its review, and its status after that cannot tell.
+    # Its code reached its target and nothing has moved it back before merging since. A task
+    # fixes the minor findings its approve left open after its merge, and its status then cannot
+    # tell.
     on_target: bool = False
 
 
@@ -183,19 +184,19 @@ def _base_graph(s: Snapshot) -> Graph:
     for n in work:
         if n.parent is not None and _is_work(s, n.parent) and n.status not in SET_ASIDE:
             graph[f"{n.id}.landed"].add(f"{n.parent}.implemented")
-    # base_chain/landing_chain depend only on a node's own ancestry, so caching them here turns
+    # base_chain/merge_chain depend only on a node's own ancestry, so caching them here turns
     # a container edge's fan-out to every descendant from one chain-to-target walk per descendant
     # into one lookup: a plan with many children sharing a single dependency edge otherwise redoes
     # the same walk once per child.
     bases: dict[str, list[str]] = {}
-    landing_chains: dict[str, list[str]] = {}
+    merge_chains: dict[str, list[str]] = {}
 
     def cached_meeting(x: str, y: str) -> str:
         if x not in bases:
             bases[x] = base_chain(s, x)
-        if y not in landing_chains:
-            landing_chains[y] = landing_chain(s, y)
-        return meet(s, bases[x], landing_chains[y])
+        if y not in merge_chains:
+            merge_chains[y] = merge_chain(s, y)
+        return meet(s, bases[x], merge_chains[y])
 
     for dependent, dependency in s.edges:
         if not (_is_work(s, dependent) and _is_work(s, dependency)):
@@ -222,7 +223,7 @@ def _topological_rank(graph: Graph) -> dict[str, int]:
 
 
 def _reaches_target(s: Snapshot, node_id: str) -> str:
-    return landing_chain(s, node_id)[-1]
+    return merge_chain(s, node_id)[-1]
 
 
 def migration_writers(s: Snapshot, repo: str) -> list[SnapNode]:
@@ -234,7 +235,7 @@ def migration_writers(s: Snapshot, repo: str) -> list[SnapNode]:
         and n.writes_migration
         and n.kind not in CONTAINERS
         # Code parked on a branch that was set aside never reaches its target, so it holds nothing.
-        and not any(s.status(x) in EXITS for x in landing_chain(s, n.id))
+        and not any(s.status(x) in EXITS for x in merge_chain(s, n.id))
         and not s.on_target(_reaches_target(s, n.id))
     ]
 
@@ -243,7 +244,7 @@ def _migration_order(s: Snapshot, repo: str, rank: dict[str, int]) -> list[str]:
     def key(n: SnapNode) -> tuple[int, int, int, str]:
         # Whoever already holds the chain keeps it: landed on a container branch first, then
         # in a step, then the rest in the order their code can reach its target.
-        held = 0 if n.status == Status.COMPLETED else 1 if n.status != Status.READY else 2
+        held = 0 if n.status == Status.DONE else 1 if n.status != Status.READY else 2
         target_rank = rank.get(f"{_reaches_target(s, n.id)}.landed", 0)
         return held, target_rank, rank.get(f"{n.id}.start", 0), n.id
 

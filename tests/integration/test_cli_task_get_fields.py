@@ -74,7 +74,7 @@ def test_task_get_fields_transcript_stays_small_next_to_a_pytest_studded_job_log
     )
     job_repo.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=task_id,
             repo=".",
             target="main",

@@ -507,7 +507,7 @@ def archived_template(estate_template: Path, tmp_path_factory: pytest.TempPathFa
     shutil.copytree(estate_template, root, symlinks=True)
     nodes = NodeRepository(DatabaseManager(root / ".taskmanager"))
     for node_id, kind in (("S", NodeKind.SPEC), ("S-T", NodeKind.TASK)):
-        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
+        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.DONE))
     nodes.add_relation(
         NodeRelation(source_id="S", target_id="S-T", relation_type=RelationType.CONTAINS)
     )

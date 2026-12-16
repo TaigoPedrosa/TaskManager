@@ -133,7 +133,7 @@ def test_tm_db_migrate_gives_each_lock_row_its_domain_and_mode_and_lists_declare
     }
     assert frontmatter == {
         "P": {},
-        "S": {"land_on": "rel/1"},
+        "S": {"merge_on": "rel/1"},
         "S-D": {},
         "S-U": {},
         "P-T": {"declared_files": ["src/a.py"]},

@@ -1,4 +1,4 @@
-"""A completed spec reopened through `tm task reopen` and landed again by the real `Landing`, on
+"""A completed spec reopened through `tm task reopen` and landed again by the real `MergeJobs`, on
 git repositories with a bare remote: the target gains one more commit, `tm/<id>` stays a
 fast-forward of every tip already pushed, and a reopen on a new branch names the set-aside branch
 as the spec's backup once it has landed again."""
@@ -15,7 +15,7 @@ from taskmanager.cli.main import app as cli_app
 from taskmanager.core.status import Action, JobState, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 # The estate helpers sit beside the unit tests, with no __init__.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
@@ -78,15 +78,15 @@ def document(plan: str, task: str, *, under_stored_spec: bool = False) -> dict[s
     }
 
 
-def land(claims: Claims, landing: Landing, node_id: str) -> None:
+def land(claims: Claims, landing: MergeJobs, node_id: str) -> None:
     result = claims.start(node_id, "merger", "s1")
     assert result.action == Action.MERGE, result.reason
     assert result.job is not None
     assert landing.run(result.job) == JobState.SUCCEEDED
-    assert stored(claims, node_id).status == Status.COMPLETED
+    assert stored(claims, node_id).status == Status.DONE
 
 
-def build(claims: Claims, landing: Landing, plan: str, task: str, path: str) -> Path:
+def build(claims: Claims, landing: MergeJobs, plan: str, task: str, path: str) -> Path:
     """Claims `task`, commits `path` in its worktree, and lands it and then `plan`."""
     built = claims.start(task, "agent", "s1")
     assert built.action == Action.IMPLEMENT, built.reason
@@ -117,7 +117,7 @@ def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
     return Templates(tmp_path_factory.mktemp("templates"))
 
 
-def landed_spec(templates: Templates, tmp_path: Path) -> tuple[Claims, Landing, Path, Path]:
+def landed_spec(templates: Templates, tmp_path: Path) -> tuple[Claims, MergeJobs, Path, Path]:
     """S, completed with one plan landed under it, and its branch pushed to a bare remote."""
     claims = templates.copy("landed", build_landed_spec, tmp_path / "copy")
     api = claims.root / "api"
@@ -127,7 +127,7 @@ def landed_spec(templates: Templates, tmp_path: Path) -> tuple[Claims, Landing, 
     return claims, attach_landing(claims), api, remote
 
 
-def reopen_and_reland(claims: Claims, landing: Landing, *flags: str) -> Path:
+def reopen_and_reland(claims: Claims, landing: MergeJobs, *flags: str) -> Path:
     """Reopens S, imports a second plan under it and lands that plan and S again; returns the
     worktree the new task was claimed in."""
     code, output = tm(claims.root, "task", "reopen", "S", "--note", "more", *flags)

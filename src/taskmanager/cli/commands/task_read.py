@@ -37,7 +37,7 @@ from taskmanager.core.status import (
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine.chains import landing_chain
+from taskmanager.engine.chains import merge_chain
 from taskmanager.engine.snapshot import SnapshotBuilder, knot_cycle, stored_status, waits_on
 from taskmanager.renderers.markdown import MarkdownRenderer
 
@@ -49,7 +49,7 @@ def _task_spec_id(node_repo: NodeRepository, task_id: str) -> str | None:
 
 
 def _stage(dep: str, landing: set[str]) -> str:
-    return (ConditionStage.LANDING if dep in landing else ConditionStage.CLAIM).value
+    return (ConditionStage.MERGE if dep in landing else ConditionStage.CLAIM).value
 
 
 def _next_action(container: Container, node: Node) -> str | None:
@@ -63,7 +63,7 @@ def _next_action(container: Container, node: Node) -> str | None:
         return None
     if status == Status.MERGING:
         jobs = container.get(JobRepository).for_node(node.id)
-        waiting = any(j.kind == JobKind.LAND and j.state == JobState.NEEDS_AGENT for j in jobs)
+        waiting = any(j.kind == JobKind.MERGE and j.state == JobState.NEEDS_AGENT for j in jobs)
         return Action.MERGE.value if waiting else None
     action = next_action(container.get(SnapshotBuilder).cycle(node))
     return action.value if action is not None else None
@@ -179,17 +179,19 @@ def task_get(
                 "fix_for": task.fix_for.value if task.fix_for else None,
                 "claimed_from": task.claimed_from.value if task.claimed_from else None,
                 "review_cycles": task.review_cycles,
+                "review_counted": task.review_counted,
                 "merge_attempts": task.merge_attempts,
                 "step_failures": task.step_failures,
                 "investigations": task.investigations,
                 "resume_at": task.resume_at.value if task.resume_at else None,
                 "fix_disputed": task.fix_disputed,
+                "resync": task.resync,
                 "branch": task.branch or f"tm/{task_id}",
                 "backup": backup_of(task, merge.content if merge else ""),
                 "requires": task.requires,
-                "land_order": task.land_order,
-                "landing_chain": [] if is_decision else landing_chain(snapshot, task_id),
-                "lands_on": None if is_decision else snapshot.nodes[task_id].top,
+                "merge_order": task.merge_order,
+                "merge_chain": [] if is_decision else merge_chain(snapshot, task_id),
+                "merges_on": None if is_decision else snapshot.nodes[task_id].top,
                 "depends_on": [
                     ({"id": d, "status": n.status.value} if n else {"id": d})
                     | {"stage": _stage(d, landing)}
@@ -253,7 +255,7 @@ def task_get(
     print(f"[bold]Priority:[/] {task.priority}")
     print(f"[bold]Models:[/] {escape(', '.join(task.acceptable_models))}")
     if deps:
-        named = [f"{d} (landing)" if d in landing else d for d in deps]
+        named = [f"{d} (merge)" if d in landing else d for d in deps]
         print(f"[bold]Depends On:[/] {escape(', '.join(named))}")
     if verifications:
         v_str = ", ".join(f"{v.verification_type.value}:{v.target_path}" for v in verifications)
@@ -279,7 +281,6 @@ def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
         "repos": repos,
         "worktrees": worktrees,
         "sparse": claims.lease_sparse(node, action, repos, worktrees),
-        "squashes": claims.squashes_of(node, action, repos),
         "bases": {r: claims.target_of(task_id, r) for r in repos},
         "remotes": {r: claims.config.remote(r) for r in repos},
     }

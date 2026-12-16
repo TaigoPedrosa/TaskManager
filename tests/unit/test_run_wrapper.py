@@ -168,7 +168,7 @@ def test_a_landing_runs_its_gate_and_after_land_hook_through_the_estates_wrapper
     gate = Gate(command="echo gate", failing_pattern=r"^(FAIL \S+)$", timeout=60)
     config = ProjectConfig(
         run_wrapper=value,
-        repos={"api": RepoConfig(push=True, gates={"main": gate}, after_land="echo hook")},
+        repos={"api": RepoConfig(push=True, gates={"main": gate}, after_merge="echo hook")},
     )
     claims = make_estate(tmp_path, config=config)
     add(
@@ -181,7 +181,7 @@ def test_a_landing_runs_its_gate_and_after_land_hook_through_the_estates_wrapper
         outcome=Outcome.APPROVE,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.DONE)
     on_branch(claims.root / "api", "tm/P", "feature.py", "x = 1\n")
     landing = attach_landing(claims)
     claimed = claims.start("P", "merger", "s1")

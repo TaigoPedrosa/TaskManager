@@ -26,7 +26,7 @@ def tm(root: Path, *args: str) -> str:
 def landing(node: str, ident: str, state: JobState) -> Job:
     return Job(
         id=ident,
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id=node,
         repo="core",
         target="main",
@@ -89,14 +89,14 @@ def test_render_lists_a_landing_with_its_id_and_its_times(estate: Path) -> None:
 
 def test_render_archived_reads_the_landing_of_an_archived_node(estate: Path) -> None:
     db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
-    task = tree(db, "OLD", Status.COMPLETED)
+    task = tree(db, "OLD", Status.DONE)
     LedgerRepository(db).append(
         LedgerEvent(
             timestamp=datetime.now(tz=UTC) - timedelta(days=4),
             actor_id="tm",
             command="rollup",
             target_id="OLD",
-            payload={"from": "READY", "to": "COMPLETED"},
+            payload={"from": "READY", "to": "DONE"},
         )
     )
     JobRepository(db).create(landing(task, "land-old", JobState.SUCCEEDED))

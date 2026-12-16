@@ -2,13 +2,13 @@
 
 [![CI](https://github.com/TaigoPedrosa/TaskManager/actions/workflows/ci.yml/badge.svg)](https://github.com/TaigoPedrosa/TaskManager/actions/workflows/ci.yml)
 
-A local task tracker for agents: a SQLite graph of specs, plans and tasks that claims each step of a node, lands finished work on its parent's branch or on the branch its spec targets, and verifies it there.
+A local task tracker for agents: a SQLite graph of specs, plans and tasks that claims each step of a node, merges finished work into its parent's branch or on the branch its spec targets, and verifies it there.
 
 ![tm web, the Now view of a seeded estate](docs/tm-web.png)
 
 ## Requirements
 
-macOS or Linux; Windows is not supported: tm runs gates, conditions and landings in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm lands into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to land on its local branches with no remote; git 2.37 or later for a repository that sets `repos.<repo>.sparse`. The plugin runs in Claude Code.
+macOS or Linux; Windows is not supported: tm runs gates, conditions and merges in POSIX process groups and checks them with `ps`. Python 3.14 (uv fetches it); git; every repository tm merges into holds its default branch (`repos.<repo>.default_branch`, `main` unless set) on the remote `repos.<repo>.remote` names, `origin` unless set, or sets that key to `null` to merge into its local branches with no remote; git 2.37 or later for a repository that sets `repos.<repo>.sparse`. The plugin runs in Claude Code.
 
 Optional: [codegraph](https://www.npmjs.com/package/@colbymchenry/codegraph), a code index that implement, fix, review and plan agents query before reading files, and that `codegraph_query` verifications run against. tm uses codegraph as a CLI only: it indexes a repository on its first implement or fix claim, and it never wires codegraph's MCP server into an agent.
 
@@ -69,43 +69,45 @@ tm web
 - `.` names the repository when the tm root is the repository itself, and every task in
   `plan.yaml` names it in `target_repo`; with several repositories under one tm root, each is
   named by its directory.
-- `<your test command>` is the gate tm runs on the merged tip before a landing pushes. It may use
+- `<your test command>` is the gate tm runs on the merged tip before a merge pushes. It may use
   `{worktree}`, `{node}`, `{repo}` and `{target}`, each replaced shell-quoted; every other brace
   reaches the shell as written.
-- A spec lands on its own branch, the one its `land_on` names, and on its repository's default branch (`main` unless set) without one.
+- A spec merges into its own branch, the one its `merge_on` names, and on its repository's default branch (`main` unless set) without one.
 - `tm wave discover` prints what is claimable without claiming it, and `tm web` opens the board.
 
 ## Features
 
 - One stored status per node, moved only by `tm task start` and the verb that closes each step; blocked, waiting and stale are worked out, never stored
 - `review`, `fix` and `merge` flags on every node in place of separate review and fix tasks, on plans and specs too
-- Landings as detached jobs: merge, gate against a cached baseline of the target, push, verify
+- Merges as detached jobs: merge, gate against a cached baseline of the target, push, verify
 - Edges, decisions and conditions as the only things a node waits on, with a cycle check on every write
 - `state.db`, `cache.db` and `audit.db` under `.taskmanager/`, SQLite in WAL mode, with `sqlite-vec` search
 - The `tm-wave` workflow (`plugin/workflows/tm-wave.js`): one step per node per tick, on the model id tm names, with the dispatching session woken by `tm monitor` to carry a node the rest of the way
 
 ## Lifecycle
 
-A node goes `READY`, `IMPLEMENTING`, `IMPLEMENTED`, then through review, fix and landing as its
+A node goes `READY`, `IMPLEMENTING`, `IMPLEMENTED`, then through review, fix and merge as its
 `review`, `fix` and `merge` flags say. `tm guide overview` draws the whole cycle.
 
-- Every spec lands on a target branch. Its `land_on` frontmatter names the feature, release or
-  fix branch its work belongs to, and every node under it lands there; taking that branch on to
-  environments and to `main` is yours. A spec with no `land_on` lands on
-  `repos.<repo>.default_branch`, `main` unless set. `merge: spec` lands a node where its spec
-  lands, and `merge: parent` on the branch of the plan or spec above it.
-- Landing comes first. A plan or spec lands on its target once every child has landed on its
-  branch; with `review` off that completes it, and with `review` on it reads `LANDED`: its code
-  is on the target and its one review is owed.
-- One review, on the landed target. It reads the container's whole landing, so its children
-  take `review: false`, `fix: false` and `merge: parent` by default, and a sensitive child keeps
-  `review` and `fix` on; an explicit flag on a child still wins, and a child with `review` off
-  that would land on the spec's target is refused. An approval completes the container.
-- Fixes land without a re-review. A rejection is fixed on a branch cut from the landed target,
-  and that fix lands as soon as it is done. A task with `review` on is still reviewed before it
-  lands, and its fix lands the same way.
+- Every spec merges into a target branch. Its `merge_on` frontmatter names the feature, release or
+  fix branch its work belongs to, and every node under it merges there; taking that branch on to
+  environments and to `main` is yours. A spec with no `merge_on` merges into
+  `repos.<repo>.default_branch`, `main` unless set. `merge: spec` merges a node where its spec
+  merges, and `merge: parent` on the branch of the plan or spec above it.
+- Review comes before the merge. Once every child of a plan or spec has merged onto its
+  branch, `tm/<container-id>`, that branch is its merge branch: tm syncs its target into it
+  where the target moved on, the one review reads it against the target, and the container
+  merges onto its target once, to `DONE`. With `review` off it merges as soon as its children
+  have.
+- One review, on the merge branch. It reads everything the container will merge, so its
+  children take `review: false`, `fix: false` and `merge: parent` by default, and a sensitive
+  child keeps `review` and `fix` on; an explicit flag on a child still wins, and a child with
+  `review` off that would merge into the spec's target is refused.
+- Fixes merge without a re-review. A rejection, and the minor findings an approval leaves
+  open, are fixed on the merge branch, and the container merges as soon as that fix is done. A
+  task is reviewed before it merges too, and fixes an approval's minor findings after it.
 - A sensitive node is the exception: its fix gets one re-review, scoped to the open findings,
-  before it lands. `sensitive:` names the area as one of those the `sensitive_areas` config key
+  before it merges. `sensitive:` names the area as one of those the `sensitive_areas` config key
   lists (`tenant`, `rls`, `crypto` and `migration` unless set), or a list of them
   (`sensitive: [tenant, rls]`); a node whose `declared_files` or commits hold a path matching one
   of its repository's `repos.<repo>.migrations` globs is sensitive without the key.
@@ -153,7 +155,7 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 
 ## Upgrading to 0.3.4
 
-- `state.db` moves to schema 3, whose `nodes` table accepts `LANDED`, and 0.3.4 never migrates
+- `state.db` moves to schema 3, whose `nodes` table accepts the status a merged node held while its review was owed, and 0.3.4 never migrates
   it on open. After installing 0.3.4, run `tm db migrate` once in each existing project.
 - `tm db migrate` first copies `.taskmanager/state.db` to
   `.taskmanager/state.db.schema<n>.bak`, `<n>` being the schema it was at (2 for an estate
@@ -187,7 +189,7 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 - `tm monitor` exits after its first batch, printing the `next:` command that re-arms it; start
   that command in the background after acting on the batch. `--keepalive` streams as plain
   `tm monitor` did before. `--once` is still accepted and means the same as no flag.
-- A completed spec or plan reopens with `tm task reopen <id> --note "<why>"` to take new plans or
+- A Done spec or plan reopens with `tm task reopen <id> --note "<why>"` to take new plans or
   tasks, and `tm plan move <plan> --spec <spec>` moves a plan with its tasks.
 
 ## Upgrading to 0.3.26
@@ -209,7 +211,7 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
 
 - `tm db migrate` runs with leases live and keeps them. A step whose command was refused with the
   old schema reruns that command after the migration, with the same agent and token.
-- `tm db migrate` refuses while a land or sync job runs, with nothing written. Run it again once
+- `tm db migrate` refuses while a merge or sync job runs, with nothing written. Run it again once
   the job ends.
 - A `tm web` started before a migration stops itself. `tm db migrate` names the web server it
   finds running and says to stop it and start `tm web --bg` again.
@@ -251,7 +253,7 @@ another, and `tm web stop` ends it. `.taskmanager/web.json` records the serving 
   write waits for the lock (60 by default). A downgrade below 0.3.30 first removes
   `dispatch.max_standard`, `dispatch.max_light` and `db.busy_timeout` from
   `.taskmanager/config.yaml`. `repos.<repo>.generated` maps a glob to the command that rebuilds a
-  generated file a landing conflict touches.
+  generated file a merge conflict touches.
 - A `tm-wave` workflow of this release refuses a `tm` of another version: reinstall both together.
 
 ## Development

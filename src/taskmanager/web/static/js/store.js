@@ -69,8 +69,8 @@ const store = (() => {
       const prev = upsert('decisions', decision, byRaised);
       if (decision.state === 'open' && prev?.state !== 'open') raise(decision.question, decision.id);
     },
-    landing({ landing }) {
-      upsert('landings', landing, byStarted);
+    merge({ merge }) {
+      upsert('merges', merge, byStarted);
     },
     meta({ meta }) {
       s.estate.meta = meta;

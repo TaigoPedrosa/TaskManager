@@ -3,7 +3,7 @@ const TL_ROW = 28;
 const TL_HEAD = 44;
 const TL_BUCKETS = 24;
 const TL_ZOOM_MAX = 96;
-const TL_TYPES = [['steps', 'Steps', 'play'], ['landings', 'Landings', 'plane-landing'], ['decisions', 'Decisions', 'circle-help'], ['findings', 'Findings', 'flag'], ['checks', 'Checks', 'circle-check'], ['notes', 'Notes', 'message-square-text'], ['edits', 'Edits', 'pencil']];
+const TL_TYPES = [['steps', 'Steps', 'play'], ['merges', 'Merges', 'plane-landing'], ['decisions', 'Decisions', 'circle-help'], ['findings', 'Findings', 'flag'], ['checks', 'Checks', 'circle-check'], ['notes', 'Notes', 'message-square-text'], ['edits', 'Edits', 'pencil']];
 
 // The view's own state outlives a redraw: `win` is a preset key or a custom range, `f` maps a
 // filter key (`sp:`, `pl:`, `e:`, `h:`, `k:` plus a value) to true, `zoom` the canvas width as a
@@ -194,7 +194,7 @@ function tlCanvas(root, keep) {
   const sel = tlSelected();
   const selT = sel ? Date.parse(sel.t) : null;
   const selRun = sel && sel.run ? rs.find((r) => r.id === sel.run) : null;
-  const lands = E.landings.map((l) => mdlLanding(l, NOW));
+  const lands = E.merges.map((l) => mdlLanding(l, NOW));
   const ctx = { E, rs, X, range: [T0, T1], NOW, sel, selRun, W, lands };
   sc.innerHTML = `<div class="tlsheet" style="width:${TL_LABW + W}px;height:${TL_HEAD + ls.length * TL_ROW}px"><div class="taxis" style="width:${TL_LABW + W}px">${tlTicks(T0, T1, px, X)}${labels}</div>${marks}${NOW >= T0 && NOW <= T1 ? `<div class="nowline" style="left:${X(NOW)}px"></div>` : ''}${sel && selT >= T0 && selT <= T1 ? `<div class="selline" style="left:${X(selT)}px"></div>` : ''}${ls.map((L, i) => tlLaneHtml(L, i, ctx)).join('')}</div>`;
   if (keep && TL.left != null) sc.scrollLeft = TL.left;

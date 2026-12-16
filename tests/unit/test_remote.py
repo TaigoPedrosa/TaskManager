@@ -99,7 +99,7 @@ def verified(claims: Claims, ref: str) -> None:
             target_path="verify-ref",
             expected_pattern=(
                 'git -C api log -1 --format=%s "$TM_VERIFY_REF"'
-                f' | grep -qx "merge(T1): land tm/T1 on {ref.rpartition("/")[2]}"'
+                f' | grep -qx "merge(T1): merge tm/T1 into {ref.rpartition("/")[2]}"'
             ),
         )
     )
@@ -129,8 +129,8 @@ def test_a_repo_with_no_remote_claims_lands_and_verifies_on_its_local_branch(
 
     assert implement_and_land(claims) == JobState.SUCCEEDED
 
-    assert stored(claims, "T1").status == Status.COMPLETED
-    assert git(api, "log", "-1", "--format=%s", "main") == "merge(T1): land tm/T1 on main"
+    assert stored(claims, "T1").status == Status.DONE
+    assert git(api, "log", "-1", "--format=%s", "main") == "merge(T1): merge tm/T1 into main"
     assert git(api, "show", "main:feature.py") == "x = 1"
     passed, results = claims.ops.run_verifications("T1")
     assert passed, [r.message for r in results]
@@ -174,7 +174,7 @@ def test_a_repo_whose_remote_is_upstream_lands_by_pushing_there_and_never_touche
     state = implement_and_land(claims)
 
     assert state == JobState.SUCCEEDED
-    assert git(upstream, "log", "-1", "--format=%s", "main") == "merge(T1): land tm/T1 on main"
+    assert git(upstream, "log", "-1", "--format=%s", "main") == "merge(T1): merge tm/T1 into main"
     assert git(api, "ls-remote", "origin", "refs/heads/main") == origin_main
     ran = subcommands(log)
     assert ["push", "-q", "upstream", "HEAD:refs/heads/main"] in ran

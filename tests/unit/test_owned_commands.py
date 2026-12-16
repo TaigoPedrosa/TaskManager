@@ -131,7 +131,7 @@ def test_a_section_append_on_a_node_with_no_step_or_no_node_needs_no_token(estat
 
 def test_a_job_resume_without_the_token_is_refused(estate: Path) -> None:
     claims, _ = implementing(estate)
-    job = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    job = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     claims.jobs.set_state(
         job.model_copy(update={"state": JobState.NEEDS_AGENT, "result": {"reason": "conflict"}})
     )

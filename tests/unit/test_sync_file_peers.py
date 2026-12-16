@@ -33,7 +33,7 @@ def land(claims: Claims, node_id: str) -> None:
     branch_at(claims.root / "api", f"tm/{node_id}")
 
 
-def units(claims: Claims, node_id: str) -> list[tuple[str, str, str]]:
+def units(claims: Claims, node_id: str) -> list[tuple[str, str, str, bool]]:
     snap = claims.snapshots.build()
     return claims.sync_units(claims._sync_pairs(node_id, snap))
 
@@ -42,7 +42,7 @@ def test_a_task_landed_on_the_target_never_held_a_task_of_a_plan_so_nothing_sync
     tmp_path: Path,
 ) -> None:
     claims = estate(tmp_path)
-    add(claims, "Y", status=Status.LANDED, files=["f.py"])
+    add(claims, "Y", status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Y")
     attach_landing(claims)
@@ -59,8 +59,8 @@ def test_a_container_landed_on_the_target_never_held_a_task_of_a_plan_so_nothing
     tmp_path: Path,
 ) -> None:
     claims = estate(tmp_path)
-    add(claims, "Q", NodeKind.PLAN, status=Status.LANDED)
-    add(claims, "Y", parent="Q", merge=Merge.PARENT, status=Status.LANDED, files=["f.py"])
+    add(claims, "Q", NodeKind.PLAN, status=Status.DONE)
+    add(claims, "Y", parent="Q", merge=Merge.PARENT, status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Q")
     branch_at(claims.root / "api", "tm/Y")
@@ -70,7 +70,7 @@ def test_a_container_landed_on_the_target_never_held_a_task_of_a_plan_so_nothing
 
 def test_a_fix_claim_syncs_nothing_for_a_holder_of_another_branch(tmp_path: Path) -> None:
     claims = estate(tmp_path)
-    add(claims, "Y", status=Status.LANDED, files=["f.py"])
+    add(claims, "Y", status=Status.DONE, files=["f.py"])
     add(
         claims,
         "X",
@@ -92,7 +92,7 @@ def test_a_peer_landed_on_the_plan_branch_its_waiter_builds_on_starts_no_sync(
     tmp_path: Path,
 ) -> None:
     claims = estate(tmp_path)
-    add(claims, "Y", parent="P", merge=Merge.PARENT, status=Status.LANDED, files=["f.py"])
+    add(claims, "Y", parent="P", merge=Merge.PARENT, status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Y")
 
@@ -110,9 +110,9 @@ def test_a_peer_not_yet_landed_starts_no_sync(tmp_path: Path) -> None:
 
 def test_a_peer_on_another_target_starts_no_sync(tmp_path: Path) -> None:
     claims = estate(tmp_path)
-    add(claims, "S2", NodeKind.SPEC, review=True, fix=True, status=Status.LANDED)
-    claims.ops.update_node("S2", frontmatter_set={"land_on": "release/y"})
-    add(claims, "Y", parent="S2", merge=Merge.PARENT, status=Status.LANDED, files=["f.py"])
+    add(claims, "S2", NodeKind.SPEC, review=True, fix=True, status=Status.DONE)
+    claims.ops.update_node("S2", frontmatter_set={"merge_on": "release/y"})
+    add(claims, "Y", parent="S2", merge=Merge.PARENT, status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Y")
 
@@ -122,7 +122,7 @@ def test_a_peer_on_another_target_starts_no_sync(tmp_path: Path) -> None:
 def test_a_carrier_already_in_the_base_starts_no_sync(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.LANDED, files=["f.py"])
+    add(claims, "Y", status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     land(claims, "Y")
     branch_at(claims.root / "api", "tm/P")
@@ -135,7 +135,7 @@ def test_a_peer_squashed_onto_the_target_before_the_plan_was_cut_starts_no_sync(
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.LANDED, files=["f.py"])
+    add(claims, "Y", status=Status.DONE, files=["f.py"])
     add(claims, "X", parent="P", merge=Merge.PARENT, files=["f.py"])
     repo = claims.root / "api"
     branch_at(repo, "tm/Y")

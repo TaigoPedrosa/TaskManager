@@ -169,10 +169,10 @@ def test_build_bodies_carries_the_display_and_phase_for_a_node_awaiting_a_decisi
 
 def test_build_bodies_carries_a_finished_landing_jobs_heartbeat(estate: Estate) -> None:
     landed_at = datetime(2026, 10, 1, 8, 30, tzinfo=UTC)
-    estate.add("T1", status=Status.COMPLETED)
+    estate.add("T1", status=Status.DONE)
     estate.job_repo.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="core",
             target="main",
@@ -197,7 +197,7 @@ def test_refresh_relations_moves_a_stale_bodys_display_once_its_dependency_compl
 
     a = estate.node_repo.get_node("A")
     assert a is not None
-    estate.node_repo.save_node(a.model_copy(update={"status": Status.COMPLETED}))
+    estate.node_repo.save_node(a.model_copy(update={"status": Status.DONE}))
     view = estate.view()
 
     refreshed = refresh_relations(view, view.snapshot.graph_data(), stale)["B"]
@@ -219,7 +219,7 @@ def test_build_bodies_lists_a_dependent_the_dependency_finds(estate: Estate) -> 
 def test_build_bodies_reads_every_job_state_not_only_the_live_ones(estate: Estate) -> None:
     estate.add("T1")
     estate.job_repo.create(
-        Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", state=JobState.SUCCEEDED)
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", state=JobState.SUCCEEDED)
     )
 
     body = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]
@@ -486,10 +486,8 @@ def test_build_bodies_carries_each_nodes_own_steps_from_the_ledger(estate: Estat
 def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
     estate: Estate, tmp_path: Path
 ) -> None:
-    estate.add(
-        "S", NodeKind.SPEC, status=Status.COMPLETED, created_at=datetime(2026, 1, 1, tzinfo=UTC)
-    )
-    estate.add("T1", parent="S", status=Status.COMPLETED)
+    estate.add("S", NodeKind.SPEC, status=Status.DONE, created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    estate.add("T1", parent="S", status=Status.DONE)
     ledger = LedgerRepository(estate.node_repo.db)
     for command, payload in (
         ("task start", {"action": "implement", "agent": "i1", "from": "READY"}),
@@ -621,7 +619,7 @@ def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_wa
         ["plan", "add", "Plan", "--spec", "S1", "--slug", "P1"],
         ["task", "add", "Task", "--plan", "S1-P1", "--slug", "T1"],
         ["decision", "add", "Which plan?", "--option", "go|Go now|", "--blocks", "S1-P1"],
-        ["decision", "add", "Land now?", "--option", "go|Go now|", "--blocks-landing", "S1-P1-T1"],
+        ["decision", "add", "Land now?", "--option", "go|Go now|", "--blocks-merge", "S1-P1-T1"],
         ["decision", "add", "Still open?", "--blocks", "S1-P1-T1"],
     ):
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
@@ -636,7 +634,7 @@ def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_wa
 
     assert {d["id"]: (d["note"], d["stage"]) for d in body["S1-P1-T1"]["decisions"]} == {
         first: ("Cheaper.", "claim"),
-        second: ("Friday.", "landing"),
+        second: ("Friday.", "merge"),
     }
     assert body["S1"]["decisions"] == []
 

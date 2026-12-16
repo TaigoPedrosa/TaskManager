@@ -11,6 +11,7 @@ from rich import print
 from rich.markup import escape
 
 from taskmanager.cli.app import app
+from taskmanager.cli.commands.setup import raise_owed
 from taskmanager.cli.common import (
     EXPORT_FORMAT,
     MACHINE_LOCAL_KEYS,
@@ -25,12 +26,18 @@ from taskmanager.cli.common import (
 from taskmanager.core.enums import LedgerCommand, VerificationType
 from taskmanager.core.models import Job, LedgerEvent
 from taskmanager.core.models.verification import VerificationRecord
-from taskmanager.core.status import Merge, Status
+from taskmanager.core.status import ConditionStage, FindingSource, Merge, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import node_models_as_tiers, rekey_failed_decision
+from taskmanager.db.schema import (
+    FINDING_AT_RENAMES,
+    node_models_as_tiers,
+    owed_step,
+    rekey_failed_decision,
+    with_owed_line,
+)
 from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
 from taskmanager.db.utils import parse_db_datetime
 from taskmanager.engine.archive import (
@@ -40,10 +47,15 @@ from taskmanager.engine.archive import (
     merge_archive,
     refuse_clashing_archive,
 )
-from taskmanager.engine.config import ConfigError, ConfigStore
+from taskmanager.engine.config import ConfigError, ConfigStore, hooks_in_merge_words
 from taskmanager.engine.validation import RETIRED_KEYS, RETIRED_SECTIONS
 from taskmanager.renderers.importers import BulkImporter
-from taskmanager.renderers.importers.jobs import LANDINGS_KEY, parse_landings, write_landings
+from taskmanager.renderers.importers.jobs import (
+    LANDINGS_KEY,
+    landings_with_merge_words,
+    parse_landings,
+    write_landings,
+)
 
 EXPORT_FORMATS_MERGE_MAIN = (
     {"format": "tm-lifecycle", "version": 1},
@@ -63,8 +75,75 @@ READABLE_EXPORT_FORMATS = (
     *EXPORT_FORMATS_CLAUDE_IDS,
     {"format": "tm-lifecycle", "version": 6},
     {"format": "tm-lifecycle", "version": 7},
+    {"format": "tm-lifecycle", "version": 8},
     EXPORT_FORMAT,
 )
+
+
+def _stages_in_merge_words(node: dict[str, Any]) -> None:
+    """Renames in place the stage of an older export's conditions and dependencies and the source
+    of its findings, with the `at` a merge job wrote on its own, as the state migration renames a
+    stored one's."""
+    held = [
+        *node.get("conditions", []),
+        *(d for d in node.get("depends_on", []) if isinstance(d, dict)),
+    ]
+    for entry in held:
+        if entry.get("stage") == "landing":
+            entry["stage"] = ConditionStage.MERGE.value
+    for finding in node.get("findings", []):
+        if finding.get("source") == "landing":
+            finding["source"] = FindingSource.MERGE.value
+            at = finding.get("at")
+            finding["at"] = FINDING_AT_RENAMES.get(at, at)
+
+
+def _keys_in_merge_words(node: dict[str, Any]) -> None:
+    """Renames in place the repository order and the spec's branch of an older export's node, as
+    the state migration renames a stored one's."""
+    if "land_order" in node:
+        node["merge_order"] = node.pop("land_order")
+    frontmatter = node.get("frontmatter")
+    if isinstance(frontmatter, dict) and "land_on" in frontmatter:
+        node["frontmatter"] = {
+            ("merge_on" if k == "land_on" else k): v for k, v in frontmatter.items()
+        }
+
+
+def _owed_in_merge_words(node: dict[str, Any]) -> None:
+    """Moves in place an older export's node whose code is merged with a review or fix still owed
+    to DONE, with what it owes written on its `:merge`, as the state migration moves a stored
+    one."""
+    status = str(node.get("status", node.get("state", "")))
+    owed = owed_step(
+        str(node.get("kind", "")),
+        status,
+        node.get("claimed_from"),
+        node.get("resume_at"),
+        bool(node.get("on_target")),
+        node.get("outcome"),
+    )
+    if owed is None:
+        return
+    for key in ("status", "state"):
+        if key in node:
+            node[key] = Status.DONE.value
+    for key in ("claimed_from", "resume_at"):
+        node.pop(key, None)
+    sections = node.setdefault("sections", [])
+    merge = next((s for s in sections if str(s.get("key", "")).strip().lower() == "merge"), None)
+    if merge is None:
+        ordinal = max((int(s.get("ordinal", 0)) for s in sections), default=0) + 1
+        sections.append(
+            {
+                "key": "merge",
+                "ordinal": ordinal,
+                "header": "## Merge",
+                "content": with_owed_line("", owed, status),
+            }
+        )
+    else:
+        merge["content"] = with_owed_line(str(merge.get("content") or ""), owed, status)
 
 
 def _results_of(node_id: str, exported: list[dict[str, Any]]) -> list[VerificationRecord]:
@@ -194,6 +273,8 @@ def restore_cmd(
     stripped.lines += retired_lines
     if stripped.document is not None:
         exported = stripped.document
+    if export_format != EXPORT_FORMAT and exported is not None:
+        exported = hooks_in_merge_words(exported) or exported
     if exported is not None:
         store = ConfigStore(root)
         try:
@@ -219,6 +300,15 @@ def restore_cmd(
         for node in exported_nodes:
             if node.get("merge") == "main":
                 node["merge"] = Merge.SPEC.value
+    if export_format != EXPORT_FORMAT:
+        for node in exported_nodes:
+            for key in ("status", "state"):
+                if node.get(key) == "COMPLETED":
+                    node[key] = Status.DONE.value
+            landings_with_merge_words(node.get(LANDINGS_KEY, []))
+            _stages_in_merge_words(node)
+            _keys_in_merge_words(node)
+            _owed_in_merge_words(node)
     claude_ids = export_format in EXPORT_FORMATS_CLAUDE_IDS
     if claude_ids:
         for node in exported_nodes:
@@ -285,7 +375,7 @@ def restore_cmd(
                 actor_id="restore",
                 command=LedgerCommand.RESTORE,
                 target_id=node_id,
-                payload={"to": Status.COMPLETED.value},
+                payload={"to": Status.DONE.value},
                 timestamp=parse_db_datetime(at),
             )
         )
@@ -311,6 +401,9 @@ def restore_cmd(
     timeouts = stripped.timeouts if exported is None else []
     with _user_errors():
         stripped.lines += ConfigStore(root).migrate_stored(stripped.wrappers, timeouts)
+    stripped.lines += [
+        f"raised {d}: its node is merged with a review or fix still owed" for d in raise_owed(root)
+    ]
     for line in stripped.lines:
         print(escape(line))
     specs = sum(1 for d in spec_docs if d.get("spec"))

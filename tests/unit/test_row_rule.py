@@ -375,7 +375,7 @@ def test_refused_rows_lists_each_refused_row_of_an_open_node(tmp_path: Path) -> 
     _store_row(root, "S1-P1-done", "x", bad)
     _store_row(root, "S1-P1-gone", "y", bad)
     with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn as db:
-        db.execute("UPDATE nodes SET status = 'COMPLETED' WHERE id = 'S1-P1-done'")
+        db.execute("UPDATE nodes SET status = 'DONE' WHERE id = 'S1-P1-done'")
         db.execute("UPDATE nodes SET status = 'ABANDONED' WHERE id = 'S1-P1-gone'")
 
     lines = refused_rows(read_graph(closed_with_test(DatabaseManager(root / ".taskmanager"))))

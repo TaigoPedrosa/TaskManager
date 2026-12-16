@@ -163,7 +163,7 @@ NOW = T0 + timedelta(days=30)
 
 NODE_FIELDS = {
     "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "archived", "parent", "children", "deps",
-    "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "land", "sched", "files",
+    "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "merge", "sched", "files",
     "findings_open", "verify_failing",
 }  # fmt: skip
 RUN_FIELDS = {
@@ -175,7 +175,7 @@ END_OF = {
     "implement": ("task complete", "complete", "IMPLEMENTED"),
     "fix": ("task complete", "complete", "FIXED"),
     "review": ("task review", "approve", "REVIEWED"),
-    "merge": ("job land", "landed", "COMPLETED"),
+    "merge": ("job merge", "merged", "DONE"),
 }
 
 
@@ -203,7 +203,7 @@ class Estate:
         *,
         parent: str | None = None,
         deps: tuple[str, ...] = (),
-        status: Status | DecisionStatus = Status.COMPLETED,
+        status: Status | DecisionStatus = Status.DONE,
         **fields: Any,
     ) -> None:
         defaults: dict[str, Any] = {
@@ -333,7 +333,7 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
     e.node("OLD", NodeKind.SPEC)
     e.node("OLD-P", NodeKind.PLAN, parent="OLD")
     e.node("OLD-T", parent="OLD-P")
-    e.node("S", NodeKind.SPEC, status=Status.READY, frontmatter={"land_on": "release/9"})
+    e.node("S", NodeKind.SPEC, status=Status.READY, frontmatter={"merge_on": "release/9"})
     e.node("P", NodeKind.PLAN, parent="S", status=Status.READY)
     e.node("T", parent="P", status=Status.READY, deps=("OLD-T",), branch="feature/t", review=True)
     e.node("U", parent="P", status=Status.READY, deps=("T",))
@@ -646,16 +646,16 @@ def test_released_expired_superseded_and_failed_runs_stay_in_the_instance_they_r
     e.start("R", "implement")
     e.end("R", "task complete", "complete", "IMPLEMENTED")
     e.start("R", "merge")
-    e.end("R", "job land", "own_defect", "REVIEWED")
+    e.end("R", "job merge", "own_defect", "REVIEWED")
     e.start("R", "fix")
     e.end("R", "task complete", "complete", "FIXED")
     e.start("R", "merge")
-    e.end("R", "job land", "landed", "COMPLETED")
+    e.end("R", "job merge", "merged", "DONE")
 
     doc = e.build()
 
     assert [r["outcome"] for r in runs_of(doc, "R")] == [
-        "release", "expired", "superseded", "complete", "own_defect", "complete", "landed",
+        "release", "expired", "superseded", "complete", "own_defect", "complete", "merged",
     ]  # fmt: skip
     assert sched(doc, "R") == [[1, "implement", "done"], [2, "fix", "done"], [3, "merge", "done"]]
     assert [r["wave"] for r in runs_of(doc, "R")] == [1, 1, 1, 1, 3, 2, 3]
@@ -727,9 +727,9 @@ def test_a_containers_own_steps_follow_its_childrens_merges_and_land_after_them(
     # P's review ended before S's merge began, so S's merge runs past it; S still lands after
     # its child's merge, not the review after it.
     assert sched(doc, "S") == [[7, "merge", "done"], [8, "review", "done"]]
-    assert doc["nodes"]["P"]["land"] == 5
-    assert doc["nodes"]["S"]["land"] == 6
-    assert doc["nodes"]["C1"]["land"] is None
+    assert doc["nodes"]["P"]["merge"] == 5
+    assert doc["nodes"]["S"]["merge"] == 6
+    assert doc["nodes"]["C1"]["merge"] is None
     assert doc["meta"]["total"] == 9
 
 
@@ -876,7 +876,7 @@ def test_a_landing_handed_to_an_agent_runs_now_once(make: Callable[..., Estate])
     e.start("T", "merge")
     # A job an agent takes over holds a lease with no TTL.
     e.lease("T", NOW, ttl=None, status=Status.MERGING, action=Action.MERGE)
-    _waiting_job(e, "T", JobKind.LAND)
+    _waiting_job(e, "T", JobKind.MERGE)
 
     assert sched(e.build(), "T") == [[1, "merge", "running"]]
 
@@ -932,7 +932,7 @@ def test_simulated_wave_k_is_one_past_the_last_finished_wave_plus_k_minus_one(
     make: Callable[..., Estate],
 ) -> None:
     e = make(config(dispatch=DispatchConfig(slots=1)))
-    e.node("OLD", status=Status.COMPLETED)
+    e.node("OLD", status=Status.DONE)
     e.done("OLD", "implement", "merge")
     tasks = _ready_tasks(e, 2)
 
@@ -962,7 +962,7 @@ def test_a_wave_holds_as_many_steps_as_dispatch_slots(make: Callable[..., Estate
         [[3, "implement", "planned"], [4, "merge", "planned"]],
     ]
     assert sched(doc, "P") == [[5, "merge", "planned"]]
-    assert doc["nodes"]["P"]["land"] == 5
+    assert doc["nodes"]["P"]["merge"] == 5
 
 
 def test_no_wave_holds_more_steps_with_lease_holders_than_dispatch_slots(
@@ -990,7 +990,7 @@ def test_a_landing_parked_for_an_agent_fills_no_slot_of_wave_one(
     e.node("M", parent="P", status=Status.IMPLEMENTED)
     e.start("M", "merge")
     e.lease("M", NOW, ttl=None, status=Status.MERGING, action=Action.MERGE)
-    _waiting_job(e, "M", JobKind.LAND)
+    _waiting_job(e, "M", JobKind.MERGE)
 
     doc = e.build()
 
@@ -1156,7 +1156,7 @@ def test_before_its_code_is_on_its_target_a_file_is_new_when_the_target_tip_lack
         row("T.absent", True),
     ]
     assert doc["nodes"]["C"]["files"] == []
-    assert doc["nodes"]["C"]["land"] is None
+    assert doc["nodes"]["C"]["merge"] is None
     assert doc["nodes"]["NO-REPO"]["files"] == [row("a", False), row("NO-REPO.absent", False)]
 
 
@@ -1441,7 +1441,7 @@ def test_decisions_come_from_both_stores_with_their_holds_and_spec(
         "withdrawn_reason": "",
         "attachments": [{"asset": "a.png", "caption": "shot"}],
         "holds": ["TX", "TX2"],
-        "landing": [],
+        "merge": [],
         "subject": "TY",
         "spec": "SY",
         "previous": None,

@@ -184,33 +184,27 @@ def test_a_landing_finding_keeps_the_tip_its_branch_stood_at(root: Path) -> None
     claims.landing_failed(TASK, "the gate fails on a.py")
 
     [finding] = listed(root)
-    assert (finding["source"], finding["tip"]) == ("landing", {"core": tip})
+    assert (finding["source"], finding["tip"]) == ("merge", {"core": tip})
 
 
-def test_a_review_of_landed_code_files_its_finding_against_the_target_it_landed_on(
-    tmp_path: Path,
-) -> None:
+def test_a_containers_review_files_its_finding_against_its_own_branch(tmp_path: Path) -> None:
     claims = make_estate(tmp_path)
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.LANDED)
-    add(claims, "P-a", parent="P", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.IMPLEMENTED)
+    add(claims, "P-a", parent="P", review=False, fix=False, status=Status.DONE)
+    api = claims.root / "api"
+    git(api, "branch", "--no-track", "tm/P", claims.target_ref("P", "api"))
     assert claims.start("P", "reviewer", "s1").action == "review"
 
     ok(claims.root, "finding", "add", "P", "--at", "api/a.py:f", "--breaks", "b", "--minor")
 
-    target = git(claims.root / "api", "rev-parse", claims.target_ref("P", "api"))
     [finding] = claims.nodes.get_findings("P")
-    assert finding.tip == {"api": target}
+    assert finding.tip == {"api": git(api, "rev-parse", "tm/P")}
 
 
-def test_a_review_of_landed_code_files_against_the_target_and_a_node_with_no_branch_has_no_tip(
-    root: Path,
-) -> None:
+def test_a_node_with_no_branch_files_its_finding_against_no_tip(root: Path) -> None:
     claims = closed_with_test(_claims(root))
-    git(root / "core", "branch", claims.target_ref(TASK, "core"), "origin/main")
-    target = git(root / "core", "rev-parse", "origin/main")
 
-    assert filed_tips(claims, TASK, landed=True) == {"core": target}
     assert filed_tips(claims, TASK) is None
 
 

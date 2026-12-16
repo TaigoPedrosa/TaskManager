@@ -165,20 +165,16 @@ def test_two_rejected_tasks_of_different_specs_sharing_a_file_release_one_hold_i
     assert offered["T"]["released"] == "hold on U (api:f.py) released: wait cycle T -> U -> T"
 
 
-def test_a_landed_containers_fix_waits_on_no_started_task_landing_elsewhere(
+def test_a_containers_fix_waits_on_no_started_task_landing_elsewhere(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "SA", NodeKind.SPEC, review=True, fix=True, status=Status.IMPLEMENTED)
-    add(claims, "T", parent="SA", merge=Merge.PARENT, status=Status.COMPLETED, files=["f.py"])
+    add(claims, "T", parent="SA", merge=Merge.PARENT, status=Status.DONE, files=["f.py"])
     add(claims, "SB", NodeKind.SPEC, review=False, fix=False)
     add(claims, "U", parent="SB", merge=Merge.SPEC, review=False, fix=False, files=["h.py"])
     api = claims.root / "api"
     on_branch(api, "tm/SA", "f.py", "T\n")
-    landing = attach_landing(claims)
-    land = claims.start("SA", "merger", "s1")
-    assert land.action == Action.MERGE and land.job is not None, land.reason
-    assert landing.run(land.job) == JobState.SUCCEEDED
     _rejected(claims, "SA", "f.py")
     started = claims.start("U", "implementer", "s1")
     assert started.action == Action.IMPLEMENT and started.worktree is not None, started.reason

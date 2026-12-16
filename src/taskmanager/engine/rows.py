@@ -66,7 +66,7 @@ def refused_rows(data: GraphData) -> list[str]:
     lines: list[str] = []
     for node_id in sorted(data.nodes):
         node = data.nodes[node_id]
-        if node.status == Status.COMPLETED or node.status in EXITS:
+        if node.status == Status.DONE or node.status in EXITS:
             continue
         verifications = data.verifications.get(node_id, [])
         declared = declared_paths(node_keys(node, verifications))

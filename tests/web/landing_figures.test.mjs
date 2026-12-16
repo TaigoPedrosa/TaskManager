@@ -21,7 +21,7 @@ test('a merge run\'s agent time excludes its node\'s landing phases', () => {
   const { page, now } = open(data);
   const node = 'S1-P1-landed';
   const run = data.estate.runs.find((r) => r.node === node && r.step === 'merge');
-  const landing = data.estate.landings.find((l) => l.node === node);
+  const landing = data.estate.merges.find((l) => l.node === node);
   const phaseMs = landing.phases.reduce((n, p) => n + (msOf(p.ended_at) - msOf(p.started_at)), 0);
   const span = msOf(run.end) - msOf(run.start);
   assert.ok(phaseMs > 0 && phaseMs < span);
@@ -37,7 +37,7 @@ test('tlTiles buckets exclude a node\'s landing phases', () => {
   const { page } = open(data);
   const node = 'S1-P1-landed';
   const run = data.estate.runs.find((r) => r.node === node && r.step === 'merge');
-  const landing = data.estate.landings.find((l) => l.node === node);
+  const landing = data.estate.merges.find((l) => l.node === node);
   const win = { from: msOf(run.start), to: msOf(run.end) };
   const heights = page.run(`(() => {
     const F = figures(${JSON.stringify(win)}, { pl: ['S1-P1'], k: ['merge'] });
@@ -75,17 +75,17 @@ test('landEnded\'s denominator excludes a parked landing that landParked counts'
   const data = landingEstate();
   const { page, now } = open(data);
   const out = JSON.parse(page.run(`JSON.stringify((() => { const F = figures({ from: ${now - 40 * H}, to: ${now} }); return { ended: F.landEnded.map((l) => l.id), parked: F.landParked.map((l) => l.id), slow: F.slowLand.map((l) => l.id) }; })())`));
-  const parked = data.estate.landings.filter((l) => l.state === 'needs_agent' && l.ended_at === null).map((l) => l.id);
+  const parked = data.estate.merges.filter((l) => l.state === 'needs_agent' && l.ended_at === null).map((l) => l.id);
   assert.deepEqual(out.parked, parked);
   assert.ok(parked.length > 0);
   parked.forEach((id) => assert.ok(!out.ended.includes(id), 'parked landing is in the denominator'));
-  assert.deepEqual(out.ended.length, data.estate.landings.filter((l) => l.ended_at !== null).length);
+  assert.deepEqual(out.ended.length, data.estate.merges.filter((l) => l.ended_at !== null).length);
   parked.forEach((id) => assert.ok(out.slow.includes(id)));
 });
 
 test('slowRows leaves out a row that never started, whichever window is read', () => {
   const data = landingEstate();
-  const landing = data.estate.landings.find((l) => l.rows.length > 0);
+  const landing = data.estate.merges.find((l) => l.rows.length > 0);
   const unstarted = { ...landing.rows[0], row_key: 'cached-pass', label: 'cached pass', started_at: null };
   landing.rows.push(unstarted);
   const { page, now } = open(data);

@@ -8,8 +8,8 @@ COMMAND = PLUGIN / "commands" / "init.md"
 SKILL = PLUGIN / "skills" / "init" / "SKILL.md"
 TEMPLATE = PLUGIN / "skills" / "init" / "references" / "spec-template.md"
 
-STEPS = ("Ready check", "Source", "Record", "Repos", "Landing branch", "Hand off")
-CITED = ("tm guide intake", "tm init", "tm doctor", "land_on", "tm decision add")
+STEPS = ("Ready check", "Source", "Record", "Repos", "Target branch", "Hand off")
+CITED = ("tm guide intake", "tm init", "tm doctor", "merge_on", "tm decision add")
 
 # The skill starts work from any tracker, in any stack: naming one product reads as the only one.
 DENIED = (

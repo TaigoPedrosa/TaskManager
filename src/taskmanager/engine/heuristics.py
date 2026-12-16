@@ -101,7 +101,7 @@ def _score_task(
             completed_count = sum(
                 1
                 for s in siblings
-                if (node := nodes.get(s)) and node.status in (Status.COMPLETED, Status.SUPERSEDED)
+                if (node := nodes.get(s)) and node.status in (Status.DONE, Status.SUPERSEDED)
             )
             total_siblings = len(siblings)
             s_close = (completed_count / total_siblings) * 100.0

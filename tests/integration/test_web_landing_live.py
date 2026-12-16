@@ -25,7 +25,7 @@ START = datetime(2026, 1, 1, tzinfo=UTC)
 def land_job(ident: str = "land-1") -> Job:
     return Job(
         id=ident,
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id="S1-P1-a",
         repo="core",
         target="main",
@@ -46,7 +46,7 @@ def grow(jobs: JobRepository, ident: str, step: str) -> None:
     assert jobs.set_state(job)
 
 
-def test_a_new_phase_written_to_a_land_job_reaches_the_session_as_one_landing_op(
+def test_a_new_phase_written_to_a_merge_job_reaches_the_session_as_one_merge_op(
     live: Live,
 ) -> None:
     jobs = jobs_of(live)
@@ -57,20 +57,20 @@ def test_a_new_phase_written_to_a_land_job_reaches_the_session_as_one_landing_op
     grow(jobs, "land-1", "gate")
     items = live.build()
 
-    landings = [i for i in items if i["op"] == "landing"]
-    assert len(landings) == 1
-    assert landings[0]["landing"]["id"] == "land-1"
-    assert [p["step"] for p in landings[0]["landing"]["phases"]] == ["start", "gate"]
+    merges = [i for i in items if i["op"] == "merge"]
+    assert len(merges) == 1
+    assert merges[0]["merge"]["id"] == "land-1"
+    assert [p["step"] for p in merges[0]["merge"]["phases"]] == ["start", "gate"]
 
 
-def test_a_landings_read_that_fails_once_sends_nothing_then_the_landing_op(
+def test_a_merges_read_that_fails_once_sends_nothing_then_the_merge_op(
     live: Live, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     jobs = jobs_of(live)
     jobs.create(land_job())
     live.settle()
     live.subscribe(reset=True)
-    real = estate._landings
+    real = estate._merges
     calls: list[int] = []
 
     def fails_once(store: Any) -> Any:
@@ -79,7 +79,7 @@ def test_a_landings_read_that_fails_once_sends_nothing_then_the_landing_op(
             raise OSError("jobs are unreadable")
         return real(store)
 
-    monkeypatch.setattr(estate, "_landings", fails_once)
+    monkeypatch.setattr(estate, "_merges", fails_once)
     grow(jobs, "land-1", "gate")
     assert live.client.portal is not None
 
@@ -94,7 +94,7 @@ def test_a_landings_read_that_fails_once_sends_nothing_then_the_landing_op(
     now = live.hub._clock()
     monkeypatch.setattr(live.hub, "_clock", lambda: now + BUILD_RETRY + timedelta(seconds=1))
     items = live.build()
-    assert [i["landing"]["id"] for i in items if i["op"] == "landing"] == ["land-1"]
+    assert [i["merge"]["id"] for i in items if i["op"] == "merge"] == ["land-1"]
 
 
 def test_a_subscribe_whose_body_read_fails_gets_an_error_frame(

@@ -393,8 +393,8 @@ def test_a_lease_shows_its_claim_ready_only_once_every_worktree_is_cut(tmp_path:
         outcome=Outcome.REJECT,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", status=Status.DONE)
     on_branch(claims.root / "api", "tm/P", "p.py", "p = 1\n")
     git(claims.root / "api", "push", "-q", "origin", "tm/P:main")
     claims.nodes.db.close()

@@ -46,7 +46,7 @@ from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, project_name
 from taskmanager.engine.decisions import read_decision
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, stored_status
 from taskmanager.web.archived import ColdStores, Stores, archive_stores
@@ -70,10 +70,10 @@ class SpecCreate(BaseModel):
     priority: int = 50
     review: bool = True
     fix: bool = True
-    land_on: str | None = None
+    merge_on: str | None = None
 
 
-# `land_on` is written as given and refused by the write's own check, which allows it on a spec
+# `merge_on` is written as given and refused by the write's own check, which allows it on a spec
 # only, so a plan or a non-spec update naming it gets that rule's message, not a silent drop.
 # `merge` is a plain string in every body below, so a refused value reaches `parse_merge` and its
 # message rather than a schema error.
@@ -86,7 +86,7 @@ class PlanCreate(BaseModel):
     review: bool | None = None
     fix: bool | None = None
     merge: str | None = None
-    land_on: str | None = None
+    merge_on: str | None = None
 
 
 class TaskCreate(BaseModel):
@@ -115,8 +115,8 @@ class NodeUpdate(BaseModel):
     fix: bool | None = None
     merge: str | None = None
     requires: list[str] | None = None
-    land_order: list[str] | None = None
-    land_on: str | None = None
+    merge_order: list[str] | None = None
+    merge_on: str | None = None
 
 
 class NoteRequest(BaseModel):
@@ -415,7 +415,7 @@ def _decision_item(node: Node, node_repo: NodeRepository, assets_dir: Path) -> d
 
 
 # The tasks a decision cannot be made to block: finished, or set aside for good.
-_NOT_ADDABLE = frozenset({Status.COMPLETED, Status.ABANDONED, Status.SUPERSEDED})
+_NOT_ADDABLE = frozenset({Status.DONE, Status.ABANDONED, Status.SUPERSEDED})
 
 
 def _sigterm_self() -> None:
@@ -440,7 +440,7 @@ def create_app(
     operations = container.get(Operations).with_actor("web")
     snapshots = container.get(SnapshotBuilder)
     # A verb or a lease release may start or stop a landing, so the claims carry the engine.
-    claims = Landing.open(project_root).claims
+    claims = MergeJobs.open(project_root).claims
 
     def claims_as(actor: str) -> Claims:
         scoped = copy.copy(claims)
@@ -618,7 +618,7 @@ def create_app(
                 body.priority,
                 review=body.review,
                 fix=body.fix,
-                land_on=body.land_on,
+                merge_on=body.merge_on,
             )
         return {"id": spec_id}
 
@@ -634,7 +634,7 @@ def create_app(
                 review=body.review,
                 fix=body.fix,
                 merge=body.merge,
-                land_on=body.land_on,
+                merge_on=body.merge_on,
             )
         return {"id": plan_id}
 
@@ -660,8 +660,8 @@ def create_app(
     @app.patch("/api/nodes/{node_id}")
     def patch_node(node_id: str, body: NodeUpdate, actor: Actor) -> dict[str, Any]:
         frontmatter_set = body.frontmatter_set
-        if body.land_on is not None:
-            frontmatter_set = {**(frontmatter_set or {}), "land_on": body.land_on}
+        if body.merge_on is not None:
+            frontmatter_set = {**(frontmatter_set or {}), "merge_on": body.merge_on}
         with _refusals():
             changed = operations.with_actor(actor).update_node(
                 node_id,
@@ -675,7 +675,7 @@ def create_app(
                 fix=body.fix,
                 merge=body.merge,
                 requires=body.requires,
-                land_order=body.land_order,
+                merge_order=body.merge_order,
             )
         return changed
 

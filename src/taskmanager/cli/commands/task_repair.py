@@ -18,7 +18,7 @@ def task_reopen(
     ] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a COMPLETED
+    """From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a DONE
     spec or plan back to READY for new children, on its own branch, the target merged in."""
     with _refusing():
         status = _claims(_get_root(path)).reopen(node_id, note, new_branch=new_branch)
@@ -30,7 +30,7 @@ def task_reset(
     node_id: str,
     to: Annotated[
         Status,
-        typer.Option("--to", help="READY, IMPLEMENTED, REVIEWED, FIXED, LANDED or COMPLETED"),
+        typer.Option("--to", help="READY, IMPLEMENTED, REVIEWED, FIXED or DONE"),
     ],
     note: Annotated[str, typer.Option("--note", help="Why the stored state was wrong")],
     outcome: Annotated[

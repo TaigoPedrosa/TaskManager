@@ -42,12 +42,12 @@ class Lease(BaseModel):
 
 class PhasePart(BaseModel):
     """One timed piece of a phase: a verification run, a gate run or rerun, a lock wait, a push or the
-    after-land hook."""
+    after-merge hook."""
 
     model_config = ConfigDict(extra="forbid")
 
     name: Literal[
-        "verify", "gate_tip", "gate_base", "gate_rerun", "lock_wait", "push", "after_land"
+        "verify", "gate_tip", "gate_base", "gate_rerun", "lock_wait", "push", "after_merge"
     ]
     started_at: datetime
     # Wall seconds to 0.1, None while the part runs.

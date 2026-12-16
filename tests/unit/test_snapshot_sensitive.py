@@ -42,7 +42,7 @@ TREE: list[tuple[str, NodeKind, str | None, dict[str, Any]]] = [
         "SUP",
         {"status": Status.SUPERSEDED, "frontmatter": {"sensitive": "tenant"}},
     ),
-    ("SUP-NEW", NodeKind.TASK, "SUP", {"status": Status.COMPLETED}),
+    ("SUP-NEW", NodeKind.TASK, "SUP", {"status": Status.DONE}),
 ]
 
 Reader = Callable[[SnapshotBuilder, Node], Cycle]

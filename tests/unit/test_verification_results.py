@@ -196,7 +196,7 @@ def _target_unborn(claims: Claims) -> None:
     add(claims, "S", NodeKind.SPEC)
     spec = claims.nodes.get_node("S")
     assert spec is not None
-    claims.nodes.save_node(spec.model_copy(update={"frontmatter": {"land_on": "release/unborn"}}))
+    claims.nodes.save_node(spec.model_copy(update={"frontmatter": {"merge_on": "release/unborn"}}))
     add(claims, "T1", parent="S", checks=False)
 
 
@@ -477,8 +477,8 @@ def restore_root(tmp_path: Path) -> Path:
 
 
 def finished_spec(claims: Claims) -> NodeVerification:
-    add(claims, "Z", NodeKind.SPEC, status=Status.COMPLETED)
-    add(claims, "Z-T", parent="Z", status=Status.COMPLETED, checks=False)
+    add(claims, "Z", NodeKind.SPEC, status=Status.DONE)
+    add(claims, "Z-T", parent="Z", status=Status.DONE, checks=False)
     row = check(claims, "Z-T", "README.md")
     claims.nodes.add_verification_results([record("Z-T", row.row_key, passed=True)])
     return row

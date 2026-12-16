@@ -18,7 +18,6 @@ from lifecycle_estate import (
     push_main,
     unsynced,  # noqa: F401
 )
-from support.owned import job_tok
 from test_sparse_cut import FILES, KEY, push_files, with_frontmatter
 
 from taskmanager.core.enums import NodeKind
@@ -29,7 +28,7 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.cuts import CutOwner
 from taskmanager.engine.git import cone_of, cut_worktree, merge_no_ff
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -47,7 +46,7 @@ sys.exit(0 if ok else 1)
 """
 
 
-def landing_estate(tmp_path: Path, gate: Gate) -> tuple[Claims, Landing]:
+def landing_estate(tmp_path: Path, gate: Gate) -> tuple[Claims, MergeJobs]:
     repos = {"api": RepoConfig(push=True, sparse=KEY, gates={"main": gate}, codegraph=False)}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     push_files(claims.root / "api", FILES)
@@ -59,7 +58,7 @@ def reviewed(claims: Claims, node_id: str, alvo: str) -> None:
     with_frontmatter(claims, node_id, alvo=alvo)
 
 
-def land(claims: Claims, landing: Landing, node_id: str) -> tuple[str, JobState]:
+def land(claims: Claims, landing: MergeJobs, node_id: str) -> tuple[str, JobState]:
     merge = claims.start(node_id, "merger", "s1")
     assert merge.action == Action.MERGE and merge.job is not None, merge.reason
     return merge.job, landing.run(merge.job)
@@ -85,9 +84,7 @@ def test_a_landing_merges_and_gates_in_the_cone_and_lands_changes_outside_it(
     assert git(api, "show", "origin/main:cobertura/A/a.yaml") == "changed"
 
 
-def test_a_conflict_outside_the_cone_parks_the_landing_and_add_sparse_resolves_it(
-    tmp_path: Path,
-) -> None:
+def test_a_conflict_outside_the_cone_ends_the_landing_as_target_moved(tmp_path: Path) -> None:
     claims, landing = landing_estate(tmp_path, Gate(command="true", failing_pattern=r"^(X)$"))
     api = claims.root / "api"
     reviewed(claims, "T1", "A")
@@ -96,22 +93,10 @@ def test_a_conflict_outside_the_cone_parks_the_landing_and_add_sparse_resolves_i
 
     job_id, state = land(claims, landing, "T1")
 
-    assert state == JobState.NEEDS_AGENT
+    assert state == JobState.CONDITION_UNMET
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "conflict" and job.worktree
-    tree = Path(job.worktree)
-    handed = claims.start("T1", "resolver", "s2")
-    assert handed.action == Action.MERGE
-    (tree / "relacoes/r.yaml").write_text("both\n")
-    plain = subprocess.run(
-        ["git", "add", "relacoes/r.yaml"], cwd=tree, capture_output=True, check=False
-    )
-    assert plain.returncode == 1
-    git(tree, "add", "--sparse", "relacoes/r.yaml")
-    git(tree, "commit", "-q", "--no-edit")
-    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.SUCCEEDED
-    git(api, "fetch", "-q", "origin")
-    assert git(api, "show", "origin/main:relacoes/r.yaml") == "both"
+    assert job is not None and job.result["reason"] == "target moved"
+    assert job.worktree is None
 
 
 def test_a_conflict_outside_the_cone_through_a_merges_base_resolves_with_add_sparse(
@@ -189,7 +174,7 @@ def test_a_base_run_takes_the_tip_trees_cone_and_its_own_baseline_key(
 
     monkeypatch.setattr(landing, "_run_gate", run)
     job = Job(
-        kind=JobKind.LAND,
+        kind=JobKind.MERGE,
         node_id="T1",
         repo="api",
         target="main",
@@ -238,7 +223,7 @@ def test_a_sync_merges_and_gates_in_the_cone(tmp_path: Path) -> None:
     api = claims.root / "api"
     push_files(api, FILES)
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     with_frontmatter(claims, "X", alvo="A")
     git(api, "branch", "-q", "--no-track", "tm/P", "origin/main")
@@ -279,7 +264,7 @@ def test_a_base_rerun_cuts_the_cone_of_the_tip_tree(
     monkeypatch.setattr(landing, "_rerun", rerun)
     job = claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",

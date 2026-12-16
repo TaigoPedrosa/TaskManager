@@ -16,14 +16,13 @@ from taskmanager.core.status import (
     Status,
 )
 
-# An approve's fix answers the minor findings it left open, after the node landed.
+# An approve's fix answers the minor findings it left open: a task's after its merge, a
+# container's before it.
 _FIX_ANSWERS = frozenset({Outcome.REJECT, Outcome.MERGE_FAILED, Outcome.APPROVE})
 
 
 # The stable statuses a failed node can be investigated back to, as `nodes.resume_at` accepts.
-_RESUMABLE = frozenset(
-    {Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.LANDED}
-)
+_RESUMABLE = frozenset({Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED})
 
 
 class Node(BaseModel):
@@ -46,6 +45,8 @@ class Node(BaseModel):
     verdict: str | None = None
     fix_for: Outcome | None = None
     review_cycles: int = Field(default=0, ge=0)
+    # The review it is in counted as a round when claimed, which a verdict or a give-back reads.
+    review_counted: bool = False
     merge_attempts: int = Field(default=0, ge=0)
     step_failures: int = Field(default=0, ge=0)
     # Its code reached its landing target and nothing has moved it back before landing since.
@@ -56,9 +57,12 @@ class Node(BaseModel):
     resume_at: Status | None = None
     # Its last fix closed with a blocking finding disputed, which the next verdict reads.
     fix_disputed: bool = False
+    # Repository to the merge commit of each sync an agent resolved on its branch after its
+    # approve: the next review reads those commits alone.
+    resync: dict[str, list[str]] = Field(default_factory=dict)
     branch: str | None = None
     requires: list[str] = Field(default_factory=list)
-    land_order: list[str] = Field(default_factory=list)
+    merge_order: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=datetime.now)
     updated_at: datetime = Field(default_factory=datetime.now)
 
@@ -118,9 +122,9 @@ class Node(BaseModel):
 
     @model_validator(mode="after")
     def _on_target_follows_landing(self) -> Self:
-        # A landing, and a rollup with nothing to land, write LANDED or COMPLETED; a move back
-        # before landing (a rollup over a child back in play, a reopen, a reset) writes READY or
-        # IMPLEMENTED. Every status between keeps what the node held.
+        # A merge, and a rollup with nothing to merge, write DONE; a move back before merging
+        # (a rollup over a child back in play, a reopen, a reset) writes READY or IMPLEMENTED.
+        # Every status between keeps what the node held.
         if self.status in ON_TARGET:
             self.on_target = True
         elif self.status in BEFORE_LANDING:

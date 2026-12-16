@@ -58,9 +58,9 @@ def test_import_stores_flags_merge_requires_land_order_and_conditions(
                 "review": True,
                 "fix": False,
                 "requires": ["figma"],
-                "conditions": [{"needs": "staging up", "command": CHECK, "stage": "landing"}],
+                "conditions": [{"needs": "staging up", "command": CHECK, "stage": "merge"}],
             },
-            plan={"review": True, "fix": True, "land_order": ["api", "web"]},
+            plan={"review": True, "fix": True, "merge_order": ["api", "web"]},
         )
     )
     task = repo.get_node("S-P-a")
@@ -73,9 +73,9 @@ def test_import_stores_flags_merge_requires_land_order_and_conditions(
         Merge.PARENT,
         ["figma"],
     )
-    assert (plan.review, plan.fix, plan.land_order) == (True, True, ["api", "web"])
+    assert (plan.review, plan.fix, plan.merge_order) == (True, True, ["api", "web"])
     assert [(c.needs, c.command, c.stage) for c in repo.get_conditions("S-P-a")] == [
-        ("staging up", CHECK, ConditionStage.LANDING)
+        ("staging up", CHECK, ConditionStage.MERGE)
     ]
 
 
@@ -272,14 +272,14 @@ def test_a_duplicate_id_refusal_never_opens_a_write_transaction(
         )
 
 
-@pytest.mark.parametrize("plan_status", ["COMPLETED", "LANDED"])
 def test_importing_a_new_child_under_a_plan_whose_code_landed_is_refused(
-    repo: NodeRepository, plan_status: str
+    repo: NodeRepository,
 ) -> None:
+    plan_status = "DONE"
     importer = BulkImporter(repo)
     importer.import_dict(
         doc(
-            {"id": "S-P-a", "title": "a", "status": "COMPLETED"},
+            {"id": "S-P-a", "title": "a", "status": "DONE"},
             plan={"status": plan_status, "review": True, "fix": True},
         )
     )
@@ -294,48 +294,48 @@ def test_bringing_a_landed_plan_back_into_play_under_a_completed_spec_is_refused
     importer = BulkImporter(repo)
     importer.import_dict(
         {
-            "spec": {"id": "S", "title": "S", "status": "COMPLETED"},
+            "spec": {"id": "S", "title": "S", "status": "DONE"},
             "plans": [
                 {
                     "id": "S-P",
                     "title": "P",
-                    "status": "LANDED",
+                    "status": "DONE",
                     "review": True,
                     "fix": True,
-                    "tasks": [{"id": "S-P-a", "title": "a", "status": "COMPLETED"}],
+                    "tasks": [{"id": "S-P-a", "title": "a", "status": "DONE"}],
                 }
             ],
         }
     )
-    with pytest.raises(ValueError, match="nothing written: S-P: S is COMPLETED"):
+    with pytest.raises(ValueError, match="nothing written: S-P: S is DONE"):
         importer.import_dict(doc(plan={"status": "READY"}))
     plan = repo.get_node("S-P")
-    assert plan is not None and plan.status == Status.LANDED
+    assert plan is not None and plan.status == Status.DONE
 
 
 @pytest.mark.parametrize(
     ("review", "nothing_to_land", "rolled_up"),
     [
         (False, False, Status.IMPLEMENTED),
-        (False, True, Status.COMPLETED),
+        (False, True, Status.DONE),
         (True, False, Status.IMPLEMENTED),
-        (True, True, Status.LANDED),
+        (True, True, Status.IMPLEMENTED),
     ],
 )
-def test_an_imported_plan_whose_tasks_are_all_completed_waits_to_land_only_with_code_to_land(
+def test_an_imported_plan_whose_tasks_are_done_is_done_at_once_only_unreviewed_and_merged(
     repo: NodeRepository,
     monkeypatch: pytest.MonkeyPatch,
     review: bool,
     nothing_to_land: bool,
     rolled_up: Status,
 ) -> None:
-    """A plan with nothing left to land is where its landing would leave it: one with review on
-    still owes its one review of the target its children's code is on."""
+    """A plan with nothing left to merge and review off is where its merge would leave it; one
+    with review on still takes its review, of its children's merges on its target, first."""
     importer = BulkImporter(repo)
     monkeypatch.setattr(importer.ops, "nothing_to_land", lambda _container: nothing_to_land)
     importer.import_dict(
         doc(
-            {"id": "S-P-a", "title": "a", "status": "COMPLETED"},
+            {"id": "S-P-a", "title": "a", "status": "DONE"},
             plan={"review": review, "fix": review},
         )
     )

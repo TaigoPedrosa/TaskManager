@@ -125,7 +125,7 @@ def test_a_claimed_node_refuses_the_whole_import_and_nothing_moves(estate: Path)
 
 def test_a_move_the_checks_refuse_leaves_every_node_as_it_was(estate: Path) -> None:
     root = _placed(estate)
-    elsewhere = {"id": "S3", "title": "S3", "frontmatter": {"land_on": "release"}}
+    elsewhere = {"id": "S3", "title": "S3", "frontmatter": {"merge_on": "release"}}
     assert _import(root, {"spec": elsewhere}, "--move")[0] == 0
     before = _tree(root)
     document = _recut()

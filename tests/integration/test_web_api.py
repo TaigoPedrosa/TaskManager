@@ -754,7 +754,7 @@ def test_the_add_task_candidates_are_every_task_not_waiting_and_not_finished_in_
     _seed_decision(node_repo)
     for task_id, status, priority in (
         ("SPEC-P1-T0", Status.READY, 50),
-        ("SPEC-P1-T3", Status.COMPLETED, 50),
+        ("SPEC-P1-T3", Status.DONE, 50),
         ("SPEC-P1-T4", Status.ABANDONED, 50),
         ("SPEC-P1-T5", Status.SUPERSEDED, 50),
         ("SPEC-P1-T6", Status.DEFERRED, 90),
@@ -1000,7 +1000,7 @@ def test_node_detail_carries_a_finished_landing_jobs_heartbeat(
     landed_at = datetime(2026, 10, 1, 8, 30, tzinfo=UTC)
     JobRepository(node_repo.db).create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="SPEC-P1-T1",
             repo=".",
             target="main",

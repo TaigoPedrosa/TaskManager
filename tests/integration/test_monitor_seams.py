@@ -27,7 +27,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
@@ -95,7 +95,7 @@ class Estate:
     def land(self, node: str) -> JobState:
         claim = self.start(node)
         assert claim["action"] == "merge", claim
-        landing = Landing.open(self.root)
+        landing = MergeJobs.open(self.root)
         closed_with_test(landing.claims)
         return landing.run(claim["job"])
 
@@ -150,7 +150,7 @@ def estate_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
     monkeypatch.setattr(monitor, "ledger_changes", lambda _claims: lambda: 0)
     # A merge claim spawns its own runner; the tests run each job in-process, and a second runner
     # on the same job would count a stop twice.
-    monkeypatch.setattr(Landing, "_launch", lambda _self, _job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda _self, _job: None)
     return found
 
 
@@ -220,12 +220,12 @@ def test_a_landing_that_lands_and_the_rollup_it_causes_print_one_line_each(estat
     estate.mark()
 
     assert estate.land("S1-P1-A") == JobState.SUCCEEDED
-    assert estate.printed() == ["job land S1-P1-A event=landed from=MERGING to=COMPLETED"]
+    assert estate.printed() == ["job merge S1-P1-A event=merged from=MERGING to=DONE"]
 
     assert estate.land("S1-P1-B") == JobState.SUCCEEDED
     assert estate.printed() == [
         "rollup S1-P1 from=READY to=IMPLEMENTED",
-        "job land S1-P1-B event=landed from=MERGING to=COMPLETED",
+        "job merge S1-P1-B event=merged from=MERGING to=DONE",
     ]
 
 
@@ -239,7 +239,7 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     assert estate.land("S1-P1-A") == JobState.NEEDS_AGENT
     parked = estate.printed()
     assert len(parked) == 1
-    assert parked[0].startswith("job parked S1-P1-A job=land-")
+    assert parked[0].startswith("job parked S1-P1-A job=merge-")
     assert parked[0].endswith(' "unattributed"')
 
     claim = estate.start("S1-P1-A", agent="fx")

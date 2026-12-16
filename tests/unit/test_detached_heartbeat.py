@@ -788,7 +788,8 @@ def test_tm_db_migrate_from_schema_16_keeps_every_lease_and_job_and_takes_comman
     assert migrated_through_every_step(root / ".taskmanager" / "state.db")
     assert state(root, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == [
-        (*job, None, None, "[]") for job in jobs
+        (*job[:2], "merge" if job[2] == "land" else job[2], *job[3:], None, None, "[]")
+        for job in jobs
     ]
     schema = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'jobs' ORDER BY name"
     with closing(sqlite3.connect(":memory:")) as fresh:

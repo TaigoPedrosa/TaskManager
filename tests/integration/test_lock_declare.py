@@ -202,7 +202,7 @@ def test_a_claim_passes_over_an_existing_key_and_over_a_new_name_whose_parent_is
 
 def test_a_claim_on_a_land_on_branch_not_cut_yet_reads_the_default_branch(root: Path) -> None:
     document = json.loads(_document("L-P", _task("landon", [f"{CONF_KEY}::Config.load"]), spec="L"))
-    document["spec"]["frontmatter"] = {"land_on": "release"}
+    document["spec"]["frontmatter"] = {"merge_on": "release"}
     _ok(root, "import", stdin=json.dumps(document))
     prove_estate(root, "landon")
 
