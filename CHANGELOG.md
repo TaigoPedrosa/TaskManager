@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.3.31] - Unreleased
 
+### Added
+
+- `tm import` and `tm import --dry-run` print an `overlap:` line for each open task under a touched
+  spec and each other container whose open tasks declare one of its files on the same target,
+  naming the tasks, the files and the node whose landing meets their edits. A planner sees a
+  declared-file wait before the work starts. The lines only report.
+- A task whose start would close a wait cycle is held (`starting it closes a wait cycle: <id> <-
+  ... <- <id>`), and `tm task start` refuses it with the same text, so a dispatcher never starts the
+  step that deadlocks two specs. A held node already in a cycle keeps its reason and gains `; wait
+  cycle <hash>: <id> <- ... <- <id>`; `tm wave discover --lines` carries only `; wait cycle <hash>`
+  and the JSON payload gains `cycles`.
+- `tm task get --json` and `--yaml` print `wait_cycle`, the cycle the node sits in or null, and the
+  text form a `wait cycle:` line. The web item panel lists the cycle's ids as links, the map draws
+  an avoidance blocker as kind `closes`, a node in a cycle has no wave and is drawn stuck, and the
+  timeline places a file waiter after the landing it waits on.
+- Discovery raises one decision per wait cycle, `wait-cycle-<hash>-<n>`, proposing the lowest
+  priority waiter in the cycle with the options `defer` (the task leaves its spec's count until the
+  node it waits on lands) and `wait`. It withdraws the decision once the cycle is gone, and raises
+  another only when the cycle forms again after a deferral.
+
 ### Changed
 
 - tm says merge where it said land, and `DONE` is the one end state: `COMPLETED` and `LANDED`
@@ -37,8 +57,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Two steps conflict only over keys in one lock domain: the branch their edits land on. A hold
   lasts until its holder lands there, so a task waits on another spec's task only when both edit
   the same key on the same branch.
-- Discovery releases a hold that would close a wait cycle and names the cycle, so the step that
-  would close it stays claimable.
+- A fix waits on the holders of its declared files as an implement does, and a claim freed from a
+  file wait syncs the holder's landed code into each base it builds on, so it never builds on a
+  tree that lacks the landing it waited for.
 - `tm task declare <node> --add <key>` adds a key the implement or fix step holding the node now
   edits, and locks it; `--shared` adds it as a shared key. A key another started task holds in the
   same domain is refused, naming the holder.

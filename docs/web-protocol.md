@@ -32,9 +32,8 @@ also carries `blocked_by`, a list of `[id, kind]` in the order `tm task get --js
 `blocked_by`. `kind` is `edge` (the node's own dependency; a dependency naming a node that is gone
 too), `inherited` (an edge of a plan or spec above it), `chain` (its repository's migration chain
 holder), `children` (outside work holding every unfinished child of a plan or spec),
-`overlap` (a started node in the same lock domain holds a key conflicting with one of this node's), `closes` (a READY task that starting
-the node would make wait, closing a wait cycle) or `released` (a started node whose hold on this node's key discovery let go to break a wait cycle; a third entry names the cycle, and the hold ends no wait). A step's wave is placed after the merge of each
-blocker, unless that wait would close a cycle; a file waiter (`overlap` or `closes`) is placed after
+`overlap` (a started node in the same lock domain holds a key conflicting with one of this node's) or `released` (a started node whose hold on this node's key discovery let go to break a wait cycle; a third entry names the cycle, and the hold ends no wait). A step's wave is placed after the merge of each
+blocker, unless that wait would close a cycle; a file waiter (`overlap`) is placed after
 the merge of the holder, since both merge onto one branch: a key held in another plan or spec holds
 nothing.
 

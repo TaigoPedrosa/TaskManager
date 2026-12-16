@@ -45,7 +45,6 @@ from taskmanager.engine.simulate import simulate
 from taskmanager.engine.snapshot import (
     chain_holder,
     children_holders,
-    closes_knot,
     cycle_in,
     release_text,
     released_waits,
@@ -81,7 +80,7 @@ _IN_STEP_ACTION: Final = {
 }
 # Simulation starts this many waves deep and doubles until it settles.
 _FIRST_DEPTH: Final = 8
-_FILE_WAITS: Final = frozenset({"overlap", "closes"})
+_FILE_WAITS: Final = frozenset({"overlap"})
 # A bound on the lifecycle walk of one node's remaining steps; a full cycle takes at most six.
 _MAX_PLANNED: Final = 12
 
@@ -270,20 +269,16 @@ def _blocked(node: Node, store: _Store, missing: list[str]) -> list[list[str]]:
     """What `node` waits on as `[id, kind]`, in the order `tm task get` prints `blocked_by`:
     `edge` its own dependency (a missing one first), `inherited` one of a container above it,
     `chain` its repository's migration holder, `children` outside work holding every unfinished
-    child of a container, `overlap` a started node in its lock domain holding a conflicting key, `closes` a READY task that
-    starting the node would make wait on it, closing a wait cycle, `released` the hold discovery
-    lets the node start past to break a wait cycle, with the cycle in a third entry."""
+    child of a container, `overlap` a started node in its lock domain holding a conflicting key,
+    `released` the hold discovery lets the node start past to break a wait cycle, with the cycle in
+    a third entry."""
     snap = store.snap
     work, _ = waits_on(snap, node)
-    closing = closes_knot(snap, node)
-    closes = set(closing[0]) if closing else set()
     owners = snap.edge_owners(node.id)
     holder = chain_holder(snap, node)
     held_children = children_holders(snap, node)
 
     def kind(dep: str) -> str:
-        if dep in closes:
-            return "closes"
         if dep in owners:
             return "edge" if owners[dep] == node.id else "inherited"
         if dep == holder:
