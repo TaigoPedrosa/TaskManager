@@ -1,8 +1,8 @@
 from taskmanager.engine.decisions.effects import apply_effect, chosen_effect
 from taskmanager.engine.decisions.failed import (
     open_failed_decision,
-    open_stranded_decision,
-    stranded_dependents,
+    strand,
+    withdraw_moot_stranded,
 )
 from taskmanager.engine.decisions.model import (
     DECISION_STATUS_LABELS,
@@ -21,8 +21,8 @@ __all__ = [
     "apply_effect",
     "chosen_effect",
     "open_failed_decision",
-    "open_stranded_decision",
     "read_decision",
-    "stranded_dependents",
+    "strand",
+    "withdraw_moot_stranded",
     "write_decision",
 ]

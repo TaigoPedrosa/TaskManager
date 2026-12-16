@@ -190,6 +190,13 @@ const store = (() => {
     return { events: events.slice(0, MAX_EVENTS), total: events.length };
   }
 
+  // FastAPI's own 422 carries a list of errors; a proxy's error page carries no JSON at all.
+  async function refusal(res) {
+    const answer = await res.json().catch(() => ({}));
+    const d = answer.detail;
+    return typeof d === 'string' ? d : Array.isArray(d) ? d.map((e) => e.msg).join('; ') : `HTTP ${res.status}`;
+  }
+
   async function write(method, base, id, tail, body) {
     let detail;
     try {
@@ -200,10 +207,7 @@ const store = (() => {
         body: JSON.stringify(body),
       });
       if (res.ok) return true;
-      // FastAPI's own 422 carries a list of errors; a proxy's error page carries no JSON at all.
-      const answer = await res.json().catch(() => ({}));
-      const d = answer.detail;
-      detail = typeof d === 'string' ? d : Array.isArray(d) ? d.map((e) => e.msg).join('; ') : `HTTP ${res.status}`;
+      detail = await refusal(res);
     } catch (err) {
       detail = err.message;
     }
@@ -255,6 +259,28 @@ const store = (() => {
       write('POST', '/api/decisions', id, '/answer', { option, text, rationale }),
     withdraw: (id, reason) => write('POST', '/api/decisions', id, '/withdraw', { reason }),
     reopen: (id) => write('POST', '/api/decisions', id, '/reopen', {}),
+    // The settings document, read again each call.
+    async config() {
+      try {
+        const res = await fetch('/api/config');
+        return res.ok ? { doc: await res.json() } : { error: await refusal(res) };
+      } catch (err) {
+        return { error: err.message };
+      }
+    },
+    // A key holds dots and no slash, so it is one path segment; a refusal is the caller's to draw.
+    async setConfig(key, value) {
+      try {
+        const res = await fetch(`/api/config/${encodeURIComponent(key)}`, {
+          method: value === null ? 'DELETE' : 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(value === null ? {} : { value }),
+        });
+        return res.ok ? { ok: true } : { ok: false, detail: await refusal(res) };
+      } catch (err) {
+        return { ok: false, detail: err.message };
+      }
+    },
     takeBack: (nodeId) => write('DELETE', '/api/nodes', nodeId, '/lease', {}),
   };
 

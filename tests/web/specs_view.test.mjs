@@ -25,10 +25,10 @@ const nodes = (variant) => seeded(variant).estate.nodes;
 
 test('one row per node, a spec open and a plan shut, with no header row', async () => {
   const page = await specsPage('full');
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD']);
-  assert.equal(page.$('.sprows').children.length, 7);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
+  assert.equal(page.$$('.sprows .spcard').length, 4);
   row(page, 'S1-P1').querySelector('[data-act="tog"]').click();
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
 });
 
 test('a task row has a state chip and no leading icon, a plan row has the icon and the progress', async () => {
@@ -86,7 +86,7 @@ test('Collapse all closes every spec and plan and Expand all opens them, by clic
   assert.equal(btn().getAttribute('data-tip'), 'Collapse all');
   assert.equal(btn().tabIndex, 0);
   btn().click();
-  assert.deepEqual(ids(page), ['S1', 'S2', 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S2', 'OLD', 'FIN']);
   assert.equal(label(page), 'Expand all');
   assert.equal(btn().getAttribute('data-tip'), 'Expand all');
   btn().click();
@@ -97,7 +97,7 @@ test('Collapse all closes every spec and plan and Expand all opens them, by clic
   for (const k of ['Enter', ' ']) {
     assert.equal(key(btn(), k).defaultPrevented, true);
     assert.equal(label(page), 'Expand all', k);
-    assert.deepEqual(ids(page), ['S1', 'S2', 'OLD']);
+    assert.deepEqual(ids(page), ['S1', 'S2', 'OLD', 'FIN']);
     key(btn(), k);
     assert.equal(label(page), 'Collapse all', k);
   }
@@ -114,15 +114,21 @@ test('the toggle keeps focus after the list redraws', async () => {
   assert.equal(page.document.activeElement, row(page, 'S1').querySelector('[data-act="tog"]'));
 });
 
-test('an archived spec renders as a completed one, shut until opened', async () => {
+test('a finished spec reads its own end state, shut and listed last, and its exited tasks read Deferred and Superseded', async () => {
   const page = await specsPage('full');
+  const specs = ids(page).filter((id) => !id.includes('-'));
+  assert.deepEqual(specs.slice(-2).sort(), ['FIN', 'OLD']);
   const old = row(page, 'OLD');
-  assert.ok(old);
-  assert.equal(lead(old)[0].getAttribute('aria-label'), 'Done');
-  assert.equal(old.querySelector('[data-act="tog"]').getAttribute('aria-expanded'), 'false');
+  assert.equal(lead(old)[0].getAttribute('aria-label'), 'Abandoned');
+  assert.equal(lead(row(page, 'FIN'))[0].getAttribute('aria-label'), 'Done');
+  for (const id of ['OLD', 'FIN']) assert.equal(row(page, id).querySelector('[data-act="tog"]').getAttribute('aria-expanded'), 'false', id);
   assert.equal(old.querySelector('.prog .mono'), null);
   old.querySelector('[data-act="tog"]').click();
-  assert.equal(lead(row(page, 'OLD-P'))[0].getAttribute('aria-label'), 'Done');
+  assert.equal(lead(row(page, 'OLD-P'))[0].getAttribute('aria-label'), 'Abandoned');
+  row(page, 'FIN').querySelector('[data-act="tog"]').click();
+  row(page, 'FIN-P').querySelector('[data-act="tog"]').click();
+  assert.equal(row(page, 'FIN-P-d').querySelector('.chip').textContent.trim(), 'Deferred');
+  assert.equal(row(page, 'FIN-P-s').querySelector('.chip').textContent.trim(), 'Superseded');
 });
 
 test('an empty estate shows the empty state', async () => {
@@ -153,11 +159,32 @@ test('the state and spec filters narrow the tree, show every match open, and cle
   assert.equal(page.$('.sprows .empty span').textContent, 'Nothing matches these filters');
   page.$('.sprows .empty button').click();
   assert.equal(page.$$('.chip.filt').length, 0);
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
   page.$('[data-act="filter"]').click();
   check('st:done');
   page.$('.chip.filt [data-act="unset"]').click();
   assert.equal(page.$$('.chip.filt').length, 0);
+});
+
+test('a state filter on Deferred shows the spec and plan holding a deferred task and that task alone', async () => {
+  const page = await specsPage('full');
+  page.$('[data-act="filter"]').click();
+  const box = page.$('[data-fk="st:deferred"]');
+  box.checked = true;
+  box.dispatchEvent(new page.window.Event('change'));
+  assert.deepEqual(ids(page), ['FIN', 'FIN-P', 'FIN-P-d']);
+  page.$('.chip.filt [data-act="unset"]').click();
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
+  assert.equal(page.$('[data-act="filter"]').classList.contains('on'), false);
+});
+
+test('the state filter reaches a plan whose own state matches under a spec that does not', async () => {
+  const page = await specsPage('full', (e) => { e.nodes['S2-P'].status = 'FAILED'; });
+  page.$('[data-act="filter"]').click();
+  const box = page.$('[data-fk="st:failed"]');
+  box.checked = true;
+  box.dispatchEvent(new page.window.Event('change'));
+  assert.ok(ids(page).includes('S2-P'));
 });
 
 test('a spec with no landed state lists before one that is', async () => {
@@ -173,7 +200,7 @@ test('the view holds no text but node data and the prototype labels', async () =
   Object.values(ns).forEach((n) => known.add(n.id).add(n.title).add(n.parent ? n.id.slice(n.parent.length + 1) : n.id));
   const words = page.$$('.trow .nm span, .trow .att, .trow .prog .mono, .trow .chip, .trow .wv, .toolbar button').map((e) => e.textContent.trim()).filter(Boolean);
   assert.ok(words.length > 20);
-  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Done', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge', 'Investigate']);
+  const labels = new Set(['Ready', 'Blocked', 'Failed', 'Done', 'Held', 'Waiting on you', 'Queued', 'Implement', 'Review', 'Fix', 'Merge', 'Investigate', 'Abandoned', 'Superseded', 'Deferred']);
   for (const w of words) assert.ok(known.has(w) || labels.has(w) || /^[\d/–,\s]+$/.test(w), w);
 });
 

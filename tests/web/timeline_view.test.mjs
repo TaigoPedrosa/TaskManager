@@ -2,14 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 import { landingEstate } from './landing_estate.mjs';
 
-async function open(data, { width = 1440, item } = {}) {
+async function open(data, { width = 1440, height = 900, item } = {}) {
   const html = servedPage();
   const at = html.indexOf('<script');
   const page = `${html.slice(0, at)}<script>window.STATIC_DATA = ${JSON.stringify(data).replaceAll('<', '\\u003c')};</script>${html.slice(at)}`;
-  return openPage({ html: page, path: `/#/timeline${item ? `?item=${item}` : ''}`, width });
+  return openPage({ html: page, path: `/#/timeline${item ? `?item=${item}` : ''}`, width, height });
 }
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
@@ -33,8 +33,10 @@ async function pick(page, preset) {
 async function custom(page, from, to) {
   await page.click('[data-act="win"]');
   await page.eval(`(() => {
-    const set = (sel, v) => { const e = document.querySelector(sel); e.value = localInput(v); e.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('.pop [data-from]', ${from}); set('.pop [data-to]', ${to});
+    const at = (t) => { const d = new Date(t); const p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+    const e = document.querySelector('.pop [data-range]');
+    e.value = at(${from}) + ' - ' + at(${to});
+    e.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await page.click('.pop [data-apply]');
 }
@@ -66,7 +68,7 @@ test('the canvas groups its lanes spec, then plan, then task, with a mark for ea
   const page = await open(data);
   try {
     const got = await page.eval(`JSON.stringify(${qa('.lane')}.map((l) => [l.querySelector('[data-act="open"]').dataset.id, parseInt(l.querySelector('.ll').style.paddingLeft), l.classList.contains('grp')]))`);
-    const want = JSON.parse(await page.eval(`JSON.stringify(lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.map((l) => [l.id, 12 + l.depth * 14, l.grp]))`));
+    const want = JSON.parse(await page.eval(`JSON.stringify(lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.map((l) => [l.of || l.id, 12 + l.depth * 14, l.grp]))`));
     assert.deepEqual(JSON.parse(got), want);
     assert.ok(want.some(([, pad, grp]) => grp && pad === 12) && want.some(([, pad, grp]) => grp && pad === 26) && want.some(([, , grp]) => !grp));
     const waves = new Set(data.estate.runs.map((r) => r.wave).filter(Boolean));
@@ -237,7 +239,7 @@ test('the selected event marks its run bar and its lane', async () => {
 });
 
 test('zoom in, out and fit stretch the canvas and never change the figures', async () => {
-  const page = await open(seeded('full'));
+  const page = await open(seeded('full'), { height: 1200 });
   try {
     const figures = await tiles(page);
     const width = () => page.eval('document.getElementById("tscroll").scrollWidth');
@@ -261,7 +263,7 @@ test('zoom in, out and fit stretch the canvas and never change the figures', asy
 });
 
 test('the brush window spans the visible share of the canvas and a click on the overview scrolls it', async () => {
-  const page = await open(seeded('full'));
+  const page = await open(seeded('full'), { height: 1200 });
   try {
     const share = () => page.eval(`(() => { const sc = document.getElementById('tscroll'), win = ${q('#tbrush .win')}, br = ${q('#tbrush')};
       return [win.offsetWidth / br.clientWidth, (sc.clientWidth - 200) / (sc.scrollWidth - 200), win.offsetLeft / br.clientWidth, sc.scrollLeft / (sc.scrollWidth - 200)]; })()`);
@@ -297,7 +299,7 @@ test('ctrl and the wheel zoom the canvas, a plain wheel does not', async () => {
 
 test('an archived spec keeps its runs on the canvas', async () => {
   const data = structuredClone(seeded('full'));
-  const runs = data.estate.runs.filter((r) => data.estate.nodes[r.node].archived);
+  const runs = data.estate.runs.filter((r) => r.node.startsWith('OLD'));
   assert.ok(runs.length);
   const page = await open(data);
   try {
@@ -342,11 +344,12 @@ test('an event the window holds from before the range now drawn is left off the 
 });
 
 test('an overflowing estate keeps every lane in a canvas that scrolls inside the page', async () => {
-  const data = seeded('overflow');
+  const data = withLandedRuns(seeded('overflow'), 22);
   const page = await open(data);
   try {
     assert.deepEqual(page.errors, []);
     const want = await page.eval(`lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.length`);
+    assert.ok(want >= 22);
     assert.equal(await count(page, '.lane'), want);
     assert.equal(await page.eval(`${q('#tscroll')}.scrollHeight`) >= 44 + want * 28, true);
     assert.equal(await page.eval('document.body.scrollHeight <= innerHeight'), true);
@@ -408,6 +411,17 @@ test('a merge bar draws one band segment per phase and parked stretch of its lan
     const colours = await page.eval(`${qa(`${bar} .band`)}.map((b) => b.getAttribute('style'))`);
     assert.equal(colours.filter((c) => c.includes('var(--p-parked)')).length, gaps);
     assert.equal(await count(page, '.sp[aria-label="S1-P3-t Implement"] .band'), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test('the event list draws a defer with the Deferred icon', async () => {
+  const data = seeded('full');
+  const defer = data.events.events.find((e) => e.cmd === 'task defer' && e.node === 'FIN-P-d');
+  const page = await open(data);
+  try {
+    assert.equal(await count(page, `#tleft .erow[data-id="${defer.id}"] .st-deferred`), 1);
   } finally {
     await page.close();
   }

@@ -29,7 +29,7 @@ from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from taskmanager.core.enums import NodeKind, TransferMode, VerificationType
-from taskmanager.core.models import Node
+from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.status import (
     ConditionStage,
     DecisionEffect,
@@ -40,20 +40,23 @@ from taskmanager.core.status import (
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooNew
 from taskmanager.db.job_repo import JobRepository
+from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.config import ConfigStore, project_name
+from taskmanager.engine.config import ConfigError, ConfigStore, project_name
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError, Operations
+from taskmanager.engine.operations.config import set_config, unset_config, web_editable
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, stored_status
 from taskmanager.web.archived import ColdStores, Stores, archive_stores
 from taskmanager.web.bodies import BodyRepos, attachments_with_size, build_bodies
 from taskmanager.web.estate import EstateError, build_estate
 from taskmanager.web.events import EventType, Window, event_view, events_in, read_events
 from taskmanager.web.live import LiveHub
+from taskmanager.web.settings import settings_document
 from taskmanager.web.ui import get_web_html
 
 # The page's own paths, read by main.js's router: /<view>, with ?item=<id> and ?tab=<tab>.
@@ -154,6 +157,10 @@ class SupersedeRequest(BaseModel):
 
 class MoveRequest(BaseModel):
     plan: str
+
+
+class ConfigWrite(BaseModel):
+    value: str
 
 
 class SectionWrite(BaseModel):
@@ -448,6 +455,7 @@ def create_app(
         return scoped
 
     jobs = container.get(JobRepository)
+    ledger = container.get(LedgerRepository)
     cache = container.get(CacheRepository)
 
     def _condition_ttl() -> int:
@@ -491,6 +499,7 @@ def create_app(
                     await watcher_task
                 except asyncio.CancelledError:
                     pass
+                await live_hub.settle()
         finally:
             live_hub.close()
             claims.close()
@@ -548,6 +557,44 @@ def create_app(
             return build_estate(hot_stores(), cold(), datetime.now(tz=UTC))
         except EstateError as exc:
             raise HTTPException(500, str(exc)) from exc
+
+    @app.get("/api/config")
+    def get_config() -> dict[str, Any]:
+        try:
+            return settings_document(project_root)
+        except ConfigError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    def write_config(key: str, actor: str, value: str | None) -> dict[str, str]:
+        store = ConfigStore(
+            project_root,
+            lambda before, after: operations.check_default_branches(before, after),
+        )
+
+        def record(command: str, payload: dict[str, Any]) -> None:
+            ledger.append(
+                LedgerEvent(actor_id=actor, command=command, target_id="config", payload=payload)
+            )
+
+        try:
+            if not web_editable(key, store.stored()):
+                raise HTTPException(403, f"{key} is not written from the browser")
+            with _refusals():
+                if value is None:
+                    unset_config(store, key, record)
+                else:
+                    set_config(store, key, value, record)
+        except ConfigError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"key": key}
+
+    @app.put("/api/config/{key:path}")
+    def put_config(key: str, body: ConfigWrite, actor: Actor) -> dict[str, str]:
+        return write_config(key, actor, body.value)
+
+    @app.delete("/api/config/{key:path}")
+    def delete_config(key: str, actor: Actor) -> dict[str, str]:
+        return write_config(key, actor, None)
 
     @app.get("/api/events")
     def get_events(

@@ -55,6 +55,7 @@ from taskmanager.engine.snapshot import (
 )
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.web.archived import Stores
+from taskmanager.web.settings import config_hash
 from taskmanager.web.steps import steps_of
 
 _logger = logging.getLogger(__name__)
@@ -201,6 +202,7 @@ def build_estate(hot: Stores, cold: Stores, now: datetime) -> dict[str, Any]:
             "wave": hist_max + 1,
             "total": total,
             "slots": project.dispatch.slots,
+            "config": config_hash(root),
             "specs": [
                 n.id
                 for n in sorted(
@@ -675,7 +677,6 @@ def _node(
         "blocked_by": blocked_by,
         "rev": data.revs.get(node.id, 0),
         "created": node.created_at.isoformat(),
-        "archived": store.prefix == "a",
         "parent": snap.parent(node.id),
         "children": snap.children(node.id),
         "deps": deps.get(node.id, []),

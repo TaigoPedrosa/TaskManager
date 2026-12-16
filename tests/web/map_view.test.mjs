@@ -11,9 +11,12 @@ function mapPage(variant) {
 }
 
 const tasksOf = (variant, plan) => Object.values(seeded(variant).estate.nodes).filter((n) => n.kind === 'task' && n.parent === plan);
-const PLANS = ['S1-P1', 'S1-P2', 'S1-P3', 'S2-P'];
+const PLANS = ['S1-P1', 'S1-P2', 'S1-P3', 'S2-P', 'S2-Q'];
+const OWN = ['review', 'fix', 'investigate'];
 const openTasks = (variant) => PLANS.flatMap((plan) => tasksOf(variant, plan));
 const ids = (page, sel) => page.$$(sel).map((e) => e.getAttribute('data-id'));
+const taskBlks = (page) => page.$$('.blk').filter((b) => !b.className.includes('stepblk'));
+const taskIds = (page) => taskBlks(page).map((b) => b.getAttribute('data-id'));
 const px = (el, prop) => parseFloat(new RegExp(`${prop}:([-\\d.]+)px`).exec(el.getAttribute('style'))[1]);
 const route = (page) => JSON.parse(page.run('JSON.stringify(route)'));
 
@@ -26,7 +29,7 @@ function check(page, k, on = true) {
 test('at tasks depth each task is a block with one step icon per scheduled wave', async () => {
   const page = await mapPage('full');
   const tasks = openTasks('full');
-  assert.deepEqual(ids(page, '.blk').sort(), tasks.map((t) => t.id).sort());
+  assert.deepEqual(taskIds(page).sort(), tasks.map((t) => t.id).sort());
   for (const t of tasks) {
     const blk = page.$(`.blk[data-id="${t.id}"]`);
     assert.equal(blk.querySelectorAll('.mapcell').length, t.sched.length, t.id);
@@ -47,15 +50,17 @@ test('at tasks depth each task is a block with one step icon per scheduled wave'
 test('at plans depth each plan is one block with the step icons of its waves', async () => {
   const page = await mapPage('full');
   page.$('[data-act="depth"][data-k="plans"]').click();
-  assert.deepEqual(ids(page, '.blk'), PLANS);
+  assert.deepEqual(ids(page, '.blk'), ['S1-P1', 'S1-P2', 'S1-P3', 'S1', 'S2-P', 'S2-Q', 'S2']);
   assert.equal(page.$('[data-act="depth"][data-k="plans"]').getAttribute('aria-checked'), 'true');
   assert.equal(page.$('[data-act="depth"][data-k="tasks"]').getAttribute('aria-checked'), 'false');
-  const waves = PLANS.map((plan) => new Set(tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w))));
+  const { nodes } = seeded('full').estate;
+  const own = (id) => nodes[id].sched.filter(([w, k]) => w != null && OWN.includes(k)).map(([w]) => w);
+  const waves = [...PLANS.map((plan) => new Set([...tasksOf('full', plan).flatMap((t) => t.sched.map(([w]) => w)), ...own(plan)])), new Set(own('S1')), new Set(own('S2'))];
   assert.equal(page.$$('.mapwave').length, waves.reduce((n, w) => n + w.size, 0));
-  assert.equal(page.$$('.mapmerge').length, PLANS.length);
+  assert.equal(page.$$('.mapmerge').length, PLANS.length + 2);
   assert.equal(page.$('.mapmerge .mono').textContent, String(seeded('full').estate.nodes['S1-P1'].merge));
   page.$('[data-act="depth"][data-k="tasks"]').click();
-  assert.equal(page.$$('.blk').length, openTasks('full').length);
+  assert.equal(taskBlks(page).length, openTasks('full').length);
 });
 
 test('the wave gutter numbers every wave and marks the current one', async () => {
@@ -69,7 +74,7 @@ test('the wave gutter numbers every wave and marks the current one', async () =>
 
 test('an empty estate shows the empty state', async () => {
   const page = await mapPage('empty');
-  assert.equal(page.$$('.blk').length, 0);
+  assert.equal(taskBlks(page).length, 0);
   assert.equal(page.$('#map .empty span').textContent, 'Nothing matches these filters');
   assert.equal(page.$('#map .empty button').textContent, 'Clear filters');
 });
@@ -77,24 +82,26 @@ test('an empty estate shows the empty state', async () => {
 test('an overflowing plan lays its tasks in lanes and keeps every one', async () => {
   const page = await mapPage('overflow');
   const tasks = tasksOf('overflow', 'S1-P1');
-  assert.equal(page.$$('.blk').length, tasks.length);
-  const lefts = new Set(page.$$('.blk').map((b) => px(b, 'left')));
+  assert.equal(taskBlks(page).length, tasks.length);
+  const lefts = new Set(taskBlks(page).map((b) => px(b, 'left')));
   const spans = tasks.map((t) => [t.sched[0][0], t.sched.at(-1)[0]]);
   const deepest = Math.max(...spans.flatMap(([a]) => [spans.filter(([s, e]) => s <= a && a <= e).length]));
   assert.ok(deepest > 5);
   assert.equal(lefts.size, deepest);
-  assert.equal(px(page.$('.mapcanvas'), 'width'), 80 + (deepest * 112 - 8) + 24 + 8 + 16);
+  const spec = seeded('overflow').estate.nodes.S1;
+  const ownColumn = spec.sched.some(([w, k]) => w != null && OWN.includes(k)) ? 150 + 24 : 0;
+  assert.equal(px(page.$('.mapcanvas'), 'width'), 80 + (deepest * 112 - 8) + 24 + ownColumn + 8 + 16);
 });
 
 test('a filter no node matches shows the empty state and Clear filters brings the map back', async () => {
   const page = await mapPage('overflow');
   page.$('[data-act="filter"]').click();
   check(page, 'st:failed');
-  assert.equal(page.$$('.blk').length, 0);
+  assert.equal(taskBlks(page).length, 0);
   assert.equal(page.$('#map .empty span').textContent, 'Nothing matches these filters');
   assert.equal(page.$$('.chip.filt').length, 1);
   page.$('#map .empty button').click();
-  assert.equal(page.$$('.blk').length, tasksOf('overflow', 'S1-P1').length);
+  assert.equal(taskBlks(page).length, tasksOf('overflow', 'S1-P1').length);
   assert.equal(page.$$('.chip.filt').length, 0);
 });
 
@@ -108,27 +115,27 @@ test('the filter card filters by state, by plan and by spec, and each filter cle
   assert.equal(page.$('[data-fk="st:done"]').closest('label').textContent.trim(), 'Done');
 
   check(page, 'st:ready');
-  const ready = ids(page, '.blk');
+  const ready = taskIds(page);
   assert.ok(ready.length > 0 && ready.length < all);
   assert.ok(ready.every((id) => page.$(`.blk[data-id="${id}"]`).className.includes('tint-ready')));
   assert.equal(page.$('[data-act="filter"]').classList.contains('on'), true);
   const chip = page.$('.chip.filt');
   assert.equal(chip.textContent.trim(), 'StateReady');
   chip.querySelector('[data-act="unset"]').click();
-  assert.equal(page.$$('.blk').length, all);
+  assert.equal(taskBlks(page).length, all);
   assert.equal(page.$('[data-act="filter"]').classList.contains('on'), false);
   assert.equal(page.$('.pop'), null, 'a click outside the card closes it');
   page.$('[data-act="filter"]').click();
   assert.equal(page.$$('.pop input').filter((i) => i.checked).length, 0, 'the card shows the filters that are on');
 
   check(page, 'pl:S1-P1');
-  assert.equal(page.$$('.blk').length, first);
+  assert.equal(taskBlks(page).length, first);
   assert.equal(page.$$('.mapcard').length, 0, 'no plan of OLD is selected');
   check(page, 'pl:OLD-P');
-  assert.equal(page.$$('.blk').length, first);
+  assert.equal(taskBlks(page).length, first);
   assert.equal(page.$$('.mapcard').length, 1);
   check(page, 'pl:S1-P1', false);
-  assert.equal(page.$$('.blk').length, 0);
+  assert.equal(taskBlks(page).length, 0);
   assert.equal(page.$$('.mapcard').length, 1);
   check(page, 'sp:S1');
   assert.equal(page.$$('.mapcard').length, 0, 'OLD is outside the spec filter');
@@ -136,7 +143,7 @@ test('the filter card filters by state, by plan and by spec, and each filter cle
   assert.equal(page.$$('.chip.filt').length, 2);
   page.$('.pop [data-clear]').click();
   assert.equal(page.$$('.chip.filt').length, 0);
-  assert.equal(page.$$('.blk').length, all);
+  assert.equal(taskBlks(page).length, all);
 });
 
 test('a plan filter keeps only that plan and the state filter hides collapsed specs that are not landed', async () => {
@@ -145,19 +152,23 @@ test('a plan filter keeps only that plan and the state filter hides collapsed sp
   check(page, 'st:blocked');
   assert.equal(page.$$('.mapcard').length, 0);
   check(page, 'st:done');
-  assert.equal(page.$$('.mapcard').length, 1);
+  assert.deepEqual(ids(page, '.mapcard'), ['FIN']);
   assert.ok(ids(page, '.blk').includes('S1-P1-landed'));
 });
 
-test('an archived spec collapses as a landed spec, and a click or Enter opens and closes it', async () => {
+test('a finished spec folds into a card drawn with its own state icon and tint', async () => {
   const page = await mapPage('full');
-  const card = () => page.$('.mapcard');
-  assert.equal(card().getAttribute('data-id'), 'OLD');
+  const cardOf = (id) => page.$(`.mapcard[data-id="${id}"]`);
+  assert.ok(cardOf('FIN').className.includes('tint-done'));
+  assert.equal(cardOf('FIN').querySelector('.ic').getAttribute('aria-label'), 'Done');
+  assert.ok(cardOf('OLD').className.includes('tint-abandoned'));
+  assert.equal(cardOf('OLD').querySelector('.ic').getAttribute('aria-label'), 'Abandoned');
+  assert.equal(page.$$('.mapcard').length, 2);
+  const card = () => page.$('.mapcard[data-id="OLD"]');
   assert.equal(card().getAttribute('aria-expanded'), 'false');
-  assert.ok(card().className.includes('tint-done'));
   assert.equal(page.$$('.mapspec[data-id="OLD"]').length, 0);
   card().click();
-  assert.equal(page.$$('.mapcard').length, 0);
+  assert.equal(page.$$('.mapcard').length, 1);
   const head = page.$('.mapspec[data-id="OLD"]');
   assert.equal(head.getAttribute('aria-expanded'), 'true');
   assert.equal(page.document.activeElement, head, 'focus stays on the control that was toggled');
@@ -166,7 +177,7 @@ test('an archived spec collapses as a landed spec, and a click or Enter opens an
   assert.equal(down.defaultPrevented, true);
   assert.equal(card().getAttribute('data-id'), 'OLD');
   key(card(), 'Enter');
-  assert.equal(page.$$('.mapcard').length, 0);
+  assert.equal(page.$$('.mapcard').length, 1);
   assert.ok(page.$('.mapspec[data-id="OLD"]'));
 });
 
@@ -258,7 +269,7 @@ test('chips that do not fit give way to +N, and a chip in its card removes its f
 test('the map holds no text but node data and the prototype labels', async () => {
   const page = await mapPage('full');
   const { nodes, meta } = seeded('full').estate;
-  const known = new Set(['Plans', 'Tasks', `now ${meta.wave}`]);
+  const known = new Set(['Plans', 'Tasks', 'REVIEW', 'FIX', 'INVESTIGATE', `now ${meta.wave}`]);
   Object.values(nodes).forEach((n) => known.add(n.id).add(n.parent ? n.id.slice(n.parent.length + 1) : n.id));
   const words = page.$$('#map .mono, .toolbar button').map((e) => e.textContent.trim()).filter(Boolean);
   assert.ok(words.length > 20);
@@ -269,7 +280,7 @@ test('only Enter acts on a key press', async () => {
   const page = await mapPage('full');
   const down = key(page.$('.mapcard'), 'a');
   assert.equal(down.defaultPrevented, false);
-  assert.equal(page.$$('.mapcard').length, 1);
+  assert.equal(page.$$('.mapcard').length, 2);
 });
 
 test('rows alternate their fill and the current wave is selected', async () => {
@@ -284,7 +295,7 @@ test('rows alternate their fill and the current wave is selected', async () => {
 
 test('a plan without a landing wave is one row tall and draws no landing line', async () => {
   const page = await mapPage('full');
-  page.run(`${JSON.stringify(PLANS)}.forEach((id) => { delete store.estate.nodes[id].merge; }); MAP.depth = 'plans'; draw()`);
+  page.run(`${JSON.stringify(PLANS)}.forEach((id) => { delete store.estate.nodes[id].merge; }); Object.values(store.estate.nodes).forEach((n) => { n.sched = n.sched.filter((x) => x[1] !== 'merge' || n.kind === 'task'); delete n.merge; }); MAP.depth = 'plans'; draw()`);
   assert.equal(page.$$('.mapmerge').length, 0);
   assert.equal(px(page.$('.blk[data-id="S1-P1"]'), 'height'), 20);
 });
@@ -298,4 +309,27 @@ test('a removal click in a chip list answers only on the map', async () => {
   page.document.body.appendChild(host);
   host.querySelector('button').click();
   assert.equal(page.run(`MAP.f['st:ready']`), true);
+});
+
+test('an expanded spec draws every exited task its collapsed card counted under the state filter', async () => {
+  const page = await mapPage('full');
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred');
+  page.$('.mapcard[data-id="FIN"]').click();
+  assert.deepEqual(ids(page, '.blk'), ['FIN-P-d']);
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred', false);
+  check(page, 'st:superseded');
+  assert.deepEqual(ids(page, '.blk'), ['FIN-P-s']);
+});
+
+test('a state filter on Deferred keeps the folded spec holding a deferred task, and a plan column shows on its own state', async () => {
+  const page = await mapPage('full');
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred');
+  assert.deepEqual(ids(page, '.mapcard'), ['FIN']);
+  check(page, 'st:deferred', false);
+  check(page, 'st:running');
+  assert.ok(ids(page, '.mapplan').includes('S1-P3'));
+  assert.deepEqual(ids(page, '.blk').filter((id) => id.startsWith('S1-P3')), []);
 });

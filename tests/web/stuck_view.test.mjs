@@ -52,7 +52,7 @@ test('no wave is printed for a node in a wait cycle in the panel or the stats ta
     await waitFor(() => page.eval(`document.querySelector('.facts .k')?.textContent === 'Progress'`), 'the plan panel');
     const fact = await page.eval(`(() => { const ks = [...document.querySelectorAll('.facts .k')]; return ks.find((k) => k.textContent === 'Waves').nextElementSibling.textContent.trim(); })()`);
     assert.equal(fact, '1', 'the plan reads the waves of its tasks that have one');
-    const waves = JSON.parse(await page.eval(`(() => { const d = document.createElement('div'); d.innerHTML = stSpecTable(store.estate, { rs: [], lead: [] }); return JSON.stringify([...d.querySelectorAll('tr.click')].map((r) => r.lastElementChild.textContent)); })()`));
+    const waves = JSON.parse(await page.eval(`(() => { const d = document.createElement('div'); d.innerHTML = stSpecTable(store.estate, { rs: [], wall: [] }); return JSON.stringify([...d.querySelectorAll('tr.click')].map((r) => r.lastElementChild.textContent)); })()`));
     const total = await page.eval(`store.estate.meta.total`);
     assert.ok(waves.length > 0 && waves.every((w) => !w.split('–').includes(String(total + 1))));
     assert.deepEqual(page.errors, []);

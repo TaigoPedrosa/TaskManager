@@ -358,3 +358,12 @@ def reset(c: Cycle, to: Status, outcome: Outcome | None) -> Cycle:
         outcome=outcome,
         fix_for=outcome if to == Status.FIXED else None,
     )
+
+
+def grant_investigation(c: Cycle, children_all_completed: bool) -> Cycle:
+    """A FAILED cycle owing one investigate step whose completion resumes where a reopen
+    would put the node."""
+    if c.status != Status.FAILED:
+        raise LifecycleError(f"only a FAILED node is investigated; this node is {c.status}")
+    reopened = reopen(c, children_all_completed)
+    return replace(reopened, status=Status.FAILED, claimed_from=None, resume_at=reopened.status)

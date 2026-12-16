@@ -117,3 +117,15 @@ test("the task's relations tag the decision that holds only its merge", async ()
     await page.close();
   }
 });
+
+test('the export labels an abandoned spec Abandoned and a merged one Done in Specs', async () => {
+  const page = await openPage({ html, path: '/#/specs' });
+  try {
+    await waitFor(() => page.eval(`document.querySelector('.trow[data-id="OLD"]') !== null`), 'the specs rows');
+    const label = (id) => page.eval(`document.querySelector('.trow[data-id="${id}"] .ic').getAttribute('aria-label')`);
+    assert.equal(await label('OLD'), 'Abandoned');
+    assert.equal(await label('FIN'), 'Done');
+  } finally {
+    await page.close();
+  }
+});

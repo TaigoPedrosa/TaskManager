@@ -2,7 +2,6 @@ import gc
 import importlib.util
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -97,9 +96,47 @@ def test_the_full_variant_holds_the_records_a_node_can_carry(full: dict[str, Any
     assert bodies["S1-P1-ready"]["node"]["frontmatter"]["attachments"]
     assert bodies["S1-P1-ready"]["verifications"][0]["last"]["passed"] is True
     assert nodes["S1-P1-ready"]["verify_failing"] == 0
-    assert nodes["OLD"]["archived"] is True
+    assert nodes["OLD"]["status"] == "ABANDONED"
     assert runs(full, node="OLD-P-t")
     assert bodies["OLD"]["node"]["id"] == "OLD"
+
+
+def test_the_full_variant_holds_a_finished_spec_with_a_merged_a_deferred_and_a_superseded_task(
+    full: dict[str, Any],
+) -> None:
+    nodes = full["estate"]["nodes"]
+
+    assert {n: nodes[n]["status"] for n in ("FIN", "FIN-P", "FIN-P-t")} == {
+        "FIN": "DONE",
+        "FIN-P": "DONE",
+        "FIN-P-t": "DONE",
+    }
+    assert nodes["FIN-P-d"]["status"] == "DEFERRED"
+    assert nodes["FIN-P-s"]["status"] == "SUPERSEDED"
+    assert full["bodies"]["FIN-P-s"]["node"]["superseded_by"]["id"] == "FIN-P-t"
+    assert all(nodes[n]["status"] == "ABANDONED" for n in ("OLD", "OLD-P", "OLD-P-t"))
+    assert full["estate"]["meta"]["specs"] == ["S1", "S2", "OLD", "FIN"]
+
+
+def test_the_full_seed_holds_a_plan_reviewed_twice_with_a_fix_between(
+    full: dict[str, Any],
+) -> None:
+    held = [(r["step"], r["round"], r["outcome"]) for r in runs(full, node="S2-Q")]
+
+    assert held == [
+        ("review", 1, "reject"),
+        ("fix", 1, "complete"),
+        ("review", 2, "approve"),
+        ("merge", 1, "merged"),
+    ]
+    assert [(step, state) for _, step, state in full["estate"]["nodes"]["S2-Q"]["sched"]] == [
+        ("review", "done"),
+        ("fix", "done"),
+        ("review", "done"),
+        ("merge", "done"),
+    ]
+    live = [r for r in runs(full, node="S2") if r["outcome"] == "running"]
+    assert [r["step"] for r in live] == ["review"]
 
 
 def test_the_full_variant_reads_every_event_from_one_unbounded_window(full: dict[str, Any]) -> None:
@@ -169,16 +206,8 @@ def test_the_overflow_variant_holds_long_columns_long_dependencies_and_a_long_co
     assert max(len(d["context"]) for d in overflow["estate"]["decisions"]) > 2000
 
 
-def test_the_overflow_variant_holds_more_landed_tasks_than_the_lead_list_shows(
-    overflow: dict[str, Any],
-) -> None:
-    landed = {
-        r["node"]
-        for r in overflow["estate"]["runs"]
-        if r["step"] == "merge" and r["outcome"] == "merged"
-    }
-
-    assert len(landed) >= 22
+def test_the_overflow_variant_holds_no_run(overflow: dict[str, Any]) -> None:
+    assert overflow["estate"]["runs"] == []
 
 
 def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
@@ -203,11 +232,17 @@ def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
     assert list(scratch.glob("tm-seed-*")) == []
 
 
-def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
+def test_seeded_reads_the_variant_when_the_cache_path_is_relative(
+    built: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = SEEDED.parents[2]
+    monkeypatch.setenv("TM_SEED_CACHE", os.path.relpath(built, repo))
+    seed_json = variant_dir("empty", built) / "seed.json"
+    before = seed_json.stat().st_mtime_ns
+    entries = sorted(built.rglob("*"))
     script = (
         f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
-        "const a = seeded('empty'); const b = seeded('empty');"
-        "console.log(JSON.stringify([a === b, Object.keys(a)]));"
+        "console.log(JSON.stringify(Object.keys(seeded('empty'))));"
     )
     out = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -217,29 +252,9 @@ def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
         cwd=tmp_path,
     )
 
-    assert json.loads(out.stdout) == [True, ["estate", "events", "bodies"]]
-
-
-def test_seeded_reads_the_variant_when_the_cache_path_is_relative(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TM_SEED_CACHE", f".gate/seeds-{tmp_path.name}")
-    script = (
-        f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
-        "console.log(JSON.stringify(Object.keys(seeded('empty'))));"
-    )
-    try:
-        out = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            check=True,
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-        )
-    finally:
-        shutil.rmtree(SEEDED.parents[2] / ".gate" / f"seeds-{tmp_path.name}", ignore_errors=True)
-
     assert json.loads(out.stdout) == ["estate", "events", "bodies"]
+    assert seed_json.stat().st_mtime_ns == before
+    assert sorted(built.rglob("*")) == entries
 
 
 def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_them(
@@ -251,7 +266,7 @@ def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_th
     tm("config", "set", "lease_ttl", "3600")
     nodes = full["estate"]["nodes"]
 
-    live = {i: n for i, n in nodes.items() if not n["archived"]}
+    live = {i: n for i, n in nodes.items() if not i.startswith("OLD")}
     assert len(live) > 10
     for node_id, node in live.items():
         got = json.loads(tm("task", "get", node_id, "--json").stdout)

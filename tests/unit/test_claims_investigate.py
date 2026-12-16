@@ -80,7 +80,9 @@ def test_a_failed_move_with_no_step_owed_opens_the_failed_decision(tmp_path: Pat
     fail(claims, "T2")
 
     (decision,) = decisions(claims, "T2")
-    assert stored(claims, decision).title == "T2 failed: abandon, or reopen?"
+    assert (
+        stored(claims, decision).title == "T2 failed: investigate, or reopen with your own answer?"
+    )
 
 
 def test_an_investigation_released_bare_opens_the_failed_decision(tmp_path: Path) -> None:

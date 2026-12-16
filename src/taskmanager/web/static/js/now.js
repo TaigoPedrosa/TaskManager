@@ -1,12 +1,14 @@
 // The Now view: the stage board with Waiting on you, and Ahead below it.
 // Scroll offsets and Ahead's size live here because a redraw replaces every node.
-const NW = { left: 0, tops: {}, aheadH: null, aheadCol: false, rowOpen: {}, shifted: null };
+const NW = { left: 0, tops: {}, aheadH: null, aheadCol: false, rowOpen: {}, shifted: null, pushed: 0 };
 const NW_COLS = [['waiting', 'Waiting on you'], ['implement', 'Implement'], ['review', 'Review'], ['fix', 'Fix'], ['merge', 'Merge'], ['done', 'Done']];
 const NW_NEAR_WAVES = 6;
 const NW_DONE_MS = 86400000;
 const NW_GAP = 8;
 const NW_ROW_GAP = 6;
 const NW_PANEL_DEFAULT = 640;
+const NW_CLEAR_GAP = 16;
+const NW_PUSH_GAP = 12;
 
 function nwStateOf(t, E) {
   return t.kind === 'task' ? taskState(t, E) : ownState(t, E) || (nodeState(t, E) === 'done' ? 'done' : '');
@@ -14,12 +16,17 @@ function nwStateOf(t, E) {
 
 // The "Waiting on you" column and the tab icon's dot read this one set.
 function waitingItems(E = store.estate) {
-  const items = E.decisions.filter((d) => d.state === 'open').map((d) => ({ dec: d }));
+  const open = E.decisions.filter((d) => d.state === 'open');
+  const folded = new Set();
+  const nodes = [];
   for (const t of Object.values(E.nodes)) {
     const s = nwStateOf(t, E);
-    if (s === 'held' || s === 'failed') items.push({ t, st: s });
+    if (s !== 'held' && s !== 'failed') continue;
+    const ans = s === 'failed' ? open.find((d) => d.subject === t.id && d.holds.includes(t.id)) : undefined;
+    if (ans) folded.add(ans.id);
+    nodes.push({ t, st: s, ans });
   }
-  return items;
+  return [...open.filter((d) => !folded.has(d.id)).map((d) => ({ dec: d })), ...nodes];
 }
 
 function nwBoard(E) {
@@ -61,7 +68,7 @@ function nwCard(x, col, E, now) {
     l3 = `<span class="mono sec">lease silent</span><span class="grow"></span><button class="btn sm heldb" data-now="takeback" data-id="${esc(t.id)}">Take back</button>`;
   } else if (x.st === 'failed') {
     time = last ? pnDur(now - (last.e ?? last.s)) : '';
-    l3 = '<span class="mono sec">merge failed</span>';
+    l3 = `<span class="mono sec">merge failed</span>${x.ans ? `<span class="grow"></span><button class="btn sm needs" ${act(x.ans.id)}>Answer</button>` : ''}`;
   } else if (x.st === 'done') {
     time = pnT(x.at);
     l3 = `<span class="mono sec trunc">${esc(specOf(t.id, E))}</span>`;
@@ -111,9 +118,9 @@ function nwAheadHeight() {
   return NW.aheadCol ? 40 : NW.aheadH ?? Math.round((window.innerHeight - 48) * 0.36);
 }
 
-function nwPanelLeft() {
+function nwPanelWidth() {
   const w = typeof getComputedStyle === 'function' ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pw')) : NaN;
-  return window.innerWidth - Math.min(w || NW_PANEL_DEFAULT, window.innerWidth);
+  return Math.min(w || NW_PANEL_DEFAULT, window.innerWidth);
 }
 
 // The fade over a column counts the cards whose bottom edge is below the fold; each height carries
@@ -187,7 +194,7 @@ function renderNow(root) {
       ? `<button class="iconbtn${store.notify ? ' on' : ''}" data-now="notify" aria-label="Browser notifications" aria-pressed="${store.notify}" data-tip="${store.notify ? 'notifications on' : 'notify me'}">${I(store.notify ? 'bell-ring' : 'bell')}</button>` : ''}</div>
     <div class="colbody">${c[k].map((x) => nwCard(x, k, E, now)).join('')}</div><div class="colfade off" aria-hidden="true"><span class="chip more"></span></div></section>`).join('');
   const rows = ah.rows.map((r) => `<div class="wrow"><span class="wl">${r.lab}</span><div class="chips${NW.rowOpen[r.key] ? ' open' : ''}" data-row="${r.key}">${r.items.map((x) => nwChip(x, E)).join('')}</div></div>`).join('');
-  root.innerHTML = `<div id="now"><div id="board"><div id="cols">${cols}</div>${route.item ? '<div class="push"></div>' : ''}</div>
+  root.innerHTML = `<div id="now"${route.item ? ' class="pushed"' : ''}><div id="board">${route.item ? '<div class="push"></div>' : ''}<div id="cols">${cols}</div></div>
     <div id="split" role="separator" aria-orientation="horizontal" aria-label="Resize Ahead" tabindex="0"><span class="grip">${I('grip-horizontal', 's12')}</span></div>
     <section id="ahead" aria-label="Ahead" style="height:${nwAheadHeight()}px"><div class="hd">${I('lock')}<span>Ahead</span>${ah.count ? `<span class="n">${ah.count}</span>` : ''}<span class="grow"></span>
       <button class="iconbtn" data-now="aheadcol" aria-label="${NW.aheadCol ? 'Expand' : 'Collapse'} Ahead" aria-expanded="${!NW.aheadCol}">${I(NW.aheadCol ? 'chevron-up' : 'chevron-down')}</button></div>
@@ -203,6 +210,10 @@ function renderNow(root) {
   root.querySelectorAll('.wrow .chips:not(.open)').forEach(nwFitRow);
   nwSplit(root);
 
+  // The spacer leads the columns while the panel is open, so the scroll moves by its width and the columns keep their place.
+  const pushed = route.item ? nwPanelWidth() + NW_PUSH_GAP : 0;
+  NW.left = Math.max(0, NW.left + pushed - NW.pushed);
+  NW.pushed = pushed;
   board.scrollLeft = NW.left;
   if (route.item === NW.shifted) return;
   NW.shifted = route.item || null;
@@ -214,10 +225,21 @@ function renderNow(root) {
   if (cr.bottom > br.bottom) body.scrollTop += cr.bottom - br.bottom;
   else if (cr.top < br.top) body.scrollTop -= br.top - cr.top;
   NW.tops[body.closest('.col').dataset.col] = body.scrollTop;
-  board.scrollLeft += panelShift(card.closest('.col').getBoundingClientRect(), nwPanelLeft());
+  const clear = nwPanelWidth() + NW_CLEAR_GAP - card.closest('.col').getBoundingClientRect().left;
+  if (clear > 0) board.scrollLeft = Math.max(0, board.scrollLeft - clear);
   // The scroll event is async and a second redraw can come before it: record the offset now.
   NW.left = board.scrollLeft;
 }
+
+// The spacer follows --pw by CSS alone, so a resize moves the scroll by the same delta and keeps NW.pushed in step for the next redraw.
+window.addEventListener('panelwidth', () => {
+  const board = document.getElementById('board');
+  if (!board || !document.getElementById('now')?.classList.contains('pushed')) return;
+  const pushed = nwPanelWidth() + NW_PUSH_GAP;
+  board.scrollLeft = Math.max(0, board.scrollLeft + pushed - NW.pushed);
+  NW.left = board.scrollLeft;
+  NW.pushed = pushed;
+});
 
 // Scroll does not bubble; the capture listener keeps the offsets a redraw would reset.
 document.addEventListener(
@@ -265,18 +287,19 @@ const NW_CSS = `
 #now{display:flex;flex-direction:column;height:100%}
 #board{flex:1;min-height:120px;display:flex;padding:16px 32px 12px;overflow-x:auto}
 #cols{display:flex;gap:12px;flex:none;width:calc(100cqw - 64px);min-width:1092px}
-#board .push{flex:none;width:var(--pw)}
+#board .push{flex:none;width:var(--pw);margin-right:12px}
+#now.pushed #ahead .hd,#now.pushed #ahead .bd{padding-left:calc(var(--pw) + 44px)}
 .col{position:relative;flex:1 1 0;min-width:160px;display:flex;flex-direction:column;min-height:0;gap:8px}
 .col[data-col=waiting]{flex-grow:1.4;min-width:220px;margin-right:12px}
 .col[data-col=waiting]::after{content:"";position:absolute;top:0;bottom:0;right:-12px;width:1px;background:var(--border)}
-.colhead{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border:1px solid var(--border);border-radius:6px;font-weight:500;flex:none}
+.colhead{display:flex;align-items:center;gap:8px;height:36px;padding:0 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font-weight:500;flex:none}
 .colhead .n{font:500 12px JBM,monospace;color:var(--sec)}
 .colhead.needs{background:var(--needs-bg);border-color:var(--needs-bd);color:var(--needs)}
 .colhead.needs .n{color:var(--needs)}
 .colhead .grow,.card .l3 .grow,#ahead .hd .grow{flex:1}
 .colbody{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;gap:8px}
 .colbody::-webkit-scrollbar{display:none}
-.colfade{position:absolute;left:0;right:0;bottom:0;height:64px;background:linear-gradient(transparent,var(--bg) 70%);display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;pointer-events:none;transition:opacity .15s}
+.colfade{position:absolute;left:0;right:0;bottom:0;height:64px;background:linear-gradient(rgba(241,243,245,0),var(--canvas) 70%);display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;pointer-events:none;transition:opacity .15s}
 .colfade.off{opacity:0}
 .card{min-width:0;overflow:hidden;border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg);display:flex;flex-direction:column;gap:4px;cursor:pointer;flex:none;height:118px}
 .card:hover{border-color:var(--grey)}
@@ -291,7 +314,7 @@ const NW_CSS = `
 #split .grip{position:relative;opacity:0;color:var(--sec);background:var(--bg);border:1px solid var(--border);border-radius:4px;height:14px;width:28px;display:grid;place-items:center}
 #split:hover .grip,#split.drag .grip,#split:focus-visible .grip{opacity:1}
 #split:hover::before,#split.drag::before{background:var(--blue)}
-#ahead{flex:none;display:flex;flex-direction:column;min-height:40px;overflow:hidden}
+#ahead{flex:none;display:flex;flex-direction:column;min-height:40px;overflow:hidden;background:var(--bg);border-top:1px solid var(--border)}
 #ahead .hd{display:flex;align-items:center;gap:8px;height:40px;padding:0 24px 0 32px;flex:none;font-weight:500}
 #ahead .hd .n{font:500 12px JBM,monospace;color:var(--sec)}
 #ahead .bd{overflow:auto;padding:0 32px 16px}

@@ -5,6 +5,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,9 +23,10 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine import selection
 from taskmanager.engine import simulate as simulate_module
+from taskmanager.engine import snapshot as snapshot_module
 from taskmanager.engine.config import ModelsConfig
 from taskmanager.engine.simulate import Wave, WaveEntry, simulate
-from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.engine.snapshot import SnapshotBuilder, lock_index
 from taskmanager.engine.stepgraph import Snapshot
 
 
@@ -417,3 +419,81 @@ def test_a_grandparent_is_re_derived_after_a_deeper_changed_node_moves_its_sibli
 
     assert nodes["P2"].status == Status.DONE
     assert nodes["S"].status == Status.DONE
+
+
+def advanced_snapshots(monkeypatch: pytest.MonkeyPatch) -> list[Snapshot]:
+    """The snapshot each `_advance` returns, in order, as `simulate` goes on to read it."""
+    seen: list[Snapshot] = []
+    real = simulate_module._advance
+
+    def record(*args: Any) -> Any:
+        result = real(*args)
+        seen.append(result[0])
+        return result
+
+    monkeypatch.setattr(simulate_module, "_advance", record)
+    return seen
+
+
+def fresh_index(snap: Snapshot) -> Any:
+    return lock_index(
+        Snapshot(nodes=snap.nodes, edges=snap.edges, data=snap.graph_data(), config=snap.config)
+    )
+
+
+@pytest.mark.parametrize("variant", ["full", "overflow"])
+def test_every_simulated_wave_reads_the_lock_index_a_fresh_build_gives(
+    seeded_estate: Callable[[str], Path], monkeypatch: pytest.MonkeyPatch, variant: str
+) -> None:
+    root = seeded_estate(variant)
+    with DatabaseManager(root / ".taskmanager") as db:
+        builder = SnapshotBuilder(NodeRepository(db), RuntimeRepository(db), JobRepository(db))
+        snap = builder.build()
+    lock_index(snap)
+    seen = advanced_snapshots(monkeypatch)
+
+    simulate(snap, depth=8, size=10, max_strong=10, specs=None)
+
+    assert seen
+    for wave, after in enumerate(seen, start=1):
+        assert lock_index(after) == fresh_index(after), f"wave {wave}"
+
+
+def test_a_simulation_builds_one_lock_index(world: Estate, monkeypatch: pytest.MonkeyPatch) -> None:
+    world.add("T1", frontmatter={"declared_files": ["api/a.py"]})
+    for n in range(2, 6):
+        world.add(f"T{n}", depends=(f"T{n - 1}",), frontmatter={"declared_files": [f"api/f{n}.py"]})
+    builds: list[Snapshot] = []
+
+    def counted(snap: Snapshot) -> Any:
+        if snap._lock_sets is None:
+            builds.append(snap)
+        return lock_index(snap)
+
+    monkeypatch.setattr(snapshot_module, "lock_index", counted)
+
+    waves = simulate(world.snap(), depth=5, size=10, max_strong=10, specs=None)
+
+    assert len(waves) == 5
+    assert len(builds) == 1
+
+
+def test_a_wave_that_rolls_a_container_into_deferred_builds_the_next_index_afresh(
+    world: Estate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.add("P", NodeKind.PLAN)
+    world.add("C", NodeKind.PLAN, parent="P", frontmatter={"declared_files": ["api/c.py"]})
+    world.add("D1", NodeKind.PLAN, parent="C", status=Status.DEFERRED)
+    world.add("D2", NodeKind.PLAN, parent="C", status=Status.DEFERRED)
+    world.add("T", parent="D1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
+    snap = world.snap()
+    before = lock_index(snap)[0]
+    assert before["C"]
+    assert before["P"] == before["C"]
+    seen = advanced_snapshots(monkeypatch)
+
+    simulate(snap, depth=1, size=10, max_strong=10, specs=None)
+
+    (after,) = seen
+    assert after.nodes["C"].status == Status.DEFERRED
+    assert lock_index(after)[0]["P"] == frozenset()

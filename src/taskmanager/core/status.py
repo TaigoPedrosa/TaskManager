@@ -146,6 +146,9 @@ class DecisionEffect(StrEnum):
     DEFER = "defer"
     REOPEN = "reopen"
     DROP_EDGE = "drop_edge"
+    DEFER_WITH_DEPENDENTS = "defer_with_dependents"
+    ABANDON_WITH_DEPENDENTS = "abandon_with_dependents"
+    INVESTIGATE = "investigate"
 
 
 class Severity(StrEnum):

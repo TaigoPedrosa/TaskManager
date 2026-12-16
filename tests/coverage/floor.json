@@ -3301,6 +3301,23 @@
    "branches": 1.0,
    "functions": {}
   },
+  "taskmanager.core.failed_decision": {
+   "branches": 1.0,
+   "functions": {
+    "failed_question": [
+     "tests/integration/test_investigate_flow.py",
+     "tests/unit/test_claims.py",
+     "tests/unit/test_claims_investigate.py",
+     "tests/unit/test_decision_effects.py",
+     "tests/unit/test_failed_decision_investigates.py",
+     "tests/unit/test_investigation_change.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_nodes_never_lost.py",
+     "tests/unit/test_state_migration_23.py",
+     "tests/unit/test_state_step_failed_decision_investigates.py"
+    ]
+   }
+  },
   "taskmanager.core.lifecycle": {
    "branches": 0.9889,
    "functions": {
@@ -14602,6 +14619,28 @@
      "tests/unit/test_state_migration_12.py",
      "tests/unit/test_state_migration_9.py",
      "tests/unit/test_state_registry.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0006_effects_take_dependents": {
+   "branches": 1.0,
+   "functions": {
+    "apply": [
+     "tests/unit/test_state_step_effects_take_dependents.py"
+    ]
+   }
+  },
+  "taskmanager.db.state_steps.0007_failed_decision_investigates": {
+   "branches": 1.0,
+   "functions": {
+    "apply": [
+     "tests/integration/test_investigate_flow.py",
+     "tests/unit/test_claims_investigate.py",
+     "tests/unit/test_decision_effects.py",
+     "tests/unit/test_investigation_change.py",
+     "tests/unit/test_landing_block.py",
+     "tests/unit/test_state_migration_11.py",
+     "tests/unit/test_state_step_failed_decision_investigates.py"
     ]
    }
   },
@@ -29843,6 +29882,28 @@
     ]
    }
   },
+  "taskmanager.engine.operations.config": {
+   "branches": 1.0,
+   "functions": {
+    "_mapping": [
+     "tests/unit/test_config_operation.py",
+     "tests/unit/test_web_settings.py"
+    ],
+    "editable_keys": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "set_config": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "unset_config": [
+     "tests/unit/test_config_operation.py"
+    ],
+    "web_editable": [
+     "tests/unit/test_config_operation.py",
+     "tests/unit/test_web_settings.py"
+    ]
+   }
+  },
   "taskmanager.engine.operations.core": {
    "branches": 0.7285,
    "functions": {
@@ -45074,6 +45135,17 @@
      "tests/integration/test_web_security.py",
      "tests/integration/test_web_ws_seam.py",
      "tests/unit/test_estate.py"
+    ]
+   }
+  },
+  "taskmanager.web.settings": {
+   "branches": 1.0,
+   "functions": {
+    "config_hash": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "settings_document": [
+     "tests/unit/test_web_settings.py"
     ]
    }
   },

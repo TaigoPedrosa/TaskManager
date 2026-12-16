@@ -58,17 +58,16 @@ test('tlTiles buckets exclude a node\'s landing phases', () => {
   want.forEach((v, i) => assert.ok(Math.abs(heights[i] - (v / top) * 100) < 0.01, `bucket ${i}: ${heights[i]} against ${(v / top) * 100}`));
 });
 
-test('lands counts a spec landing, and lead holds a spec entry whose first segment is tasks', () => {
+test('lands counts a spec landing, and wall holds a spec entry whose first segment is tasks', () => {
   const { page, now } = open(landingEstate());
-  const out = JSON.parse(page.run(`JSON.stringify((() => { const F = figures({ from: ${now - 40 * H}, to: ${now} }); return { lands: F.lands.map((r) => [r.node, store.estate.nodes[r.node].kind]), lead: F.lead.map((x) => ({ id: x.id, kind: x.kind, v: x.v, first: x.segs[0][0], segs: x.segs })), med: ['task', 'plan', 'spec'].map((k) => F.medOf(k)) }; })())`));
+  const out = JSON.parse(page.run(`JSON.stringify((() => { const F = figures({ from: ${now - 40 * H}, to: ${now} }); return { lands: F.lands.map((r) => [r.node, store.estate.nodes[r.node].kind]), wall: F.wall.map((x) => ({ id: x.id, kind: x.kind, v: x.v, first: x.segs[0][0], segs: x.segs })) }; })())`));
   assert.ok(out.lands.some(([, kind]) => kind === 'spec'), 'a spec landing is counted');
   assert.ok(out.lands.some(([, kind]) => kind === 'plan'), 'a plan landing is counted');
-  const spec = out.lead.find((x) => x.kind === 'spec');
-  assert.ok(spec, 'lead holds a spec entry');
+  const spec = out.wall.find((x) => x.kind === 'spec');
+  assert.ok(spec, 'wall holds a spec entry');
   assert.equal(spec.first, 'tasks');
   assert.ok(spec.segs.every(([, ms]) => ms >= 0));
-  assert.ok(out.lead.find((x) => x.kind === 'task'));
-  assert.equal(out.med[2], spec.v);
+  assert.ok(out.wall.find((x) => x.kind === 'task'));
 });
 
 test('landEnded\'s denominator excludes a parked landing that landParked counts', () => {

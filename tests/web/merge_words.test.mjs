@@ -50,7 +50,7 @@ test('the Timeline row and the Stats labels say Merges and Merged', async () => 
   await closing(stats, async () => {
     const labels = await texts(stats, '.tile .tl');
     assert.ok(labels.includes('Merged') && labels.includes('Merges') && labels.includes('Merge time'), labels.join());
-    assert.ok((await texts(stats, '.chart h3')).includes('Merged per day'));
+    assert.ok((await texts(stats, '.chart h3')).some((t) => t.startsWith('Merged')));
   });
 });
 

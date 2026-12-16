@@ -11,6 +11,7 @@ from typing import NamedTuple
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Finding, Job, Node
 from taskmanager.core.status import (
+    EXITS,
     IN_STEP,
     DecisionEffect,
     DecisionStatus,
@@ -29,8 +30,18 @@ from taskmanager.engine.claims.core import LIVE_JOBS, ClaimsCore, _log, _stop_pr
 from taskmanager.engine.claims.findings import filed_tips
 from taskmanager.engine.config import DEFAULT_BRANCH
 from taskmanager.engine.cuts import CutOwner
-from taskmanager.engine.decisions import chosen_effect, open_failed_decision, read_decision
-from taskmanager.engine.decisions.failed import last_failed_decision
+from taskmanager.engine.decisions import (
+    chosen_effect,
+    open_failed_decision,
+    read_decision,
+    withdraw_moot_stranded,
+)
+from taskmanager.engine.decisions.failed import (
+    is_stranded,
+    last_owner_decision,
+    open_stranded_decision,
+    stranded_dependents,
+)
 from taskmanager.engine.gates import RED_TARGET
 from taskmanager.engine.operations import OperationError, Operations
 
@@ -127,7 +138,56 @@ class ClaimsSweep(ClaimsCore):
                     _log.warning("sweep left %s where it was: %s", node_id, exc)
         self._escalate_red_targets()
         self._reraise_failed_decisions()
+        self._reraise_stranded_decisions()
         return swept
+
+    def _reraise_stranded_decisions(self) -> None:
+        """Every node still waiting on a set-aside node is blocked by an open decision about it,
+        however the edge or the status came about, and no such decision stays open once its
+        subject is back. A set-aside node under a set-aside ancestor is covered by the ancestor's
+        decision. A refusal is logged and the sweep goes on with the next node."""
+        with self.nodes.transaction():
+            withdraw_moot_stranded(self.ops)
+        about: dict[str, list[Node]] = {}
+        for d in self.nodes.list_nodes(NodeKind.DECISION):
+            if is_stranded(data := read_decision(d)):
+                about.setdefault(str(data.subject), []).append(d)
+        snap = self.ops.snapshots.build()
+        for node in snap.nodes.values():
+            if node.kind == NodeKind.DECISION or node.status not in (
+                Status.DEFERRED,
+                Status.ABANDONED,
+            ):
+                continue
+            ancestor = node.parent
+            while ancestor is not None and snap.nodes[ancestor].status not in EXITS:
+                ancestor = snap.nodes[ancestor].parent
+            if ancestor is not None:
+                continue
+            decisions = about.get(node.id, [])
+            blocked = {
+                b
+                for d in decisions
+                if d.status == DecisionStatus.OPEN
+                for b in self.nodes.get_blocked_by(d.id)
+            }
+            waiting = [d for d in stranded_dependents(self.ops, node.id) if d not in blocked]
+            if not waiting:
+                continue
+            newest = max(decisions, key=lambda d: (d.created_at, d.id), default=None)
+            answered = None
+            if (
+                newest is not None
+                and newest.status == DecisionStatus.ANSWERED
+                and chosen_effect(read_decision(newest)) == DecisionEffect.NONE
+            ):
+                answered = newest
+            try:
+                open_stranded_decision(
+                    self.ops, node.id, Status(node.status), waiting, answered=answered
+                )
+            except OperationError as exc:
+                _log.warning("no decision about the dependents of %s: %s", node.id, exc)
 
     def _reraise_failed_decisions(self) -> None:
         """A FAILED node the owner holds, whose last failed decision was answered by an option
@@ -146,7 +206,7 @@ class ClaimsSweep(ClaimsCore):
                 if d not in landing
             ):
                 continue
-            last = last_failed_decision(self.ops, node.id)
+            last = last_owner_decision(self.ops, node.id)
             if last is None or last.status != DecisionStatus.ANSWERED:
                 continue
             data = read_decision(last)

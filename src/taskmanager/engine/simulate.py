@@ -20,7 +20,7 @@ from taskmanager.core.enums import CONTAINERS, NodeKind
 from taskmanager.core.lifecycle import Caps, LifecycleError, advance, claim, fix_round
 from taskmanager.core.models import Node
 from taskmanager.core.rollup import rollup
-from taskmanager.core.status import IN_STEP, Action, Event, Status
+from taskmanager.core.status import IN_STEP, SET_ASIDE, Action, Event, Status
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.config import ModelsConfig
@@ -231,6 +231,13 @@ def _advance(
     _roll_up(new_nodes, new_data_nodes, snap, changed)
     new_data = replace(data, nodes=new_data_nodes, leases=new_leases, jobs=new_jobs)
     new_snap = Snapshot(nodes=new_nodes, edges=snap.edges, data=new_data, config=snap.config)
+    # A lock set reads only which descendants are set aside among what a wave can change.
+    if snap._lock_sets is not None and not any(
+        (old.status in SET_ASIDE) != (new_nodes[node_id].status in SET_ASIDE)
+        for node_id, old in snap.nodes.items()
+    ):
+        new_snap._lock_sets = snap._lock_sets
+        new_snap._file_index = snap._file_index
     return new_snap, Wave(entries=entries, held=[*candidate_held, *result.held])
 
 

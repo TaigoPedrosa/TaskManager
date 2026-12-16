@@ -106,7 +106,19 @@ from taskmanager.core.status import (
             ],
         ),
         (ConditionStage, ["claim", "merge"]),
-        (DecisionEffect, ["none", "abandon", "defer", "reopen", "drop_edge"]),
+        (
+            DecisionEffect,
+            [
+                "none",
+                "abandon",
+                "defer",
+                "reopen",
+                "drop_edge",
+                "defer_with_dependents",
+                "abandon_with_dependents",
+                "investigate",
+            ],
+        ),
     ],
 )
 def test_each_vocabulary_holds_exactly_its_stored_values(

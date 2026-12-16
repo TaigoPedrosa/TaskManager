@@ -43,13 +43,22 @@ T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 # Each function a ledger command passes through on its way to a row. A call counts where the file
 # defines that function with a `command` parameter; the parameter's position comes from there.
-_WRITERS = {"_ledger", "_record_ledger", "_advance", "_rewrite", "_set_aside", "_move"}
+_WRITERS = {"_ledger", "_record_ledger", "_advance", "_rewrite", "_set_aside", "_move", "record"}
+# The callback a config operation is handed: it is a parameter there, so no module defines it
+# for the call to find, and its command is always the first argument.
+_CALLBACK_FILE = Path("engine") / "operations" / "config.py"
 # A LedgerEvent built from a stored row is a read, not a write.
 _READERS = {"_row_to_event"}
 # Commands built at run time, as the source spells them, with every value each can take.
 _BUILT = {
     "'finding ' + state.value": {f"finding {s}" for s in FindingState},
     "UNARCHIVE_COMMAND": {UNARCHIVE_COMMAND},
+    "_LEDGER_COMMAND[effect]": {
+        "task abandon",
+        "task defer",
+        "task reopen",
+        "task investigate",
+    },
 }
 
 
@@ -125,6 +134,8 @@ def _written_commands() -> tuple[set[str], list[str]]:
     defined = {path: _positions(tree) for path, tree in trees.items()}
     for path, tree in trees.items():
         positions = _visible_positions(path, tree, defined)
+        if path.relative_to(SRC) == _CALLBACK_FILE:
+            positions = positions | {"record": 0}
         for call, fn in _calls(tree, None):
             name = _name(call)
             if fn in _READERS or (name != "LedgerEvent" and name not in positions):
@@ -276,6 +287,14 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
     ("task_stop", {}, EventType.STEPS, IconState.READY, "Stopped", []),
     ("task reopen", {"to": "READY"}, EventType.STEPS, IconState.READY, "Reopened to READY", []),
     (
+        "task investigate",
+        {"to": "FAILED"},
+        EventType.STEPS,
+        IconState.READY,
+        "Investigation granted",
+        [],
+    ),
+    (
         "task reset",
         {"to": "IMPLEMENTED"},
         EventType.STEPS,
@@ -283,8 +302,8 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Reset to IMPLEMENTED",
         [],
     ),
-    ("task defer", {"to": "DEFERRED"}, EventType.STEPS, IconState.BLOCKED, "Deferred", []),
-    ("task abandon", {"to": "ABANDONED"}, EventType.STEPS, IconState.WITHDRAWN, "Abandoned", []),
+    ("task defer", {"to": "DEFERRED"}, EventType.STEPS, IconState.DEFERRED, "Deferred", []),
+    ("task abandon", {"to": "ABANDONED"}, EventType.STEPS, IconState.ABANDONED, "Abandoned", []),
     (
         "rollup",
         {"to": "IMPLEMENTED"},
@@ -587,7 +606,7 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "task_supersede",
         {"superseded_by": "T9", "transfer_blocks": True},
         EventType.EDITS,
-        IconState.EDIT,
+        IconState.SUPERSEDED,
         "Superseded by `T9`",
         [],
     ),
@@ -653,6 +672,22 @@ def test_each_command_reads_as_its_type_icon_state_title_and_body(
         title,
         body,
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "payload", "state"),
+    [
+        ("task defer", {"to": "DEFERRED"}, IconState.DEFERRED),
+        ("task abandon", {"to": "ABANDONED"}, IconState.ABANDONED),
+        ("task_supersede", {"superseded_by": "T9", "transfer_blocks": True}, IconState.SUPERSEDED),
+        ("rollup", {"to": "ABANDONED"}, IconState.ABANDONED),
+        ("rollup", {"to": "DEFERRED"}, IconState.DEFERRED),
+    ],
+)
+def test_an_event_that_ends_a_node_draws_that_end_state(
+    command: str, payload: dict[str, Any], state: IconState
+) -> None:
+    assert _view(_row(command, "T1", payload))["state"] == state
 
 
 def test_a_custom_answer_reads_without_an_option_name() -> None:

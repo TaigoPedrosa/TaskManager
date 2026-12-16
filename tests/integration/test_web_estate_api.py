@@ -103,8 +103,6 @@ def client(stored: Path, tmp_path: Path) -> Iterator[TestClient]:
 def test_estate_answers_the_document_over_both_stores(client: TestClient) -> None:
     body = client.get("/api/estate").json()
     assert {"LIVE", "OLD"} <= set(body["nodes"])
-    assert body["nodes"]["OLD"]["archived"] is True
-    assert body["nodes"]["LIVE"]["archived"] is False
     assert set(body["meta"]) >= {"estate", "now", "wave", "total", "specs", "hash"}
 
 

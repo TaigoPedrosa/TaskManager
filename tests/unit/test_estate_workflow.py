@@ -313,9 +313,13 @@ def test_an_export_restores_into_a_fresh_root_and_exports_identically(tmp_path: 
     restored = json.loads(
         runner.invoke(app, ["task", "get", "S1-P2-b", "--json", "-C", str(fresh)]).stdout
     )
-    # Deferring a task that others depend on strands those dependents behind a decision
-    # ("drop the edge, defer, or abandon?"), so b now also waits on that decision.
-    assert [d["id"] for d in restored["depends_on"]] == ["S1-P1-a", "decision-D1"]
+    # Deferring a plan's only task strands b behind the task's decision and then the plan's,
+    # which takes the task's over.
+    assert [d["id"] for d in restored["depends_on"]] == [
+        "S1-P1-a",
+        "decision-D1",
+        "decision-D2",
+    ]
     assert json.loads((tmp_path / "e1" / "_config.json").read_text()) == {
         "embeddings": {"provider": "mock"},
         "lease_ttl": 600,

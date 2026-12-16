@@ -121,7 +121,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"False","help":"Stream every batch instead of exiting after one","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"keepalive","nargs":1,"opts":["--keepalive"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":null,"hidden":true,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"_once","nargs":1,"opts":["--once"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":"Ledger id to read past","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"after","nargs":1,"opts":["--after"],"required":false,"secondary":[],"type":"int"}',
-            '{"default":"None","help":"Keeps a cursor and scope","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"session","nargs":1,"opts":["--session"],"required":false,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Keeps a cursor","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"session","nargs":1,"opts":["--session"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Spec to scope to","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":true,"name":"spec","nargs":1,"opts":["--spec"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),

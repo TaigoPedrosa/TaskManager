@@ -7,6 +7,7 @@ from taskmanager.core.enums import (
     NodeKind,
     RelationType,
 )
+from taskmanager.core.failed_decision import failed_question
 from taskmanager.core.models import (
     Node,
     NodeRelation,
@@ -18,7 +19,7 @@ from taskmanager.core.status import (
     DecisionStatus,
     Ruling,
 )
-from taskmanager.db.schema import OWED_ACTOR, OWED_RE
+from taskmanager.db.schema import OWED_ACTOR, OWED_RE, as_current_failed_decision
 from taskmanager.engine.decisions import (
     DecisionAnswer,
     DecisionData,
@@ -330,6 +331,8 @@ class DecisionWrites(OperationsCore):
             data.withdrawn_by = None
             data.withdrawn_at = None
             write_decision(node, data)
+            if as_current_failed_decision(node.frontmatter):
+                node.title = failed_question(node.frontmatter["decision"]["subject"])
             node.status = DecisionStatus.OPEN
             node.updated_at = datetime.now(tz=UTC)
             self.node_repo.save_node(node)

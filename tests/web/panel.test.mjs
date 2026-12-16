@@ -59,17 +59,16 @@ const text = (page, sel) => page.eval(`${q(sel)}?.textContent ?? null`);
 const texts = (page, sel) => page.eval(`[...document.querySelectorAll(${JSON.stringify(sel)})].map((e) => e.textContent.trim())`);
 const route = (page) => page.eval('JSON.stringify(route)').then(JSON.parse);
 
-test('the panel and its backdrop cover Now and Specs, and the backdrop, Escape and the close button each close it', async () => {
+test('the panel and its backdrop cover Now and Specs, and Escape and the close button each close it', async () => {
   for (const view of ['now', 'specs']) {
     const page = await open('full', 'S1-P1-ready', { view });
     try {
-      for (const how of ['backdrop', 'escape', 'close']) {
-        if (how !== 'backdrop') await page.eval("go({ item: 'S1-P1-ready' })");
+      for (const how of ['escape', 'close']) {
+        if (how !== 'escape') await page.eval("go({ item: 'S1-P1-ready' })");
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'block', `${view} backdrop`);
         assert.notEqual(await page.eval(`getComputedStyle(${q('#scrim')}).backgroundColor`), 'rgba(0, 0, 0, 0)');
         assert.equal(await page.eval(`getComputedStyle(${q('#panel')}).display`), 'flex');
-        if (how === 'backdrop') await page.eval(`${q('#scrim')}.click()`);
-        else if (how === 'escape') await page.key('Escape');
+        if (how === 'escape') await page.key('Escape');
         else await page.click('#panel [data-act="close"]');
         assert.equal((await route(page)).item, undefined, `${view} ${how}`);
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'none');
@@ -136,16 +135,16 @@ test('dragging the edge resizes the panel between 420 px and 80 % of the viewpor
     const drag = async (x) => {
       await page.eval(`(() => {
         const g = document.getElementById('pgrab');
-        g.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 800 }));
+        g.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 640 }));
         window.dispatchEvent(new PointerEvent('pointermove', { clientX: ${x} }));
         window.dispatchEvent(new PointerEvent('pointerup', { clientX: ${x} }));
       })()`);
       return page.eval(`document.getElementById('panel').getBoundingClientRect().width`);
     };
     assert.equal(await page.eval(`document.getElementById('panel').getBoundingClientRect().width`), 640);
-    assert.equal(await drag(100), 1152);
-    assert.equal(await drag(1300), 420);
-    assert.equal(await drag(740), 700);
+    assert.equal(await drag(1300), 1152);
+    assert.equal(await drag(100), 420);
+    assert.equal(await drag(700), 700);
     await page.eval(`window.dispatchEvent(new PointerEvent('pointermove', { clientX: 0 }))`);
     assert.equal(await page.eval(`document.getElementById('panel').getBoundingClientRect().width`), 700, 'a move after the drag ended resizes nothing');
   } finally {
@@ -358,7 +357,7 @@ test('a spec and a plan show every section, decisions, notes and attachments in 
 
 test('an event item shows its facts, its body and its node, and a Raw tab with the ledger row', async () => {
   const data = seeded('full');
-  const ev = data.events.events.find((e) => e.cmd === 'finding add');
+  const ev = data.events.events.find((e) => e.cmd === 'finding add' && e.node.startsWith('S1-P1-'));
   const page = await open('full', ev.id);
   try {
     assert.deepEqual(await texts(page, '.facts .k'), ['Time', 'Actor', 'Run', 'Command']);
@@ -729,9 +728,9 @@ test('a redraw keeps the panel scrolled, and another item starts at the top', as
 test('the edge handle resizes with the arrow keys', async () => {
   const page = await open('full', 'S1-P1-ready');
   try {
-    await page.eval(`document.getElementById('pgrab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
-    assert.equal(await page.eval(`document.getElementById('panel').getBoundingClientRect().width`), 664);
     await page.eval(`document.getElementById('pgrab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.equal(await page.eval(`document.getElementById('panel').getBoundingClientRect().width`), 664);
+    await page.eval(`document.getElementById('pgrab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`);
     assert.equal(await page.eval(`document.getElementById('panel').getBoundingClientRect().width`), 640);
   } finally {
     await page.close();
@@ -767,6 +766,45 @@ test('opening a node from a node keeps the tab, and opening a container from a n
     assert.deepEqual(await route(page), { view: 'now', item: 'S1-P1-ready', tab: 'relations' });
     await page.click('#phead .crumbs button[data-id="S1-P1"]');
     assert.deepEqual(await route(page), { view: 'now', item: 'S1-P1' });
+  } finally {
+    await page.close();
+  }
+});
+
+test('the panel heads each item with its state chip above the bare title', async () => {
+  const E = seeded('full').estate.nodes;
+  const want = { OLD: 'Abandoned', 'OLD-P-t': 'Abandoned', FIN: 'Done', 'FIN-P-d': 'Deferred', 'FIN-P-s': 'Superseded', 'S1-P1-implementing': 'Implement' };
+  for (const [id, label] of Object.entries(want)) {
+    const page = await open('full', id);
+    try {
+      assert.equal(await text(page, '.pstate .stchip .trunc'), label, id);
+      assert.equal(await text(page, '.ptitle'), E[id].title, id);
+      assert.equal(await page.eval(`!!document.querySelector('.pstate + .ptitle') && document.querySelector('.pstate').compareDocumentPosition(document.querySelector('.ptitle')) === Node.DOCUMENT_POSITION_FOLLOWING`), true, id);
+      assert.equal(await page.eval(`document.querySelector('.pstate').querySelectorAll('[tabindex],button,a').length`), 0, id);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test('a store update that changes the open task state redraws the chip', async () => {
+  const page = await open('full', 'S1-P1-ready');
+  try {
+    const before = await text(page, '.pstate .stchip .trunc');
+    await page.eval(`(() => { const e = structuredClone(store.estate); e.nodes['S1-P1-ready'].status = 'ABANDONED'; store.estate = e; renderPanel(); })()`);
+    assert.equal(await text(page, '.pstate .stchip .trunc'), 'Abandoned');
+    assert.notEqual(before, 'Abandoned');
+  } finally {
+    await page.close();
+  }
+});
+
+test('a plan lists its deferred and superseded tasks with their end states', async () => {
+  const page = await open('full', 'FIN-P');
+  try {
+    const rows = await page.eval(`[...document.querySelectorAll('#pbody [data-id]')].map((r) => [r.dataset.id, r.querySelector('[role=img]')?.getAttribute('aria-label')])`);
+    assert.deepEqual(rows.sort(), [['FIN-P-d', 'Deferred'], ['FIN-P-s', 'Superseded'], ['FIN-P-t', 'Done']]);
   } finally {
     await page.close();
   }

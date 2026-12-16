@@ -30,19 +30,17 @@ def _monitor_usage(message: str) -> NoReturn:
     raise typer.Exit(code=2)
 
 
-def _read_monitor_cursor(file: Path) -> tuple[int, list[str] | None, frozenset[str]] | None:
+def _read_monitor_cursor(file: Path) -> tuple[int, frozenset[str]] | None:
     if not file.is_file():
         return None
     stored = json.loads(file.read_text())
-    return int(stored["after"]), stored["specs"], frozenset(stored.get("due", []))
+    return int(stored["after"]), frozenset(stored.get("due", []))
 
 
-def _write_monitor_cursor(
-    file: Path, after: int, specs: list[str] | None, due: frozenset[str] = frozenset()
-) -> None:
+def _write_monitor_cursor(file: Path, after: int, due: frozenset[str] = frozenset()) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
     pending = file.with_suffix(".tmp")
-    pending.write_text(json.dumps({"after": after, "specs": specs, "due": sorted(due)}))
+    pending.write_text(json.dumps({"after": after, "due": sorted(due)}))
     pending.replace(file)
 
 
@@ -59,9 +57,7 @@ def monitor_cmd(
     # Accepted for the `next:` lines earlier versions printed, which still re-arm sessions.
     _once: Annotated[bool, typer.Option("--once", hidden=True)] = False,
     after: Annotated[int | None, typer.Option("--after", help="Ledger id to read past")] = None,
-    session: Annotated[
-        str | None, typer.Option("--session", help="Keeps a cursor and scope")
-    ] = None,
+    session: Annotated[str | None, typer.Option("--session", help="Keeps a cursor")] = None,
     spec: Annotated[list[str] | None, typer.Option("--spec", help="Spec to scope to")] = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
@@ -77,11 +73,11 @@ def monitor_cmd(
         if after is not None and after > newest:
             _monitor_usage(f"--after {after} is past the ledger's newest id {newest}")
         stored = _read_monitor_cursor(file) if file else None
-        specs = spec or (stored[1] if stored else None)
+        specs = spec or None
         cursor = after if after is not None else stored[0] if stored else None
         clock = SystemClock()
         monitor = Monitor(
-            claims, clock, ledger_changes(claims), stored[2] if stored else frozenset()
+            claims, clock, ledger_changes(claims), stored[1] if stored else frozenset()
         )
 
         def trailer(found: int) -> list[str]:
@@ -97,14 +93,14 @@ def monitor_cmd(
         def settle(found: int, lines: list[str]) -> None:
             _emit_batch(lines, found, trailer(found))
             if file:
-                _write_monitor_cursor(file, found, specs, monitor.announced)
+                _write_monitor_cursor(file, found, monitor.announced)
 
         if cursor is None:
             cursor = newest
             sys.stdout.write("start\n")
             _emit_batch([], cursor, trailer(cursor))
             if file:
-                _write_monitor_cursor(file, cursor, specs, monitor.announced)
+                _write_monitor_cursor(file, cursor, monitor.announced)
             if not keepalive:
                 return
         elif stored is not None:

@@ -7,7 +7,7 @@ const MDL_RUNNING = ['implement', 'review', 'fix', 'merge', 'investigate', 'wait
 // by start, and a node's runs never overlap: a new claim closes the one before it.
 const mdlRun = (r) => ({ ...r, s: Date.parse(r.start), e: r.end ? Date.parse(r.end) : null });
 
-// The one table of landing keys: a phase's step, a part's name, a lead segment, a job state, a node
+// The one table of landing keys: a phase's step, a part's name, a wall segment, a job state, a node
 // kind and the stat labels. `[label, colour]` for steps and segments, `[label, role]` for parts (a
 // role is what the landing sums), `[class, icon, label, colour]` for states, `[icon, label]` for kinds.
 // A key it lacks reads as itself, so a renamed step shows as its new key until it is added here.
@@ -37,7 +37,7 @@ const LANDK = {
     condition_unmet: ['blocked', 'lock', 'condition unmet', 'var(--grey)'],
   },
   kinds: { task: ['box', 'Tasks'], plan: ['list-tree', 'Plans'], spec: ['file-text', 'Specs'] },
-  lab: { merged: 'Merged', time: 'Merge time', count: 'Merges', slow: 'Slowest merges', rows: 'Slowest checks', lead: 'Lead time', active: 'Active', gate: 'Gate', lock: 'Lock', parked: 'Parked' },
+  lab: { merged: 'Merged', time: 'Merge time', count: 'Merges', slow: 'Slowest merges', rows: 'Slowest checks', wall: 'Wall time', active: 'Active', gate: 'Gate', lock: 'Lock', parked: 'Parked' },
 };
 // A run that ended in a merge, in the ledger's wording since the rename and before it.
 const mdlMerged = (outcome) => outcome === 'merged';
@@ -113,6 +113,12 @@ function specOf(id, E = store.estate) {
 
 const isDone = (t) => t.status === 'DONE';
 
+const END_STATE = { DONE: 'done', ABANDONED: 'abandoned', SUPERSEDED: 'superseded', DEFERRED: 'deferred' };
+
+// The statuses the archive takes a spec in (engine/archive.py FINISHED).
+const FINISHED_SPECS = ['DONE', 'ABANDONED', 'SUPERSEDED'];
+const specFinished = (n) => FINISHED_SPECS.includes(n.status);
+
 // A merge hold holds only its own node, and only once that node's next step is its merge: a
 // merge to claim, or a parked merge job, which the server shows as awaiting a decision.
 function mergeNext(n) {
@@ -127,10 +133,11 @@ function openDecsFor(id, E = store.estate) {
   return E.decisions.filter((d) => d.state === 'open' && d.holds.some((h) => holds(d, h)));
 }
 
-const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every(isDone));
+// A superseded dependency is met, as the store's `satisfied` takes it.
+const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every((x) => isDone(x) || x.status === 'SUPERSEDED'));
 
 function taskState(t, E = store.estate) {
-  if (isDone(t)) return 'done';
+  if (END_STATE[t.status]) return END_STATE[t.status];
   if (t.status === 'FAILED') {
     const step = t.sched.find((x) => x[1] === 'investigate' && x[2] !== 'done');
     if (!step) return 'failed';
@@ -157,12 +164,42 @@ function ownState(n, E = store.estate) {
   return next[1] === 'merge' ? 'wait-merge' : `queued-${next[1]}`;
 }
 
+const OWN_STEPS = ['review', 'fix', 'investigate'];
+
+// One row per own step kind: a container's review rounds share a row, so a round is never a row.
+function ownSteps(n, E = store.estate) {
+  const runs = runsOf(n.id, E);
+  return OWN_STEPS.filter((step) => n.sched.some((x) => x[1] === step)).map((step) => ({
+    id: `${n.id}-${step.toUpperCase()}`,
+    of: n.id,
+    step,
+    sched: n.sched.filter((x) => x[1] === step),
+    runs: runs.filter((r) => r.step === step),
+  }));
+}
+
+function stepRowState(row, E = store.estate) {
+  const n = E.nodes[row.of];
+  const live = row.runs.find((r) => r.e === null);
+  if (live) return live.outcome === 'held' ? 'held' : row.step;
+  if (row.sched.every((x) => x[2] === 'done')) return 'done';
+  if (END_STATE[n.status]) return END_STATE[n.status];
+  const next = n.sched.find((x) => x[2] === 'planned');
+  if (next?.[1] === row.step && tasksOf(n.id, E).every((t) => taskState(t, E) === 'done')) {
+    if (openDecsFor(n.id, E).some((d) => d.holds.includes(n.id))) return 'waiting';
+    if (n.state?.startsWith('BLOCKED_BY_')) return 'blocked';
+    return `queued-${row.step}`;
+  }
+  return 'pending';
+}
+
 function nodeState(n, E = store.estate) {
   if (n.kind === 'task') return taskState(n, E);
+  if (END_STATE[n.status]) return END_STATE[n.status];
   const own = ownState(n, E);
   if (own) return own;
   const ts = tasksOf(n.id, E).map((t) => taskState(t, E));
-  if (!ts.length) return n.archived || isDone(n) ? 'done' : 'ready';
+  if (!ts.length) return 'ready';
   if (ts.every((s) => s === 'done')) return 'done';
   for (const s of ['failed', 'waiting', 'held', 'stuck']) if (ts.includes(s)) return s;
   if (ts.some((s) => MDL_RUNNING.includes(s) || s.startsWith('queued'))) return 'implement';
@@ -289,6 +326,40 @@ function mdlDescendants(id, E) {
   return E.nodes[id].children.flatMap((c) => [c, ...mdlDescendants(c, E)]);
 }
 
+const BUCKET_MAX = 200;
+const MDL_BUCKET_STEP = { '30m': [0, 30], '1h': [0, 60], '6h': [0, 360], '1d': [1, 0] };
+
+// Built on the local wall clock, never by adding milliseconds: a daylight-saving day has a 23 or 25 hour
+// `1d` bucket and its `6h` buckets still start at 00, 06, 12 and 18.
+function mdlBucketNext(t, width) {
+  const d = new Date(t);
+  const [days, mins] = MDL_BUCKET_STEP[width];
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days, d.getHours(), d.getMinutes() + mins).getTime();
+}
+
+function buckets(from, to, width) {
+  const d = new Date(from);
+  const [days, mins] = MDL_BUCKET_STEP[width];
+  const minute = days ? 0 : d.getHours() * 60 + d.getMinutes();
+  const floored = minute - (minute % (mins || 1));
+  let t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, floored).getTime();
+  const out = [t];
+  for (t = mdlBucketNext(t, width); t < to; t = mdlBucketNext(t, width)) out.push(t);
+  return out;
+}
+
+function bucketOk(from, to, width) {
+  return width === '1d' || buckets(from, to, width).length <= BUCKET_MAX;
+}
+
+// `fn(i, ms)` for each bucket `i` the span `[s, e]` overlaps, with the milliseconds inside it.
+function mdlSplitBuckets(starts, ends, s, e, fn) {
+  for (let i = 0; i < starts.length; i++) {
+    const ov = Math.min(e, ends[i]) - Math.max(s, starts[i]);
+    if (ov > 0) fn(i, ov);
+  }
+}
+
 // `win` is `{from, to}` in milliseconds.
 function figures(win, filters = {}, E = store.estate) {
   const NOW = store.now();
@@ -325,10 +396,12 @@ function figures(win, filters = {}, E = store.estate) {
   const lands = runs
     .filter((r) => r.step === 'merge' && mdlMerged(r.outcome) && r.e >= a && r.e <= b)
     .filter((r, i, arr) => !arr.some((o, j) => j > i && o.node === r.node));
-  // A merge run splits into the agent's part and the landing's.
-  const segsOf = (rr, t, segs) => {
+  // A merge run splits into the agent's part and the landing's; a gap between runs is a wait, and an
+  // entry still measured at `stop` waits there when no run of it is live.
+  const segsOf = (rr, t, segs, stop) => {
     rr.forEach((x) => {
-      const xe = x.e ?? NOW;
+      const xe = Math.min(x.e ?? NOW, stop);
+      if (xe <= x.s) return;
       if (x.s > t) segs.push(['wait', x.s - t]);
       if (x.step === 'merge') {
         const ld = mdlOverlap(x.s, xe, cut[x.node]);
@@ -337,52 +410,62 @@ function figures(win, filters = {}, E = store.estate) {
       } else segs.push([x.step, xe - x.s]);
       t = Math.max(t, xe);
     });
+    if (stop > t) segs.push(['wait', stop - t]);
     return segs;
   };
-  // A container's entry starts at the first run anywhere in its subtree, ahead of its own runs.
-  const lead = lands
-    .map((r) => {
-      const own = runsOf(r.node, E).filter((x) => x.s <= r.e);
-      const kind = E.nodes[r.node].kind;
-      if (kind === 'task') return { id: r.node, kind, v: r.e - own[0].s, segs: segsOf(own, own[0].s, []) };
-      const first = Math.min(own[0].s, ...mdlDescendants(r.node, E).flatMap((c) => runsOf(c, E).map((x) => x.s)));
-      return { id: r.node, kind, v: r.e - first, segs: segsOf(own, own[0].s, own[0].s > first ? [['tasks', own[0].s - first]] : []) };
-    })
-    .sort((p, q) => q.v - p.v);
-  const medOf = (kind) => mdlMedian(lead.filter((x) => x.kind === kind).map((x) => x.v));
+  const byStart = (x, y) => x.s - y.s;
+  const last = (rr) => Math.max(...rr.map((x) => x.e ?? NOW));
+  const live = (rr) => rr.some((x) => x.e === null);
+  const worked = runs.filter((r) => r.s <= end && (r.e ?? NOW) >= a);
+  const listed = new Set();
+  worked.forEach((r) => [r.node, ...ancestors(r.node, E)].forEach((id) => listed.add(id)));
+  const wall = [];
+  [...listed].forEach((id) => {
+    const n = E.nodes[id];
+    const own = runsOf(id, E).sort(byStart);
+    const sub = [...own, ...mdlDescendants(id, E).flatMap((c) => runsOf(c, E))];
+    const first = Math.min(...sub.map((x) => x.s));
+    const merge = own.filter((x) => x.step === 'merge' && mdlMerged(x.outcome) && x.e !== null).pop();
+    let stop = end;
+    let how = 'running';
+    if (n.status === 'FAILED') how = 'failed';
+    else if (EXITED.includes(n.status)) {
+      how = 'exited';
+      stop = last(sub);
+    } else if (merge && merge.e <= end) {
+      how = 'merged';
+      stop = merge.e;
+    }
+    const mine = own.filter((x) => x.s < stop);
+    const lead = n.kind !== 'task' && (!mine.length || mine[0].s > first) ? [['tasks', (mine.length ? mine[0].s : stop) - first]] : [];
+    wall.push({ id, of: null, kind: n.kind, step: null, parent: n.parent || null, v: stop - first, end: how, segs: segsOf(mine, mine.length ? mine[0].s : lead.length ? stop : first, lead, stop) });
+    if (n.kind === 'task') return;
+    ownSteps(n, E).forEach((row) => {
+      const rr = row.runs.sort(byStart);
+      if (!rr.some((x) => x.s <= end && (x.e ?? NOW) >= a && m(x))) return;
+      const done = row.sched.every((x) => x[2] === 'done') && !live(rr);
+      const rowEnd = live(rr) ? 'running' : done ? 'merged' : n.status === 'FAILED' ? 'failed' : EXITED.includes(n.status) ? 'exited' : 'running';
+      const rowStop = rowEnd === 'merged' || rowEnd === 'exited' ? last(rr) : end;
+      wall.push({ id: row.id, of: id, kind: 'step', step: row.step, parent: id, v: rowStop - rr[0].s, end: rowEnd, segs: segsOf(rr, rr[0].s, [], rowStop) });
+    });
+  });
+  wall.sort((p, q) => q.v - p.v);
   const r1 = runs.filter((r) => r.step === 'review' && r.round === 1 && r.e >= a && r.e <= b);
   const byStep = {};
-  const byHarn = {};
-  const byTier = {};
-  const byDayStep = {};
-  const landDay = {};
+  const byHarnTier = {};
   rs.forEach((x) => {
     const d = x.e - x.s;
     const bs = (byStep[x.r.step] = byStep[x.r.step] || [0, 0]);
     bs[0] += d;
     if (x.first) bs[1]++;
     if (x.r.harness) {
-      const h = (byHarn[x.r.harness] = byHarn[x.r.harness] || { t: 0, n: 0, models: new Set(), tiers: new Set() });
-      h.t += d;
-      if (x.first) h.n++;
-      if (x.r.model) h.models.add(x.r.model);
-      if (x.r.tier) h.tiers.add(x.r.tier);
+      const g = (byHarnTier[x.r.harness] = byHarnTier[x.r.harness] || {});
+      const c = (g[x.r.tier || 'other'] = g[x.r.tier || 'other'] || { t: 0, n: 0, models: [] });
+      c.t += d;
+      if (x.first) c.n++;
+      if (x.r.model && !c.models.includes(x.r.model)) c.models.push(x.r.model);
     }
-    if (x.r.tier) {
-      const bt = (byTier[x.r.tier] = byTier[x.r.tier] || [0, 0]);
-      bt[0] += d;
-      if (x.first) bt[1]++;
-    }
-    const k = mdlDay(x.s);
-    byDayStep[k] = byDayStep[k] || {};
-    byDayStep[k][x.r.step] = (byDayStep[k][x.r.step] || 0) + d;
   });
-  lands.forEach((r) => {
-    const k = mdlDay(r.e);
-    landDay[k] = (landDay[k] || 0) + 1;
-  });
-  const days = [];
-  for (let t = new Date(a).setHours(0, 0, 0, 0); t <= end; t += 86400000) days.push(mdlDay(t));
   const sp = filters.sp || [];
   const waits = E.decisions
     .filter((d) => !sp.length || sp.includes(d.spec))
@@ -390,16 +473,9 @@ function figures(win, filters = {}, E = store.estate) {
     .filter((x) => x.d.state === 'open' || x.as >= a)
     .map((x) => ({ d: x.d, v: (x.as || NOW) - x.rs }))
     .sort((p, q) => q.v - p.v);
-  const open = E.decisions.filter((d) => d.state === 'open');
   const held = all.filter(mdlLandingMatch(filters, E));
   const landEnded = held.filter((l) => l.e !== null && l.e >= a && l.e <= b);
   const landParked = held.filter((l) => l.state === 'needs_agent' && l.e === null);
-  const landingMsDay = {};
-  held.forEach((l) => l.phases.forEach((p) => {
-    if (p.s < a || p.s > end) return;
-    const k = mdlDay(p.s);
-    landingMsDay[k] = (landingMsDay[k] || 0) + (p.e ?? (l.state === 'running' ? NOW : p.s)) - p.s;
-  }));
   const slowLand = [...landEnded, ...held.filter((l) => l.e === null && (l.state === 'running' || l.state === 'needs_agent'))].sort((p, q) => (q.active ?? -1) - (p.active ?? -1));
   const groups = {};
   held.forEach((l) => l.rows.forEach((w) => {
@@ -411,6 +487,30 @@ function figures(win, filters = {}, E = store.estate) {
     if (w.seconds !== null) g.max = Math.max(g.max ?? 0, w.seconds);
     if (!w.passed) g.fails++;
   }));
+  const bucketEnds = (starts, width) => starts.map((t, i) => (i + 1 < starts.length ? starts[i + 1] : mdlBucketNext(t, width)));
+  const byBucketStep = (width) => {
+    const starts = buckets(a, end, width);
+    const ends = bucketEnds(starts, width);
+    const out = starts.map((s, i) => ({ s, e: ends[i], by: {}, landing: 0 }));
+    rs.forEach((x) => mdlSplitBuckets(starts, ends, x.s, x.e, (i, ms) => (out[i].by[x.r.step] = (out[i].by[x.r.step] || 0) + ms)));
+    held.forEach((l) =>
+      l.phases.forEach((p) => {
+        const pe = p.e ?? (l.state === 'running' ? NOW : p.s);
+        mdlSplitBuckets(starts, ends, Math.max(p.s, a), Math.min(pe, end), (i, ms) => (out[i].landing += ms));
+      }),
+    );
+    return out;
+  };
+  const mergedPerBucket = (width) => {
+    const starts = buckets(a, end, width);
+    const ends = bucketEnds(starts, width);
+    const out = starts.map((s, i) => ({ s, e: ends[i], n: 0 }));
+    lands.forEach((r) => {
+      const i = starts.findLastIndex((s) => s <= r.e);
+      if (i >= 0) out[i].n++;
+    });
+    return out;
+  };
   return {
     a,
     b,
@@ -421,19 +521,13 @@ function figures(win, filters = {}, E = store.estate) {
     idle: Math.max(0, end - a - busy),
     par: busy ? agent / busy : 0,
     lands,
-    lead,
-    medOf,
+    wall,
     fp: [r1.filter((r) => r.outcome === 'approve').length, r1.length],
     byStep,
-    byHarn,
-    byTier,
-    byDayStep,
-    landDay,
-    days,
+    byHarnTier,
     waits,
-    open: open.length,
-    longest: open.length ? Math.max(...open.map((d) => NOW - Date.parse(d.raised))) : 0,
-    landingMsDay,
+    byBucketStep,
+    mergedPerBucket,
     landEnded,
     landParked,
     landMed: mdlMedian(landEnded.filter((l) => l.state === 'succeeded' && l.active !== null).map((l) => l.active)),
@@ -454,9 +548,13 @@ function lanes(win, filters = {}, E = store.estate) {
   const walk = (id, depth) => {
     const n = E.nodes[id];
     const sub = n.children.filter(ran);
-    if (!has.has(id) && !sub.length) return;
-    out.push({ id, depth, grp: n.kind !== 'task', runs: rs.filter((r) => r.node === id) });
+    // A plan's or spec's review, fix and investigate runs draw on a lane of their own step under its children.
+    const rows = n.kind === 'task' ? [] : ownSteps(n, E).map((row) => ({ row, runs: rs.filter((r) => r.node === id && r.step === row.step) })).filter((x) => x.runs.length);
+    const mine = rs.filter((r) => r.node === id && !(n.kind !== 'task' && OWN_STEPS.includes(r.step)));
+    if (!mine.length && !sub.length && !rows.length) return;
+    out.push({ id, depth, grp: n.kind !== 'task', runs: mine });
     sub.forEach((c) => walk(c, depth + 1));
+    rows.forEach(({ row, runs }) => out.push({ id: row.id, of: id, step: row.step, depth: depth + 1, grp: false, runs }));
   };
   E.meta.specs.forEach((s) => walk(s, 0));
   return { lanes: out, rs };
@@ -482,14 +580,4 @@ function cutAt(widths, room, more = 28, gap = 4) {
   let n = 0;
   while (used(n + 1) + gap + more <= room) n++;
   return n;
-}
-
-const PANEL_GAP = 16;
-const PANEL_LEFT_MIN = 32;
-
-// Pixels Now's board scrolls left so the column `col` ends PANEL_GAP left of the panel, never
-// pushing the column's left edge under PANEL_LEFT_MIN.
-function panelShift(col, panelLeft) {
-  const want = col.right - (panelLeft - PANEL_GAP);
-  return Math.max(0, Math.min(want, col.left - PANEL_LEFT_MIN));
 }

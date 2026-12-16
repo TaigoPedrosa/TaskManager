@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { loadPage, servedPage } from './dom.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
 const qa = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})]`;
@@ -33,7 +33,9 @@ test('the full fixture fills every column and Waiting on you holds a decision, a
     assert.deepEqual(await page.eval(`${qa('.col')}.map((c) => c.dataset.col)`), COLS);
     for (const col of COLS) assert.ok((await ids(page, col)).length > 0, col);
     const waiting = await ids(page, 'waiting');
-    const open = estate.decisions.filter((d) => d.state === 'open').map((d) => d.id);
+    const folded = estate.decisions.filter((d) => d.state === 'open' && d.holds.includes(d.subject)).map((d) => d.id);
+    const open = estate.decisions.filter((d) => d.state === 'open' && !folded.includes(d.id)).map((d) => d.id);
+    assert.deepEqual(folded, ['decision-D1']);
     assert.deepEqual(waiting.filter((id) => id.startsWith('decision-')), open);
     assert.ok(waiting.includes('S1-P1-held') && waiting.includes('S1-P1-failing'));
     assert.deepEqual(await ids(page, 'implement'), ['S1-P1-implementing']);
@@ -46,7 +48,7 @@ test('the full fixture fills every column and Waiting on you holds a decision, a
     assert.equal(await text(page, '.col[data-col="waiting"] .colhead .n'), String(waiting.length));
     assert.equal(await text(page, `.card[data-id="S1-P1-held"] .btn`), 'Take back');
     assert.equal(await text(page, `.card[data-id="decision-keep"] .btn`), 'Answer');
-    assert.equal(await text(page, `.card[data-id="S1-P1-failing"] .l3`), 'merge failed');
+    assert.equal(await text(page, `.card[data-id="S1-P1-failing"] .l3`), 'merge failedAnswer');
     assert.equal(await text(page, `.card[data-id="S1-P1-landed"] .l3`), 'S1');
   });
 });
@@ -121,7 +123,7 @@ function pageWith(data) {
   return `${html.slice(0, at)}<script>window.STATIC_DATA = ${JSON.stringify(data).replaceAll('<', '\\u003c')};</script>${html.slice(at)}`;
 }
 
-test('opening a Landed card docks the panel, scrolls the board clear of it and a backdrop click closes it', async () => {
+test('opening a Landed card docks the panel, scrolls the board clear of it and the close button closes it', async () => {
   await withPage({ variant: 'full' }, async (page) => {
     const ahead = await rect(page, '#ahead');
     assert.equal(await page.eval(`${q('#board')}.scrollLeft`), 0);
@@ -129,11 +131,10 @@ test('opening a Landed card docks the panel, scrolls the board clear of it and a
     await waitFor(() => page.eval(`document.body.classList.contains('docked')`), 'the panel');
     assert.deepEqual(await route(page), { view: 'now', item: 'S1-P1-landed' });
     await waitFor(() => page.eval(`${q('#board')}.scrollLeft > 0`), 'the board to scroll');
-    const m = await page.eval(`(() => { const col = ${q('.col[data-col="done"]')}.getBoundingClientRect(); const p = ${q('#panel')}.getBoundingClientRect(); const body = ${q('.col[data-col="done"] .colbody')}.getBoundingClientRect(); const c = ${q('.card[data-id="S1-P1-landed"]')}.getBoundingClientRect(); const s = getComputedStyle(${q('#scrim')}); return { colRight: col.right, colLeft: col.left, panel: p.left, scrim: s.display, bg: s.backgroundColor, inside: c.top >= body.top && c.bottom <= body.bottom, sel: ${q('.card[data-id="S1-P1-landed"]')}.classList.contains('sel') }; })()`);
-    assert.ok(m.colRight <= m.panel - 16, `${m.colRight} <= ${m.panel - 16}`);
-    assert.ok(m.colLeft >= 32, `${m.colLeft} >= 32`);
+    const m = await page.eval(`(() => { const col = ${q('.col[data-col="done"]')}.getBoundingClientRect(); const p = ${q('#panel')}.getBoundingClientRect(); const body = ${q('.col[data-col="done"] .colbody')}.getBoundingClientRect(); const c = ${q('.card[data-id="S1-P1-landed"]')}.getBoundingClientRect(); const s = getComputedStyle(${q('#scrim')}); return { colRight: col.right, colLeft: col.left, panelRight: p.right, scrim: s.display, bg: s.backgroundColor, inside: c.top >= body.top && c.bottom <= body.bottom, sel: ${q('.card[data-id="S1-P1-landed"]')}.classList.contains('sel') }; })()`);
+    assert.ok(m.colLeft >= m.panelRight + 16, `${m.colLeft} >= ${m.panelRight + 16}`);
     assert.equal(m.scrim, 'block');
-    assert.equal(m.bg, 'rgba(27, 31, 35, 0.16)');
+    assert.equal(m.bg, 'rgba(15, 20, 25, 0.34)');
     assert.ok(m.inside);
     assert.ok(m.sel);
     assert.deepEqual(await rect(page, '#ahead'), ahead);
@@ -142,17 +143,18 @@ test('opening a Landed card docks the panel, scrolls the board clear of it and a
     await page.eval('draw()');
     assert.equal(await page.eval(`${q('#board')}.scrollLeft`), left);
 
-    await page.click('#scrim');
+    await page.click('#panel [data-act="close"]');
     await waitFor(() => page.eval(`!document.body.classList.contains('docked')`), 'the panel to close');
     assert.equal((await route(page)).item, undefined);
   });
 });
 
-test('opening a Waiting on you card leaves the board where it was', async () => {
+test('opening a Waiting on you card puts its column 16 px right of the panel', async () => {
   await withPage({ variant: 'full' }, async (page) => {
     await page.click('.card[data-id="decision-keep"]');
     await waitFor(() => page.eval(`document.body.classList.contains('docked')`), 'the panel');
-    assert.equal(await page.eval(`${q('#board')}.scrollLeft`), 0);
+    const [col, panel] = [await rect(page, '.col[data-col="waiting"]'), await rect(page, '#panel')];
+    near(col.left, panel.right + 16, 1, 'the Waiting column clears the panel');
     assert.equal(await page.eval(`${q('.card[data-id="decision-keep"]')}.classList.contains('sel')`), true);
   });
 });
@@ -178,7 +180,7 @@ test('Enter on a focused card opens it, and every card and control can be reache
 });
 
 test('the cards of a column below the fold are counted and the count goes at the bottom', async () => {
-  await withPage({ variant: 'full' }, async (page) => {
+  await withPage({ variant: 'full', height: 640 }, async (page) => {
     const m = await page.eval(`(() => { const c = ${q('.col[data-col="waiting"]')}; const b = c.querySelector('.colbody'); const f = c.querySelector('.colfade'); return { more: b.scrollHeight > b.clientHeight, off: f.classList.contains('off'), n: f.textContent, op: getComputedStyle(f).opacity, h: b.clientHeight, total: b.children.length }; })()`);
     assert.ok(m.more, 'the fixture overflows Waiting on you');
     assert.equal(m.off, false);
@@ -198,7 +200,7 @@ test('the count of a column is hiddenCount over the heights a test sets', () => 
   const body = page.$('.col[data-col="waiting"] .colbody');
   const fade = page.$('.col[data-col="waiting"] .colfade');
   const cards = body.querySelectorAll('.card');
-  assert.ok(cards.length >= 4);
+  assert.ok(cards.length >= 3);
   cards.forEach((c) => { c.rect = { left: 0, top: 0, width: 200, height: 118 }; });
   body.clientHeight = 118 * 2 + 8;
   body.scrollHeight = cards.length * 126;
@@ -214,7 +216,7 @@ test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open i
   await withPage({ variant: 'full' }, async (page) => {
     // The seeded steps ran one after another, so each ended step takes a wave of its own and the waiting tasks begin later than parallel runs would place them.
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['19', ['S1-P1-ready']], ['21', ['S1-P1-blocked', 'S1-P1-overlap']], ['23', ['S1-P1-waiting', 'S1-P2-inherited']], ['25', ['S1-P1', 'S1-P2']], ['26', ['S1']]]);
+    assert.deepEqual(rows, [['29', ['S1-P1-ready']], ['31', ['S1-P1-blocked', 'S1-P1-overlap']], ['33', ['S1-P1-waiting', 'S1-P2-inherited']], ['35', ['S1-P1', 'S1-P2']], ['36', ['S1']]]);
     assert.equal(await text(page, '#ahead .hd .n'), '8');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);
@@ -277,7 +279,8 @@ test('a chip row that overflows ends in +N, which opens the whole row', async ()
 });
 
 test('long titles and ids stay inside the column', async () => {
-  await withPage({ variant: 'overflow' }, async (page) => {
+  await withPage({ data: withLandedRuns(seeded('overflow'), 22) }, async (page) => {
+    assert.equal(await page.eval(`${qa('.col[data-col="done"] .card')}.length`), 22);
     const m = await page.eval(`${qa('.card')}.map((c) => { const col = c.closest('.col').getBoundingClientRect(); const r = c.getBoundingClientRect(); return { inside: r.left >= col.left - 1 && r.right <= col.right + 1, t: c.querySelector('.t').getBoundingClientRect().right <= r.right }; })`);
     assert.ok(m.length > 0);
     assert.ok(m.every((x) => x.inside && x.t));
@@ -378,7 +381,7 @@ test('Landed lists the latest landing first', async () => {
   const merge = data.estate.runs.find((r) => r.node === 'S1-P1-landed' && r.step === 'merge');
   data.estate.runs.push({ ...merge, id: 'h99', node: twin.id, start: new Date(Date.parse(merge.end) + 60000).toISOString(), end: new Date(Date.parse(merge.end) + 120000).toISOString() });
   await withOpen(data, async (page) => {
-    assert.deepEqual(await ids(page, 'done'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'S1-P1-landed']);
+    assert.deepEqual(await ids(page, 'done'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-Q', 'S2-P', 'FIN', 'S1-P1-landed']);
   });
 });
 
@@ -395,7 +398,7 @@ test('a task on its second round of a step shows the round count', async () => {
 
 test('an opened card below the fold of its column is scrolled into view', async () => {
   const last = 'S1-P1-held';
-  await withPage({ variant: 'full', path: `/#/now?item=${last}` }, async (page) => {
+  await withPage({ variant: 'full', height: 640, path: `/#/now?item=${last}` }, async (page) => {
     const m = await page.eval(`(() => { const c = ${q(`.card[data-id="${last}"]`)}.getBoundingClientRect(); const b = ${q('.col[data-col="waiting"] .colbody')}.getBoundingClientRect(); return [c.top >= b.top, c.bottom <= b.bottom + 1]; })()`);
     assert.deepEqual(m, [true, true]);
     assert.ok(await page.eval(`${q('.col[data-col="waiting"] .colbody')}.scrollTop > 0`));

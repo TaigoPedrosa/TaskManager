@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 
 const VARIANTS = ['empty', 'full', 'overflow'];
 const READY = {
@@ -19,9 +19,9 @@ const count = (page, sel) => page.eval(`document.querySelectorAll(${JSON.stringi
 const text = (page, sel) => page.eval(`${q(sel)}?.textContent.trim() ?? null`);
 const wait = (page, expr, what) => waitFor(() => page.eval(expr), what);
 const pad = (n) => String(n).padStart(2, '0');
-const localInput = (t) => {
+const rangeText = (t) => {
   const d = new Date(t);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
 async function withView(view, variant, fn, opts = {}) {
@@ -41,11 +41,7 @@ const check = (page, key, on = true) =>
 
 async function customWindow(page, button, from, to) {
   await page.click(button);
-  await page.eval(`(() => {
-    const set = (sel, v) => { const e = ${q('.pop')}.querySelector(sel); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('[data-from]', ${JSON.stringify(localInput(from))});
-    set('[data-to]', ${JSON.stringify(localInput(to))});
-  })()`);
+  await page.eval(`(() => { const e = ${q('.pop [data-range]')}; e.value = ${JSON.stringify(`${rangeText(from)} - ${rangeText(to)}`)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await page.click('.pop [data-apply]');
 }
 
@@ -61,6 +57,7 @@ for (const view of Object.keys(READY)) {
 
 test('Now counts the cards below the fold and drops the count at the bottom of a column', async () => {
   for (const variant of ['full', 'overflow']) {
+    const data = variant === 'overflow' ? withLandedRuns(seeded('overflow'), 22) : undefined;
     await withView('now', variant, async (page) => {
       const m = await page.eval(`(() => {
         const col = ${qa('.col')}.find((c) => c.querySelector('.colbody').scrollHeight > c.querySelector('.colbody').clientHeight);
@@ -75,15 +72,15 @@ test('Now counts the cards below the fold and drops the count at the bottom of a
       const col = `.col[data-col="${m.col}"]`;
       await page.eval(`${q(`${col} .colbody`)}.scrollTop = 1e6`);
       await wait(page, `${q(`${col} .colfade`)}.classList.contains('off')`, 'the count to go');
-    });
+    }, { data });
   }
 });
 
-test('Stats scrolls an overflowing lead list inside itself', async () => {
+test('Stats scrolls an overflowing Wall time list inside itself', async () => {
   await withView('stats', 'overflow', async (page) => {
-    const [h, client] = await page.eval(`[${q('.cbody')}.scrollHeight, ${q('.cbody')}.clientHeight]`);
+    const [h, client] = await page.eval(`[${q('#wall .cbody')}.scrollHeight, ${q('#wall .cbody')}.clientHeight]`);
     assert.ok(h > client);
-  });
+  }, { data: withLandedRuns(seeded('overflow'), 22) });
 });
 
 test('a filter nothing matches shows the empty state in each view that filters', async () => {
@@ -140,18 +137,17 @@ test('a custom window with no events says so in Timeline and leaves Stats the la
   });
 });
 
-test('an archived spec renders as done in Specs, Map and Timeline', async () => {
+test('an archived abandoned spec reads Abandoned in Specs and Map and keeps its lanes in Timeline', async () => {
   const { estate } = seeded('full');
-  assert.equal(estate.nodes.OLD.archived, true);
   await withView('specs', 'full', async (page) => {
-    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Done');
+    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Abandoned');
   });
   await withView('map', 'full', async (page) => {
-    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-done'));
+    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-abandoned'));
   });
   await withView('timeline', 'full', async (page) => {
     const labels = await page.eval(`${qa('.lane [data-act="open"]')}.map((b) => b.dataset.id)`);
-    const archived = new Set(estate.runs.filter((r) => estate.nodes[r.node].archived).map((r) => r.node));
+    const archived = new Set(estate.runs.filter((r) => r.node.startsWith('OLD')).map((r) => r.node));
     assert.ok(archived.size);
     for (const id of archived) assert.ok(labels.includes(id), id);
   });

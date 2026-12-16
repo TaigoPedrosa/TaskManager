@@ -229,6 +229,22 @@ test('stateChip draws each state label verbatim and the Ready tone class on read
   assert.match(page.$('#kit-css').textContent, /\.chip\.rdy\{[^}]*var\(--ready-bg\)[^}]*var\(--ready-bd\)[^}]*var\(--ready-fg\)/);
 });
 
+test('the state tables name and draw Done, Abandoned, Superseded and Deferred, and every state icon is in the icon map', () => {
+  const { page, mount, run } = kit();
+  const icons = JSON.parse(fs.readFileSync(path.join(STATIC, 'icons.json'), 'utf8'));
+  const ends = { done: ['Done', 'circle-check', '--done'], abandoned: ['Abandoned', 'circle-x', '--grey'], superseded: ['Superseded', 'arrow-right', '--grey'], deferred: ['Deferred', 'pause', '--grey'] };
+  const css = page.$('#kit-css').textContent;
+  for (const [state, [label, icon, colour]] of Object.entries(ends)) {
+    const host = mount(run(`stateChip('${state}')`));
+    const chip = host.querySelector('.chip');
+    assert.equal(chip.querySelector('.trunc').textContent, label, state);
+    assert.ok(chip.querySelector('svg.i').innerHTML === mount(run(`I('${icon}')`)).querySelector('svg.i').innerHTML, `${state} draws ${icon}`);
+    assert.match(css, new RegExp(`\\.st-${state}[^{]*\\{color:var\\(${colour}\\)\\}`), state);
+    host.remove();
+  }
+  for (const icon of Object.values(JSON.parse(run('JSON.stringify(STATE_ICON)')))) assert.ok(icon in icons, icon);
+});
+
 test('the wave label is the wave icon and the number', () => {
   const { page, mount, run } = kit();
   const host = mount(run('waveLabel(3)'));
@@ -387,25 +403,25 @@ test('the filter card and the window picker stay inside a 375 px viewport, below
   key(ctx.page.document.body, 'Escape');
 
   ctx.page.window.trigger = ctx.button({ left: 330, top: 10, width: 32, height: 32 });
-  const win = ctx.run(`openWindowPicker(globalThis.trigger, { current: '1d', range: [1700000000000, 1700003600000], onPreset() {}, onApply() {} })`);
+  const win = ctx.run(`openWindowPicker(globalThis.trigger, { current: '1d', text: 'past 3 hours', now: 1700000000000, onPreset() {}, onApply() {} })`);
   assert.ok(parseFloat(win.style.left) + parseFloat(win.style.width) <= 375 - 8);
   assert.ok(parseFloat(win.style.width) <= 359);
 });
 
-function pickerCtx() {
+const NOW = Date.parse('2026-03-10T12:00');
+
+function pickerCtx(text = 'Mar 4 - Mar 5') {
   const ctx = kit();
   ctx.page.run('globalThis.calls = []');
   const trigger = ctx.button({ left: 20, top: 10, width: 120, height: 32 });
   ctx.page.window.trigger = trigger;
-  const from = Date.parse('2026-03-04T10:15');
-  const to = Date.parse('2026-03-05T12:45');
-  const pop = ctx.run(`openWindowPicker(globalThis.trigger, { current: '7d', range: [${from}, ${to}],
-    onPreset: (k) => calls.push(['preset', k]), onApply: (a, b) => calls.push(['apply', a, b]) })`);
+  const pop = ctx.run(`openWindowPicker(globalThis.trigger, { current: '7d', text: ${JSON.stringify(text)}, now: ${NOW},
+    onPreset: (k) => calls.push(['preset', k]), onApply: (w) => calls.push(['apply', w]) })`);
   const set = (el, value) => {
     el.value = value;
-    el.dispatchEvent(new ctx.page.window.Event('input'));
+    el.dispatchEvent(new ctx.page.window.Event('input', { bubbles: true }));
   };
-  return { ...ctx, trigger, pop, from, to, set, calls: () => JSON.parse(ctx.run('JSON.stringify(calls)')) };
+  return { ...ctx, trigger, pop, set, calls: () => JSON.parse(ctx.run('JSON.stringify(calls)')) };
 }
 
 test('the window picker lists the presets, marks the current one, and a preset reports its key and closes', () => {
@@ -419,31 +435,32 @@ test('the window picker lists the presets, marks the current one, and a preset r
   assert.equal(ctx.page.document.activeElement, ctx.trigger);
 });
 
-test('the window picker starts the custom range from the current window', () => {
+test('the window picker seeds the Range field with the current window and Apply reports the parsed window', () => {
   const ctx = pickerCtx();
-  assert.equal(ctx.pop.querySelector('[data-from]').value, '2026-03-04T10:15');
-  assert.equal(ctx.pop.querySelector('[data-to]').value, '2026-03-05T12:45');
-  assert.equal(ctx.pop.querySelector('[data-apply]').disabled, false);
+  const [range, apply] = ['[data-range]', '[data-apply]'].map((x) => ctx.pop.querySelector(x));
+  assert.equal(range.value, 'Mar 4 - Mar 5');
+  assert.equal(apply.disabled, false);
+  apply.click();
+  const [[kind, win]] = ctx.calls();
+  assert.equal(kind, 'apply');
+  assert.deepEqual(win, { text: 'Mar 4 - Mar 5', from: win.from, to: win.to, live: false });
+  assert.equal(win.to - win.from, 2 * 86400000);
+  assert.equal(ctx.page.$('.pop'), null);
 });
 
-test('Apply stays disabled unless the custom range starts before it ends, and then reports both ends', () => {
+test('Apply is disabled for a string no window reads from, and a string equal to a preset reports the preset', () => {
   const ctx = pickerCtx();
-  const [from, to, apply] = ['[data-from]', '[data-to]', '[data-apply]'].map((s) => ctx.pop.querySelector(s));
-  ctx.set(to, '2026-03-04T10:15');
-  assert.equal(apply.disabled, true, 'equal ends');
+  ctx.set(ctx.pop.querySelector('[data-range]'), 'sometime');
+  const [range, apply] = ['[data-range]', '[data-apply]'].map((x) => ctx.pop.querySelector(x));
+  assert.equal(apply.disabled, true);
+  assert.equal(range.getAttribute('aria-invalid'), 'true');
   apply.click();
-  ctx.set(to, '2026-03-04T09:00');
-  assert.equal(apply.disabled, true, 'to before from');
-  apply.click();
-  ctx.set(to, '');
-  assert.equal(apply.disabled, true, 'no end');
-  ctx.set(to, '2026-03-06T08:30');
-  ctx.set(from, '2026-03-02T07:05');
-  assert.equal(apply.disabled, false);
   assert.deepEqual(ctx.calls(), []);
-  apply.click();
-  assert.deepEqual(ctx.calls(), [['apply', Date.parse('2026-03-02T07:05'), Date.parse('2026-03-06T08:30')]]);
-  assert.equal(ctx.page.$('.pop'), null);
+  ctx.set(ctx.pop.querySelector('[data-range]'), 'past 4 hours');
+  const again = ctx.pop.querySelector('[data-apply]');
+  assert.equal(again.disabled, false);
+  again.click();
+  assert.deepEqual(ctx.calls(), [['preset', '4h']]);
 });
 
 test('the window picker closes on Escape and an outside click without applying', () => {
@@ -451,7 +468,7 @@ test('the window picker closes on Escape and an outside click without applying',
   key(ctx.page.document.body, 'Escape');
   assert.equal(ctx.page.$('.pop'), null);
   assert.equal(ctx.page.document.activeElement, ctx.trigger);
-  ctx.run(`openWindowPicker(globalThis.trigger, { current: '1d', range: [1, 2], onPreset() {}, onApply() {} })`);
+  ctx.run(`openWindowPicker(globalThis.trigger, { current: '1d', text: '1d', now: 1700000000000, onPreset() {}, onApply() {} })`);
   ctx.page.document.body.click();
   assert.equal(ctx.page.$('.pop'), null);
   assert.deepEqual(ctx.calls(), []);

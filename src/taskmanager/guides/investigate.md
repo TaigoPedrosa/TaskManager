@@ -20,7 +20,7 @@ tm render <node-id> --view subagent
 
 ## 3. Change what made it fail
 
-The node resumes where its cap stopped it, and this is its only investigation. A close that does not split the node is refused until its sections, verifications, models, edges, conditions or siblings changed since the claim. Only these four changes are yours:
+The node resumes where its cap stopped it, and an owner-granted investigation runs as the first did and resumes where a reopen puts the node. A close that does not split the node is refused until its sections, verifications, models, edges, conditions or siblings changed since the claim. Only these four changes are yours:
 
 - Correct the brief or the acceptance: `tm section set <node-id> <key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes.
 - Add a task under the node's parent, as `tm guide plan` §7 describes.
@@ -51,13 +51,13 @@ A cause none of the four changes reaches belongs to the owner. With nothing to c
 tm task complete <node-id> --agent <name> --token <token> --unchanged "<cause>"
 ```
 
-With a question of your own, release the step with it, each option carrying the effect its pick has on the node. `abandon` or `defer` sets the work aside and `reopen` puts it back:
+With a question of your own, release the step with it, each option carrying the effect its pick has on the node. `investigate` grants another investigation and `reopen` puts the node back:
 
 ```
-tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Set the work aside|why|abandon" --option "b|Put it back with the answer as its note|why|reopen" --recommend b
+tm task release <node-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|Investigate it again|why|investigate" --option "b|Put it back with the answer as its note|why|reopen" --recommend b
 ```
 
-A question with quotes or newlines goes in a file: `tm task release <node-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|Set the work aside|why|abandon" --option "b|Put it back with the answer as its note|why|reopen" --recommend b`.
+A question with quotes or newlines goes in a file: `tm task release <node-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|Investigate it again|why|investigate" --option "b|Put it back with the answer as its note|why|reopen" --recommend b`.
 
 Releasing an investigation with an edge does not hold the node for it: with no resume point the node ends `FAILED` and the owner's decision opens. Use these only when the edge is the whole answer, and say so in a note:
 

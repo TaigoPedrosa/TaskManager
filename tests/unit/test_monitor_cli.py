@@ -90,7 +90,7 @@ def test_monitor_still_takes_the_once_flag_earlier_next_lines_carry(world: Estat
     )
 
 
-def test_monitor_session_stores_after_and_scope_then_resumes_from_them(world: Estate) -> None:
+def test_monitor_session_stores_its_cursor_then_resumes_from_it(world: Estate) -> None:
     first = world.row("config set", {"key": "a"})
     result = world.run("--session", "s1", "--after", "0", "--spec", "S1")
     assert result.exit_code == 0, result.output
@@ -98,12 +98,12 @@ def test_monitor_session_stores_after_and_scope_then_resumes_from_them(world: Es
         f"config set config key=a\ncursor {first}\n"
         f"{REARM}next: tm monitor --session s1 --after {first} --spec S1\n"
     )
-    assert world.stored("s1") == {"after": first, "specs": ["S1"], "due": []}
+    assert world.stored("s1") == {"after": first, "due": []}
 
     second = world.row("config unset", {"key": "a"})
     result = world.run("--session", "s1")
     assert result.exit_code == 0, result.output
-    assert world.stored("s1") == {"after": second, "specs": ["S1"], "due": []}
+    assert world.stored("s1") == {"after": second, "due": []}
     assert "config unset" in result.stdout
 
 
@@ -140,7 +140,7 @@ def test_monitor_stream_prints_each_batch_and_stores_its_cursor(world: Estate) -
         result.stdout
         == f"config set config key=a\ncursor 1\nconfig set config key=b\ncursor {ids[0]}\n"
     )
-    assert world.stored("s2") == {"after": ids[0], "specs": None, "due": []}
+    assert world.stored("s2") == {"after": ids[0], "due": []}
 
 
 def test_monitor_after_past_the_ledger_exits_2_and_stores_nothing(world: Estate) -> None:

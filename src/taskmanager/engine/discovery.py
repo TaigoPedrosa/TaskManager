@@ -22,6 +22,7 @@ from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.decisions import DecisionOption, read_decision
+from taskmanager.engine.decisions.failed import tasks_set_aside
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.routing import resolve
 from taskmanager.engine.selection.select import tier_caps
@@ -67,29 +68,31 @@ def _knot_decisions(claims: Claims, h: str) -> list[tuple[int, Node]]:
     return sorted(found, key=lambda pair: pair[0])
 
 
-def _proposed(snap: Snapshot, knot: frozenset[str]) -> tuple[str, str] | None:
-    """The knot's READY task of lowest priority, then smallest id, that waits on a node inside
-    the knot, and that node; None when no such task is in it."""
+def _file_waiters(snap: Snapshot, knot: frozenset[str]) -> list[tuple[str, str]]:
+    """Each READY task of the knot that waits on a node inside it, with that node, sorted by id."""
     nodes = snap.graph_data().nodes
     waits = wait_graph(snap)
-    edges: list[tuple[int, str, str]] = []
-    for nid in knot:
+    found = []
+    for nid in sorted(knot):
         node = nodes[nid]
         met = min(waits[nid] & knot, default=None)
         if node.status == Status.READY and node.kind not in CONTAINERS and met is not None:
-            edges.append((node.priority, nid, met))
-    if not edges:
-        return None
-    _, task, waits_for = min(edges)
-    return task, waits_for
+            found.append((nid, met))
+    return found
 
 
-def _spec_of(snap: Snapshot, node_id: str) -> str:
+def _proposed(snap: Snapshot, knot: frozenset[str]) -> tuple[str, str] | None:
+    """The file waiter of the knot whose deferral sets aside the fewest tasks, then of lowest
+    priority, then smallest id, and the node it waits on; None when the knot has no waiter."""
     nodes = snap.graph_data().nodes
-    current = node_id
-    while nodes[current].kind != NodeKind.SPEC and (parent := snap.parent(current)) is not None:
-        current = parent
-    return current
+    ranked = [
+        (len(tasks_set_aside(snap, [nid])), nodes[nid].priority, nid, met)
+        for nid, met in _file_waiters(snap, knot)
+    ]
+    if not ranked:
+        return None
+    _, _, task, waits_for = min(ranked)
+    return task, waits_for
 
 
 def escalate_wait_knots(claims: Claims, snap: Snapshot) -> list[str]:
@@ -121,6 +124,9 @@ def escalate_wait_knots(claims: Claims, snap: Snapshot) -> list[str]:
                 f"{nid}; wait cycle {h}: {cycle_text(knot_cycle(snap, nid) or [])}"
                 for nid in sorted(knot)
             ]
+            for waiter, _ in _file_waiters(snap, knot):
+                aside = tasks_set_aside(snap, [waiter])
+                lines.append(f"{waiter} sets aside {len(aside)} tasks: {', '.join(aside)}")
             raised.append(
                 claims.ops.add_decision(
                     f"{task} is held in a wait cycle: {cycle_text(cycle)}. Defer it?",
@@ -129,12 +135,12 @@ def escalate_wait_knots(claims: Claims, snap: Snapshot) -> list[str]:
                     options=[
                         DecisionOption(
                             key="defer",
-                            label=f"Defer {task}",
+                            label=f"Defer {task} and what waits on it",
                             description=(
-                                f"it leaves {_spec_of(snap, task)}'s count; reopen it once "
-                                f"{waits_for} lands"
+                                "it and every node that waits on it leave their containers' "
+                                f"counts; reopen each once {waits_for} lands"
                             ),
-                            effect=DecisionEffect.DEFER,
+                            effect=DecisionEffect.DEFER_WITH_DEPENDENTS,
                         ),
                         DecisionOption(
                             key="wait",
