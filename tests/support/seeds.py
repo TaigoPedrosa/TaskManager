@@ -84,6 +84,7 @@ def run_seed_estate(variant: str, estate: Path) -> str:
         old, new = str(built.resolve()), str(estate.resolve())
         estate.rmdir()
         relocate(built, estate, old)
+        (estate.parent / "scratch").write_text(str(built))
         return done.stdout.replace(old, new)
     finally:
         shutil.rmtree(built, ignore_errors=True)
@@ -142,12 +143,29 @@ def recording_key(script: str) -> str:
     return digest.hexdigest()[:16]
 
 
+RECORDER_TIMEOUT = 300
+
+
+def naming(root: Path) -> list[str]:
+    """The command lines under /proc that name `root`."""
+    found = []
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            words = cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            continue
+        if str(root) in words:
+            found.append(words)
+    return found
+
+
 def run_recorder(script: str, scratch: Path) -> str:
     return subprocess.run(
         [sys.executable, str(TESTS / "web" / script)],
         check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
         text=True,
+        timeout=RECORDER_TIMEOUT,
         env={**os.environ, "TM_SEED_SCRATCH": str(scratch)},
     ).stdout
 

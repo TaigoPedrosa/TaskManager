@@ -22,12 +22,6 @@ runner = CliRunner()
 IDLE = "import signal; print('up', flush=True); signal.pause()"
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
 def _tm(root: Path, *args: str) -> Any:
     return runner.invoke(app, [*args, "-C", str(root)])
 
