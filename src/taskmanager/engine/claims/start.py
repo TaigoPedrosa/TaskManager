@@ -213,8 +213,9 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         units += [own] if own else []
         if units:
             # A dependency landed below a branch this node builds on, the node's own branch
-            # lacks what its base gained while it waited, or a container's target moved past its
-            # branch: that branch catches up before any step starts on it, never after.
+            # lacks what its base gained while it waited or met it in a conflicted merge, or a
+            # container's target moved past its branch: that branch catches up before any step
+            # starts on it, never after.
             job = self._merge_jobs().start_sync(node.id, units)
             branches = ", ".join(dict.fromkeys(branch for _, branch, _, _ in units))
             return ClaimResult(Action.BLOCKED, f"syncing {branches}", job=job)
@@ -543,13 +544,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
         branch = self.branch_of(node.id)
         repos = self.step_repos(node, action)
-        # The review of a sync an agent resolved after the approve reads that merge alone, in the
-        # repositories it moved: the rest of the branch had its review.
-        ranges = (
-            {repo: [f"{sha}^!" for sha in shas] for repo, shas in node.resync.items()}
-            if action == Action.REVIEW
-            else {}
-        )
+        ranges = self.step_ranges(node, action)
         if ranges:
             repos = [repo for repo in repos if repo in ranges]
         # Before any branch moves or tree is cut, so a refused value undoes the claim whole.

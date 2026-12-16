@@ -8,6 +8,7 @@ from taskmanager.core.models import Condition, Job, LedgerEvent
 from taskmanager.core.status import ConditionStage, JobKind, JobState
 from taskmanager.engine import conditions, gates
 from taskmanager.engine import git as gitops
+from taskmanager.engine.claims.core import TARGET_MOVED
 from taskmanager.engine.config import Gate
 from taskmanager.engine.gates import GateRun
 from taskmanager.engine.merge.jobs import Jobs
@@ -99,17 +100,16 @@ class Stops(Jobs):
         return JobState.CONDITION_UNMET
 
     def _conflict(self, job: Job) -> JobState:
-        """A merge job resolves no conflict: its branch was synced with the target at the claim,
-        so a conflict means the target moved since, and the next claim syncs again. Only a sync
-        hands its conflict to an agent."""
+        """A merge job resolves no conflict: the next claim syncs the target into the branch,
+        and only a sync hands its conflict to an agent."""
         if job.kind == JobKind.SYNC:
             return self._needs_agent(job, "conflict")
         return self._target_moved(job)
 
     def _target_moved(self, job: Job) -> JobState:
         self._remove_worktree(job)
-        why = f"{job.target} moved since the claim synced {job.node_id}"
-        if not self._end(job, JobState.CONDITION_UNMET, reason="target moved", why=why):
+        why = f"{job.target} conflicts with {self.claims.branch_of(job.node_id)}; the next claim syncs it"
+        if not self._end(job, JobState.CONDITION_UNMET, reason=TARGET_MOVED, why=why):
             return self._state(job)
         self.claims.landing_blocked(job.node_id, f"{job.repo}: {why}")
         return JobState.CONDITION_UNMET

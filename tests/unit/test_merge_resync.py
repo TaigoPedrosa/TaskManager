@@ -158,6 +158,19 @@ def test_only_the_repository_whose_sync_was_resolved_is_reviewed(tmp_path: Path)
     assert (started["repos"], started["ranges"]) == (["api"], {"api": [f"{merge}^!"]})
 
 
+def test_the_lease_doc_carries_the_claims_ranges(tmp_path: Path) -> None:
+    claims = approved(tmp_path, ("api", "web"))
+    merge = resolve_conflicting_sync(claims)
+    started = tm(claims, "task", "start", "P", "--agent", "reviewer", "--session", "s3")
+
+    lease = tm(claims, "task", "get", "P", "--fields", "lease")["lease"]
+
+    assert isinstance(lease, dict)
+    assert (lease["repos"], lease["ranges"]) == (started["repos"], started["ranges"])
+    assert (lease["repos"], lease["ranges"]) == (["api"], {"api": [f"{merge}^!"]})
+    assert lease["bases"] == started["bases"]
+
+
 def test_an_import_stating_an_owed_resolution_is_refused(tmp_path: Path) -> None:
     claims = approved(tmp_path)
     doc = tmp_path / "doc.yaml"

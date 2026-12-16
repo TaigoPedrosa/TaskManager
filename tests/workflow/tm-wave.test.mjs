@@ -805,6 +805,20 @@ test('a container review rebuilt from its lease cuts its branch where it exists 
   assert.ok(work[1].prompt.includes('git -C /wt/b-S1-review-k9 log -p --diff-merges=first-parent'), work[1].prompt)
 })
 
+test('a resync review rebuilt from its lease reads only the resolved merges', async () => {
+  const tm = makeTm({
+    chosen: [{ id: 'S1', kind: 'spec', action: 'review', model: 'claude-opus-5-5', repos: ['a'], requires: [], job: null, migration: false }],
+    nodes: { S1: { ...node('REVIEWED', 'review', { outcome: 'approve', review_cycles: 1 }), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'review', worktree_path: null, worktrees: {}, repos: ['a'], ranges: { a: ['abc123^!'] } } } },
+    branches: { a: ['tm/S1'] },
+    start: { S1: [() => (tm.set('S1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['a'], branch: 'tm/S1', base: 'main', ranges: { a: ['abc123^!'] } }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
+  assert.equal(work.length, 1)
+  assert.ok(work[0].prompt.includes("git -C /wt/a-S1-review-k9 log -p --remerge-diff 'abc123^!'"), work[0].prompt)
+  assert.ok(!work[0].prompt.includes('diff main...HEAD'), work[0].prompt)
+})
+
 test('a container fix rebuilt from its lease names the worktree of each repository', async () => {
   const tm = makeTm({
     chosen: [{ id: 'S1', kind: 'spec', action: 'fix', model: 'claude-opus-5-5', repos: ['a', 'b'], requires: [], job: null, migration: false }],

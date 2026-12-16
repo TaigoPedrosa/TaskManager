@@ -9,7 +9,10 @@ round, and an approved container holds the merge commits of the syncs an agent r
 which no node stored before holds. A node whose code is on its target with a review or fix still
 owed is `DONE`, its lease released, with what it owes written on its `:merge`, where `tm db migrate`
 reads it to raise the owner's decision, and its move in the ledger; no node then stands at, was
-claimed from or resumes at `LANDED`, which the `nodes` table no longer takes."""
+claimed from or resumes at `LANDED`, which the `nodes` table no longer takes. A plan or spec whose
+merge, claimed before its first review, has not finished goes back to where that merge was
+claimed from, its merge jobs ended, so its review runs on its branch before it merges; code that
+merge already put on a target is written as an owed review."""
 
 import json
 import sqlite3
@@ -24,6 +27,7 @@ from taskmanager.db.schema import (
     owed_as_done,
     phases_in_merge_words,
     record_owed_moves,
+    unreviewed_merges_rewound,
 )
 from taskmanager.db.state_registry import rebuild_table, run_script
 
@@ -306,7 +310,7 @@ def apply(conn: sqlite3.Connection) -> None:
         _rewrite_frontmatter(conn)
         conn.execute(NODES_REV_TRIGGER_SQL)
         # After the revision trigger returns: a reader holding an owed node sees it move.
-        moved = owed_as_done(conn)
+        moved = owed_as_done(conn) + unreviewed_merges_rewound(conn)
         # archive.db holds its own ledger.
         if _holds_ledger(conn):
             record_owed_moves(conn, moved)

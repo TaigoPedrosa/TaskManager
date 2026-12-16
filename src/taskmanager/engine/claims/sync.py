@@ -2,10 +2,10 @@
 
 from taskmanager.core import lifecycle
 from taskmanager.core.models import Lease
-from taskmanager.core.status import EXITS, Action, JobState, Status
+from taskmanager.core.status import EXITS, Action, JobKind, JobState, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.chains import TOP, meeting, merge_chain, satisfied, sync_pairs
-from taskmanager.engine.claims.core import ClaimsCore, SyncPair, SyncUnit
+from taskmanager.engine.claims.core import TARGET_MOVED, ClaimsCore, SyncPair, SyncUnit
 from taskmanager.engine.snapshot import apply_cycle, lock_peers
 from taskmanager.engine.stepgraph import Snapshot
 
@@ -79,13 +79,17 @@ class ClaimsSync(ClaimsCore):
         """(base ref, branch, repository, gated) when a task's implement or fix would reuse a
         branch that lacks its base's head: the step builds on what landed while the task waited,
         never on the base it was cut from. A container's branch continues at its own cut
-        instead, and a fix whose branch holds nothing past its base is cut afresh from the base."""
+        instead, and a fix whose branch holds nothing past its base is cut afresh from the base.
+        A task whose last merge met a conflict takes its base in before it merges again, ungated
+        as a container's own target is: the sync's agent resolves the conflict on the branch,
+        and the merge's own checks run on the merge tree."""
         node = self.node(node_id)
         if self.is_container(node):
             return None
         action = lifecycle.next_action(self.snapshots.cycle(node))
         repos = self.repos_of(node_id)
-        if action not in (Action.IMPLEMENT, Action.FIX) or not repos:
+        merging = action == Action.MERGE and self._merge_conflicted(node_id)
+        if not (action in (Action.IMPLEMENT, Action.FIX) or merging) or not repos:
             return None
         repo, branch = repos[0], self.branch_of(node_id)
         repo_dir = self.root / repo
@@ -98,7 +102,11 @@ class ClaimsSync(ClaimsCore):
             return None
         if action == Action.FIX and gitops.holds_nothing_past(repo_dir, base, branch):
             return None
-        return (base, branch, repo, True)
+        return (base, branch, repo, not merging)
+
+    def _merge_conflicted(self, node_id: str) -> bool:
+        merges = [j for j in self.jobs.for_node(node_id) if j.kind == JobKind.MERGE]
+        return bool(merges) and merges[-1].result.get("reason") == TARGET_MOVED
 
     def own_target_units(self, node_id: str) -> list[SyncUnit]:
         """(target ref, branch, repository, ungated) for each repository where a container's

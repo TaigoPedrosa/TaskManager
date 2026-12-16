@@ -39,6 +39,9 @@ from taskmanager.engine.snapshot import SnapshotBuilder, apply_cycle, roll_up_an
 from taskmanager.engine.validation import Refusal, validate
 
 LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
+# The reason a merge job ends with when its merge conflicts: the next claim syncs the target into
+# the branch, where the sync's agent resolves it.
+TARGET_MOVED = "target moved"
 
 
 # (source, base, carrier): see ClaimsSync._sync_pairs.

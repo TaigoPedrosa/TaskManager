@@ -199,6 +199,56 @@ def test_a_task_whose_target_moved_ends_its_merge_job_with_no_agent_and_nothing_
     assert git(api, "show", "origin/main:app.py") == "main"
 
 
+def test_a_task_whose_branch_already_conflicts_with_its_target_is_synced_on_its_next_claim_and_merges(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    api = claims.root / "api"
+    reviewed_task(claims, path="app.py", content="branch\n")
+    push_main(api, "app.py", "main\n")
+    assert land(claims, landing)[1] == JobState.CONDITION_UNMET
+
+    sync = claims.start("T1", "merger", "s1")
+
+    assert (sync.action, sync.reason) == (Action.BLOCKED, "syncing tm/T1")
+    assert sync.job is not None
+    assert landing.run(sync.job) == JobState.NEEDS_AGENT
+    handed = claims.start("T1", "resolver", "s2")
+    assert handed.action == Action.SYNC and handed.worktree is not None
+    worktree = Path(handed.worktree)
+    (worktree / "app.py").write_text("both\n")
+    git(worktree, "add", "app.py")
+    git(worktree, "commit", "-q", "--no-edit")
+    assert landing.resume(sync.job, token=job_tok(landing, sync.job)) == JobState.SUCCEEDED
+    assert stored(claims, "T1").status == Status.REVIEWED
+    assert land(claims, landing)[1] == JobState.SUCCEEDED
+    assert stored(claims, "T1").status == Status.DONE
+    assert git(api, "show", "origin/main:app.py") == "both"
+    jobs = claims.jobs.for_node("T1")
+    assert [(j.kind, j.state) for j in jobs] == [
+        (JobKind.MERGE, JobState.CONDITION_UNMET),
+        (JobKind.SYNC, JobState.SUCCEEDED),
+        (JobKind.MERGE, JobState.SUCCEEDED),
+    ]
+    assert jobs[1].result["units"] == [["origin/main", "tm/T1", "api", False]]
+
+
+def test_a_task_whose_branch_took_its_target_in_after_a_conflicted_merge_merges_with_no_sync(
+    tmp_path: Path,
+) -> None:
+    claims, landing = estate_with(tmp_path, TRUE)
+    api = claims.root / "api"
+    reviewed_task(claims, path="app.py", content="branch\n")
+    push_main(api, "app.py", "main\n")
+    assert land(claims, landing)[1] == JobState.CONDITION_UNMET
+    git(api, "branch", "-f", "tm/T1", "origin/main")
+    on_branch(api, "tm/T1", "app.py", "branch\n")
+
+    assert land(claims, landing)[1] == JobState.SUCCEEDED
+
+    assert [j.kind for j in claims.jobs.for_node("T1")] == [JobKind.MERGE, JobKind.MERGE]
+
+
 FAILING = Gate(failing_pattern=r"^(FAIL \S+)$", command="exit 1", junit=None, timeout=60)
 
 

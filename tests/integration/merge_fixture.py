@@ -68,7 +68,7 @@ def state_db(root: Path) -> Path:
     return root / ".taskmanager" / "state.db"
 
 
-def _node(
+def stored_node(
     conn: sqlite3.Connection, node_id: str, kind: str, status: str, **columns: object
 ) -> None:
     names = ["id", "kind", "title", "status", *columns]
@@ -83,7 +83,7 @@ def _node(
     )
 
 
-def _lease(conn: sqlite3.Connection, node_id: str, action: str) -> None:
+def stored_lease(conn: sqlite3.Connection, node_id: str, action: str) -> None:
     now = datetime.now(tz=UTC).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute(
         "INSERT INTO leases (task_id, agent_id, session_id, worktree_path, branch_name, "
@@ -100,8 +100,8 @@ def _lease(conn: sqlite3.Connection, node_id: str, action: str) -> None:
 
 def _stored_before_the_step(conn: sqlite3.Connection) -> None:
     without_step(conn, STEP)
-    _node(conn, DONE, "task", "COMPLETED", on_target=1)
-    _node(
+    stored_node(conn, DONE, "task", "COMPLETED", on_target=1)
+    stored_node(
         conn,
         "OLD-SPEC",
         "spec",
@@ -116,9 +116,9 @@ def _stored_before_the_step(conn: sqlite3.Connection) -> None:
         (SPEC_MERGE,),
     )
     conn.execute("UPDATE nodes_fts SET content_text = ? WHERE node_id = 'OLD-SPEC'", (SPEC_MERGE,))
-    _node(conn, "OLD-CLAIMED", "task", "REVIEWING", claimed_from="LANDED", on_target=1)
-    _node(conn, "OLD-RESUME", "task", "FAILED", resume_at="LANDED")
-    _node(
+    stored_node(conn, "OLD-CLAIMED", "task", "REVIEWING", claimed_from="LANDED", on_target=1)
+    stored_node(conn, "OLD-RESUME", "task", "FAILED", resume_at="LANDED")
+    stored_node(
         conn,
         "OLD-PLAN",
         "plan",
@@ -127,7 +127,7 @@ def _stored_before_the_step(conn: sqlite3.Connection) -> None:
         on_target=1,
         frontmatter_json=json.dumps(LAND_ON_IN_A_VALUE),
     )
-    _lease(conn, "OLD-CLAIMED", "review")
+    stored_lease(conn, "OLD-CLAIMED", "review")
     for job_id, step in LAND_STEPS.items():
         conn.execute(
             "INSERT INTO jobs (id, kind, node_id, repo, target, state, step, heartbeat, "

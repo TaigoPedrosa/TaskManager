@@ -318,6 +318,7 @@ async function granted(n) {
     base: repos.length ? (l.bases || {})[repos[0]] : undefined,
     remotes: l.remotes,
     sparse: l.sparse || {},
+    ranges: l.ranges || {},
     job: null,
     codegraph: [],
   }

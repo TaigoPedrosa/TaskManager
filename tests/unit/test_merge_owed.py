@@ -438,7 +438,12 @@ def test_every_container_owing_a_post_merge_step_migrates_alike(estate: Path) ->
             for node_id, (status, columns) in OWING_CONTAINERS.items()
         ),
         ("C-FAILED-ONLY", "plan", "FAILED", {"outcome": "reject", "on_target": 1}),
-        ("C-OFF-TARGET", "plan", "MERGING", {"claimed_from": "FIXED", "fix_for": "reject"}),
+        (
+            "C-OFF-TARGET",
+            "plan",
+            "MERGING",
+            {"claimed_from": "FIXED", "fix_for": "reject", "review_cycles": 1},
+        ),
         ("T-MERGING", "task", "MERGING", {"claimed_from": "FIXED", "on_target": 1}),
     )
     with closing(sqlite3.connect(db_file)) as conn:

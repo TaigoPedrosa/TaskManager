@@ -267,7 +267,8 @@ def task_get(
 
 def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     """The lease with what a claim printed beyond it, so a reader that lost the claim's output
-    can rebuild it: the repositories the step touches, each one's base and remote."""
+    can rebuild it: the repositories the step touches, each one's base and remote, and the
+    merges a review of resolved syncs reads alone."""
     base = lease.model_dump(mode="json", exclude={"task_id"})
     if lease.action is None:
         return base
@@ -275,6 +276,9 @@ def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     node = claims.node(task_id)
     action = Action(lease.action)
     repos = claims.step_repos(node, action)
+    ranges = claims.step_ranges(node, action)
+    if ranges:
+        repos = [repo for repo in repos if repo in ranges]
     worktrees = claims.step_worktrees(node, action, repos, lease.worktree_path)
     return {
         **base,
@@ -283,4 +287,5 @@ def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
         "sparse": claims.lease_sparse(node, action, repos, worktrees),
         "bases": {r: claims.target_of(task_id, r) for r in repos},
         "remotes": {r: claims.config.remote(r) for r in repos},
+        **({"ranges": ranges} if ranges else {}),
     }

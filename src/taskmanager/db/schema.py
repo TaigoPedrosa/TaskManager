@@ -627,6 +627,8 @@ class OwedMove(NamedTuple):
     # `review` or `fix`, as `owed_step` reads it.
     owed: str
     at: str
+    # The status it holds after the move.
+    to: str = "DONE"
 
 
 def owed_step(
@@ -690,48 +692,92 @@ def owed_as_done(conn: sqlite3.Connection) -> list[OwedMove]:
 def move_owed(conn: sqlite3.Connection, owed: list[OwedMove]) -> None:
     """Each of `owed`'s nodes moved to `DONE` with its lease released, its live jobs expired
     and what it owes written on its `:merge`."""
-    for node_id, status, step, now in owed:
+    for move in owed:
         conn.execute(
             "UPDATE nodes SET status = 'DONE', claimed_from = NULL, resume_at = NULL, "
             "on_target = 1, updated_at = ? WHERE id = ?",
-            (now, node_id),
+            (move.at, move.node_id),
         )
-        # Foreign keys are off while a migration runs, so the locks do not follow the lease.
-        conn.execute("DELETE FROM file_locks WHERE task_id = ?", (node_id,))
-        conn.execute("DELETE FROM leases WHERE task_id = ?", (node_id,))
+        _unheld(conn, move.node_id, move.at)
+        _owed_on_merge(conn, move)
+
+
+def _unheld(conn: sqlite3.Connection, node_id: str, now: str) -> None:
+    # Foreign keys are off while a migration runs, so the locks do not follow the lease.
+    conn.execute("DELETE FROM file_locks WHERE task_id = ?", (node_id,))
+    conn.execute("DELETE FROM leases WHERE task_id = ?", (node_id,))
+    conn.execute(
+        "UPDATE jobs SET state = 'expired', ended_at = ? "
+        "WHERE node_id = ? AND state IN ('running', 'needs_agent')",
+        (now, node_id),
+    )
+
+
+def _owed_on_merge(conn: sqlite3.Connection, move: OwedMove) -> None:
+    """What `move`'s node owes written on its `:merge`, as its own paragraph."""
+    node_id, status, step = move.node_id, move.status, move.owed
+    held = conn.execute(
+        "SELECT content FROM node_sections WHERE node_id = ? AND section_key = 'merge'",
+        (node_id,),
+    ).fetchone()
+    if held is None:
         conn.execute(
-            "UPDATE jobs SET state = 'expired', ended_at = ? "
-            "WHERE node_id = ? AND state IN ('running', 'needs_agent')",
-            (now, node_id),
+            "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+            "SELECT ?, 'merge', COALESCE(MAX(ordinal), 0) + 1, '## Merge', ? "
+            "FROM node_sections WHERE node_id = ?",
+            (node_id, with_owed_line("", step, status), node_id),
         )
-        held = conn.execute(
+    else:
+        conn.execute(
+            "UPDATE node_sections SET content = ? WHERE node_id = ? AND section_key = 'merge'",
+            (with_owed_line(held[0], step, status), node_id),
+        )
+    conn.execute(
+        "UPDATE nodes_fts SET content_text = (SELECT COALESCE(GROUP_CONCAT(content, ' '), '') "
+        "FROM (SELECT content FROM node_sections WHERE node_id = ? ORDER BY ordinal)) "
+        "WHERE node_id = ?",
+        (node_id, node_id),
+    )
+
+
+# A plan or spec the old order sent to its merge before its first review, whose merge has not
+# finished.
+_MERGING_UNREVIEWED: Final = (
+    "SELECT id, claimed_from FROM nodes WHERE kind IN ('plan', 'spec') AND review = 1 "
+    "AND review_cycles = 0 AND on_target = 0 AND status = 'MERGING' ORDER BY id"
+)
+_SQUASH_LINE: Final = re.compile(r"^squash: ", re.MULTILINE)
+
+
+def unreviewed_merges_rewound(conn: sqlite3.Connection) -> list[OwedMove]:
+    """Each plan or spec the old order sent to its merge before its first review and whose merge
+    had not finished, put back at the status its merge was claimed from, as a release leaves it,
+    its lease released and its merge jobs ended: its one review then runs on its branch before
+    it merges. One whose merge already put a repository's code on its target, as a `squash:`
+    line on its `:merge` records, owes that code's review too, written as an owed review."""
+    moves: list[OwedMove] = []
+    now = to_db_timestamp()
+    for node_id, claimed_from in conn.execute(_MERGING_UNREVIEWED).fetchall():
+        move = OwedMove(node_id, "MERGING", "review", now, claimed_from)
+        conn.execute(
+            "UPDATE nodes SET status = ?, claimed_from = NULL, updated_at = ? WHERE id = ?",
+            (claimed_from, now, node_id),
+        )
+        _unheld(conn, node_id, now)
+        merge = conn.execute(
             "SELECT content FROM node_sections WHERE node_id = ? AND section_key = 'merge'",
             (node_id,),
         ).fetchone()
-        if held is None:
-            conn.execute(
-                "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
-                "SELECT ?, 'merge', COALESCE(MAX(ordinal), 0) + 1, '## Merge', ? "
-                "FROM node_sections WHERE node_id = ?",
-                (node_id, with_owed_line("", step, status), node_id),
-            )
-        else:
-            conn.execute(
-                "UPDATE node_sections SET content = ? WHERE node_id = ? AND section_key = 'merge'",
-                (with_owed_line(held[0], step, status), node_id),
-            )
-        conn.execute(
-            "UPDATE nodes_fts SET content_text = (SELECT COALESCE(GROUP_CONCAT(content, ' '), '') "
-            "FROM (SELECT content FROM node_sections WHERE node_id = ? ORDER BY ordinal)) "
-            "WHERE node_id = ?",
-            (node_id, node_id),
-        )
+        if merge is not None and _SQUASH_LINE.search(merge[0]):
+            _owed_on_merge(conn, move)
+        moves.append(move)
+    return moves
 
 
 def record_owed_moves(ledger: sqlite3.Connection, moves: list[OwedMove]) -> None:
     """One ledger event for each move `ledger` holds none for yet, so a migration retried after
     its ledger write committed and its state write did not records each move once."""
-    for node_id, status, step, now in moves:
+    for node_id, status, step, now, to in moves:
         ledger.execute(
             "INSERT INTO ledger_events (timestamp, actor_id, command, target_id, payload_json, "
             "diff_json) SELECT ?, ?, ?, ?, ?, '{}' WHERE NOT EXISTS (SELECT 1 FROM ledger_events "
@@ -741,7 +787,7 @@ def record_owed_moves(ledger: sqlite3.Connection, moves: list[OwedMove]) -> None
                 OWED_ACTOR,
                 OWED_MOVE_COMMAND,
                 node_id,
-                json.dumps({"from": status, "to": "DONE", "owed": step}),
+                json.dumps({"from": status, "to": to, "owed": step}),
                 OWED_MOVE_COMMAND,
                 node_id,
             ),

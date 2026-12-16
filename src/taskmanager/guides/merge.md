@@ -39,7 +39,7 @@ A merge onto a container branch whose lock another job holds for 120 seconds nev
 
 ## A stopped merge job
 
-- `target moved`: ends with no agent: its merge conflicts, as the target moved after the claim's sync. Exit: none: the next claim syncs.
+- `target moved`: ends with no agent: its merge conflicts with the target. Exit: none: the next claim syncs the target into the node's branch, and a conflict there is a stopped sync.
 - `target red`: the node's verifications failed on the merge tree, every failing test they name is in `result.shared_failing`, and each fails at `result.base_sha` too, so the target's red is the cause, not the node's work; `result.report` holds the brief report. Exit: the target's fix merges first: release with a decision naming the target, `result.base_sha` and the listed tests, or `--needs` an open one's answer as in Release; resume once the target passes them, which reruns the rows.
 
 ## A stop in either

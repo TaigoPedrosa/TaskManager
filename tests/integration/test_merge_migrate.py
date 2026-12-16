@@ -28,6 +28,8 @@ from integration.merge_fixture import (
     UNITS,
     build,
     state_db,
+    stored_lease,
+    stored_node,
 )
 from integration.test_investigate_upgrade import downgrade_to_schema_10, ok, rows, tm
 from taskmanager.core.enums import NodeKind
@@ -212,6 +214,91 @@ def test_a_stored_landing_finding_migrates_to_a_merge_finding(estate: Path) -> N
         (1, "merge", "a.py"),
         (2, "merge", "merge"),
         (3, "review", "landing"),
+    ]
+
+
+def mid_merge(estate: Path, claimed_from: str, merge: str | None = None, **columns: Any) -> None:
+    """Spec MID, sent to its merge from `claimed_from` before any review, its land job waiting
+    for an agent, with `merge` as its :merge when given."""
+    with closing(sqlite3.connect(state_db(estate))) as conn:
+        stored_node(conn, "MID", "spec", "MERGING", claimed_from=claimed_from, **columns)
+        stored_lease(conn, "MID", "merge")
+        conn.execute(
+            "INSERT INTO jobs (id, kind, node_id, repo, target, state, step, heartbeat) "
+            "VALUES ('land-mid', 'land', 'MID', 'core', 'main', 'needs_agent', 'start', "
+            "'2026-12-01 10:00:00')"
+        )
+        if merge is not None:
+            conn.execute(
+                "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+                "VALUES ('MID', 'merge', 1, '## Merge', ?)",
+                (merge,),
+            )
+        conn.commit()
+
+
+@pytest.mark.parametrize(
+    ("claimed_from", "columns"),
+    [
+        ("IMPLEMENTED", {}),
+        ("FIXED", {"outcome": "merge_failed", "fix_for": "merge_failed"}),
+        ("REVIEWED", {"outcome": "merge_failed"}),
+    ],
+)
+def test_a_container_whose_merge_job_waits_for_an_agent_at_migrate_still_owes_its_one_review(
+    estate: Path, claimed_from: str, columns: dict[str, str]
+) -> None:
+    mid_merge(estate, claimed_from, **columns)
+
+    output = ok(estate, "db", "migrate").stdout
+
+    got = json.loads(ok(estate, "task", "get", "MID", "--json").stdout)
+    assert (got["status"], got["next_action"], got["lease"]) == (claimed_from, "review", None)
+    db_file = state_db(estate)
+    assert rows(db_file, "SELECT kind, state FROM jobs WHERE id = 'land-mid'") == [
+        ("merge", "expired")
+    ]
+    assert rows(db_file, "SELECT 1 FROM file_locks WHERE task_id = 'MID'") == []
+    assert "decision-owed-review-MID" not in decisions(estate)
+    assert "decision-owed-review-MID" not in output
+    moves = rows(
+        db_file.with_name("audit.db"),
+        "SELECT payload_json FROM ledger_events WHERE command = 'db migrate' AND target_id = 'MID'",
+    )
+    assert [json.loads(m[0]) for m in moves] == [
+        {"from": "MERGING", "to": claimed_from, "owed": "review"}
+    ]
+
+
+def test_a_container_whose_merge_moved_one_repository_at_migrate_owes_that_codes_review(
+    estate: Path,
+) -> None:
+    mid_merge(estate, "IMPLEMENTED", "2026-12-01 10:00 web: merged on main\nsquash: web def5678")
+
+    output = ok(estate, "db", "migrate").stdout
+
+    got = json.loads(ok(estate, "task", "get", "MID", "--json").stdout)
+    assert (got["status"], got["next_action"]) == ("IMPLEMENTED", "review")
+    assert merge_section(state_db(estate), "MID").endswith(
+        "\n\nowed: review (migrated from MERGING)"
+    )
+    assert "Raised decision-owed-review-MID" in output
+    assert (
+        "its squash commits are web def5678" in decisions(estate)["decision-owed-review-MID"].title
+    )
+
+
+def test_a_reviewed_container_whose_merge_job_waits_at_migrate_keeps_its_merge(
+    estate: Path,
+) -> None:
+    mid_merge(estate, "FIXED", fix_for="reject", outcome="reject", review_cycles=1)
+
+    ok(estate, "db", "migrate")
+
+    got = json.loads(ok(estate, "task", "get", "MID", "--json").stdout)
+    assert got["status"] == "MERGING"
+    assert rows(state_db(estate), "SELECT state FROM jobs WHERE id = 'land-mid'") == [
+        ("needs_agent",)
     ]
 
 

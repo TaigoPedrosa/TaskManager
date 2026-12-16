@@ -43,6 +43,15 @@ class ClaimsWorktrees(ClaimsCore):
             repos = [r for r in repos if gitops.rev_parse(self.root / r, f"refs/heads/{branch}")]
         return repos
 
+    @staticmethod
+    def step_ranges(node: Node, action: Action) -> dict[str, list[str]]:
+        """What a review of the syncs an agent resolved after the approve reads, per repository
+        they moved: each merge commit alone, since the rest of the branch had its review. Empty
+        for any other step, which reads the whole branch."""
+        if action != Action.REVIEW:
+            return {}
+        return {repo: [f"{sha}^!" for sha in shas] for repo, shas in node.resync.items()}
+
     def step_worktrees(
         self, node: Node, action: Action, repos: list[str], worktree: str | None
     ) -> dict[str, str]:

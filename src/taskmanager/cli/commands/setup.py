@@ -272,9 +272,11 @@ def db_migrate(
     state.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken
     out. Every run lists each test_command row of an open node that breaks the row rule. Live
     leases are kept, save that of a node whose code is merged with a review or fix still owed,
-    which moves to DONE with an `owed:` line on its :merge; every run then raises
-    decision-owed-review-<node> for each such line that has no decision yet. A merge or sync job
-    still running refuses it with nothing written."""
+    which moves to DONE with an `owed:` line on its :merge, and that of a plan or spec whose
+    merge was claimed before its first review and has not finished, which goes back to where
+    that merge was claimed from, its merge jobs ended, so its review runs before it merges; every
+    run then raises decision-owed-review-<node> for each `owed:` line that has no decision yet. A
+    merge or sync job still running refuses it with nothing written."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
     config = ConfigStore(root)
