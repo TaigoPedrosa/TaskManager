@@ -9,10 +9,11 @@ line with escape codes and turn every plain-text assertion on rich output red.
 import gc
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from support.estates import only_the_tests_own_tools
 from support.ramdisk import point_tempdir_at, ram_tempdir
 from typer.testing import CliRunner
 
@@ -76,28 +77,10 @@ def _no_estate_outside_the_test(
 
 @pytest.fixture(autouse=True)
 def _no_codegraph_or_claude_but_the_tests_own(
-    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """tm runs codegraph and claude only once `shutil.which` finds them, so one installed on the
-    machine would make a test slower, and its output, depend on that machine. Each test sees
-    either on PATH only where the test put one itself, under its temp tree. A claude is judged
-    by where PATH holds it, not where a link leads, since a test may link the machine's claude
-    into its own bin directory."""
-    own = tmp_path_factory.getbasetemp().resolve()
-    which = shutil.which
-
-    def tests_own(cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
-        found = which(cmd, mode, path)
-        if found is None:
-            return found
-        name = os.path.basename(cmd)
-        if name == "codegraph":
-            return found if Path(found).resolve().is_relative_to(own) else None
-        if name == "claude":
-            return found if Path(found).absolute().is_relative_to(own) else None
-        return found
-
-    monkeypatch.setattr(shutil, "which", tests_own)
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[None]:
+    with only_the_tests_own_tools(tmp_path_factory.getbasetemp().resolve()):
+        yield
 
 
 @pytest.fixture(scope="session")
@@ -109,7 +92,8 @@ def fresh_estate_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
     root = tmp_path_factory.mktemp("fresh-estate-template") / "estate"
     root.mkdir()
-    done = CliRunner().invoke(app, ["init", "-C", str(root)])
+    with only_the_tests_own_tools(tmp_path_factory.getbasetemp().resolve()):
+        done = CliRunner().invoke(app, ["init", "-C", str(root)])
     assert done.exit_code == 0, done.output
     gc.collect()
     checkpoint(root)
