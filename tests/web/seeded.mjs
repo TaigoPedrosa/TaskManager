@@ -17,7 +17,7 @@ export function seeded(variant) {
   return cache.get(variant);
 }
 
-const IDENTITY = ['id', 'kind', 'title', 'parent', 'children', 'deps', 'dependents', 'created', 'archived', 'repo', 'target', 'branch', 'files'];
+const IDENTITY = ['id', 'kind', 'title', 'parent', 'children', 'deps', 'dependents', 'created', 'repo', 'target', 'branch', 'files'];
 
 /**
  * A deep copy of `data` in which the first `n` READY tasks of `S1-P1` are landed as `full`'s

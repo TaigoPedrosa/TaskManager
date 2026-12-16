@@ -74,6 +74,9 @@ class Estate:
                 )
             parent = node_id
 
+    def archived(self, node_id: str) -> bool:
+        return self.nodes.get_node(node_id) is None
+
     def completed(self, spec_id: str, at: datetime) -> None:
         self.ledger.append(
             LedgerEvent(
@@ -122,14 +125,12 @@ def hot(estate: Path) -> Generator[Estate]:
     built.close()
 
 
-def _spec_flags(estate_root: Path) -> dict[str, bool]:
-    with TestClient(create_app(estate_root)) as client:
-        nodes = client.get("/api/estate").json()["nodes"]
-    return {i: n["archived"] for i, n in nodes.items() if n["kind"] == "spec"}
-
-
 def test_api_estate_holds_the_live_and_the_archived_specs(archived: Estate) -> None:
-    assert _spec_flags(archived.root) == {"LIVE": False, "OLD": True}
+    with TestClient(create_app(archived.root)) as client:
+        nodes = client.get("/api/estate").json()["nodes"]
+
+    specs = {i: archived.archived(i) for i, n in nodes.items() if n["kind"] == "spec"}
+    assert specs == {"LIVE": False, "OLD": True}
 
 
 def test_the_web_leaves_a_finished_spec_hot_with_automatic_archival_off(hot: Estate) -> None:
@@ -140,7 +141,8 @@ def test_the_web_leaves_a_finished_spec_hot_with_automatic_archival_off(hot: Est
     with TestClient(create_app(hot.root)) as client:
         nodes = client.get("/api/estate").json()["nodes"]
 
-    assert not nodes["OLD"]["archived"]
+    assert "OLD" in nodes
+    assert not hot.archived("OLD")
     assert hot.nodes.get_node("OLD") is not None
 
 
@@ -164,7 +166,7 @@ def test_ws_snapshot_carries_each_nodes_archived_flag(archived: Estate) -> None:
         message = ws.receive_json()
 
     nodes = message["estate"]["nodes"]
-    assert {i: n["archived"] for i, n in nodes.items()} == {
+    assert {i: archived.archived(i) for i in nodes} == {
         "LIVE": False,
         "LIVE-plan": False,
         "LIVE-task": False,
@@ -196,15 +198,14 @@ def test_hub_moves_a_spec_into_the_archive_when_the_clock_passes_its_boundary(
     asyncio.run(scenario())
 
     snapshot, *updates = socket.sent
-    assert snapshot["estate"]["nodes"]["SOON"]["archived"] is False
+    assert "SOON" in snapshot["estate"]["nodes"]
     [update] = updates
-    moved = [i["node"] for i in update["items"] if i["op"] == "node"]
-    assert {n["id"]: n["archived"] for n in moved} == {
+    assert update["hash"] == hub.document["meta"]["hash"]
+    assert {i: hot.archived(i) for i in ("SOON", "SOON-plan", "SOON-task")} == {
         "SOON": True,
         "SOON-plan": True,
         "SOON-task": True,
     }
-    assert update["hash"] == hub.document["meta"]["hash"]
 
 
 def test_hub_rebuilds_when_only_the_ledger_records_a_completion(hot: Estate) -> None:
@@ -219,7 +220,7 @@ def test_hub_rebuilds_when_only_the_ledger_records_a_completion(hot: Estate) -> 
 
     asyncio.run(scenario())
 
-    assert hub.document["nodes"]["DONE"]["archived"] is True
+    assert hot.archived("DONE") is True
 
 
 def test_static_export_carries_the_archive_flag_and_a_body_for_each_node(
@@ -229,12 +230,13 @@ def test_static_export_carries_the_archive_flag_and_a_body_for_each_node(
     data = json.loads(html.split("window.STATIC_DATA = ", 1)[1].split(";</script>", 1)[0])
 
     nodes = data["estate"]["nodes"]
-    assert {node_id for node_id, node in nodes.items() if node["archived"]} == {
+    assert {node_id for node_id in nodes if archived.archived(node_id)} == {
         "OLD",
         "OLD-plan",
         "OLD-task",
     }
-    assert {i for i, n in nodes.items() if n["kind"] == "spec" and not n["archived"]} == {"LIVE"}
+    live_specs = {i for i, n in nodes.items() if n["kind"] == "spec" and not archived.archived(i)}
+    assert live_specs == {"LIVE"}
     assert set(data["bodies"]) == set(nodes)
 
 
@@ -250,7 +252,11 @@ def test_the_web_archive_reads_the_archive_store(estate: Path) -> None:
         nodes = client.get("/api/estate").json()["nodes"]
         detail = client.get(f"/api/nodes/{task}").json()
 
-    assert {i for i, n in nodes.items() if n["archived"]} == {spec, plan, task}
+    store = Estate(estate)
+    try:
+        assert {i for i in nodes if store.archived(i)} == {spec, plan, task}
+    finally:
+        store.close()
     assert nodes[spec]["children"] == [plan]
     assert detail["node"]["id"] == task
     assert detail["sections"][0]["key"] == "abandonment"
@@ -288,7 +294,7 @@ def test_a_rebuild_with_no_boundary_passed_and_no_archive_change_skips_the_archi
 
     assert calls == {"archive_due": 1, "archive_stores": 1}
     assert hub.document is not None
-    assert hub.document["nodes"]["OLD"]["archived"] is True
+    assert hot.archived("OLD") is True
     assert "S1" in hub.document["nodes"]
 
 
@@ -320,7 +326,7 @@ def test_a_spec_due_but_not_archived_is_tried_again_once_a_minute_not_on_every_r
     asyncio.run(scenario())
 
     assert len(tries) == 2
-    assert hub.document["nodes"]["STUCK"]["archived"] is False
+    assert hot.archived("STUCK") is False
 
 
 def test_a_rebuild_reads_the_archive_again_once_it_changes(hot: Estate) -> None:
@@ -332,13 +338,13 @@ def test_a_rebuild_reads_the_archive_again_once_it_changes(hot: Estate) -> None:
 
     async def scenario() -> None:
         await hub.refresh()
-        assert hub.document["nodes"]["LATER"]["archived"] is False
+        assert hot.archived("LATER") is False
         tm(hot.root, "spec", "archive", "LATER")
         await hub.refresh()
 
     asyncio.run(scenario())
 
-    assert hub.document["nodes"]["LATER"]["archived"] is True
+    assert hot.archived("LATER") is True
 
 
 def test_rows_the_archive_takes_in_never_travel_as_new_events(hot: Estate) -> None:
@@ -369,7 +375,7 @@ def test_rows_the_archive_takes_in_never_travel_as_new_events(hot: Estate) -> No
     asyncio.run(scenario())
 
     assert hub.document is not None
-    assert hub.document["nodes"]["SOON-task"]["archived"] is True
+    assert hot.archived("SOON-task") is True
     events = [i["event"] for m in socket.sent[1:] for i in m["items"] if i["op"] == "event"]
     assert [(e["id"][0], e["node"]) for e in events] == [("h", "LIVE-task")]
 

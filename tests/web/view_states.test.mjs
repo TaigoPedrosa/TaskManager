@@ -141,18 +141,17 @@ test('a custom window with no events says so in Timeline and leaves Stats the la
   });
 });
 
-test('an archived spec renders as done in Specs, Map and Timeline', async () => {
+test('an archived abandoned spec reads Abandoned in Specs and Map and keeps its lanes in Timeline', async () => {
   const { estate } = seeded('full');
-  assert.equal(estate.nodes.OLD.archived, true);
   await withView('specs', 'full', async (page) => {
-    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Done');
+    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Abandoned');
   });
   await withView('map', 'full', async (page) => {
-    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-done'));
+    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-abandoned'));
   });
   await withView('timeline', 'full', async (page) => {
     const labels = await page.eval(`${qa('.lane [data-act="open"]')}.map((b) => b.dataset.id)`);
-    const archived = new Set(estate.runs.filter((r) => estate.nodes[r.node].archived).map((r) => r.node));
+    const archived = new Set(estate.runs.filter((r) => r.node.startsWith('OLD')).map((r) => r.node));
     assert.ok(archived.size);
     for (const id of archived) assert.ok(labels.includes(id), id);
   });

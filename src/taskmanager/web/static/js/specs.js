@@ -15,7 +15,7 @@ function spGroups(E) {
 
 function spOpen(E) {
   E.meta.specs.forEach((s) => {
-    if (!(s in SP.open)) SP.open[s] = nodeState(E.nodes[s], E) !== 'done';
+    if (!(s in SP.open)) SP.open[s] = !specFinished(E.nodes[s]);
   });
   return SP.open;
 }
@@ -43,21 +43,22 @@ function spRow(n, depth, ctx, open, E) {
 function spRows(E) {
   const [fst, fsp] = [spOn('st:'), spOn('sp:')];
   const open = spOpen(E);
-  const match = (t) => !fst.length || fst.includes(mapBucket(nodeState(t, E)));
+  const own = (n) => fst.includes(mapBucket(nodeState(n, E)));
+  const holds = (n) => own(n) || mdlDescendants(n.id, E).some((d) => own(E.nodes[d]));
   const rows = [];
   const walk = (id, depth, ctx) => {
     const n = E.nodes[id];
     if (n.kind === 'task') {
-      if (match(n)) rows.push(spRow(n, depth, ctx, false, E));
+      if (!fst.length || own(n)) rows.push(spRow(n, depth, ctx, false, E));
       return;
     }
-    if (fst.length && !tasksOf(id, E).some(match)) return;
+    if (fst.length && !holds(n)) return;
     const shown = fst.length || open[id];
     rows.push(spRow(n, depth, ctx, shown, E));
     if (shown) spKids(n, E).forEach((c) => walk(c, depth + 1, id));
   };
   const specs = E.meta.specs.filter((s) => !fsp.length || fsp.includes(s));
-  const live = (s) => nodeState(E.nodes[s], E) !== 'done';
+  const live = (s) => !specFinished(E.nodes[s]);
   [...specs.filter(live), ...specs.filter((s) => !live(s))].forEach((s) => walk(s, 0, null));
   return rows;
 }

@@ -40,11 +40,11 @@ function attachmentRows(list) {
 const I = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${(window.ICONS || {})[name] || ''}</svg>`;
 
 const STEP_LABEL = { implement: 'Implement', review: 'Review', fix: 'Fix', investigate: 'Investigate', merge: 'Merge', 'merge-target': 'Merge' };
-const STATE_LABEL = { 'wait-merge': 'Queued', waiting: 'Waiting on you', held: 'Held', failed: 'Failed', stuck: 'Stuck', done: 'Done', ready: 'Ready', blocked: 'Blocked' };
+const STATE_LABEL = { 'wait-merge': 'Queued', waiting: 'Waiting on you', held: 'Held', failed: 'Failed', stuck: 'Stuck', done: 'Done', abandoned: 'Abandoned', superseded: 'Superseded', deferred: 'Deferred', ready: 'Ready', blocked: 'Blocked' };
 const STLAB = (s) => (s.startsWith('queued-') ? 'Queued' : STATE_LABEL[s] || STEP_LABEL[s] || s);
 const STATE_ICON = {
   implement: 'play', review: 'eye', fix: 'wrench', investigate: 'search', merge: 'git-branch', 'wait-merge': 'git-pull-request',
-  done: 'circle-check', ready: 'circle-dashed', pending: 'circle-dashed', blocked: 'lock', held: 'hourglass', waiting: 'circle-help',
+  done: 'circle-check', abandoned: 'circle-x', superseded: 'arrow-right', deferred: 'pause', ready: 'circle-dashed', pending: 'circle-dashed', blocked: 'lock', held: 'hourglass', waiting: 'circle-help',
   failed: 'octagon-x', stuck: 'rotate-ccw', findings: 'flag', withdrawn: 'ban', note: 'message-square-text', edit: 'pencil', running: 'play', queued: 'circle-dashed',
 };
 const TIER_ICON = { light: 'zap', standard: 'sparkles', strong: 'brain' };
@@ -297,7 +297,7 @@ code{font-family:JBM,ui-monospace,monospace;font-size:.92em;color:var(--code-fg)
 .st-done{color:var(--done)}
 .st-waiting,.st-findings{color:var(--needs)}
 .st-held{color:var(--held)}
-.st-blocked,.st-ready,.st-pending,.st-withdrawn,.st-note,.st-edit,.st-queued{color:var(--grey)}
+.st-abandoned,.st-superseded,.st-deferred,.st-blocked,.st-ready,.st-pending,.st-withdrawn,.st-note,.st-edit,.st-queued{color:var(--grey)}
 .st-failed,.st-stuck{color:var(--red)}
 .chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--border);border-radius:12px;background:var(--bg);max-width:240px;font:12px JBM,monospace;white-space:nowrap;flex:none}
 .chip>span{overflow:hidden;text-overflow:ellipsis}

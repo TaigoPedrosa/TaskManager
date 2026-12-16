@@ -26,7 +26,10 @@ test('a node blocked by another reads blocked in the page, and every other seede
     for (const id of blocked) assert.equal(states[id], 'blocked', id);
     const rest = Object.fromEntries(Object.entries(states).filter(([id]) => !blocked.includes(id)));
     assert.deepEqual(rest, {
-      'OLD-P-t': 'ready',
+      'FIN-P-d': 'deferred',
+      'FIN-P-s': 'superseded',
+      'FIN-P-t': 'done',
+      'OLD-P-t': 'abandoned',
       'S1-P1-failing': 'failed',
       'S1-P1-fixing': 'fix',
       'S1-P1-held': 'held',

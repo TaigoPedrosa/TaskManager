@@ -113,6 +113,12 @@ function specOf(id, E = store.estate) {
 
 const isDone = (t) => t.status === 'DONE';
 
+const END_STATE = { DONE: 'done', ABANDONED: 'abandoned', SUPERSEDED: 'superseded', DEFERRED: 'deferred' };
+
+// The statuses the archive takes a spec in (engine/archive.py FINISHED).
+const FINISHED_SPECS = ['DONE', 'ABANDONED', 'SUPERSEDED'];
+const specFinished = (n) => FINISHED_SPECS.includes(n.status);
+
 // A merge hold holds only its own node, and only once that node's next step is its merge: a
 // merge to claim, or a parked merge job, which the server shows as awaiting a decision.
 function mergeNext(n) {
@@ -127,10 +133,11 @@ function openDecsFor(id, E = store.estate) {
   return E.decisions.filter((d) => d.state === 'open' && d.holds.some((h) => holds(d, h)));
 }
 
-const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every(isDone));
+// A superseded dependency is met, as the store's `satisfied` takes it.
+const mdlDepsMet = (t, E) => t.deps.every((d) => tasksOf(d, E).every((x) => isDone(x) || x.status === 'SUPERSEDED'));
 
 function taskState(t, E = store.estate) {
-  if (isDone(t)) return 'done';
+  if (END_STATE[t.status]) return END_STATE[t.status];
   if (t.status === 'FAILED') {
     const step = t.sched.find((x) => x[1] === 'investigate' && x[2] !== 'done');
     if (!step) return 'failed';
@@ -159,10 +166,11 @@ function ownState(n, E = store.estate) {
 
 function nodeState(n, E = store.estate) {
   if (n.kind === 'task') return taskState(n, E);
+  if (END_STATE[n.status]) return END_STATE[n.status];
   const own = ownState(n, E);
   if (own) return own;
   const ts = tasksOf(n.id, E).map((t) => taskState(t, E));
-  if (!ts.length) return n.archived || isDone(n) ? 'done' : 'ready';
+  if (!ts.length) return 'ready';
   if (ts.every((s) => s === 'done')) return 'done';
   for (const s of ['failed', 'waiting', 'held', 'stuck']) if (ts.includes(s)) return s;
   if (ts.some((s) => MDL_RUNNING.includes(s) || s.startsWith('queued'))) return 'implement';

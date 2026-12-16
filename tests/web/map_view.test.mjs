@@ -145,19 +145,23 @@ test('a plan filter keeps only that plan and the state filter hides collapsed sp
   check(page, 'st:blocked');
   assert.equal(page.$$('.mapcard').length, 0);
   check(page, 'st:done');
-  assert.equal(page.$$('.mapcard').length, 1);
+  assert.deepEqual(ids(page, '.mapcard'), ['FIN']);
   assert.ok(ids(page, '.blk').includes('S1-P1-landed'));
 });
 
-test('an archived spec collapses as a landed spec, and a click or Enter opens and closes it', async () => {
+test('a finished spec folds into a card drawn with its own state icon and tint', async () => {
   const page = await mapPage('full');
-  const card = () => page.$('.mapcard');
-  assert.equal(card().getAttribute('data-id'), 'OLD');
+  const cardOf = (id) => page.$(`.mapcard[data-id="${id}"]`);
+  assert.ok(cardOf('FIN').className.includes('tint-done'));
+  assert.equal(cardOf('FIN').querySelector('.ic').getAttribute('aria-label'), 'Done');
+  assert.ok(cardOf('OLD').className.includes('tint-abandoned'));
+  assert.equal(cardOf('OLD').querySelector('.ic').getAttribute('aria-label'), 'Abandoned');
+  assert.equal(page.$$('.mapcard').length, 2);
+  const card = () => page.$('.mapcard[data-id="OLD"]');
   assert.equal(card().getAttribute('aria-expanded'), 'false');
-  assert.ok(card().className.includes('tint-done'));
   assert.equal(page.$$('.mapspec[data-id="OLD"]').length, 0);
   card().click();
-  assert.equal(page.$$('.mapcard').length, 0);
+  assert.equal(page.$$('.mapcard').length, 1);
   const head = page.$('.mapspec[data-id="OLD"]');
   assert.equal(head.getAttribute('aria-expanded'), 'true');
   assert.equal(page.document.activeElement, head, 'focus stays on the control that was toggled');
@@ -166,7 +170,7 @@ test('an archived spec collapses as a landed spec, and a click or Enter opens an
   assert.equal(down.defaultPrevented, true);
   assert.equal(card().getAttribute('data-id'), 'OLD');
   key(card(), 'Enter');
-  assert.equal(page.$$('.mapcard').length, 0);
+  assert.equal(page.$$('.mapcard').length, 1);
   assert.ok(page.$('.mapspec[data-id="OLD"]'));
 });
 
@@ -269,7 +273,7 @@ test('only Enter acts on a key press', async () => {
   const page = await mapPage('full');
   const down = key(page.$('.mapcard'), 'a');
   assert.equal(down.defaultPrevented, false);
-  assert.equal(page.$$('.mapcard').length, 1);
+  assert.equal(page.$$('.mapcard').length, 2);
 });
 
 test('rows alternate their fill and the current wave is selected', async () => {
@@ -298,4 +302,27 @@ test('a removal click in a chip list answers only on the map', async () => {
   page.document.body.appendChild(host);
   host.querySelector('button').click();
   assert.equal(page.run(`MAP.f['st:ready']`), true);
+});
+
+test('an expanded spec draws every exited task its collapsed card counted under the state filter', async () => {
+  const page = await mapPage('full');
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred');
+  page.$('.mapcard[data-id="FIN"]').click();
+  assert.deepEqual(ids(page, '.blk'), ['FIN-P-d']);
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred', false);
+  check(page, 'st:superseded');
+  assert.deepEqual(ids(page, '.blk'), ['FIN-P-s']);
+});
+
+test('a state filter on Deferred keeps the folded spec holding a deferred task, and a plan column shows on its own state', async () => {
+  const page = await mapPage('full');
+  page.$('[data-act="filter"]').click();
+  check(page, 'st:deferred');
+  assert.deepEqual(ids(page, '.mapcard'), ['FIN']);
+  check(page, 'st:deferred', false);
+  check(page, 'st:running');
+  assert.ok(ids(page, '.mapplan').includes('S1-P3'));
+  assert.deepEqual(ids(page, '.blk').filter((id) => id.startsWith('S1-P3')), []);
 });

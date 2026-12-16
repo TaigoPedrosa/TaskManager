@@ -349,7 +349,7 @@ function pnTaskItem(t) {
   else if (cur === 'findings') c = pnFindings(b);
   else if (cur === 'jobs') c = pnJobs(b);
   else c = evs.map((e) => pnEventRow(e, false)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${pnWaitCycle(b)}${tabs}${c}`;
+  return `<div class="pstate">${stateChip(nodeState(t))}</div><h2 class="ptitle">${esc(t.title)}</h2>${pnStrip(t)}${pnHeld(t)}${pnInvestigation(t)}${pnDispute(t)}${pnBlockers(t)}${pnWaitCycle(b)}${tabs}${c}`;
 }
 
 function pnContainerItem(n) {
@@ -376,7 +376,7 @@ function pnContainerItem(n) {
   else if (cur === 'jobs') c = pnJobs(b);
   else if (cur === 'decisions') c = decs.map((d) => pnRow(d.id)).join('');
   else c = evs.map((e) => pnEventRow(e, true)).join('') || pnDash;
-  return `<h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnResync(n)}${pnBlockers(n)}${tabs}${c}`;
+  return `<div class="pstate">${stateChip(nodeState(n))}</div><h2 class="ptitle">${esc(n.title)}</h2><div class="facts"><span class="k">Progress</span><span class="v">${pnSegbar(total ? done / total : 0)}<span class="mono sec">${done}/${total}</span></span><span class="k">Waves</span><span class="v">${pnWspan(span(n))}</span></div>${pnInvestigation(n)}${pnDispute(n)}${pnResync(n)}${pnBlockers(n)}${tabs}${c}`;
 }
 
 function pnEventItem(e) {

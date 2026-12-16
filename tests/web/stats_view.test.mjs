@@ -247,7 +247,7 @@ test('a spec, a harness and a step filter each narrow the figures', async () => 
     assert.notEqual(review, all);
     assert.deepEqual(await texts(page, '.cols2 > div:last-child .chart:first-child .hb .hlab'), ['Review']);
     const specRows = `${qa('.chart')}.find((c) => c.querySelector('h3').textContent === 'By spec').querySelectorAll('tr.click').length`;
-    assert.equal(await page.eval(specRows), 3);
+    assert.equal(await page.eval(specRows), 4);
     await page.click('.pop [data-fk="sp:S1"]');
     assert.equal(await page.eval(specRows), 1);
     await page.click('.pop [data-clear]');
@@ -438,6 +438,20 @@ test('a window with no run and a parked landing draws the page for the landing',
     assert.equal(await page.eval(`${qa('.stempty')}.length`), 0);
     assert.equal((await tile(page, 'Merges')).t2.trim(), '1');
     assert.deepEqual(await page.eval(`[...${chartOf('Slowest merges')}.querySelectorAll('.hb')].map((r) => r.dataset.id)`), ['S1-P1-merging']);
+  } finally {
+    await page.close();
+  }
+});
+
+test('By spec draws each spec with its own end state icon', async () => {
+  const page = await openData(seeded('full'));
+  try {
+    const drawn = (name) => page.eval(`(() => { const t = document.createElement('div'); t.innerHTML = I(${JSON.stringify(name)}); return t.querySelector('svg').innerHTML; })()`);
+    const icon = (id) => page.eval(`${chartOf('By spec')}.querySelector('tr.click[data-id="${id}"] .spname svg').innerHTML`);
+    const live = await drawn(await page.eval(`STATE_ICON[nodeState(store.estate.nodes.S1)]`));
+    assert.equal(await icon('OLD'), await drawn('circle-x'));
+    assert.equal(await icon('FIN'), await drawn('circle-check'));
+    assert.equal(await icon('S1'), live);
   } finally {
     await page.close();
   }

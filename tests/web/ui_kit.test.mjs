@@ -229,6 +229,22 @@ test('stateChip draws each state label verbatim and the Ready tone class on read
   assert.match(page.$('#kit-css').textContent, /\.chip\.rdy\{[^}]*var\(--ready-bg\)[^}]*var\(--ready-bd\)[^}]*var\(--ready-fg\)/);
 });
 
+test('the state tables name and draw Done, Abandoned, Superseded and Deferred, and every state icon is in the icon map', () => {
+  const { page, mount, run } = kit();
+  const icons = JSON.parse(fs.readFileSync(path.join(STATIC, 'icons.json'), 'utf8'));
+  const ends = { done: ['Done', 'circle-check', '--done'], abandoned: ['Abandoned', 'circle-x', '--grey'], superseded: ['Superseded', 'arrow-right', '--grey'], deferred: ['Deferred', 'pause', '--grey'] };
+  const css = page.$('#kit-css').textContent;
+  for (const [state, [label, icon, colour]] of Object.entries(ends)) {
+    const host = mount(run(`stateChip('${state}')`));
+    const chip = host.querySelector('.chip');
+    assert.equal(chip.querySelector('.trunc').textContent, label, state);
+    assert.ok(chip.querySelector('svg.i').innerHTML === mount(run(`I('${icon}')`)).querySelector('svg.i').innerHTML, `${state} draws ${icon}`);
+    assert.match(css, new RegExp(`\\.st-${state}[^{]*\\{color:var\\(${colour}\\)\\}`), state);
+    host.remove();
+  }
+  for (const icon of Object.values(JSON.parse(run('JSON.stringify(STATE_ICON)')))) assert.ok(icon in icons, icon);
+});
+
 test('the wave label is the wave icon and the number', () => {
   const { page, mount, run } = kit();
   const host = mount(run('waveLabel(3)'));

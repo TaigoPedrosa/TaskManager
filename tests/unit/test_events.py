@@ -297,8 +297,8 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "Reset to IMPLEMENTED",
         [],
     ),
-    ("task defer", {"to": "DEFERRED"}, EventType.STEPS, IconState.BLOCKED, "Deferred", []),
-    ("task abandon", {"to": "ABANDONED"}, EventType.STEPS, IconState.WITHDRAWN, "Abandoned", []),
+    ("task defer", {"to": "DEFERRED"}, EventType.STEPS, IconState.DEFERRED, "Deferred", []),
+    ("task abandon", {"to": "ABANDONED"}, EventType.STEPS, IconState.ABANDONED, "Abandoned", []),
     (
         "rollup",
         {"to": "IMPLEMENTED"},
@@ -601,7 +601,7 @@ _READINGS: list[tuple[str, dict[str, Any], EventType, IconState, str, list[str]]
         "task_supersede",
         {"superseded_by": "T9", "transfer_blocks": True},
         EventType.EDITS,
-        IconState.EDIT,
+        IconState.SUPERSEDED,
         "Superseded by `T9`",
         [],
     ),
@@ -667,6 +667,22 @@ def test_each_command_reads_as_its_type_icon_state_title_and_body(
         title,
         body,
     )
+
+
+@pytest.mark.parametrize(
+    ("command", "payload", "state"),
+    [
+        ("task defer", {"to": "DEFERRED"}, IconState.DEFERRED),
+        ("task abandon", {"to": "ABANDONED"}, IconState.ABANDONED),
+        ("task_supersede", {"superseded_by": "T9", "transfer_blocks": True}, IconState.SUPERSEDED),
+        ("rollup", {"to": "ABANDONED"}, IconState.ABANDONED),
+        ("rollup", {"to": "DEFERRED"}, IconState.DEFERRED),
+    ],
+)
+def test_an_event_that_ends_a_node_draws_that_end_state(
+    command: str, payload: dict[str, Any], state: IconState
+) -> None:
+    assert _view(_row(command, "T1", payload))["state"] == state
 
 
 def test_a_custom_answer_reads_without_an_option_name() -> None:

@@ -214,7 +214,7 @@ test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open i
   await withPage({ variant: 'full' }, async (page) => {
     // The seeded steps ran one after another, so each ended step takes a wave of its own and the waiting tasks begin later than parallel runs would place them.
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['19', ['S1-P1-ready']], ['21', ['S1-P1-blocked', 'S1-P1-overlap']], ['23', ['S1-P1-waiting', 'S1-P2-inherited']], ['25', ['S1-P1', 'S1-P2']], ['26', ['S1']]]);
+    assert.deepEqual(rows, [['23', ['S1-P1-ready']], ['25', ['S1-P1-blocked', 'S1-P1-overlap']], ['27', ['S1-P1-waiting', 'S1-P2-inherited']], ['29', ['S1-P1', 'S1-P2']], ['30', ['S1']]]);
     assert.equal(await text(page, '#ahead .hd .n'), '8');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);
@@ -379,7 +379,7 @@ test('Landed lists the latest landing first', async () => {
   const merge = data.estate.runs.find((r) => r.node === 'S1-P1-landed' && r.step === 'merge');
   data.estate.runs.push({ ...merge, id: 'h99', node: twin.id, start: new Date(Date.parse(merge.end) + 60000).toISOString(), end: new Date(Date.parse(merge.end) + 120000).toISOString() });
   await withOpen(data, async (page) => {
-    assert.deepEqual(await ids(page, 'done'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'S1-P1-landed']);
+    assert.deepEqual(await ids(page, 'done'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'FIN', 'S1-P1-landed']);
   });
 });
 

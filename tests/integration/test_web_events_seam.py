@@ -1,5 +1,6 @@
 """The full seed's CLI writes, read back through `events_in` and `GET /api/events` as event views."""
 
+import gc
 import json
 import subprocess
 from collections.abc import Callable, Iterator
@@ -488,8 +489,61 @@ EXPECTED = [
     ("a6", "rollup", "OLD-P", "steps", "Rolled up to ABANDONED", None, []),
     ("a7", "rollup", "OLD", "steps", "Rolled up to ABANDONED", None, []),
     ("a8", "task abandon", "OLD-P-t", "steps", "Abandoned", None, []),
+    ("h97", "spec_add", "FIN", "edits", "Spec added", None, ["Finished spec"]),
+    ("h98", "plan_add", "FIN-P", "edits", "Plan added", None, ["Finished plan"]),
+    ("h99", "task_add", "FIN-P-t", "edits", "Task added", None, ["Merged"]),
+    ("h100", "task_add", "FIN-P-d", "edits", "Task added", None, ["Set aside"]),
+    ("h101", "task_add", "FIN-P-s", "edits", "Task added", None, ["Replaced"]),
+    ("h102", "section_append", "FIN-P-d", "edits", "Entry added to section deferral", None, []),
+    ("h103", "task defer", "FIN-P-d", "steps", "Deferred", None, []),
+    ("h104", "task_supersede", "FIN-P-s", "edits", "Superseded by `FIN-P-t`", None, []),
     (
-        "h97",
+        "h105",
+        "task start",
+        "FIN-P-t",
+        "steps",
+        "Implement started",
+        "h105",
+        ["Claimed by `agent` on sonnet."],
+    ),
+    ("h106", "task complete", "FIN-P-t", "steps", "Implement closed", "h105", []),
+    (
+        "h107",
+        "task start",
+        "FIN-P-t",
+        "steps",
+        "Merge started",
+        "h107",
+        ["Claimed by `merger` on sonnet."],
+    ),
+    ("h108", "section_append", "FIN-P-t", "edits", "Entry added to section merge", "h107", []),
+    ("h109", "rollup", "FIN-P", "steps", "Rolled up to IMPLEMENTED", None, []),
+    ("h110", "job merge", "FIN-P-t", "merges", "Merged", "h107", []),
+    (
+        "h111",
+        "task start",
+        "FIN-P",
+        "steps",
+        "Merge started",
+        "h111",
+        ["Claimed by `merger` on sonnet."],
+    ),
+    ("h112", "section_append", "FIN-P", "edits", "Entry added to section merge", "h111", []),
+    ("h113", "rollup", "FIN", "steps", "Rolled up to IMPLEMENTED", None, []),
+    ("h114", "job merge", "FIN-P", "merges", "Merged", "h111", []),
+    (
+        "h115",
+        "task start",
+        "FIN",
+        "steps",
+        "Merge started",
+        "h115",
+        ["Claimed by `merger` on sonnet."],
+    ),
+    ("h116", "section_append", "FIN", "edits", "Entry added to section merge", "h115", []),
+    ("h117", "job merge", "FIN", "merges", "Merged", "h115", []),
+    (
+        "h118",
         "verification_run",
         "S1-P1-ready",
         "checks",
@@ -497,88 +551,88 @@ EXPECTED = [
         None,
         ["1 checks, 0 cached, 0.0 s."],
     ),
-    ("h98", "spec_add", "S2", "edits", "Spec added", None, ["Reviewed spec"]),
-    ("h99", "plan_add", "S2-P", "edits", "Plan added", None, ["Reviewed plan"]),
-    ("h100", "task_add", "S2-P-t", "edits", "Task added", None, ["Lands with its spec"]),
+    ("h119", "spec_add", "S2", "edits", "Spec added", None, ["Reviewed spec"]),
+    ("h120", "plan_add", "S2-P", "edits", "Plan added", None, ["Reviewed plan"]),
+    ("h121", "task_add", "S2-P-t", "edits", "Task added", None, ["Lands with its spec"]),
     (
-        "h101",
+        "h122",
         "task start",
         "S2-P-t",
         "steps",
         "Implement started",
-        "h101",
+        "h122",
         ["Claimed by `agent` on sonnet."],
     ),
-    ("h102", "task complete", "S2-P-t", "steps", "Implement closed", "h101", []),
+    ("h123", "task complete", "S2-P-t", "steps", "Implement closed", "h122", []),
     (
-        "h103",
+        "h124",
         "task start",
         "S2-P-t",
         "steps",
         "Merge started",
-        "h103",
+        "h124",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h104", "section_append", "S2-P-t", "edits", "Entry added to section merge", "h103", []),
-    ("h105", "rollup", "S2-P", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h106", "job merge", "S2-P-t", "merges", "Merged", "h103", []),
+    ("h125", "section_append", "S2-P-t", "edits", "Entry added to section merge", "h124", []),
+    ("h126", "rollup", "S2-P", "steps", "Rolled up to IMPLEMENTED", None, []),
+    ("h127", "job merge", "S2-P-t", "merges", "Merged", "h124", []),
     (
-        "h107",
+        "h128",
         "task start",
         "S2-P",
         "steps",
         "Merge started",
-        "h107",
+        "h128",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h108", "section_append", "S2-P", "edits", "Entry added to section merge", "h107", []),
-    ("h109", "rollup", "S2", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h110", "job merge", "S2-P", "merges", "Merged", "h107", []),
+    ("h129", "section_append", "S2-P", "edits", "Entry added to section merge", "h128", []),
+    ("h130", "rollup", "S2", "steps", "Rolled up to IMPLEMENTED", None, []),
+    ("h131", "job merge", "S2-P", "merges", "Merged", "h128", []),
     (
-        "h114",
+        "h135",
         "task start",
         "S2",
         "steps",
         "Review started",
-        "h114",
+        "h135",
         ["Claimed by `reviewer` on opus."],
     ),
-    ("h115", "plan_add", "S1-P3", "edits", "Plan added", None, ["Landing"]),
-    ("h116", "task_add", "S1-P3-t", "edits", "Task added", None, ["Lands with its plan"]),
+    ("h136", "plan_add", "S1-P3", "edits", "Plan added", None, ["Landing"]),
+    ("h137", "task_add", "S1-P3-t", "edits", "Task added", None, ["Lands with its plan"]),
     (
-        "h117",
+        "h138",
         "task start",
         "S1-P3-t",
         "steps",
         "Implement started",
-        "h117",
+        "h138",
         ["Claimed by `agent` on sonnet."],
     ),
-    ("h118", "task complete", "S1-P3-t", "steps", "Implement closed", "h117", []),
+    ("h139", "task complete", "S1-P3-t", "steps", "Implement closed", "h138", []),
     (
-        "h119",
+        "h140",
         "task start",
         "S1-P3-t",
         "steps",
         "Merge started",
-        "h119",
+        "h140",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h120", "section_append", "S1-P3-t", "edits", "Entry added to section merge", "h119", []),
-    ("h121", "rollup", "S1-P3", "steps", "Rolled up to IMPLEMENTED", None, []),
-    ("h122", "job merge", "S1-P3-t", "merges", "Merged", "h119", []),
-    ("h123", "config set", None, "edits", "Config `repos.core.gates.parent.command` set", None, []),
+    ("h141", "section_append", "S1-P3-t", "edits", "Entry added to section merge", "h140", []),
+    ("h142", "rollup", "S1-P3", "steps", "Rolled up to IMPLEMENTED", None, []),
+    ("h143", "job merge", "S1-P3-t", "merges", "Merged", "h140", []),
+    ("h144", "config set", None, "edits", "Config `repos.core.gates.parent.command` set", None, []),
     (
-        "h124",
+        "h145",
         "task start",
         "S1-P3",
         "steps",
         "Merge started",
-        "h124",
+        "h145",
         ["Claimed by `merger` on sonnet."],
     ),
-    ("h125", "config set", None, "edits", "Config `lease_ttl` set", None, []),
-    ("h126", "config set", None, "edits", "Config `dispatch.slots` set", None, []),
+    ("h146", "config set", None, "edits", "Config `lease_ttl` set", None, []),
+    ("h147", "config set", None, "edits", "Config `dispatch.slots` set", None, []),
 ]
 
 ARCHIVED = {"OLD", "OLD-P", "OLD-P-t"}
@@ -602,6 +656,7 @@ def seeded(
     document = (built / "seed.json").read_text().replace((built / "root").read_text(), str(root))
     with TestClient(create_app(root)) as client:
         yield json.loads(document)["events"], client
+    gc.collect()
 
 
 def window(seeded: Seeded) -> list[dict[str, Any]]:
@@ -643,3 +698,13 @@ def test_an_id_a_window_returned_reads_back_as_the_same_event(seeded: Seeded) ->
 
     for e in (events[0], events[-1], next(e for e in events if e["id"].startswith("a"))):
         assert seeded[1].get("/api/events", params={"id": e["id"]}).json() == e
+
+
+def test_the_seeded_end_events_carry_their_end_states(seeded: Seeded) -> None:
+    got = {(e["cmd"], e["node"]): e["state"] for e in window(seeded)}
+
+    assert got[("task abandon", "OLD-P-t")] == "abandoned"
+    assert got[("rollup", "OLD-P")] == "abandoned"
+    assert got[("rollup", "OLD")] == "abandoned"
+    assert got[("task defer", "FIN-P-d")] == "deferred"
+    assert got[("task_supersede", "FIN-P-s")] == "superseded"

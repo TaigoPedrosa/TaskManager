@@ -3,7 +3,7 @@ const MAP_TOP = 64;
 const MAP_GUT = 64;
 const MAP_LANE = 112;
 const MAP_BW = 104;
-const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['stuck', 'No wave'], ['done', 'Done']];
+const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running', 'Running'], ['ready', 'Ready'], ['blocked', 'Blocked'], ['failed', 'Failed'], ['stuck', 'No wave'], ['done', 'Done'], ['abandoned', 'Abandoned'], ['superseded', 'Superseded'], ['deferred', 'Deferred']];
 
 // The view's own state outlives a redraw: `f` maps a filter key (`sp:`, `pl:`, `st:` plus a value)
 // to true, `open` the landed specs shown expanded, `scroll` the map's [left, top].
@@ -32,14 +32,15 @@ function mapGroups(E) {
 // Waves are rows, plans are columns. A landed or archived spec is one collapsed column until opened.
 function mapColumns(E) {
   const [fsp, fpl, fst] = [mapOn('sp:'), mapOn('pl:'), mapOn('st:')];
-  const match = (t) => !fst.length || fst.includes(mapBucket(taskState(t, E)));
+  const own = (n) => fst.includes(mapBucket(nodeState(n, E)));
+  const match = (t) => !fst.length || own(t);
   const cols = [];
   let x = MAP_GUT + 16;
   for (const s of E.meta.specs.filter((id) => !fsp.length || fsp.includes(id))) {
     const sn = E.nodes[s];
-    const done = sn.archived || nodeState(sn, E) === 'done';
+    const done = specFinished(sn);
     if (done && !MAP.open[s]) {
-      if ((!fst.length || fst.includes('done')) && (!fpl.length || sn.children.some((c) => fpl.includes(c)))) {
+      if ((!fst.length || own(sn) || mdlDescendants(s, E).some((d) => own(E.nodes[d]))) && (!fpl.length || sn.children.some((c) => fpl.includes(c)))) {
         cols.push({ spec: sn, collapsed: true, x, w: 132 });
         x += 148;
       }
@@ -49,8 +50,9 @@ function mapColumns(E) {
     let first = true;
     for (const g of plans.length ? plans : [sn]) {
       if (fpl.length && !fpl.includes(g.id)) continue;
-      const ts = tasksOf(g.id, E).filter(match);
-      if (!ts.length && fst.length) continue;
+      // A state filter on an end state names tasks `tasksOf` drops, so it draws them: the collapsed card counted them.
+      const ts = (fst.length ? mdlDescendants(g.id, E).map((d) => E.nodes[d]).filter((d) => d.kind === 'task') : tasksOf(g.id, E)).filter(match);
+      if (!ts.length && fst.length && !own(g)) continue;
       let w = 150;
       const blocks = [];
       if (MAP.depth === 'tasks') {
@@ -81,7 +83,7 @@ const mapClear = `<div class="empty">${I('funnel', 's20')}<span>Nothing matches 
 function mapHead(c, E) {
   if (c.collapsed) {
     const [d, t] = progress(c.spec, E);
-    return `<button class="mapcard tint-done${mapBlk(c.spec.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI('done', 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
+    return `<button class="mapcard tint-${nodeState(c.spec, E)}${mapBlk(c.spec.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="exp" data-id="${esc(c.spec.id)}" aria-expanded="false" data-tip="${esc(c.spec.title)}"><span class="mapcardid">${SI(nodeState(c.spec, E), 's14')}<span class="mono trunc">${esc(c.spec.id)}</span></span><span class="mono sec">${d}/${t}</span></button>`;
   }
   const g = c.g;
   const [d, t] = progress(g, E);
@@ -297,7 +299,7 @@ const MAP_CSS = `
 .mapplan.bk,.mapcard.bk{outline-offset:-2px}
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}
-.tint-done{background:#E9F5EE}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
+.tint-done{background:#E9F5EE}.tint-abandoned,.tint-superseded,.tint-deferred{background:#F1F2F4}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
 .tint-held{background:#F3EEFB}.tint-stuck{background:repeating-linear-gradient(135deg,#fff 0 6px,#FCEDEC 6px 12px);border-color:var(--red)}.tint-waiting{background:#FDF1EA}.tint-fix{background:#FBF1E6}.tint-failed{background:#FCEDEC}.tint-blocked,.tint-ready,.tint-queued{background:#fff;border-color:var(--border)}
 `;
 if (document.head) {

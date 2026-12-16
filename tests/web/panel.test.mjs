@@ -771,3 +771,42 @@ test('opening a node from a node keeps the tab, and opening a container from a n
     await page.close();
   }
 });
+
+test('the panel heads each item with its state chip above the bare title', async () => {
+  const E = seeded('full').estate.nodes;
+  const want = { OLD: 'Abandoned', 'OLD-P-t': 'Abandoned', FIN: 'Done', 'FIN-P-d': 'Deferred', 'FIN-P-s': 'Superseded', 'S1-P1-implementing': 'Implement' };
+  for (const [id, label] of Object.entries(want)) {
+    const page = await open('full', id);
+    try {
+      assert.equal(await text(page, '.pstate .stchip .trunc'), label, id);
+      assert.equal(await text(page, '.ptitle'), E[id].title, id);
+      assert.equal(await page.eval(`!!document.querySelector('.pstate + .ptitle') && document.querySelector('.pstate').compareDocumentPosition(document.querySelector('.ptitle')) === Node.DOCUMENT_POSITION_FOLLOWING`), true, id);
+      assert.equal(await page.eval(`document.querySelector('.pstate').querySelectorAll('[tabindex],button,a').length`), 0, id);
+      assert.deepEqual(page.errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+});
+
+test('a store update that changes the open task state redraws the chip', async () => {
+  const page = await open('full', 'S1-P1-ready');
+  try {
+    const before = await text(page, '.pstate .stchip .trunc');
+    await page.eval(`(() => { const e = structuredClone(store.estate); e.nodes['S1-P1-ready'].status = 'ABANDONED'; store.estate = e; renderPanel(); })()`);
+    assert.equal(await text(page, '.pstate .stchip .trunc'), 'Abandoned');
+    assert.notEqual(before, 'Abandoned');
+  } finally {
+    await page.close();
+  }
+});
+
+test('a plan lists its deferred and superseded tasks with their end states', async () => {
+  const page = await open('full', 'FIN-P');
+  try {
+    const rows = await page.eval(`[...document.querySelectorAll('#pbody [data-id]')].map((r) => [r.dataset.id, r.querySelector('[role=img]')?.getAttribute('aria-label')])`);
+    assert.deepEqual(rows.sort(), [['FIN-P-d', 'Deferred'], ['FIN-P-s', 'Superseded'], ['FIN-P-t', 'Done']]);
+  } finally {
+    await page.close();
+  }
+});

@@ -49,6 +49,9 @@ class IconState(StrEnum):
     FAILED = "failed"
     FINDINGS = "findings"
     WITHDRAWN = "withdrawn"
+    ABANDONED = "abandoned"
+    SUPERSEDED = "superseded"
+    DEFERRED = "deferred"
     NOTE = "note"
     EDIT = "edit"
 
@@ -188,8 +191,11 @@ def _synced(c: _Ctx) -> Reading:
 
 def _rolled_up(c: _Ctx) -> Reading:
     to = c.p["to"]
-    done = to in ("IMPLEMENTED", "DONE", "LANDED")
-    return (IconState.DONE if done else IconState.READY), f"Rolled up to {to}", []
+    state = {"ABANDONED": IconState.ABANDONED, "DEFERRED": IconState.DEFERRED}.get(to)
+    if state is None:
+        done = to in ("IMPLEMENTED", "DONE", "LANDED")
+        state = IconState.DONE if done else IconState.READY
+    return state, f"Rolled up to {to}", []
 
 
 def _changed(add_key: str, remove_key: str, title: str) -> Wording:
@@ -253,8 +259,8 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
         EventType.STEPS,
         lambda c: (IconState.FAILED, "Claim refused", [c.p["error"]]),
     ),
-    "task defer": (EventType.STEPS, _static(IconState.BLOCKED, "Deferred")),
-    "task abandon": (EventType.STEPS, _static(IconState.WITHDRAWN, "Abandoned")),
+    "task defer": (EventType.STEPS, _static(IconState.DEFERRED, "Deferred")),
+    "task abandon": (EventType.STEPS, _static(IconState.ABANDONED, "Abandoned")),
     "rollup": (EventType.STEPS, _rolled_up),
     LedgerCommand.RESTORE: (
         EventType.STEPS,
@@ -398,7 +404,7 @@ WORDING: Final[Mapping[str, tuple[EventType, Wording]]] = {
     "unarchive": (EventType.EDITS, _static(IconState.EDIT, "Unarchived")),
     LedgerCommand.TASK_SUPERSEDE: (
         EventType.EDITS,
-        lambda c: (IconState.EDIT, f"Superseded by `{c.p['superseded_by']}`", []),
+        lambda c: (IconState.SUPERSEDED, f"Superseded by `{c.p['superseded_by']}`", []),
     ),
     LedgerCommand.SECTION_SET: (
         EventType.EDITS,

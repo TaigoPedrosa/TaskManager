@@ -412,6 +412,18 @@ def full(s: Seed) -> None:
     # the move fail with a locked database.
     s.archived("OLD")
 
+    s.tm("spec", "add", "Finished spec", "--slug", "FIN", "--no-review", "--no-fix")
+    s.tm("plan", "add", "Finished plan", "--spec", "FIN", "--slug", "P", "--no-review", "--no-fix")
+    merged = s.add("FIN-P", "t", "Merged", "--no-review", "--no-fix")
+    deferred = s.add("FIN-P", "d", "Set aside", "--no-review", "--no-fix")
+    superseded = s.add("FIN-P", "s", "Replaced", "--no-review", "--no-fix")
+    s.tm("task", "defer", deferred, "--note", "Until the report has readers.")
+    s.tm("task", "supersede", superseded, merged)
+    s.implemented(merged)
+    s.land(merged)
+    s.land("FIN-P")
+    s.land("FIN")
+
     s.tm("verify", "run", ready, "--ref", f"tm/{landed}")
     containers(s)
 

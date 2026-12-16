@@ -96,9 +96,26 @@ def test_the_full_variant_holds_the_records_a_node_can_carry(full: dict[str, Any
     assert bodies["S1-P1-ready"]["node"]["frontmatter"]["attachments"]
     assert bodies["S1-P1-ready"]["verifications"][0]["last"]["passed"] is True
     assert nodes["S1-P1-ready"]["verify_failing"] == 0
-    assert nodes["OLD"]["archived"] is True
+    assert nodes["OLD"]["status"] == "ABANDONED"
     assert runs(full, node="OLD-P-t")
     assert bodies["OLD"]["node"]["id"] == "OLD"
+
+
+def test_the_full_variant_holds_a_finished_spec_with_a_merged_a_deferred_and_a_superseded_task(
+    full: dict[str, Any],
+) -> None:
+    nodes = full["estate"]["nodes"]
+
+    assert {n: nodes[n]["status"] for n in ("FIN", "FIN-P", "FIN-P-t")} == {
+        "FIN": "DONE",
+        "FIN-P": "DONE",
+        "FIN-P-t": "DONE",
+    }
+    assert nodes["FIN-P-d"]["status"] == "DEFERRED"
+    assert nodes["FIN-P-s"]["status"] == "SUPERSEDED"
+    assert full["bodies"]["FIN-P-s"]["node"]["superseded_by"]["id"] == "FIN-P-t"
+    assert all(nodes[n]["status"] == "ABANDONED" for n in ("OLD", "OLD-P", "OLD-P-t"))
+    assert full["estate"]["meta"]["specs"] == ["S1", "S2", "OLD", "FIN"]
 
 
 def test_the_full_variant_reads_every_event_from_one_unbounded_window(full: dict[str, Any]) -> None:
@@ -228,7 +245,7 @@ def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_th
     tm("config", "set", "lease_ttl", "3600")
     nodes = full["estate"]["nodes"]
 
-    live = {i: n for i, n in nodes.items() if not n["archived"]}
+    live = {i: n for i, n in nodes.items() if not i.startswith("OLD")}
     assert len(live) > 10
     for node_id, node in live.items():
         got = json.loads(tm("task", "get", node_id, "--json").stdout)

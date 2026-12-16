@@ -675,7 +675,6 @@ def _node(
         "blocked_by": blocked_by,
         "rev": data.revs.get(node.id, 0),
         "created": node.created_at.isoformat(),
-        "archived": store.prefix == "a",
         "parent": snap.parent(node.id),
         "children": snap.children(node.id),
         "deps": deps.get(node.id, []),

@@ -597,11 +597,11 @@ test('every function runs over the seeded full estate', () => {
     ['implement', 'review', 'fix', 'merge', 'held', 'failed', 'wait-merge', 'blocked', 'waiting', 'done', 'ready'],
   );
   assert.equal(m('nodeState')(E.nodes.S1, E), 'failed');
-  assert.equal(m('nodeState')(E.nodes.OLD, E), 'done');
+  assert.equal(m('nodeState')(E.nodes.OLD, E), 'abandoned');
   assert.deepEqual(j(m('attention')(E.nodes.S1, E)), { waiting: 2, held: 1, findings: 1, failed: 0 });
   assert.deepEqual(j(m('progress')(E.nodes.S1, E)), [2, 16]);
   // The seeded steps ran one after another, so each is its own wave, so the finished steps fill the waves before the first scheduled one and the span ends later than it would with parallel runs.
-  assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 26]);
+  assert.deepEqual(j(m('span')(E.nodes.S1, E)), [1, 30]);
   assert.deepEqual(j(m('stripCells')(E.nodes['S1-P1-fixing'], E).map((c) => [c.k, c.s])), [
     ['implement', 'done'],
     ['review', 'findings'],
@@ -611,14 +611,14 @@ test('every function runs over the seeded full estate', () => {
   ]);
   const win = { from: Date.parse(E.meta.now) - 86400000, to: Date.parse(E.meta.now) };
   const F = m('figures')(win, {}, E);
-  assert.equal(F.rs.length, 39);
-  assert.equal(F.byStep.merge[1], 6);
-  assert.equal(F.lands.length, 4);
-  assert.deepEqual(j(F.lead.map((x) => x.kind).sort()), ['plan', 'task', 'task', 'task']);
-  assert.equal(F.landEnded.length, 4);
+  assert.equal(F.rs.length, 46);
+  assert.equal(F.byStep.merge[1], 9);
+  assert.equal(F.lands.length, 7);
+  assert.deepEqual(j(F.lead.map((x) => x.kind).sort()), ['plan', 'plan', 'spec', 'task', 'task', 'task', 'task']);
+  assert.equal(F.landEnded.length, 7);
   assert.equal(F.landParked.length, 1);
-  assert.equal(F.slowLand.length, 6);
-  assert.equal(F.slowRows.length, 4);
+  assert.equal(F.slowLand.length, 9);
+  assert.equal(F.slowRows.length, 5);
   assert.equal(F.open, 2);
   assert.ok(F.agent > 0 && F.par >= 1);
   const L = m('lanes')(win, {}, E);
@@ -643,7 +643,7 @@ test('tasksOf leaves out deferred, abandoned and superseded tasks, so the plan r
   assert.equal(m('nodeState')(E.nodes.P, E), 'ready');
 });
 
-test('a plan whose tasks are all exited keeps its status, and landed plus exited tasks read landed', () => {
+test('a plan reads its stored status, and a plan with a done and a deferred task reads done by the rollup', () => {
   const E = estate(
     [
       { ...container('A', 'plan', null, ['a']), status: 'DONE' },
@@ -657,6 +657,61 @@ test('a plan whose tasks are all exited keeps its status, and landed plus exited
   );
   assert.equal(m('nodeState')(E.nodes.A, E), 'done');
   assert.equal(m('nodeState')(E.nodes.B, E), 'done');
+});
+
+test('a stored end status reads as its end state on a task, a plan and a spec, before runs, decisions and children', () => {
+  const ends = { DONE: 'done', ABANDONED: 'abandoned', SUPERSEDED: 'superseded', DEFERRED: 'deferred' };
+  for (const [status, state] of Object.entries(ends)) {
+    const E = estate(
+      [
+        container('S', 'spec', null, ['P'], { status }),
+        container('P', 'plan', 'S', ['t', 'f'], { status }),
+        task('t', 'P', status, [[1, 'implement', 'running']], { state: 'BLOCKED_BY_X' }),
+        task('f', 'P', 'FAILED', []),
+      ],
+      [run('t', 'implement', 1, 10, null, null), run('P', 'merge', 1, 10, null, null)],
+      [decision('d', 'open', ['t', 'P', 'S'], 5, null)],
+    );
+    for (const id of ['S', 'P', 't']) assert.equal(m('nodeState')(E.nodes[id], E), state, `${id} ${status}`);
+  }
+});
+
+test('an archived node reads its stored status, and a container with no live task and no end status reads ready', () => {
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P']),
+      container('P', 'plan', 'S', []),
+      container('Q', 'plan', null, []),
+    ],
+    [],
+    [],
+  );
+  assert.equal(m('nodeState')(E.nodes.S, E), 'ready');
+  assert.equal(m('nodeState')(E.nodes.P, E), 'ready');
+  assert.equal(m('nodeState')(E.nodes.Q, E), 'ready');
+});
+
+test('a dependent of a superseded task is not blocked by it', () => {
+  const E = estate(
+    [
+      container('S', 'spec', null, ['P']),
+      container('P', 'plan', 'S', ['sup', 'rdy', 'a', 'b']),
+      task('sup', 'P', 'SUPERSEDED', []),
+      task('rdy', 'P', 'READY', [[1, 'implement', 'planned']]),
+      task('a', 'P', 'READY', [[1, 'implement', 'planned']], { deps: ['sup'] }),
+      task('b', 'P', 'READY', [[1, 'implement', 'planned']], { deps: ['rdy'] }),
+    ],
+    [],
+    [],
+  );
+  assert.equal(m('taskState')(E.nodes.a, E), 'ready');
+  assert.equal(m('taskState')(E.nodes.b, E), 'blocked');
+});
+
+test('specFinished holds for DONE, ABANDONED and SUPERSEDED only', () => {
+  const finished = (status) => m('specFinished')({ status });
+  assert.deepEqual(['DONE', 'ABANDONED', 'SUPERSEDED'].map(finished), [true, true, true]);
+  assert.deepEqual(['READY', 'IMPLEMENTING', 'FAILED', 'DEFERRED'].map(finished), [false, false, false, false]);
 });
 
 test('lanes draws the lane of an abandoned task that ran', () => {

@@ -297,7 +297,7 @@ test('ctrl and the wheel zoom the canvas, a plain wheel does not', async () => {
 
 test('an archived spec keeps its runs on the canvas', async () => {
   const data = structuredClone(seeded('full'));
-  const runs = data.estate.runs.filter((r) => data.estate.nodes[r.node].archived);
+  const runs = data.estate.runs.filter((r) => r.node.startsWith('OLD'));
   assert.ok(runs.length);
   const page = await open(data);
   try {
@@ -409,6 +409,17 @@ test('a merge bar draws one band segment per phase and parked stretch of its lan
     const colours = await page.eval(`${qa(`${bar} .band`)}.map((b) => b.getAttribute('style'))`);
     assert.equal(colours.filter((c) => c.includes('var(--p-parked)')).length, gaps);
     assert.equal(await count(page, '.sp[aria-label="S1-P3-t Implement"] .band'), 0);
+  } finally {
+    await page.close();
+  }
+});
+
+test('the event list draws a defer with the Deferred icon', async () => {
+  const data = seeded('full');
+  const defer = data.events.events.find((e) => e.cmd === 'task defer' && e.node === 'FIN-P-d');
+  const page = await open(data);
+  try {
+    assert.equal(await count(page, `#tleft .erow[data-id="${defer.id}"] .st-deferred`), 1);
   } finally {
     await page.close();
   }

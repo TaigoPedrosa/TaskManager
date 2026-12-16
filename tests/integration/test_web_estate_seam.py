@@ -274,17 +274,25 @@ def test_a_declared_file_is_new_on_its_target_or_already_there(built: Built) -> 
     ]
 
 
-def test_an_archived_spec_comes_back_flagged_with_its_nodes_and_its_run(built: Built) -> None:
+def test_no_node_the_server_sends_carries_an_archived_flag(
+    seeded_copies: Callable[[str], Path],
+) -> None:
+    estate = build(seeded_copies("full"), datetime.now(tz=UTC))
+
+    assert any(node.startswith("OLD") for node in estate["nodes"])
+    assert not any("archived" in node for node in estate["nodes"].values())
+
+
+def test_an_archived_spec_comes_back_with_its_nodes_and_its_run(built: Built) -> None:
     nodes = built.estate["nodes"]
 
-    assert all(nodes[i]["archived"] for i in ("OLD", "OLD-P", "OLD-P-t", "ARC", "ARC-P", ARCHIVED))
-    assert not any(nodes[i]["archived"] for i in ("S1", PLAN, LATE))
+    assert all(i in nodes for i in ("OLD", "OLD-P", "OLD-P-t", "ARC", "ARC-P", ARCHIVED))
     run = built.run(ARCHIVED, "implement")
     assert run["id"][0] == "a"
     assert run["start_ev"] == run["id"]
     assert run["end_ev"][0] == "a"
     assert run["outcome"] == "complete"
-    assert built.estate["meta"]["specs"] == ["S1", "S2", "OLD", "ARC"]
+    assert built.estate["meta"]["specs"] == ["S1", "S2", "OLD", "FIN", "ARC"]
 
 
 def test_the_api_answers_what_build_estate_builds_at_the_same_instant(

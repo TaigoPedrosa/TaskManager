@@ -162,7 +162,7 @@ T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
 NOW = T0 + timedelta(days=30)
 
 NODE_FIELDS = {
-    "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "archived", "parent", "children", "deps",
+    "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "parent", "children", "deps",
     "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "merge", "sched", "files",
     "findings_open", "verify_failing",
 }  # fmt: skip
@@ -326,7 +326,7 @@ def make(tmp_path: Path) -> Callable[..., Estate]:
 # -- nodes ------------------------------------------------------------------------------------
 
 
-def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
+def test_nodes_come_from_both_stores(
     make: Callable[..., Estate],
 ) -> None:
     e = make(config(name="Estate Seven"))
@@ -343,7 +343,6 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
 
     nodes = doc["nodes"]
     assert set(nodes) == {"OLD", "OLD-P", "OLD-T", "S", "P", "T", "U"}
-    assert {i for i, n in nodes.items() if n["archived"]} == {"OLD", "OLD-P", "OLD-T"}
     for node in nodes.values():
         assert set(node) == NODE_FIELDS
     t = nodes["T"]
@@ -410,8 +409,6 @@ def test_a_spec_whose_archive_stopped_half_way_reads_from_the_hot_store(
     assert doc["decisions"][0]["context"] == "after"
     assert doc["nodes"]["U"]["deps"] == ["T"]
     assert doc["nodes"]["T"]["dependents"] == ["U"]
-    assert not doc["nodes"]["S"]["archived"]
-    assert not doc["nodes"]["T"]["archived"]
     assert [r["id"] for r in doc["runs"]] == [started]
 
 
