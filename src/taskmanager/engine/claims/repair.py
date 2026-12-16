@@ -13,7 +13,7 @@ from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.core import LIVE_JOBS, _nothing, _UnmovedBranches
 from taskmanager.engine.claims.verify import ClaimsVerify
 from taskmanager.engine.claims.worktrees import ClaimsWorktrees
-from taskmanager.engine.decisions import open_stranded_decision, stranded_dependents
+from taskmanager.engine.decisions import strand, withdraw_moot_stranded
 from taskmanager.engine.gates import clear_red_targets
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors, stored_status
@@ -36,6 +36,10 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
     def reopen(self, node_id: str, note: str, new_branch: bool = False) -> Status:
         node = self.node(node_id)
         self._idle(node_id)
+        # Committed whether or not the reopen goes on: a decision about a node that is back
+        # no longer holds anything.
+        with self.nodes.transaction():
+            withdraw_moot_stranded(self.ops)
         # A decision holding only the landing leaves the work a reopen sends it back to.
         landing = set(self.nodes.landing_dependencies(node_id))
         open_decisions = [
@@ -167,6 +171,7 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
             if nxt.status in (Status.DEFERRED, Status.ABANDONED):
                 self._strand(node.id, nxt.status)
             roll_up_ancestors(self.ops, node.id)
+            withdraw_moot_stranded(self.ops)
         self._ledger(command, node.id, {"from": node.status, "to": nxt.status})
         return nxt.status
 
@@ -293,9 +298,7 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
             self.note(node_id, "merge", f"{kept}\nretired: {names[0]}")
 
     def _strand(self, node_id: str, status: Status) -> None:
-        dependents = stranded_dependents(self.ops, node_id)
-        if dependents:
-            open_stranded_decision(self.ops, node_id, status, dependents)
+        strand(self.ops, node_id, status)
 
     def _child_statuses(self, node_id: str) -> list[Status]:
         return [

@@ -7,6 +7,7 @@ from typing import Any, Final, NamedTuple
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models.verification import NodeVerification
+from taskmanager.core.status import DecisionEffect
 from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_RUNS_SQL
 from taskmanager.db.strip import Rewrite, migration_12
 from taskmanager.db.utils import to_db_timestamp
@@ -900,6 +901,75 @@ def rekey_failed_decision(frontmatter: dict[str, Any]) -> bool:
     if answer and answer.get("option") == "investigate":
         answer["option"] = "reopen"
     return True
+
+
+# `engine.discovery._KNOT_ID`, which `db` cannot import.
+_CYCLE_DECISION_ID: Final = re.compile(r"decision-wait-cycle-[0-9a-f]{12}-\d+")
+_CYCLE_WAITS_FOR: Final = re.compile(r"reopen (?:it|each) once (?P<waits_for>.+) lands")
+_STRANDED_KEYS: Final = frozenset({"drop_edge", "defer", "abandon"})
+_TAKES_DEPENDENTS: Final = "each dependent and every node that waits on one"
+
+
+def _stranded_options(subject: str) -> dict[str, dict[str, str]]:
+    return {
+        "drop_edge": {
+            "label": "Drop the edge",
+            "description": f"Each dependent stops waiting on {subject} and anything under it.",
+            "effect": DecisionEffect.DROP_EDGE.value,
+        },
+        "defer": {
+            "label": "Defer the dependents",
+            "description": _TAKES_DEPENDENTS,
+            "effect": DecisionEffect.DEFER_WITH_DEPENDENTS.value,
+        },
+        "abandon": {
+            "label": "Abandon the dependents",
+            "description": _TAKES_DEPENDENTS,
+            "effect": DecisionEffect.ABANDON_WITH_DEPENDENTS.value,
+        },
+    }
+
+
+def _cycle_options(subject: str, options: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    defer = next((o for o in options if o.get("key") == "defer"), {})
+    found = _CYCLE_WAITS_FOR.search(str(defer.get("description", "")))
+    if found is None:
+        return {}
+    return {
+        "defer": {
+            "label": f"Defer {subject} and what waits on it",
+            "description": (
+                "it and every node that waits on it leave their containers' counts; "
+                f"reopen each once {found['waits_for']} lands"
+            ),
+            "effect": DecisionEffect.DEFER_WITH_DEPENDENTS.value,
+        }
+    }
+
+
+def retarget_tm_decision(node_id: str, frontmatter: dict[str, Any]) -> bool:
+    """An open stranded or wait cycle decision tm raised offers the options it raises now, whose
+    defer and abandon take what waits along; whether `frontmatter` changed."""
+    decision = frontmatter.get("decision") or {}
+    if decision.get("answer") is not None or decision.get("withdrawn_at") is not None:
+        return False
+    options = decision.get("options") or []
+    subject = decision.get("subject")
+    if subject is None:
+        return False
+    if {o.get("key") for o in options} == _STRANDED_KEYS and decision.get("raised_by") == subject:
+        wanted = _stranded_options(subject)
+    elif _CYCLE_DECISION_ID.fullmatch(node_id):
+        wanted = _cycle_options(subject, options)
+    else:
+        return False
+    changed = False
+    for option in options:
+        fields = wanted.get(option.get("key"), {})
+        if any(option.get(k) != v for k, v in fields.items()):
+            option.update(fields)
+            changed = True
+    return changed
 
 
 def _migration_23(conn: sqlite3.Connection) -> Rewrite:

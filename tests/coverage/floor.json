@@ -14605,6 +14605,14 @@
     ]
    }
   },
+  "taskmanager.db.state_steps.0006_effects_take_dependents": {
+   "branches": 1.0,
+   "functions": {
+    "apply": [
+     "tests/unit/test_state_step_effects_take_dependents.py"
+    ]
+   }
+  },
   "taskmanager.db.state_steps.baseline": {
    "branches": 1.0,
    "functions": {}

@@ -12,13 +12,8 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine.decisions import (
-    DecisionOption,
-    open_failed_decision,
-    open_stranded_decision,
-    read_decision,
-    stranded_dependents,
-)
+from taskmanager.engine.decisions import DecisionOption, open_failed_decision, read_decision
+from taskmanager.engine.decisions.failed import open_stranded_decision, stranded_dependents
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.verification import VerificationEngine
 

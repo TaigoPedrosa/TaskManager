@@ -132,6 +132,10 @@ def _keeps_the_lists(conn: sqlite3.Connection) -> None:
     """A list it rewrote is a list an older tm reads as well, so nothing goes back."""
 
 
+def _keeps_the_decisions(conn: sqlite3.Connection) -> None:
+    """A database the tests take back holds no decision the step rewrote."""
+
+
 # What takes each state step's change back out; a step this table lacks fails every test that
 # builds an older estate, until its undo is written here.
 _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
@@ -141,6 +145,7 @@ _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
     "0003_declared_files_lists": _keeps_the_lists,
     "0004_normal_key_paths": _keeps_the_lists,
     "0005_merge_words": _without_merge_words,
+    "0006_effects_take_dependents": _keeps_the_decisions,
 }
 
 

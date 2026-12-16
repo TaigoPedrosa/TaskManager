@@ -203,7 +203,7 @@ def roll_up_ancestors(
     again. Every write that moves a node ends here, so this is also where a node left DONE,
     `node_id` included, loses its worktrees once the write commits."""
     # decisions imports this module, so importing it back at load time would be circular.
-    from taskmanager.engine.decisions import open_stranded_decision, stranded_dependents
+    from taskmanager.engine.decisions import strand
 
     node_repo = ops.node_repo
     moved: list[tuple[str, Status]] = []
@@ -239,10 +239,8 @@ def roll_up_ancestors(
                     payload={"from": current.status, "to": derived},
                 )
             )
-            if derived in (Status.DEFERRED, Status.ABANDONED) and (
-                dependents := stranded_dependents(ops, parent.id)
-            ):
-                open_stranded_decision(ops, parent.id, derived, dependents)
+            if derived in (Status.DEFERRED, Status.ABANDONED):
+                strand(ops, parent.id, derived)
         parents = node_repo.get_parent_ids(parent.id)
     own = node_repo.get_node(node_id)
     completed = [i for i, s in moved if s == Status.DONE]

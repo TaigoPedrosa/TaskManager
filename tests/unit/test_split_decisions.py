@@ -13,7 +13,17 @@ HOMES = {
         "read_decision",
         "write_decision",
     },
-    "failed": {"open_failed_decision", "open_stranded_decision", "stranded_dependents"},
+    "failed": {
+        "in_play",
+        "is_stranded",
+        "open_failed_decision",
+        "open_stranded_decision",
+        "set_aside_closure",
+        "set_aside_with",
+        "strand",
+        "stranded_dependents",
+        "withdraw_moot_stranded",
+    },
     "effects": {
         "_NOTE_SECTION",
         "_REACHES",

@@ -50,6 +50,7 @@ _READERS = {"_row_to_event"}
 _BUILT = {
     "'finding ' + state.value": {f"finding {s}" for s in FindingState},
     "UNARCHIVE_COMMAND": {UNARCHIVE_COMMAND},
+    "_LEDGER_COMMAND[effect]": {"task abandon", "task defer", "task reopen"},
 }
 
 

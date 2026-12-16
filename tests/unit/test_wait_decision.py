@@ -75,10 +75,10 @@ def test_a_knot_raises_one_decision_naming_its_waiter_and_a_second_discovery_rai
     assert shown["title"].startswith("B1 is held in a wait cycle: B1 <- ")
     assert shown["title"].endswith(". Defer it?")
     assert [o["key"] for o in shown["decision"]["options"]] == ["defer", "wait"]
-    assert shown["decision"]["options"][0]["label"] == "Defer B1"
+    assert shown["decision"]["options"][0]["label"] == "Defer B1 and what waits on it"
     assert (
         shown["decision"]["options"][0]["description"]
-        == "it leaves A's count; reopen it once A1 lands"
+        == "it and every node that waits on it leave their containers' counts; reopen each once A1 lands"
     )
     assert shown["decision"]["raised_by"] == shown["decision"]["subject"] == "B1"
     assert shown["blocked_tasks"] == ["B1"]
@@ -115,7 +115,11 @@ def test_a_knot_that_forms_again_after_a_deferral_raises_the_next_number(knot: P
     tm(knot, "decision", "answer", first, "--option", "defer")
     discover(knot)
 
-    tm(knot, "task", "reopen", "B1", "--note", "the cycle may clear")
+    for node in ("A", "A-P", "A1", "B1"):
+        tm(knot, "task", "reopen", node, "--note", "the cycle may clear")
+    holder = _task("A1", "IMPLEMENTED", "f")
+    holder["depends_on"] = ["B1"]
+    seed_import(knot, _spec("A", [holder, _task("B1", "READY", "f")]))
     discover(knot)
 
     assert sorted(str(d["id"]) for d in decisions(knot)) == [first, first.removesuffix("1") + "2"]

@@ -36,6 +36,7 @@ from taskmanager.db.schema import (
     node_models_as_tiers,
     owed_step,
     rekey_failed_decision,
+    retarget_tm_decision,
     with_owed_line,
 )
 from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
@@ -169,6 +170,7 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
     skipped: dict[str, int] = {}
     folded = 0
     rekeyed = 0
+    retargeted = 0
 
     def skip(kind: str) -> None:
         skipped[kind] = skipped.get(kind, 0) + 1
@@ -192,6 +194,8 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
             skip("check row")
         if rekey_failed_decision(frontmatter):
             rekeyed += 1
+        if retarget_tm_decision(str(node.get("id", "")), frontmatter):
+            retargeted += 1
         for finding in node.get("findings") or []:
             rule = finding.pop("rule", None)
             if rule is not None and str(rule).strip():
@@ -202,6 +206,11 @@ def _drop_retired(nodes: list[dict[str, Any]]) -> list[str]:
         lines.append(folded_rules_line(folded))
     if rekeyed:
         lines.append(f"keyed the investigate option of {rekeyed} failed decision(s) reopen")
+    if retargeted:
+        lines.append(
+            f"gave {retargeted} open stranded or wait cycle decision(s) the options that take "
+            "what waits along"
+        )
     return lines
 
 

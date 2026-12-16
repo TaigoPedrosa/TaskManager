@@ -5,6 +5,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The effects `defer_with_dependents` and `abandon_with_dependents` set a node aside together with
+  every node that waits on it, and the container a rollup then moves. The wait-cycle decision's
+  `defer` and the stranded decision's `defer` and `abandon` carry them; the failed decision and an
+  option written by hand keep `abandon` and `defer`. Each node an effect moves has its own
+  `task defer`, `task abandon` or `task reopen` row in the ledger.
+- The wait-cycle decision proposes the file waiter that sets aside the fewest tasks.
+- The stranded decision covers the dependents of the set-aside node's subtree and is held by the
+  topmost set-aside node. A write that sets nodes aside or brings one back settles its own
+  decisions, tm withdraws the decision once its node is back, and the sweep raises it again while a
+  node waits on a set-aside node with none open. A custom answer is recorded and the sweep raises a
+  new decision quoting it.
+- A state step rewrites the open wait-cycle and stranded decisions to the new options, and
+  `tm restore` rewrites them in an export.
+
+### Changed
+
+- `tm monitor --session` with no `--spec` reads the whole estate, and the `next:` line carries the
+  scope a run was given. A stored scope in the session file is dropped.
+
 ## [0.3.31] - 2026-12-16
 
 ### Added
