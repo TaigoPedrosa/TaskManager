@@ -118,6 +118,27 @@ def test_the_full_variant_holds_a_finished_spec_with_a_merged_a_deferred_and_a_s
     assert full["estate"]["meta"]["specs"] == ["S1", "S2", "OLD", "FIN"]
 
 
+def test_the_full_seed_holds_a_plan_reviewed_twice_with_a_fix_between(
+    full: dict[str, Any],
+) -> None:
+    held = [(r["step"], r["round"], r["outcome"]) for r in runs(full, node="S2-Q")]
+
+    assert held == [
+        ("review", 1, "reject"),
+        ("fix", 1, "complete"),
+        ("review", 2, "approve"),
+        ("merge", 1, "merged"),
+    ]
+    assert [(step, state) for _, step, state in full["estate"]["nodes"]["S2-Q"]["sched"]] == [
+        ("review", "done"),
+        ("fix", "done"),
+        ("review", "done"),
+        ("merge", "done"),
+    ]
+    live = [r for r in runs(full, node="S2") if r["outcome"] == "running"]
+    assert [r["step"] for r in live] == ["review"]
+
+
 def test_the_full_variant_reads_every_event_from_one_unbounded_window(full: dict[str, Any]) -> None:
     events = full["events"]
 

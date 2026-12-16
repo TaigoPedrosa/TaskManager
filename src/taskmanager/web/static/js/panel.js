@@ -448,15 +448,17 @@ function pnShell(panel) {
   panel.innerHTML = '<div id="pgrab" role="separator" aria-orientation="vertical" aria-label="Resize" tabindex="0"></div><div id="phead"></div><div id="pbody"></div>';
   const scrim = document.createElement('div');
   scrim.id = 'scrim';
-  scrim.addEventListener('click', () => go({ item: null, tab: null }));
   document.body.appendChild(scrim);
 
-  const width = (px) => document.documentElement.style.setProperty('--pw', `${clamp(px, 420, window.innerWidth * 0.8)}px`);
+  const width = (px) => {
+    document.documentElement.style.setProperty('--pw', `${clamp(px, 420, window.innerWidth * 0.8)}px`);
+    window.dispatchEvent(new Event('panelwidth'));
+  };
   const grab = panel.querySelector('#pgrab');
   grab.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     grab.classList.add('drag');
-    const move = (ev) => width(window.innerWidth - ev.clientX);
+    const move = (ev) => width(ev.clientX);
     const up = () => {
       grab.classList.remove('drag');
       window.removeEventListener('pointermove', move);
@@ -466,7 +468,7 @@ function pnShell(panel) {
     window.addEventListener('pointerup', up);
   });
   grab.addEventListener('keydown', (e) => {
-    const step = e.key === 'ArrowLeft' ? 24 : e.key === 'ArrowRight' ? -24 : 0;
+    const step = e.key === 'ArrowRight' ? 24 : e.key === 'ArrowLeft' ? -24 : 0;
     if (!step) return;
     e.preventDefault();
     width(panel.getBoundingClientRect().width + step);
@@ -565,11 +567,11 @@ document.addEventListener('click', (e) => {
   e.preventDefault();
 });
 
-// Capture phase: the kit's own Escape handler closes a popover or tip first, and that Escape is theirs.
+// Capture phase: the kit's own Escape handler closes a popover or tip first, and that Escape is theirs; the settings modal's Escape is its own too.
 document.addEventListener(
   'keydown',
   (e) => {
-    if (e.key === 'Escape' && route.item && !POP.el && !TIP.pinned) go({ item: null, tab: null });
+    if (e.key === 'Escape' && route.item && !route.settings && !POP.el && !TIP.pinned) go({ item: null, tab: null });
   },
   true,
 );
@@ -577,18 +579,19 @@ document.addEventListener(
 const PN_CSS = `
 .iconbtn{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--sec);flex:none}
 .iconbtn:hover{background:var(--rule);color:var(--text)}
+.iconbtn.bd:not(.on){background:var(--bg)}
 .rounds{font:500 11px JBM,monospace;color:var(--sec)}
 .tag{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:4px;background:var(--rule);color:var(--sec);font-size:11px;font-weight:500}
 .btn.heldb{background:var(--held);border-color:var(--held);color:var(--bg)}
 .segs{display:flex;gap:2px}
 .segs i{display:block;width:4px;height:10px;border-radius:1px;background:var(--rule)}
 .segs i.g{background:var(--done)}
-#panel{position:fixed;top:var(--top);right:0;bottom:0;width:var(--pw);max-width:100vw;background:var(--bg);border-left:1px solid var(--border);z-index:20;display:none;flex-direction:column}
+#panel{position:fixed;top:var(--top);left:0;bottom:0;width:var(--pw);max-width:100vw;background:var(--bg);border-right:1px solid var(--border);z-index:20;display:none;flex-direction:column}
 #panel:focus{outline:none}
 body.docked #panel{display:flex}
-#scrim{position:fixed;top:var(--top);left:0;right:0;bottom:0;background:rgba(27,31,35,.16);z-index:15;display:none}
+#scrim{position:fixed;top:var(--top);left:0;right:0;bottom:0;background:rgba(15,20,25,.34);z-index:15;display:none;pointer-events:none}
 body.docked #scrim{display:block}
-#pgrab{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:2}
+#pgrab{position:absolute;right:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:2}
 #pgrab:hover,#pgrab.drag,#pgrab:focus-visible{background:linear-gradient(90deg,transparent 3px,var(--blue) 3px,var(--blue) 5px,transparent 5px)}
 #phead{display:flex;align-items:center;gap:4px;height:44px;padding:0 12px 0 20px;border-bottom:1px solid var(--rule);flex:none}
 .crumbs{flex:1;display:flex;align-items:center;gap:2px;min-width:0;color:var(--sec)}

@@ -19,9 +19,9 @@ const count = (page, sel) => page.eval(`document.querySelectorAll(${JSON.stringi
 const text = (page, sel) => page.eval(`${q(sel)}?.textContent.trim() ?? null`);
 const wait = (page, expr, what) => waitFor(() => page.eval(expr), what);
 const pad = (n) => String(n).padStart(2, '0');
-const localInput = (t) => {
+const rangeText = (t) => {
   const d = new Date(t);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
 async function withView(view, variant, fn, opts = {}) {
@@ -41,11 +41,7 @@ const check = (page, key, on = true) =>
 
 async function customWindow(page, button, from, to) {
   await page.click(button);
-  await page.eval(`(() => {
-    const set = (sel, v) => { const e = ${q('.pop')}.querySelector(sel); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('[data-from]', ${JSON.stringify(localInput(from))});
-    set('[data-to]', ${JSON.stringify(localInput(to))});
-  })()`);
+  await page.eval(`(() => { const e = ${q('.pop [data-range]')}; e.value = ${JSON.stringify(`${rangeText(from)} - ${rangeText(to)}`)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await page.click('.pop [data-apply]');
 }
 
@@ -80,9 +76,9 @@ test('Now counts the cards below the fold and drops the count at the bottom of a
   }
 });
 
-test('Stats scrolls an overflowing lead list inside itself', async () => {
+test('Stats scrolls an overflowing Wall time list inside itself', async () => {
   await withView('stats', 'overflow', async (page) => {
-    const [h, client] = await page.eval(`[${q('.cbody')}.scrollHeight, ${q('.cbody')}.clientHeight]`);
+    const [h, client] = await page.eval(`[${q('#wall .cbody')}.scrollHeight, ${q('#wall .cbody')}.clientHeight]`);
     assert.ok(h > client);
   }, { data: withLandedRuns(seeded('overflow'), 22) });
 });

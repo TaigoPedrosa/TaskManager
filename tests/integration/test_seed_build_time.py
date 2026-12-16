@@ -6,9 +6,9 @@ from support.procs import naming
 from support.seeds import VARIANTS, recording, variant_dir
 
 # Calibrations (calibration_seconds(), 0.41 CPU seconds here), each about twice the idle cost
-# here divided by it: empty 0.53, waitcycle 0.95, released 0.86, full 3.23, overflow 1.73 and record_frames 5.85 CPU seconds.
+# here divided by it: empty 0.53, waitcycle 0.95, released 0.86, full 4.79, overflow 1.73 and record_frames 5.85 CPU seconds.
 # The runner spends about 2.3 times the CPU on the same work and scales its calibration alike.
-BUDGET = {"empty": 3, "waitcycle": 5, "released": 5, "full": 16, "overflow": 9}
+BUDGET = {"empty": 3, "waitcycle": 5, "released": 5, "full": 24, "overflow": 9}
 RECORD_BUDGET = 29
 
 

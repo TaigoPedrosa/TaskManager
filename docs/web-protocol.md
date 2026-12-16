@@ -8,7 +8,9 @@ HTTP reads. This is the contract a client of that server builds against.
 
 `GET /api/estate` returns the whole estate as one document: `{meta, nodes, runs, decisions, merges}`.
 `meta` holds `estate` (the project name), `now`, `wave` (the next wave), `total`, `slots` (the
-dispatch width the projection assumed), `specs` (spec ids, open ones first) and `hash`. `nodes` is
+dispatch width the projection assumed), `config` (the settings document's `hash`, a file hash and
+never the clock, which moves with any write to `config.yaml` so a client re-reads `/api/config`),
+`specs` (spec ids, open ones first) and `hash`. `nodes` is
 keyed by id; `runs`, `decisions` and `merges` are lists. Every view of
 the page is drawn from it (`src/taskmanager/web/estate.py`).
 
@@ -135,6 +137,13 @@ and the socket stays open.
 
 - `GET /api/nodes/{id}` returns one node's body, the parts below.
 - `GET /api/decisions` (`status=open|answered|withdrawn`, cursor-paginated) pages decisions.
+- `GET /api/config` returns the settings document
+  `{stored, env, editable, repos, harnesses, hash}`. `stored` is `config.yaml` as written, flat
+  (a repository's or harness's whole mapping under `repos` and `harnesses`), with no default and
+  no inert key. `env` maps each key an environment variable overrides to the variable's name,
+  never its value. `editable` lists the concrete keys the browser may write, `repos` and
+  `harnesses` the names stored, and `hash` is the sha256 of the file's bytes, `""` for no file.
+  It answers 400 with the error text while the file does not parse.
 
 ## Bodies
 
@@ -183,6 +192,15 @@ attachments or status, or a decision's answer, blocks or status. `src/taskmanage
 lists them. Answering a decision is `POST /api/decisions/{id}/answer`, with a picked option or a
 custom answer plus an optional rationale; withdrawing is `POST /api/decisions/{id}/withdraw`,
 with a reason; either is undone by `POST /api/decisions/{id}/reopen`.
+
+`PUT /api/config/{key}` with `{"value": <string>}` and `DELETE /api/config/{key}` write and remove
+one key of `config.yaml` through the operation `tm config set` and `tm config unset` call, and
+append the same `config set` or `config unset` row, with the request's actor and no value. Both
+answer `{"key": <key>}`. A key outside `editable` is refused with 403 before any write, and a
+value the config refuses, or a file that does not parse, with 400 and its text.
+A `repos.<repo>.default_branch` move the estate refuses answers 409 with its text: a branch cut
+from the old default branch would land elsewhere, or a check names the old one. A failed write
+answers 500.
 
 ## Host and origin
 

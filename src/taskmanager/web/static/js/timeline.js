@@ -15,11 +15,9 @@ const tlOn = (pre) => Object.keys(TL.f).filter((k) => TL.f[k] && k.startsWith(pr
 const tlFilters = () => ({ sp: tlOn('sp:'), pl: tlOn('pl:'), h: tlOn('h:'), k: tlOn('k:') });
 const tlD = (t) => `${PN_MON[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
 
-function tlRange(E) {
-  const w = TL.win;
-  if (w.p === 'custom') return [w.from, w.to];
-  const now = store.now();
-  return [now - PRESETS.find((x) => x[0] === w.p)[2] * 60000, now];
+function tlRange() {
+  const w = winResolve(TL.win, store.now());
+  return [w.from, w.to];
 }
 
 function tlGroups(E) {
@@ -36,11 +34,12 @@ function tlGroups(E) {
 
 // Event types and specs are the server's to filter; the rest need the run or the plan, which the
 // event rows carry only by id.
-function tlAsk(E) {
-  const [from, to] = tlRange(E);
-  const frame = { from: new Date(from).toISOString(), to: TL.win.p === 'custom' ? new Date(to).toISOString() : null, types: tlOn('e:'), specs: tlOn('sp:') };
-  // A preset's `from` moves with the clock; keying on it would ask again on every draw.
-  const key = JSON.stringify([TL.win.p === 'custom' ? [from, to] : TL.win.p, frame.types, frame.specs]);
+function tlAsk() {
+  const [from, to] = tlRange();
+  const fixed = TL.win.p === 'custom' && !TL.win.live;
+  const frame = { from: new Date(from).toISOString(), to: fixed ? new Date(to).toISOString() : null, types: tlOn('e:'), specs: tlOn('sp:') };
+  // A live window's `from` moves with the clock; keying on it would ask again on every draw.
+  const key = JSON.stringify([fixed ? [from, to] : TL.win.p === 'custom' ? TL.win.text : TL.win.p, frame.types, frame.specs]);
   if (TL.asked === key) return;
   TL.asked = key;
   store.setWindow('timeline', frame);
@@ -157,14 +156,19 @@ function tlLaneHtml(L, i, ctx) {
     });
     agg = merged.map(([s, e]) => `<div class="sp agg" style="left:${X(Math.max(s, range[0]))}px;width:${Math.max(2, X(Math.min(e, range[1])) - X(Math.max(s, range[0])))}px"></div>`).join('');
   }
+  if (L.of) {
+    const lit = selRun && selRun.node === L.of && selRun.step === L.step;
+    return `<div class="lane step${lit ? ' sel' : ''}" data-of="${esc(L.of)}" data-step="${esc(L.step)}" style="top:${TL_HEAD + i * TL_ROW}px;width:${TL_LABW + W}px"><div class="ll" style="padding-left:${12 + L.depth * 14}px"><span class="ic" style="color:var(--s-${L.step})">${I(STATE_ICON[L.step], 's12')}</span><button class="trunc" data-act="open" data-id="${esc(L.of)}" data-tip="${esc(`${L.id}\n${E.nodes[L.of].title}`)}">${esc(rel(L.id, L.of))}</button></div>${L.runs.map((r) => tlBar(r, X, range, NOW, selRun, lands)).join('')}</div>`;
+  }
   const n = E.nodes[L.id];
-  return `<div class="lane${L.grp ? ' grp' : ''}${sel && sel.node === L.id ? ' sel' : ''}" style="top:${TL_HEAD + i * TL_ROW}px;width:${TL_LABW + W}px"><div class="ll" style="padding-left:${12 + L.depth * 14}px"><button class="trunc" data-act="open" data-id="${esc(L.id)}" data-tip="${esc(`${L.id}\n${n.title}`)}">${esc(rel(L.id, n.parent))}</button></div>${agg}${L.runs.map((r) => tlBar(r, X, range, NOW, selRun, lands)).join('')}</div>`;
+  const own = selRun && selRun.node === L.id && L.grp && OWN_STEPS.includes(selRun.step);
+  return `<div class="lane${L.grp ? ' grp' : ''}${sel && sel.node === L.id && !own ? ' sel' : ''}" style="top:${TL_HEAD + i * TL_ROW}px;width:${TL_LABW + W}px"><div class="ll" style="padding-left:${12 + L.depth * 14}px"><button class="trunc" data-act="open" data-id="${esc(L.id)}" data-tip="${esc(`${L.id}\n${n.title}`)}">${esc(rel(L.id, n.parent))}</button></div>${agg}${L.runs.map((r) => tlBar(r, X, range, NOW, selRun, lands)).join('')}</div>`;
 }
 
 // Zoom only stretches the canvas, so the figures never read it.
 function tlCanvas(root, keep) {
   const E = store.estate;
-  const [T0, T1] = tlRange(E);
+  const [T0, T1] = tlRange();
   const NOW = store.now();
   const sc = root.querySelector('#tscroll');
   const br = root.querySelector('#tbrush');
@@ -203,9 +207,8 @@ function tlCanvas(root, keep) {
   if (sel && selT >= T0 && selT <= T1) {
     const x = X(selT);
     const panel = document.getElementById('panel');
-    const cover = route.item ? Math.max(0, sc.getBoundingClientRect().right - panel.getBoundingClientRect().left) : 0;
-    const visible = sc.clientWidth - cover;
-    if (x < sc.scrollLeft + TL_LABW + 24 || x > sc.scrollLeft + visible - 40) sc.scrollLeft = Math.max(0, x - TL_LABW - (visible - TL_LABW) / 2);
+    const cover = route.item ? Math.max(0, panel.getBoundingClientRect().right - sc.getBoundingClientRect().left) : 0;
+    if (x < sc.scrollLeft + cover + TL_LABW + 24 || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - cover - TL_LABW - (sc.clientWidth - cover - TL_LABW) / 2);
   }
   tlBrush(root, sc, br, { ls, T0, T1, NOW });
 }
@@ -280,12 +283,10 @@ function tlBrush(root, sc, br, { ls, T0, T1, NOW }) {
 
 function tlPaint(root) {
   const E = store.estate;
-  tlAsk(E);
-  const [a, b] = tlRange(E);
-  const F = figures({ from: a, to: b }, tlFilters(), E);
-  const custom = TL.win.p === 'custom';
-  const label = custom ? `${pnDT(a)} – ${pnDT(b)}` : PRESETS.find((x) => x[0] === TL.win.p)[1];
-  root.querySelector('[data-act="win"]').innerHTML = `${I(custom ? 'calendar' : 'clock', 's14')}<span>${esc(label)}</span>${I('chevron-down', 's14')}`;
+  tlAsk();
+  const w = winResolve(TL.win, store.now());
+  const F = figures({ from: w.from, to: w.to }, tlFilters(), E);
+  root.querySelector('[data-act="win"]').innerHTML = `${I(w.icon, 's14')}<span>${esc(w.label)}</span>${I('chevron-down', 's14')}`;
   root.querySelector('[data-act="filter"]').classList.toggle('on', Object.values(TL.f).some(Boolean));
   const row = document.createElement('div');
   row.className = 'mapchips';
@@ -330,7 +331,6 @@ function renderTimeline(root) {
       sc.scrollLeft = centre * sc.scrollWidth - sc.clientWidth / 2;
       TL.left = sc.scrollLeft;
     } else if (what === 'win') {
-      const E = store.estate;
       const reset = () => {
         TL.zoom = 1;
         TL.left = null;
@@ -339,13 +339,14 @@ function renderTimeline(root) {
       };
       openWindowPicker(el, {
         current: TL.win.p,
-        range: tlRange(E),
+        text: TL.win.p === 'custom' ? TL.win.text : winResolve(TL.win, store.now()).label,
+        now: store.now(),
         onPreset: (p) => {
           TL.win = { p };
           reset();
         },
-        onApply: (from, to) => {
-          TL.win = { p: 'custom', from, to };
+        onApply: (win) => {
+          TL.win = { p: 'custom', ...win };
           reset();
         },
       });
@@ -382,8 +383,8 @@ document.addEventListener('click', (e) => {
 
 const TL_CSS = `
 #tl{display:flex;flex-direction:column;height:100%}
-#tlbody{flex:1;min-height:0;display:flex}
-#tleft{width:460px;flex:none;display:flex;flex-direction:column;min-height:0;padding:0 16px 0 32px;border-right:1px solid var(--border)}
+#tlbody{flex:1;min-height:0;display:flex;gap:16px;padding:0 32px 16px}
+#tleft{width:460px;flex:none;display:flex;flex-direction:column;min-height:0;padding:16px;background:var(--bg);border:1px solid var(--border);border-radius:12px}
 #tleft .tiles3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}
 #tleft .tile{grid-column:auto}
 #tleft .lh{display:flex;align-items:center;gap:8px;height:32px;font-weight:500;flex:none}
@@ -397,7 +398,7 @@ const TL_CSS = `
 .stack{display:flex;height:12px;gap:2px;min-width:0}
 .stack i{height:100%;display:block;min-width:2px}
 .stack i:last-child{border-radius:0 4px 4px 0}
-#tcan{flex:1;min-width:0;display:flex;flex-direction:column}
+#tcan{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--border);border-radius:12px;overflow:hidden}
 #tscroll{flex:1;overflow:auto;position:relative}
 .tlsheet{position:relative;min-height:100%}
 #tbrush{height:56px;flex:none;border-top:1px solid var(--border);position:relative;background:var(--alt)}
@@ -410,6 +411,8 @@ const TL_CSS = `
 .lane{position:absolute;left:0;height:${TL_ROW}px;border-bottom:1px solid var(--rule)}
 .lane .ll{position:sticky;left:0;width:${TL_LABW}px;height:${TL_ROW - 1}px;display:flex;align-items:center;background:#fff;z-index:2;border-right:1px solid var(--rule);font:12px JBM,monospace;padding-right:8px}
 .lane.grp .ll{font-weight:500}
+.lane.step .ll{gap:6px;color:var(--sec)}
+.lane.step.sel .ll{color:var(--text)}
 .lane.sel .ll{background:var(--sel)}
 .sp{position:absolute;top:7px;height:14px;border-radius:3px;cursor:pointer;min-width:3px;padding:0;overflow:hidden}
 .sp .band{position:absolute;bottom:0;height:6px;box-shadow:0 -1px 0 #fff}
@@ -429,4 +432,4 @@ if (document.head) {
   document.head.appendChild(style);
 }
 
-if (!window.STATIC_DATA) setInterval(() => { if (route.view === 'timeline' && TL.win.p !== 'custom') draw(); }, 60000);
+if (!window.STATIC_DATA) setInterval(() => { if (route.view === 'timeline' && (TL.win.p !== 'custom' || TL.win.live)) draw(); }, 60000);

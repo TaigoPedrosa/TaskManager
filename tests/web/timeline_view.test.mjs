@@ -5,11 +5,11 @@ import { servedPage } from './dom.mjs';
 import { seeded, withLandedRuns } from './seeded.mjs';
 import { landingEstate } from './landing_estate.mjs';
 
-async function open(data, { width = 1440, item } = {}) {
+async function open(data, { width = 1440, height = 900, item } = {}) {
   const html = servedPage();
   const at = html.indexOf('<script');
   const page = `${html.slice(0, at)}<script>window.STATIC_DATA = ${JSON.stringify(data).replaceAll('<', '\\u003c')};</script>${html.slice(at)}`;
-  return openPage({ html: page, path: `/#/timeline${item ? `?item=${item}` : ''}`, width });
+  return openPage({ html: page, path: `/#/timeline${item ? `?item=${item}` : ''}`, width, height });
 }
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
@@ -33,8 +33,10 @@ async function pick(page, preset) {
 async function custom(page, from, to) {
   await page.click('[data-act="win"]');
   await page.eval(`(() => {
-    const set = (sel, v) => { const e = document.querySelector(sel); e.value = localInput(v); e.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('.pop [data-from]', ${from}); set('.pop [data-to]', ${to});
+    const at = (t) => { const d = new Date(t); const p = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+    const e = document.querySelector('.pop [data-range]');
+    e.value = at(${from}) + ' - ' + at(${to});
+    e.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await page.click('.pop [data-apply]');
 }
@@ -66,7 +68,7 @@ test('the canvas groups its lanes spec, then plan, then task, with a mark for ea
   const page = await open(data);
   try {
     const got = await page.eval(`JSON.stringify(${qa('.lane')}.map((l) => [l.querySelector('[data-act="open"]').dataset.id, parseInt(l.querySelector('.ll').style.paddingLeft), l.classList.contains('grp')]))`);
-    const want = JSON.parse(await page.eval(`JSON.stringify(lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.map((l) => [l.id, 12 + l.depth * 14, l.grp]))`));
+    const want = JSON.parse(await page.eval(`JSON.stringify(lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.map((l) => [l.of || l.id, 12 + l.depth * 14, l.grp]))`));
     assert.deepEqual(JSON.parse(got), want);
     assert.ok(want.some(([, pad, grp]) => grp && pad === 12) && want.some(([, pad, grp]) => grp && pad === 26) && want.some(([, , grp]) => !grp));
     const waves = new Set(data.estate.runs.map((r) => r.wave).filter(Boolean));
@@ -237,7 +239,7 @@ test('the selected event marks its run bar and its lane', async () => {
 });
 
 test('zoom in, out and fit stretch the canvas and never change the figures', async () => {
-  const page = await open(seeded('full'));
+  const page = await open(seeded('full'), { height: 1200 });
   try {
     const figures = await tiles(page);
     const width = () => page.eval('document.getElementById("tscroll").scrollWidth');
@@ -261,7 +263,7 @@ test('zoom in, out and fit stretch the canvas and never change the figures', asy
 });
 
 test('the brush window spans the visible share of the canvas and a click on the overview scrolls it', async () => {
-  const page = await open(seeded('full'));
+  const page = await open(seeded('full'), { height: 1200 });
   try {
     const share = () => page.eval(`(() => { const sc = document.getElementById('tscroll'), win = ${q('#tbrush .win')}, br = ${q('#tbrush')};
       return [win.offsetWidth / br.clientWidth, (sc.clientWidth - 200) / (sc.scrollWidth - 200), win.offsetLeft / br.clientWidth, sc.scrollLeft / (sc.scrollWidth - 200)]; })()`);

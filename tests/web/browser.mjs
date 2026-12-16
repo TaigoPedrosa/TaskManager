@@ -264,6 +264,11 @@ export async function openPage({ variant, data, html, path: route = '/#/now', wi
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, clickCount: 1 });
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
       },
+      async hover(selector) {
+        const rect = await evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) return null; e.scrollIntoView({block: 'center', inline: 'center'}); const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()`);
+        if (!rect) throw new Error(`no element matches ${selector}`);
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x, y: rect.y });
+      },
       async key(name) {
         const known = KEYS[name] ?? (name.length === 1 ? [name.toUpperCase().charCodeAt(0), name] : null);
         if (!known) throw new Error(`unknown key ${name}`);

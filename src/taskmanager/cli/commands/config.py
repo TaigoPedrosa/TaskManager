@@ -18,6 +18,7 @@ from taskmanager.cli.common import (
     _user_errors,
 )
 from taskmanager.engine.config import ConfigStore
+from taskmanager.engine.operations.config import Record, set_config, unset_config
 
 
 @config_app.command("list")
@@ -61,6 +62,13 @@ def config_get(
     sys.stdout.write(f"{_config_text(value)}\n")
 
 
+def _recorder(root: Path) -> Record:
+    def record(command: str, payload: dict[str, Any]) -> None:
+        _record_ledger(_get_container(root), command, "config", payload=payload)
+
+    return record
+
+
 @config_app.command("set", context_settings={"ignore_unknown_options": True})
 def config_set(
     key: str,
@@ -70,8 +78,7 @@ def config_set(
     """Write a key to .taskmanager/config.yaml; dotted keys under repos merge."""
     root = _get_root(path)
     with _user_errors(), _refusing():
-        _config_store(root).set(key, value)
-    _record_ledger(_get_container(root), "config set", "config", payload={"key": key})
+        set_config(_config_store(root), key, value, _recorder(root))
     print(f"[green]Set {escape(key)}[/green]")
 
 
@@ -83,6 +90,5 @@ def config_unset(
     """Remove a key from .taskmanager/config.yaml, back to its default."""
     root = _get_root(path)
     with _user_errors(), _refusing():
-        _config_store(root).unset(key)
-    _record_ledger(_get_container(root), "config unset", "config", payload={"key": key})
+        unset_config(_config_store(root), key, _recorder(root))
     print(f"[green]Unset {escape(key)}[/green]")

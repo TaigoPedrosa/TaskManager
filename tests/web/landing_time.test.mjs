@@ -61,15 +61,15 @@ test('the day chart draws a landing bar beside the agent stack on each day that 
   const data = landingEstate('default');
   const page = await openStats(data);
   try {
-    assert.ok(await page.eval(`${chartOf('Agent time per day')}.querySelectorAll('.vb.pair .c > i.ld').length`) > 0);
-    assert.equal(await page.eval(`getComputedStyle(${q('.vb.pair .c > i.ld')}).backgroundColor`), 'rgb(74, 93, 115)');
+    assert.ok(await page.eval(`${chartOf('Agent time')}.querySelectorAll('.vb.pair .c > i.ld').length`) > 0);
+    assert.equal(await page.eval(`getComputedStyle(${q('.vb.pair .c > i.ld[style]')}).backgroundColor`), 'rgb(74, 93, 115)');
     assert.ok((await texts(page, `.chart .lg`)).some((t) => t.endsWith('Merge job')));
   } finally {
     await page.close();
   }
   const empty = await openStats(landingEstate('empty'));
   try {
-    assert.equal(await empty.eval(`${qa('.vb.pair .c > i.ld')}.length`), 0);
+    assert.equal(await empty.eval(`${qa('.vb.pair .c > i.ld[style]')}.length`), 0);
   } finally {
     await empty.close();
   }
@@ -164,14 +164,14 @@ test('a timeline merge bar draws a band per phase and per parked stretch of its 
   }
 });
 
-test('the Lead time tile shows one kind\'s median at a time', async () => {
+test('the Wall time tile shows the median of the level the chart selects', async () => {
   const page = await openStats(landingEstate('default'));
   try {
-    const med = await page.eval(`(() => { const [from, to] = stRange(store.estate); const F = figures({ from, to }, {}, store.estate); return ['task', 'plan', 'spec'].map((k) => pnDur(F.medOf(k))); })()`);
+    const med = await page.eval(`(() => { const [from, to] = stRange(store.estate); const F = figures({ from, to }, {}, store.estate); return ['task', 'plan', 'spec'].map((k) => { ST.level = k; return pnDur(mdlMedian(stWallTop(F.wall, store.estate).map((x) => x.v))); }); })()`);
     for (const [i, kind] of ['task', 'plan', 'spec'].entries()) {
-      await page.click(`.tile .seg button[data-k="${kind}"]`);
-      assert.equal((await tile(page, 'Lead time')).v, med[i]);
-      assert.deepEqual(await page.eval(`${qa('.tile .seg button')}.filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.k)`), [kind]);
+      await page.click(`#wall [data-st="level"][data-k="${kind}"]`);
+      assert.equal((await tile(page, 'Wall time')).v, med[i]);
+      assert.deepEqual(await page.eval(`${qa('#wall [data-st="level"]')}.filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.k)`), [kind]);
     }
   } finally {
     await page.close();

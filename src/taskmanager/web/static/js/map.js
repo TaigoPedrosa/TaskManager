@@ -7,7 +7,7 @@ const MAP_STATES = [['waiting', 'Waiting on you'], ['held', 'Held'], ['running',
 
 // The view's own state outlives a redraw: `f` maps a filter key (`sp:`, `pl:`, `st:` plus a value)
 // to true, `open` the landed specs shown expanded, `scroll` the map's [left, top].
-const MAP = { depth: 'tasks', open: {}, f: {}, scroll: null };
+const MAP = { depth: 'tasks', open: {}, f: {}, scroll: null, pick: null };
 
 const mapBucket = (s) => (MDL_RUNNING.includes(s) || s.startsWith('queued') ? 'running' : s);
 // The outline class of a node that blocks the selected task, by the kind of block; with a
@@ -29,13 +29,38 @@ function mapGroups(E) {
   ].filter(([, opts]) => opts.length);
 }
 
+function mapOwn(n, E) {
+  return ownSteps(n, E)
+    .map((row) => ({ row, st: stepRowState(row, E), span: [Math.min(...row.sched.map((x) => x[0] ?? Infinity)), Math.max(...row.sched.map((x) => x[0] ?? -Infinity))] }))
+    .filter((r) => Number.isFinite(r.span[0]));
+}
+
+// A container's own steps run before its landing, so the marker sits at the landing's own wave, not at the wave its tasks alone put it.
+const mapMergeAt = (g) => g.sched.find((x) => x[1] === 'merge')?.[0] ?? g.merge;
+
 // Waves are rows, plans are columns. A landed or archived spec is one collapsed column until opened.
 function mapColumns(E) {
   const [fsp, fpl, fst] = [mapOn('sp:'), mapOn('pl:'), mapOn('st:')];
   const own = (n) => fst.includes(mapBucket(nodeState(n, E)));
   const match = (t) => !fst.length || own(t);
+  const rowMatch = (r) => !fst.length || fst.includes(mapBucket(r.st));
   const cols = [];
   let x = MAP_GUT + 16;
+  const pack = (items) => {
+    const ends = [];
+    const blocks = [];
+    [...items].sort((p, q) => p.span[0] - q.span[0] || q.span[1] - p.span[1]).forEach((it) => {
+      const [a, b] = it.span;
+      let l = ends.findIndex((e) => e < a);
+      if (l < 0) {
+        l = ends.length;
+        ends.push(0);
+      }
+      ends[l] = b;
+      blocks.push({ ...it, a, b, l });
+    });
+    return [blocks, Math.max(ends.length * MAP_LANE - 8, 150)];
+  };
   for (const s of E.meta.specs.filter((id) => !fsp.length || fsp.includes(id))) {
     const sn = E.nodes[s];
     const done = specFinished(sn);
@@ -48,28 +73,20 @@ function mapColumns(E) {
     }
     const plans = sn.children.map((c) => E.nodes[c]).filter((n) => n.kind === 'plan');
     let first = true;
-    for (const g of plans.length ? plans : [sn]) {
+    const groups = plans.map((g) => [g, false]);
+    if (!plans.length) groups.push([sn, false]);
+    else if (!fpl.length) groups.push([sn, true]);
+    for (const [g, ownCol] of groups) {
       if (fpl.length && !fpl.includes(g.id)) continue;
       // A state filter on an end state names tasks `tasksOf` drops, so it draws them: the collapsed card counted them.
-      const ts = (fst.length ? mdlDescendants(g.id, E).map((d) => E.nodes[d]).filter((d) => d.kind === 'task') : tasksOf(g.id, E)).filter(match);
-      if (!ts.length && fst.length && !own(g)) continue;
+      const ts = ownCol ? [] : (fst.length ? mdlDescendants(g.id, E).map((d) => E.nodes[d]).filter((d) => d.kind === 'task') : tasksOf(g.id, E)).filter(match);
+      const rows = mapOwn(g, E).filter(rowMatch);
+      if (ownCol && !rows.length) continue;
+      if (!ts.length && !rows.length && fst.length && !own(g)) continue;
       let w = 150;
-      const blocks = [];
-      if (MAP.depth === 'tasks') {
-        const ends = [];
-        [...ts].sort((p, q) => mapSpan(p, E)[0] - mapSpan(q, E)[0] || mapSpan(q, E)[1] - mapSpan(p, E)[1]).forEach((t) => {
-          const [a, b] = mapSpan(t, E);
-          let l = ends.findIndex((e) => e < a);
-          if (l < 0) {
-            l = ends.length;
-            ends.push(0);
-          }
-          ends[l] = b;
-          blocks.push({ t, a, b, l });
-        });
-        w = Math.max(ends.length * MAP_LANE - 8, 150);
-      }
-      cols.push({ spec: sn, g, x, w, blocks, first, done, ts });
+      let blocks = [];
+      if (MAP.depth === 'tasks') [blocks, w] = pack([...ts.map((t) => ({ t, span: mapSpan(t, E) })), ...rows.map((r) => ({ ...r }))]);
+      cols.push({ spec: sn, g, x, w, blocks, first: first && !ownCol, done, ts, rows, own: ownCol });
       first = false;
       x += w + 24;
     }
@@ -94,24 +111,34 @@ function mapHead(c, E) {
   return `${out}<button class="mapplan${mapBlk(g.id, E)}" style="left:${c.x}px;width:${c.w}px" data-act="open" data-id="${esc(g.id)}" data-tip="${esc(g.title)}">${SI(nodeState(g, E), 's14')}<span class="mono trunc">${esc(g.kind === 'spec' ? g.id : rel(g.id, c.spec.id))}</span><span class="mono sec">${d}/${t}</span></button>`;
 }
 
+function mapStepBlock(b) {
+  const { row, st } = b;
+  const sel = route.item === row.of && (!MAP.pick || MAP.pick.item !== row.of || MAP.pick.row === row.id);
+  const cells = row.sched.map(([w, k, s], i) => (w == null ? '' : `<span class="mapcell${s === 'planned' ? ' planned' : ''}" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--sec)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${i === 0 ? `<span class="mono trunc">${esc(rel(row.id, row.of))}</span>` : ''}</span>`)).join('');
+  return `<button class="blk stepblk tint-${stateKey(st)}${sel ? ' sel' : ''}" style="left:__LEFT__px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(row.of)}" data-step="${esc(row.step)}" data-row="${esc(row.id)}" aria-label="${esc(row.id)}" data-tip="${esc(row.id)}">${cells}</button>`;
+}
+
 function mapBody(c, E) {
   if (c.collapsed) return '';
   const g = c.g;
   const NOWW = E.meta.wave;
-  const [a] = mapSpan(g, E);
+  const ownWaves = c.rows.flatMap((r) => r.span);
+  const a = c.own ? Math.min(...ownWaves) : Math.min(mapSpan(g, E)[0], ...ownWaves);
+  const mAt = mapMergeAt(g);
   let out = '';
-  if (g.merge) {
-    out += `<div class="mapmerge" style="left:${c.x}px;top:${MAP_TOP + (g.merge - 1) * MAP_RH}px;width:${c.w}px" data-tip="merges at wave ${g.merge}">${I('plane-landing', 's14')}<span class="mono">${g.merge}</span></div>`;
+  if (mAt) {
+    out += `<div class="mapmerge" style="left:${c.x}px;top:${MAP_TOP + (mAt - 1) * MAP_RH}px;width:${c.w}px" data-tip="merges at wave ${mAt}">${I('plane-landing', 's14')}<span class="mono">${mAt}</span></div>`;
   }
   if (MAP.depth === 'plans') {
     const st = stateKey(nodeState(g, E));
-    const end = g.merge ?? a;
+    const end = mAt ?? a;
     out += `<button class="blk tint-${st}${route.item === g.id ? ' sel' : ''}" style="left:${c.x}px;top:${MAP_TOP + (a - 1) * MAP_RH + 2}px;width:${c.w}px;height:${Math.max(1, end - a) * MAP_RH - 4}px" data-act="open" data-id="${esc(g.id)}" aria-label="${esc(g.id)}"></button>`;
     const byWave = {};
     c.ts.forEach((t) => {
       if (stuckSched(t)) return;
       t.sched.forEach(([w, k]) => (byWave[w] = byWave[w] || new Set()).add(k));
     });
+    c.rows.forEach((r) => r.row.sched.forEach(([w, k]) => w != null && (byWave[w] = byWave[w] || new Set()).add(k)));
     if (c.ts.some(stuckSched)) {
       out += `<div class="mapwave" style="left:${c.x + 8}px;top:${MAP_TOP + E.meta.total * MAP_RH + 5}px"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span></div>`;
     }
@@ -122,6 +149,10 @@ function mapBody(c, E) {
     return out;
   }
   for (const b of c.blocks) {
+    if (b.row) {
+      out += mapStepBlock(b).replace('__LEFT__', c.x + b.l * MAP_LANE);
+      continue;
+    }
     const t = b.t;
     let band = false;
     const cells = t.sched.map(([w, k, s], i) => {
@@ -131,7 +162,7 @@ function mapBody(c, E) {
         band = true;
         return `<span class="mapcell" style="top:${(E.meta.total + 1 - b.a) * MAP_RH}px"><span class="ic st-stuck">${I(STATE_ICON.stuck, 's14')}</span>${id}</span>`;
       }
-      return `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--grey)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${id}</span>`;
+      return `<span class="mapcell" style="top:${(w - b.a) * MAP_RH}px;color:${s === 'planned' ? 'var(--sec)' : `var(--s-${k})`}">${I(STATE_ICON[k], 's14')}${id}</span>`;
     }).join('');
     out += `<button class="blk tint-${stateKey(taskState(t, E))}${route.item === t.id ? ' sel' : ''}${mapBlk(t.id, E)}" style="left:${c.x + b.l * MAP_LANE}px;top:${MAP_TOP + (b.a - 1) * MAP_RH + 1}px;width:${MAP_BW}px;height:${(b.b - b.a + 1) * MAP_RH - 2}px" data-act="open" data-id="${esc(t.id)}" aria-label="${esc(t.id)}" data-tip="${esc(t.id)}\n${esc(t.title)}">${cells}</button>`;
   }
@@ -214,8 +245,10 @@ function renderMap(root) {
     if (!el) return;
     if (e.type === 'keydown') e.preventDefault();
     const [what, id, k] = [el.getAttribute('data-act'), el.getAttribute('data-id'), el.getAttribute('data-k')];
-    if (what === 'open') go({ item: id });
-    else if (what === 'depth') MAP.depth = k;
+    if (what === 'open') {
+      MAP.pick = el.hasAttribute('data-row') ? { item: id, row: el.getAttribute('data-row') } : null;
+      go({ item: id });
+    } else if (what === 'depth') MAP.depth = k;
     else if (what === 'unset') delete MAP.f[k];
     else if (what === 'clear') Object.keys(MAP.f).forEach((key) => delete MAP.f[key]);
     else if (what === 'exp') MAP.open[id] = !MAP.open[id];
@@ -263,7 +296,8 @@ const MAP_CSS = `
 .seg button.on{background:var(--rule);color:var(--text)}
 .iconbtn.on{background:var(--sel);color:var(--blue)}
 .iconbtn.bd{border:1px solid var(--border);width:32px;height:32px}
-#map{position:relative;overflow:auto;height:calc(100vh - var(--top) - 68px);border-top:1px solid var(--border)}
+.iconbtn.bd:not(.on){background:var(--bg)}
+#map{position:relative;overflow:auto;height:calc(100vh - var(--top) - 84px);margin-bottom:16px;background:var(--bg);border:1px solid var(--border);border-radius:12px}
 #map .empty{padding:48px 0;text-align:center;color:var(--sec);display:flex;flex-direction:column;align-items:center;gap:12px}
 .mapchips{flex:1;min-width:0;display:flex;gap:6px;align-items:center;overflow:hidden}
 .chip.filt{font-family:Geist,system-ui,sans-serif;background:var(--sel);border-color:#C5D5F5}
@@ -300,6 +334,8 @@ const MAP_CSS = `
 .mapcell{position:absolute;left:6px;right:4px;height:${MAP_RH}px;display:flex;align-items:center;gap:5px}
 .mapcell .mono{color:var(--text)}
 .tint-done{background:#E9F5EE}.tint-abandoned,.tint-superseded,.tint-deferred{background:#F1F2F4}.tint-merge,.tint-wait-merge{background:#F7EEF5}.tint-review{background:#E6F4F2}.tint-implement{background:#EEF3FC}
+.stepblk{border-style:dashed;border-color:rgba(27,31,35,.3)}
+.tint-pending{background:#fff;border-color:var(--border)}
 .tint-held{background:#F3EEFB}.tint-stuck{background:repeating-linear-gradient(135deg,#fff 0 6px,#FCEDEC 6px 12px);border-color:var(--red)}.tint-waiting{background:#FDF1EA}.tint-fix{background:#FBF1E6}.tint-failed{background:#FCEDEC}.tint-blocked,.tint-ready,.tint-queued{background:#fff;border-color:var(--border)}
 `;
 if (document.head) {

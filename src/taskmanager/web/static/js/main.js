@@ -22,13 +22,15 @@ function readRoute() {
     view: Object.hasOwn(VIEWS, view) ? view : 'now',
     item: params.get('item') || undefined,
     tab: params.get('tab') || undefined,
+    settings: params.get('settings') || undefined,
   };
 }
 
-function routeHref({ view, item, tab }) {
+function routeHref({ view, item, tab, settings }) {
   const params = new URLSearchParams();
   if (item) params.set('item', item);
   if (tab) params.set('tab', tab);
+  if (settings) params.set('settings', settings);
   const query = params.size ? `?${params}` : '';
   return ROUTE_IN_HASH ? `#/${view}${query}` : `/${view}${query}`;
 }
@@ -43,17 +45,20 @@ function topBarHtml() {
   const open = E.decisions.filter((d) => d.state === 'open').length;
   const { wave, total, slots } = E.meta;
   const filled = Math.floor((wave / total) * SEGMENTS);
-  const glyph = (icon) => (icon ? I(icon) : open ? `<span class="cnt">${open}</span>` : I('circle-help'));
+  const glyph = (icon) => (icon ? I(icon) : open ? `<span class="ic st-waiting">${I(open < 10 ? `circle-number-${open}` : 'dots-circle-horizontal')}</span>` : I('circle-help'));
+  const count = (icon, name) => (icon || !open ? '' : ` aria-label="${name}, ${open} open"${open > 9 ? ` data-tip="${open} open"` : ''}`);
   const nav = NAV.map(([view, icon, name]) =>
-    `<button class="${route.view === view ? 'on' : ''}" data-view="${view}"${route.view === view ? ' aria-current="page"' : ''}>${glyph(icon)}${name}</button>`).join('');
+    `<button class="${route.view === view ? 'on' : ''}" data-view="${view}"${route.view === view ? ' aria-current="page"' : ''}${count(icon, name)}>${glyph(icon)}${name}</button>`).join('');
   // The stream is a live socket; an export has none to lose.
   const offline = window.STATIC_DATA || store.online ? ''
     : `<span class="ic offline" role="img" aria-label="Offline" tabindex="0" data-tip="${esc(store.lastUpdate ? `last update ${clock(store.lastUpdate)}` : 'no update yet')}">${I('wifi-off')}</span>`;
   const segs = Array.from({ length: SEGMENTS }, (_, i) => `<i${i < filled ? ' class="f"' : ''}></i>`).join('');
   return `<div id="estate" class="trunc" data-tip="${esc(E.meta.estate)}">${esc(E.meta.estate)}</div>
     <nav id="nav">${nav}</nav>
-    <div class="ruler">${offline}${slots == null ? '' : `<span class="mono sec">slots ${esc(slots)}</span>`}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>`;
+    <div class="ruler">${offline}${slots == null ? '' : `<span class="mono sec">slots ${esc(slots)}</span>`}<span class="mono sec">wave ${wave} / ${total}</span><span class="segs">${segs}</span></div>${settingsAvailable() ? cogHtml() : ''}`;
 }
+
+const cogHtml = () => `<button id="cog" aria-label="Settings" aria-haspopup="dialog" aria-expanded="${Boolean(route.settings)}">${I('settings')}</button>`;
 
 // A redraw replaces every node, so the focused field is found again by its place in its region.
 function focusState() {
@@ -116,6 +121,7 @@ function draw() {
   VIEWS[route.view](root);
   renderPanel();
   restoreFocus(saved);
+  syncSettings(route.settings);
 }
 
 // A patch keeps the current item and tab only while the view stays the same; `null` clears one.
@@ -123,7 +129,7 @@ function go(patch = {}) {
   const view = patch.view ?? route.view;
   const keep = view === route.view;
   const pick = (key) => (key in patch ? patch[key] : keep ? route[key] : undefined) || undefined;
-  route = { view, item: pick('item'), tab: pick('tab') };
+  route = { view, item: pick('item'), tab: pick('tab'), settings: pick('settings') };
   const href = routeHref(route);
   if (href !== routeHref(readRoute())) history.pushState(null, '', href);
   draw();
@@ -142,12 +148,11 @@ window.addEventListener('popstate', () => {
 });
 
 const TOP_CSS = `
-#estate{font-weight:600;font-size:14px;max-width:220px}
+#estate{font-weight:600;font-size:14px;max-width:220px;flex:none}
 #nav{display:flex;gap:2px;min-width:0;overflow-x:auto}
 #nav button{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:6px;color:var(--sec);font-weight:500;flex:none}
 #nav button:hover{background:var(--alt);color:var(--text)}
 #nav button.on{color:var(--text);background:var(--rule)}
-.cnt{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;border:1.5px solid var(--needs);color:var(--needs);font:600 9px/1 JBM,monospace}
 .ruler{margin-left:auto;display:flex;align-items:center;gap:10px;white-space:nowrap}
 .ruler .offline{color:var(--red)}
 .segs{display:flex;gap:2px}

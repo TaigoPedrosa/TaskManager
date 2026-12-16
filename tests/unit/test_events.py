@@ -43,7 +43,10 @@ T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 
 # Each function a ledger command passes through on its way to a row. A call counts where the file
 # defines that function with a `command` parameter; the parameter's position comes from there.
-_WRITERS = {"_ledger", "_record_ledger", "_advance", "_rewrite", "_set_aside", "_move"}
+_WRITERS = {"_ledger", "_record_ledger", "_advance", "_rewrite", "_set_aside", "_move", "record"}
+# The callback a config operation is handed: it is a parameter there, so no module defines it
+# for the call to find, and its command is always the first argument.
+_CALLBACK_FILE = Path("engine") / "operations" / "config.py"
 # A LedgerEvent built from a stored row is a read, not a write.
 _READERS = {"_row_to_event"}
 # Commands built at run time, as the source spells them, with every value each can take.
@@ -131,6 +134,8 @@ def _written_commands() -> tuple[set[str], list[str]]:
     defined = {path: _positions(tree) for path, tree in trees.items()}
     for path, tree in trees.items():
         positions = _visible_positions(path, tree, defined)
+        if path.relative_to(SRC) == _CALLBACK_FILE:
+            positions = positions | {"record": 0}
         for call, fn in _calls(tree, None):
             name = _name(call)
             if fn in _READERS or (name != "LedgerEvent" and name not in positions):

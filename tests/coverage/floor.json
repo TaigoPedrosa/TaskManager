@@ -29882,6 +29882,28 @@
     ]
    }
   },
+  "taskmanager.engine.operations.config": {
+   "branches": 1.0,
+   "functions": {
+    "_mapping": [
+     "tests/unit/test_config_operation.py",
+     "tests/unit/test_web_settings.py"
+    ],
+    "editable_keys": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "set_config": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "unset_config": [
+     "tests/unit/test_config_operation.py"
+    ],
+    "web_editable": [
+     "tests/unit/test_config_operation.py",
+     "tests/unit/test_web_settings.py"
+    ]
+   }
+  },
   "taskmanager.engine.operations.core": {
    "branches": 0.7285,
    "functions": {
@@ -45113,6 +45135,17 @@
      "tests/integration/test_web_security.py",
      "tests/integration/test_web_ws_seam.py",
      "tests/unit/test_estate.py"
+    ]
+   }
+  },
+  "taskmanager.web.settings": {
+   "branches": 1.0,
+   "functions": {
+    "config_hash": [
+     "tests/unit/test_web_settings.py"
+    ],
+    "settings_document": [
+     "tests/unit/test_web_settings.py"
     ]
    }
   },

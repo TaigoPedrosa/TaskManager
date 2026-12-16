@@ -20,7 +20,7 @@ const top = (page) => page.eval(`(() => {
     on: [...t.querySelectorAll('#nav button')].filter((b) => b.classList.contains('on')).map((b) => b.dataset.view),
     views: [...t.querySelectorAll('#nav button')].map((b) => b.dataset.view),
     icons: [...t.querySelectorAll('#nav button')].map((b) => b.querySelectorAll('svg.i').length),
-    count: [...t.querySelectorAll('#nav button')].map((b) => b.querySelector('.cnt')?.textContent ?? null),
+    count: [...t.querySelectorAll('#nav button')].map((b) => b.getAttribute('aria-label')),
     ruler: [...t.querySelectorAll('.ruler .mono')].map((m) => m.textContent),
     segs: t.querySelectorAll('.segs i').length,
     filled: t.querySelectorAll('.segs i.f').length,
@@ -39,12 +39,12 @@ test('the default top bar holds the estate name, the nav in order with the open 
     assert.deepEqual(t.nav, NAV);
     assert.deepEqual(t.views, NAV.map((n) => n.toLowerCase()));
     assert.deepEqual(t.on, ['now']);
-    assert.deepEqual(t.icons, [1, 0, 1, 1, 1, 1]);
-    assert.deepEqual(t.count, [null, String(open), null, null, null, null]);
+    assert.deepEqual(t.icons, [1, 1, 1, 1, 1, 1]);
+    assert.deepEqual(t.count, [null, `Decisions, ${open} open`, null, null, null, null]);
     assert.deepEqual(t.ruler, ['slots 37', `wave ${estate.meta.wave} / ${estate.meta.total}`]);
     assert.equal(t.segs, 20);
     assert.equal(t.filled, Math.floor((estate.meta.wave / estate.meta.total) * 20));
-    assert.equal(t.text, `${estate.meta.estate} Now${open}Decisions ${NAV.slice(2).join(' ')} ${t.ruler.join('')}`);
+    assert.equal(t.text, `${estate.meta.estate} Now Decisions ${NAV.slice(2).join(' ')} ${t.ruler.join('')}`);
     assert.equal(t.offline, false);
     assert.equal(t.title, estate.meta.estate);
     assert.deepEqual(page.errors, []);

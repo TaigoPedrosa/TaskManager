@@ -798,6 +798,11 @@ class ConfigStore:
                 del _READ_CACHE[next(iter(_READ_CACHE))]
         return copy.deepcopy(flat)
 
+    def stored(self) -> dict[str, Any]:
+        """The file as written, flat, without the keys that change nothing: no carried-over
+        default and no value a read would resolve."""
+        return {k: v for k, v in _flatten(self._load()) if k not in INERT_KEYS}
+
     def hooks_as_merge(self) -> bool:
         """Stores each repository's `after_land` hook as `after_merge`, after copying the file to
         `config.yaml.bak`, and says whether it changed anything. Read and written raw, under the

@@ -277,7 +277,11 @@ const dcAnswer = (d) => {
   const f = dcForm(d.id);
   const sel = dcSelected(d);
   const body = sel === '__other' ? { option: null, text: f.text, rationale: f.rat || '' } : { option: sel, text: '', rationale: f.rat || '' };
-  return dcWrite(d, 'answer', () => store.answer(d.id, body), 'answered', () => delete DC.form[d.id]);
+  const label = sel === '__other' ? 'Other' : (d.options.find((o) => o[0] === sel) || [])[1];
+  return dcWrite(d, 'answer', () => store.answer(d.id, body), 'answered', () => {
+    delete DC.form[d.id];
+    toast(`Answered with ${label}`, { ok: true });
+  });
 };
 const dcWithdraw = (d) => dcWrite(d, 'wdgo', () => store.withdraw(d.id, dcForm(d.id).why || ''), 'withdrawn', () => delete DC.form[d.id]);
 const dcReopen = (d) => dcWrite(d, 'reopen', () => store.reopen(d.id), 'open', () => {});
@@ -370,6 +374,7 @@ const DC_CSS = `
 .dpage{padding:20px 32px 32px}
 .dtool{display:flex;align-items:center;gap:8px;height:32px;margin-bottom:16px}
 .iconbtn.bd{border:1px solid var(--border);width:32px;height:32px}
+.iconbtn.bd:not(.on){background:var(--bg)}
 .iconbtn.on{background:var(--sel);color:var(--blue)}
 .chip.filt{font-family:Geist,system-ui,sans-serif;background:var(--sel);border-color:#C5D5F5}
 .chip.filt button{display:inline-grid;place-items:center;color:var(--sec)}
@@ -377,9 +382,9 @@ const DC_CSS = `
 .ledger{margin-bottom:24px}
 .ledger>h2{font-size:13px;font-weight:500;margin:0 0 8px;padding:8px 4px;display:flex;gap:8px;align-items:center;border-radius:6px}
 .ledger>h2 .n{font:500 11px JBM,monospace;color:var(--sec);border:1px solid var(--border);border-radius:10px;height:20px;min-width:20px;padding:0 6px;display:inline-grid;place-items:center}
-.ledger>h2,.day{cursor:pointer}.ledger>h2:hover,.day:hover{background:var(--alt)}
+.ledger>h2,.day{cursor:pointer}.ledger>h2:hover{background:#E7EAEE}.day:hover{background:var(--rule)}
 .ledger>h2 .chev,.day .chev{margin-left:auto;display:inline-flex;color:var(--sec)}
-.dcard{border:1px solid var(--border);border-radius:8px;margin-bottom:12px;overflow:hidden}
+.dcard{border:1px solid var(--border);border-radius:8px;margin-bottom:12px;overflow:hidden;background:var(--bg)}
 .dcard>:last-child{border-bottom:0}
 .day{display:flex;align-items:center;gap:8px;height:40px;padding:0 16px;font-weight:500;border-bottom:1px solid var(--rule);background:var(--alt)}
 .day .wd{color:var(--sec);font-weight:400}

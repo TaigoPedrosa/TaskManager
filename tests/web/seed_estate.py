@@ -190,6 +190,13 @@ class Seed:
         )
         self.tm("task", "review", node, "--reject")
 
+    def disputed(self, container: str, evidence: str) -> None:
+        """Answers the container's finding by dispute, the one answer a fix does not merge unread:
+        the container is reviewed again before it lands."""
+        self.claim(container, "fixer")
+        self.tm("finding", "dispute", container, "1", "--evidence", evidence)
+        self.tm("task", "complete", container)
+
     def land(self, node: str) -> dict[str, Any]:
         merge = self.claim(node, "merger")
         assert merge["action"] == "merge", merge
@@ -437,6 +444,16 @@ def containers(s: Seed) -> None:
     s.implemented(task)
     s.land(task)
     s.land("S2-P")
+
+    s.tm("plan", "add", "Reviewed twice", "--spec", "S2", "--slug", "Q", "--review", "--fix")
+    task = s.add("S2-Q", "t", "Lands with its plan", "--no-review", "--no-fix")
+    s.implemented(task)
+    s.land(task)
+    s.rejected("S2-Q", "the plan leaves the totals unchecked")
+    s.disputed("S2-Q", "the totals are checked by the plan's own task")
+    s.claim("S2-Q", "reviewer")
+    s.tm("task", "review", "S2-Q", "--approve", "--clean")
+    s.land("S2-Q")
     s.claim("S2", "reviewer")
 
     s.tm("plan", "add", "Landing", "--spec", "S1", "--slug", "P3", "--no-review", "--no-fix")

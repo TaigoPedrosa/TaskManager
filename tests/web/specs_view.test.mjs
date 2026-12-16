@@ -25,10 +25,10 @@ const nodes = (variant) => seeded(variant).estate.nodes;
 
 test('one row per node, a spec open and a plan shut, with no header row', async () => {
   const page = await specsPage('full');
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD', 'FIN']);
-  assert.equal(page.$('.sprows').children.length, 8);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
+  assert.equal(page.$$('.sprows .spcard').length, 4);
   row(page, 'S1-P1').querySelector('[data-act="tog"]').click();
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD', 'FIN']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', ...Object.values(nodes('full')).filter((n) => n.parent === 'S1-P1').map((n) => n.id), 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
 });
 
 test('a task row has a state chip and no leading icon, a plan row has the icon and the progress', async () => {
@@ -159,7 +159,7 @@ test('the state and spec filters narrow the tree, show every match open, and cle
   assert.equal(page.$('.sprows .empty span').textContent, 'Nothing matches these filters');
   page.$('.sprows .empty button').click();
   assert.equal(page.$$('.chip.filt').length, 0);
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD', 'FIN']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
   page.$('[data-act="filter"]').click();
   check('st:done');
   page.$('.chip.filt [data-act="unset"]').click();
@@ -174,7 +174,7 @@ test('a state filter on Deferred shows the spec and plan holding a deferred task
   box.dispatchEvent(new page.window.Event('change'));
   assert.deepEqual(ids(page), ['FIN', 'FIN-P', 'FIN-P-d']);
   page.$('.chip.filt [data-act="unset"]').click();
-  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'OLD', 'FIN']);
+  assert.deepEqual(ids(page), ['S1', 'S1-P1', 'S1-P2', 'S1-P3', 'S2', 'S2-P', 'S2-Q', 'OLD', 'FIN']);
   assert.equal(page.$('[data-act="filter"]').classList.contains('on'), false);
 });
 

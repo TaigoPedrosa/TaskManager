@@ -26,6 +26,7 @@ _JS_FILES = (
     "map.js",
     "stats.js",
     "timeline.js",
+    "settings.js",
     "main.js",
 )
 

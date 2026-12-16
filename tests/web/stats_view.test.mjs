@@ -11,7 +11,8 @@ const texts = (page, sel) => page.eval(`${qa(sel)}.map((e) => e.textContent.trim
 const pad = (n) => String(n).padStart(2, '0');
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const monthDayTime = (t) => `${MON[new Date(t).getMonth()]} ${new Date(t).getDate()} ${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
-const localInput = (t) => `${new Date(t).getFullYear()}-${pad(new Date(t).getMonth() + 1)}-${pad(new Date(t).getDate())}T${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
+const rangeText = (t) => `${new Date(t).getFullYear()}-${pad(new Date(t).getMonth() + 1)}-${pad(new Date(t).getDate())} ${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
+const minute = (t) => Math.floor(t / 60000) * 60000;
 
 async function openData(data, { width = 1440, height = 900 } = {}) {
   const html = servedPage();
@@ -23,7 +24,7 @@ async function openData(data, { width = 1440, height = 900 } = {}) {
 }
 
 // `overflow` holds many tasks and no runs: every task gets a landed lifecycle over the 25 days
-// before `meta.now`, so the day charts hold more bars than fit and the lead list more rows.
+// before `meta.now`, so the day charts hold more bars than fit and the Wall time list more rows.
 function overflowRuns() {
   const data = structuredClone(seeded('overflow'));
   const now = Date.parse(data.estate.meta.now);
@@ -42,23 +43,21 @@ function overflowRuns() {
 const runsOf = (data) => data.estate.runs.map((r) => ({ ...r, s: Date.parse(r.start), e: r.end ? Date.parse(r.end) : null }));
 const labels = (page) => page.eval(`${qa('.tile .tl')}.map((e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(''))`);
 
-test('the default state shows eight tiles with the fixture figures and a window of the past 7 days', async () => {
+test('the default state shows seven tiles with the fixture figures and a window of the past 7 days', async () => {
   const data = seeded('full');
   const now = Date.parse(data.estate.meta.now);
   const runs = runsOf(data);
   const landed = runs.filter((r) => r.step === 'merge' && r.outcome === 'merged').length;
   const ended = data.estate.merges.filter((l) => l.ended_at && Date.parse(l.ended_at) >= now - 7 * 86400000);
   const firstPass = runs.filter((r) => r.step === 'review' && r.round === 1 && r.e);
-  const open = data.estate.decisions.filter((d) => d.state === 'open').length;
   const page = await openData(data);
   try {
-    assert.deepEqual(await labels(page), ['Merged', 'Lead time', 'Merge time', 'Merges', 'Agent time', 'Parallelism', 'First-pass review', 'Waiting on you']);
+    assert.deepEqual(await labels(page), ['Merged', 'Wall time', 'Merge time', 'Merges', 'Agent time', 'Parallelism', 'First-pass review']);
     const values = await texts(page, '.tile .tv');
     assert.equal(values[0], String(landed));
     assert.equal(values[3], `${ended.filter((l) => l.state === 'succeeded').length} of ${ended.length}`);
     assert.equal(values[6], `${firstPass.filter((r) => r.outcome === 'approve').length} of ${firstPass.length}`);
-    assert.equal(values[7], `${open} open`);
-    assert.ok(landed > 0 && ended.length > 0 && firstPass.length > 1 && open > 0);
+    assert.ok(landed > 0 && ended.length > 0 && firstPass.length > 1);
     assert.ok((await page.eval(`${qa('.tile .tg')}.every((g) => g.children.length > 0)`)), 'every tile draws its graph');
     assert.equal(await page.eval(q('[data-st="win"] span').concat('.textContent')), 'Past 7 days');
     assert.deepEqual(page.errors, []);
@@ -96,51 +95,31 @@ test('the columns are 8 and 4 of 12 and their heights do not follow each other',
     })()`);
     assert.ok(m.l > m.r * 1.8 && m.l < m.r * 2.2, `8:4 columns, got ${m.l}:${m.r}`);
     assert.notEqual(Math.round(m.lh), Math.round(m.rh));
-    assert.equal(m.tileTop, 2, 'eight tiles on two rows');
-    assert.deepEqual(m.cols, [6, 4]);
+    assert.equal(m.tileTop, 1, 'seven tiles on one row');
+    assert.deepEqual(m.cols, [6, 2]);
     assert.equal(await page.eval(`getComputedStyle(${q('.cols2')}).alignItems`), 'start');
-    assert.deepEqual(await page.eval(`${qa('.cols2 > div:first-child .chart h3')}.map((h) => h.firstChild.textContent)`), ['Agent time per day', 'Lead time', 'Slowest merges', 'Slowest checks', 'By spec', 'By harness']);
-    assert.deepEqual(await page.eval(`${qa('.cols2 > div:last-child .chart h3')}.map((h) => h.firstChild.textContent)`), ['Where agent time goes', 'Merged per day', 'Longest waits', 'By tier']);
+    assert.deepEqual(await page.eval(`${qa('.cols2 > div:first-child .chart h3')}.map((h) => h.firstChild.textContent)`), ['Agent time', 'Aggregate', 'Wall time', 'Slowest merges', 'Slowest checks', 'By spec', 'By harness and tier']);
+    assert.deepEqual(await page.eval(`${qa('.cols2 > div:last-child .chart h3')}.map((h) => h.firstChild.textContent)`), ['Merged', 'Longest waits']);
   } finally {
     await page.close();
   }
 });
 
-test('the overflow variant scrolls the lead list inside itself and keeps the page from scrolling sideways', async () => {
+test('the overflow variant scrolls the Wall time list inside itself and keeps the page from scrolling sideways', async () => {
   const data = withLandedRuns(seeded('overflow'), 22);
-  const landed = new Set(data.estate.runs.filter((r) => r.step === 'merge' && r.outcome === 'merged').map((r) => r.node));
+  const now = Date.parse(data.estate.meta.now);
+  const worked = new Set(data.estate.runs.filter((r) => Date.parse(r.start) <= now && (r.end ? Date.parse(r.end) : now) >= now - 7 * 86400000).map((r) => r.node));
   const page = await openData(data);
   try {
     const m = await page.eval(`(() => {
-      const lead = ${q('.cbody')};
+      const lead = ${q('#wall .cbody')};
       return { lead: [lead.scrollHeight, lead.clientHeight, lead.children.length], page: [document.documentElement.scrollWidth, innerWidth] };
     })()`);
-    assert.ok(landed.size > 18);
-    assert.equal(m.lead[2], landed.size);
-    assert.ok(m.lead[0] > m.lead[1], 'the lead list scrolls');
+    assert.ok(worked.size > 18);
+    assert.equal(m.lead[2], worked.size);
+    assert.ok(m.lead[0] > m.lead[1], 'the Wall time list scrolls');
     assert.equal(m.lead[1], 480);
     assert.ok(m.page[0] <= m.page[1], 'the page itself does not scroll sideways');
-  } finally {
-    await page.close();
-  }
-});
-
-test('each day chart draws the last 14 days of a 30-day window, oldest first', async () => {
-  const data = overflowRuns();
-  const page = await openData(data);
-  try {
-    await page.eval(`(() => { ST.win = { p: '30d' }; draw(); })()`);
-    const days = await page.eval(`(() => {
-      const F = figures({ from: stRange(store.estate)[0], to: stRange(store.estate)[1] }, {}, store.estate);
-      return { all: F.days.filter((d) => F.byDayStep[d]).length, last: F.days.slice(-14).map(stDayLabel), older: stDayLabel(F.days.slice(-15)[0]) };
-    })()`);
-    assert.ok(days.all >= 20, 'the fixture spans at least 20 distinct days');
-    assert.equal(days.last.length, 14);
-    const chart = (title) => `${qa('.chart')}.find((c) => c.querySelector('h3').firstChild.textContent === ${JSON.stringify(title)})`;
-    const labels = await page.eval(`[...${chart('Agent time per day')}.querySelectorAll('.vx span')].map((s) => s.textContent)`);
-    assert.deepEqual(labels, days.last);
-    assert.ok(!labels.includes(days.older), 'the 15th-newest day is absent');
-    assert.equal(await page.eval(`${chart('Merged per day')}.querySelectorAll('.vb .c').length`), 14);
   } finally {
     await page.close();
   }
@@ -174,14 +153,10 @@ test('a custom window before the first event shows no steps from its start to it
   const page = await openData(data);
   try {
     await page.click('[data-st="win"]');
-    await page.eval(`(() => {
-      const set = (sel, v) => { const e = ${q('.pop')}.querySelector(sel); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); };
-      set('[data-from]', ${JSON.stringify(localInput(from))});
-      set('[data-to]', ${JSON.stringify(localInput(to))});
-    })()`);
+    await page.eval(`(() => { const e = ${q('.pop [data-range]')}; e.value = ${JSON.stringify(`${rangeText(from)} - ${rangeText(to)}`)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await page.click('.pop [data-apply]');
-    const f = new Date(localInput(from)).getTime();
-    const t = new Date(localInput(to)).getTime();
+    const f = minute(from);
+    const t = minute(to);
     assert.equal(await page.eval(q('.stempty span').concat('.textContent')), `No steps from ${monthDayTime(f)} to ${monthDayTime(t)}`);
     assert.equal(await page.eval(q('[data-st="win"] span').concat('.textContent')), `${monthDayTime(f)} – ${monthDayTime(t)}`);
     assert.equal(await page.eval(`${qa('.tile, .chart')}.length`), 0);
@@ -192,11 +167,11 @@ test('a custom window before the first event shows no steps from its start to it
   }
 });
 
-test('Apply stays disabled until the range runs forward', async () => {
+test('Apply stays disabled until the range reads and runs forward', async () => {
   const page = await openData(seeded('full'));
   try {
     await page.click('[data-st="win"]');
-    await page.eval(`(() => { const e = ${q('.pop [data-to]')}; const f = ${q('.pop [data-from]')}; e.value = f.value; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await page.eval(`(() => { const e = ${q('.pop [data-range]')}; e.value = '2026-03-04 10:00 - 2026-03-04 10:00'; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     assert.equal(await page.eval(q('.pop [data-apply]').concat('.disabled')), true);
   } finally {
     await page.close();
@@ -245,7 +220,7 @@ test('a spec, a harness and a step filter each narrow the figures', async () => 
     await page.click('.pop [data-fk="k:review"]');
     const review = await page.eval(`${qa('.tile .tv')}[4].textContent`);
     assert.notEqual(review, all);
-    assert.deepEqual(await texts(page, '.cols2 > div:last-child .chart:first-child .hb .hlab'), ['Review']);
+    assert.deepEqual(await texts(page, '#agent .hb .hlab'), ['Review']);
     const specRows = `${qa('.chart')}.find((c) => c.querySelector('h3').textContent === 'By spec').querySelectorAll('tr.click').length`;
     assert.equal(await page.eval(specRows), 4);
     await page.click('.pop [data-fk="sp:S1"]');
@@ -281,7 +256,7 @@ test('the controls sit on one 32px row with 8px between them and 16px above the 
       await page.eval('new Promise((r) => requestAnimationFrame(() => r()))');
       const m = await page.eval(`(() => {
         const r = (s) => JSON.parse(JSON.stringify(document.querySelector(s).getBoundingClientRect()));
-        const bar = r('.toolbar'); const win = r('[data-st="win"]'); const f = r('[data-st="filter"]'); const g = r('.grid12');
+        const bar = r('.toolbar'); const win = r('[data-st="win"]'); const f = r('[data-st="filter"]'); const g = r('.tiles');
         return { bar, win, f, gap: g.top - bar.bottom, page: [document.documentElement.scrollWidth, innerWidth], tiles: ${qa('.tile')}.map((t) => Math.round(t.getBoundingClientRect().width)) };
       })()`);
       assert.equal(m.bar.height, 32, `${width}`);
@@ -316,8 +291,8 @@ test('the view holds no text but figures, data names and the labels the prototyp
   const data = seeded('full');
   const page = await openData(data);
   try {
-    const known = new Set(['Merged', 'Lead time', 'Merge time', 'Merges', 'Slowest merges', 'Slowest checks', 'Tasks', 'Plans', 'Specs', 'Merge job', 'Merge tree', 'Gate', 'Checks', 'Verify', 'Push', 'Check', 'Node', 'Max', 'Runs', 'Fails', 'Agent time', 'Parallelism', 'First-pass review', 'Waiting on you', 'Agent time per day', 'By spec', 'By harness', 'Where agent time goes', 'Merged per day', 'Longest waits', 'By tier', 'Waiting', 'Implement', 'Review', 'Fix', 'Merge', 'Harness', 'Tiers', 'Models', 'Steps', 'Waves', 'light', 'standard', 'strong', 'Past 7 days', '—']);
-    Object.values(data.estate.nodes).forEach((n) => known.add(n.id));
+    const known = new Set(['Merged', 'Wall time', 'Merge time', 'Merges', 'Slowest merges', 'Slowest checks', 'Tasks', 'Plans', 'Specs', 'Task', 'Plan', 'Spec', 'Merge job', 'Merge tree', 'Gate', 'Checks', 'Verify', 'Push', 'Check', 'Node', 'Max', 'Runs', 'Fails', 'Agent time', 'Parallelism', 'First-pass review', 'Aggregate', '30m', '1h', '6h', '1d', 'By spec', 'By harness and tier', 'Longest waits', 'Other', 'Waiting', 'Implement', 'Review', 'Fix', 'Investigate', 'Merge', 'Harness', 'Tiers', 'Models', 'Steps', 'Waves', 'light', 'standard', 'strong', 'Past 7 days', '—']);
+    Object.values(data.estate.nodes).forEach((n) => ['', '-REVIEW', '-FIX', '-INVESTIGATE'].forEach((suffix) => known.add(n.id + suffix)));
     data.estate.decisions.forEach((d) => known.add(d.slug));
     data.estate.runs.forEach((r) => { known.add(r.harness); known.add(r.model); });
     data.estate.merges.forEach((l) => l.rows.forEach((w) => known.add(w.label)));
@@ -325,7 +300,7 @@ test('the view holds no text but figures, data names and the labels the prototyp
     assert.ok(words.length > 40);
     const figure = /^(\d+|\d+ \/ \d+|\d+ of \d+|\d+ open|\d+(\.\d)?×|(\d+d )?(\d+h )?\d+[smh]( \d+[ms])?|\d+–\d+)$/;
     for (const w of words.flatMap((x) => (known.has(x) ? [x] : x.split(', ')))) {
-      const head = w.replace(/(Implement|Review|Fix|Merge tree|Merge job|Merge|Waiting|Tasks|Gate|Checks|Verify|Push)+$/, '');
+      const head = w.replace(/(30m|1h|6h|1d)+$/, '').replace(/(Implement|Review|Fix|Investigate|Merge tree|Merge job|Merge|Waiting|Tasks|Spec|Plan|Task|Gate|Checks|Verify|Push)+$/, '');
       assert.ok(known.has(w) || known.has(head) || figure.test(w) || /^\d+d \d+h$/.test(w) || /^\d+h \d\dm$/.test(w), w);
     }
   } finally {
@@ -341,16 +316,16 @@ test('the default landing state draws the landing tiles, a landing bar per day a
   const page = await openData(data);
   try {
     assert.deepEqual(await tile(page, 'Merge time'), { v: '5m 20s', t2: 'gate 3m 25s', g: 1 });
-    assert.deepEqual(await page.eval(`${qa('.statspage .tile')}.map((t) => Math.round(t.getBoundingClientRect().height))`), Array(8).fill(124));
+    assert.deepEqual(await page.eval(`${qa('.statspage .tile')}.map((t) => Math.round(t.getBoundingClientRect().height))`), Array(7).fill(124));
     const landings = await tile(page, 'Merges');
     assert.equal(landings.v, '5 of 7');
     assert.equal(landings.t2.trim(), '1');
     assert.equal(await page.eval(`${qa('.tile .tg i[data-tip]')}.length`), 7);
     assert.equal(await tile(page, 'Merged').then((t) => t.v), String(data.estate.runs.filter((r) => r.outcome === 'merged').length));
-    assert.ok(await page.eval(`${qa('.vb.pair .c > i.ld')}.length`) > 0, 'a landing bar sits beside the agent stack');
+    assert.ok(await page.eval(`${qa('.vb.pair .c > i.ld[style]')}.length`) > 0, 'a landing bar sits beside the agent stack');
     assert.deepEqual(await page.eval(`['--s-merge-job', '--s-tasks', '--p-start', '--p-gate', '--p-push', '--p-verify'].map((v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim())`), ['#4A5D73', '#7890C6', '#8496AC', '#1F2C3B', '#5C7088', '#34465B']);
-    assert.equal(await page.eval(`getComputedStyle(${q('.vb.pair .c > i.ld')}).backgroundColor`), 'rgb(74, 93, 115)');
-    assert.deepEqual(await page.eval(`${chartOf('Agent time per day')}.querySelector('.lg').textContent`), 'ImplementReviewMergeMerge job');
+    assert.equal(await page.eval(`getComputedStyle(${q('.vb.pair .c > i.ld[style]')}).backgroundColor`), 'rgb(74, 93, 115)');
+    assert.deepEqual(await page.eval(`${chartOf('Agent time')}.querySelector('.lg').textContent`), 'ImplementReviewMergeMerge job');
 
     assert.equal(await page.eval(`${chartOf('Slowest merges')}.querySelectorAll('.hb').length`), 8);
     const order = await page.eval(`[...${chartOf('Slowest merges')}.querySelectorAll('.hb')].map((r) => [r.dataset.id, r.querySelector('.v').textContent, r.querySelector('.ic').dataset.tip])`);
@@ -380,7 +355,7 @@ test('the empty landing state draws a dash in each landing tile and chart', asyn
     assert.deepEqual(await tile(page, 'Merges'), { v: '—', t2: null, g: 1 });
     assert.equal(await page.eval(`${chartOf('Slowest merges')}.querySelector('.cbody').textContent`), '—');
     assert.equal(await page.eval(`${chartOf('Slowest checks')}.querySelector('.cbody').textContent`), '—');
-    assert.equal(await page.eval(`${qa('.vb.pair .c > i.ld')}.length`), 0);
+    assert.equal(await page.eval(`${qa('.vb.pair .c > i.ld[style]')}.length`), 0);
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();
@@ -401,29 +376,30 @@ test('a parked landing alone shows apart from the Landings denominator and as a 
   }
 });
 
-test('the Lead time tile holds one kind at a time and the chart lists every kind with its icon', async () => {
+test('the Wall time chart lists each level with its icons and By spec reads the spec entries', async () => {
   const data = landingEstate('default');
   const page = await openData(data);
   try {
-    const F = await page.eval(`(() => { const [from, to] = stRange(store.estate); const F = figures({ from, to }, {}, store.estate); return JSON.parse(JSON.stringify({ lead: F.lead, med: ['task', 'plan', 'spec'].map((k) => F.medOf(k)) })); })()`);
-    assert.deepEqual(F.lead.map((x) => x.kind).sort(), ['plan', 'spec', 'task', 'task', 'task']);
-    const seg = await page.eval(`${qa('.tile .seg button')}.map((b) => [b.textContent, b.getAttribute('aria-checked')])`);
-    assert.deepEqual(seg, [['Tasks', 'true'], ['Plans', 'false'], ['Specs', 'false']]);
-    const val = (kind) => page.eval(`pnDur(${F.med[['task', 'plan', 'spec'].indexOf(kind)]})`);
-    assert.equal((await tile(page, 'Lead time')).v, await val('task'));
-    await page.click('.tile .seg button[data-k="plan"]');
-    assert.equal((await tile(page, 'Lead time')).v, await val('plan'));
-    assert.deepEqual(await page.eval(`${qa('.tile .seg button')}.map((b) => b.getAttribute('aria-checked'))`), ['false', 'true', 'false']);
-    await page.click('.tile .seg button[data-k="spec"]');
-    assert.equal((await tile(page, 'Lead time')).v, await val('spec'));
-    const rows = await page.eval(`[...${chartOf('Lead time')}.querySelectorAll('.hb')].map((r) => [r.dataset.id, r.querySelector('.ic').dataset.tip])`);
-    assert.deepEqual(rows.map((r) => r[1]).sort(), ['Plans', 'Specs', 'Tasks', 'Tasks', 'Tasks']);
-    const icons = await page.eval(`[...${chartOf('Lead time')}.querySelectorAll('.hb .ic')].map((e) => [e.dataset.tip, e.querySelector('svg').innerHTML === (() => { const t = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); t.innerHTML = window.ICONS[{ Tasks: 'box', Plans: 'list-tree', Specs: 'file-text' }[e.dataset.tip]]; return t.innerHTML; })()])`);
-    assert.ok(icons.length === 5 && icons.every((x) => x[1]), 'each row draws its kind icon');
-    assert.equal(await page.eval(`${chartOf('Lead time')}.querySelector('.lg').textContent`), 'ImplementReviewMergeTasksMerge jobWaiting');
+    const W = await page.eval(`(() => { const [from, to] = stRange(); return JSON.parse(JSON.stringify(figures({ from, to }, {}, store.estate).wall)); })()`);
+    const kinds = (k) => W.filter((x) => x.kind === k).length;
+    assert.deepEqual(['task', 'plan', 'spec'].map(kinds), [5, 3, 2]);
+    const rows = () => page.eval(`[...${chartOf('Wall time')}.querySelectorAll('.hb')].map((r) => [r.querySelector('.mono').textContent, r.querySelector('.ic').dataset.tip])`);
+    const tasks = (await rows()).filter(([id]) => W.find((x) => x.id === id).kind === 'task');
+    assert.equal(tasks.length, 5);
+    assert.deepEqual(tasks.map((r) => r[1]).filter(Boolean), Array(3).fill('Tasks'));
+    const ids = async (k) => { await page.click(`#wall [data-st="level"][data-k="${k}"]`); return (await rows()).map((r) => r[0]).sort(); };
+    const planless = (x) => x.kind === 'spec' && !W.some((y) => y.parent === x.id && y.kind === 'plan');
+    assert.deepEqual(await ids('plan'), W.filter((x) => x.kind === 'plan' || planless(x)).map((x) => x.id).sort());
+    assert.deepEqual(await ids('spec'), W.filter((x) => x.kind === 'spec').map((x) => x.id).sort());
+    assert.ok((await rows()).every((r) => r[1] === 'Specs' || r[1] === null));
+    const icon = await page.eval(`${chartOf('Wall time')}.querySelector('.hb .ic[data-tip="Specs"] svg').innerHTML === (() => { const t = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); t.innerHTML = window.ICONS['file-text']; return t.innerHTML; })()`);
+    assert.ok(icon, 'the row draws its kind icon');
+    assert.equal(await page.eval(`${chartOf('Wall time')}.querySelector('.lg').textContent`), 'ImplementReviewMergeTasksMerge job');
+    await page.click('#wall [data-st="level"][data-k="task"]');
+    assert.ok((await page.eval(`${chartOf('Wall time')}.querySelector('.lg').textContent`)).endsWith('Waiting'), 'a level with a wait segment lists it');
     const specRow = await page.eval(`[...${chartOf('By spec')}.querySelectorAll('tr.click')].map((r) => [r.dataset.id, r.children[4].textContent])`);
-    const taskMed = await page.eval(`(() => { const F = figures({ from: stRange(store.estate)[0], to: stRange(store.estate)[1] }, {}, store.estate); return JSON.parse(JSON.stringify(['S1', 'S2'].map((s) => mdlMedian(F.lead.filter((x) => x.kind === 'task' && specOf(x.id) === s).map((x) => x.v))))); })()`);
-    assert.deepEqual(specRow.filter((r) => r[0] === 'S1' || r[0] === 'S2').map((r) => r[1]), await Promise.all(taskMed.map((v) => (v === null ? '—' : page.eval(`pnDur(${v})`)))));
+    const want = await Promise.all(['S1', 'S2'].map((s) => { const e = W.find((x) => x.id === s); return e ? page.eval(`pnDur(${e.v})`) : '—'; }));
+    assert.deepEqual(specRow.filter((r) => r[0] === 'S1' || r[0] === 'S2').map((r) => r[1]), want);
     assert.deepEqual(page.errors, []);
   } finally {
     await page.close();

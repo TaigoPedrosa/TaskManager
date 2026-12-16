@@ -34,7 +34,7 @@ function spRow(n, depth, ctx, open, E) {
     ? `<button class="iconbtn" data-act="tog" data-id="${esc(n.id)}" aria-label="${open ? 'Collapse' : 'Expand'}" aria-expanded="${open}">${I(open ? 'chevron-down' : 'chevron-right', 's14')}</button>`
     : '';
   const prog = container ? (total ? `${pnSegbar(done / total)}<span class="mono sec">${done}/${total}</span>` : '') : stateChip(st);
-  return `<div class="trow${route.item === n.id ? ' sel' : ''}" style="--ind:${depth * 20 + 36}px" data-act="open" data-id="${esc(n.id)}" tabindex="0">
+  return `<div class="trow k-${n.kind}${route.item === n.id ? ' sel' : ''}" style="--ind:${depth * 20 + 36}px" data-act="open" data-id="${esc(n.id)}" tabindex="0">
     <span class="chev">${chev}</span>${container ? SI(st) : '<span></span>'}
     <span class="nm"><span class="mono trunc" data-tip="${esc(n.id)}">${esc(rel(n.id, ctx))}</span><span class="sec trunc">${esc(n.title)}</span></span>
     <span class="att">${spAttention(attention(n, E))}</span><span class="prog">${prog}</span><span class="span">${pnWspan(span(n, E))}</span></div>`;
@@ -45,7 +45,7 @@ function spRows(E) {
   const open = spOpen(E);
   const own = (n) => fst.includes(mapBucket(nodeState(n, E)));
   const holds = (n) => own(n) || mdlDescendants(n.id, E).some((d) => own(E.nodes[d]));
-  const rows = [];
+  let rows = [];
   const walk = (id, depth, ctx) => {
     const n = E.nodes[id];
     if (n.kind === 'task') {
@@ -59,8 +59,13 @@ function spRows(E) {
   };
   const specs = E.meta.specs.filter((s) => !fsp.length || fsp.includes(s));
   const live = (s) => !specFinished(E.nodes[s]);
-  [...specs.filter(live), ...specs.filter((s) => !live(s))].forEach((s) => walk(s, 0, null));
-  return rows;
+  const cards = [];
+  [...specs.filter(live), ...specs.filter((s) => !live(s))].forEach((s) => {
+    rows = [];
+    walk(s, 0, null);
+    if (rows.length) cards.push(`<div class="spcard">${rows.join('')}</div>`);
+  });
+  return cards;
 }
 
 function spChips(E) {
@@ -151,10 +156,14 @@ const SP_CSS = `
 .iconbtn.on{background:var(--sel);color:var(--blue)}
 .chip.filt{font-family:Geist,system-ui,sans-serif;background:var(--sel);border-color:#C5D5F5}
 .chip.filt button{display:inline-grid;place-items:center;color:var(--sec)}
-.sprows{border-top:1px solid var(--rule)}
+.spcard{background:var(--bg);border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-bottom:12px}
+.spcard .trow:last-child{border-bottom:0}
 .sprows .empty{padding:48px 0;text-align:center;color:var(--sec);display:flex;flex-direction:column;align-items:center;gap:12px}
 .spchips{flex:1;min-width:0;display:flex;gap:6px;align-items:center;overflow:hidden}
 .trow{display:grid;grid-template-columns:var(--ind) 16px minmax(0,1fr) 120px 144px 88px;align-items:center;gap:10px;height:52px;border-bottom:1px solid var(--rule);padding-right:8px;cursor:pointer}
+.trow.k-spec{background:#F4F6F8;border-bottom-color:var(--border)}
+.trow.k-plan{background:var(--alt)}
+.trow.k-spec .nm .mono{font-size:13px}
 .trow:hover{background:var(--alt)}
 .trow.sel{background:var(--sel)}
 .trow .chev{display:flex;justify-content:flex-end;align-self:stretch}
