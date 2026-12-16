@@ -15,6 +15,7 @@ import pytest
 from lifecycle_estate import make_estate
 from support import seeds
 from support.clock import FakeClock
+from support.procs import naming
 from support.proofs import prove_estate
 from support.repos import Repo, copy_repo, git
 from typer.testing import CliRunner
@@ -23,6 +24,8 @@ from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, Gate
+from taskmanager.engine.git import drop_worktree
+from taskmanager.engine.reap import is_trash
 
 pytest_plugins = ["pytester"]
 
@@ -332,3 +335,18 @@ def test_under_load_returns_the_command_exit_code_and_leaves_no_busy_loop_runnin
         for process in started:
             process.kill()
             process.wait()
+
+
+def test_a_checkpoint_leaves_no_trash_and_no_reaper_under_its_root(tmp_path: Path) -> None:
+    clone = copy_repo(tmp_path / "origin.git", tmp_path / "clone")
+    root = tmp_path / "estate"
+    worktree = root / "worktrees" / "land"
+    worktree.parent.mkdir(parents=True)
+    git(clone, "worktree", "add", "-q", "-b", "side", str(worktree))
+    (worktree / "file").write_text("x")
+
+    drop_worktree(clone, worktree, keep_work=False, alive=lambda _owner: False)
+    seeds.checkpoint(root)
+
+    assert [p for p in root.rglob("*") if is_trash(p.name)] == []
+    assert [line for line in naming(root) if "taskmanager.engine.reap" in line] == []

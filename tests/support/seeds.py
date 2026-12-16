@@ -3,7 +3,8 @@
     uv run python tests/support/seeds.py <empty|full|overflow|waitcycle|released>
 
 prints the path of the variant's `seed.json`, building the variant first when it is not there.
-A variant lives in `$TM_SEED_CACHE/<hash>/<variant>/` as `estate/`, `seed.json`, `root`, the
+A variant lives in `$TM_SEED_CACHE/<hash>/<variant>/`, `<hash>` digesting `src/`, the seed script
+and every module of `tests/support/`, as `estate/`, `seed.json`, `root`, the
 absolute path the build baked into the estate, and `cpu_seconds`, what that build cost. Nothing reads or writes the shared estate but
 `relocated_copy`, whose copy a test owns.
 
@@ -23,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from functools import cache
@@ -34,11 +36,17 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from support.durations import cpu_seconds, shared
+from support.procs import naming
+from taskmanager.engine.reap import _onexc, is_trash
 
 TESTS = Path(__file__).resolve().parents[1]
 SEED_SCRIPT = TESTS / "web" / "seed_estate.py"
 VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 SCRATCH_PREFIX = "tm-seed-"
+
+STDERR_LINES = 40
+REAPER_WAIT = 10
+REAPER_POLL = 0.05
 
 Build = Callable[[str, Path], str]
 Record = Callable[[str, Path], str]
@@ -49,7 +57,8 @@ STATIC = TESTS.parent / "src" / "taskmanager" / "web" / "static"
 def source_hash() -> str:
     digest = hashlib.sha256()
     src = TESTS.parent / "src"
-    sources = [SEED_SCRIPT, *sorted(p for p in src.rglob("*") if p.is_file() and p.suffix == ".py")]
+    found = [*src.rglob("*.py"), *(TESTS / "support").glob("*.py"), SEED_SCRIPT]
+    sources = sorted(p for p in found if p.is_file())
     for path in sources:
         digest.update(str(path.relative_to(TESTS.parent)).encode())
         digest.update(path.read_bytes())
@@ -74,12 +83,18 @@ def run_seed_estate(variant: str, estate: Path) -> str:
     the disk the cache may live on."""
     built = scratch_dir()
     try:
-        done = subprocess.run(
-            [sys.executable, str(SEED_SCRIPT), variant, "--root", str(built)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            done = subprocess.run(
+                [sys.executable, str(SEED_SCRIPT), variant, "--root", str(built)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            tail = "\n".join(str(exc.stderr).splitlines()[-STDERR_LINES:])
+            raise RuntimeError(
+                f"the {variant} seed build exited {exc.returncode}:\n{tail}"
+            ) from exc
         checkpoint(built)
         old, new = str(built.resolve()), str(estate.resolve())
         estate.rmdir()
@@ -90,8 +105,27 @@ def run_seed_estate(variant: str, estate: Path) -> str:
         shutil.rmtree(built, ignore_errors=True)
 
 
+def _delete_trash(root: Path) -> None:
+    for here, folders, _ in os.walk(root):
+        for name in [n for n in folders if is_trash(n)]:
+            folders.remove(name)
+            shutil.rmtree(Path(here) / name, onexc=_onexc)
+
+
+def _reapers(root: Path) -> list[str]:
+    return [line for line in naming(root) if "taskmanager.engine.reap" in line]
+
+
 def checkpoint(root: Path) -> None:
-    """Folds every database's write-ahead log into the file, which is all a copy takes."""
+    """Ends every deletion under `root` before a copy reads it, since a copy that meets a
+    folder a reaper removes meanwhile fails; then folds every database's write-ahead log into
+    the file, which is all a copy takes."""
+    _delete_trash(root)
+    deadline = time.monotonic() + REAPER_WAIT
+    while alive := _reapers(root):
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"a reaper under {root} outlived {REAPER_WAIT} s: {alive}")
+        time.sleep(REAPER_POLL)
     for db in root.rglob("*.db"):
         if _is_database(db):
             conn = sqlite3.connect(db)
@@ -144,19 +178,6 @@ def recording_key(script: str) -> str:
 
 
 RECORDER_TIMEOUT = 300
-
-
-def naming(root: Path) -> list[str]:
-    """The command lines under /proc that name `root`."""
-    found = []
-    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
-        try:
-            words = cmdline.read_bytes().replace(b"\0", b" ").decode(errors="replace")
-        except OSError:
-            continue
-        if str(root) in words:
-            found.append(words)
-    return found
 
 
 def run_recorder(script: str, scratch: Path) -> str:

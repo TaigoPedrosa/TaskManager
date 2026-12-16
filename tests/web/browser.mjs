@@ -37,8 +37,8 @@ export function chromeBinary() {
   throw new Error('no Chrome binary found');
 }
 
-function pageWithData(variant) {
-  const data = JSON.stringify(seeded(variant)).replaceAll('<', '\\u003c');
+function pageWithData(document) {
+  const data = JSON.stringify(document).replaceAll('<', '\\u003c');
   const html = servedPage();
   const at = html.indexOf('<script');
   return `${html.slice(0, at)}<script>window.STATIC_DATA = ${data};</script>${html.slice(at)}`;
@@ -173,9 +173,9 @@ async function pageBrowser(binary) {
 }
 
 /** `own` launches a Chrome of its own for this page, which `close` ends; otherwise the page is a context of the process's shared Chrome. */
-export async function openPage({ variant, html, path: route = '/#/now', width = 1440, height = 900, own = false }) {
+export async function openPage({ variant, data, html, path: route = '/#/now', width = 1440, height = 900, own = false }) {
   const binary = chromeBinary();
-  const body = html ?? pageWithData(variant);
+  const body = html ?? pageWithData(data ?? seeded(variant));
   const server = await serve(body);
   const dir = own ? mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-')) : null;
   const child = own ? spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: chromeEnv(dir) }) : null;
@@ -282,10 +282,10 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
 }
 
 /** The page the DOM shim runs, behind the calls of a Chrome page that need no layout. */
-export async function openShim({ variant, html, path: route = '/#/now', width = 1440, height = 900 }) {
+export async function openShim({ variant, data, html, path: route = '/#/now', width = 1440, height = 900 }) {
   const errors = [];
   const page = loadPage({
-    html: html ?? pageWithData(variant),
+    html: html ?? pageWithData(data ?? seeded(variant)),
     url: route,
     onConsoleError: (...args) => errors.push(args.map(String).join(' ')),
   });

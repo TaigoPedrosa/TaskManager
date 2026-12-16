@@ -491,6 +491,7 @@ def create_app(
                     await watcher_task
                 except asyncio.CancelledError:
                     pass
+                await live_hub.settle()
         finally:
             live_hub.close()
             claims.close()

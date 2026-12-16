@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import shutil
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -746,6 +747,12 @@ def hooks_in_merge_words(document: dict[str, Any]) -> dict[str, Any] | None:
     return renamed
 
 
+READ_CACHE_PATHS: Final = 256
+_READ_CACHE: dict[Path, tuple[bytes, dict[str, Any]]] = {}
+# `tm web` reads from `asyncio.to_thread` workers.
+_READ_LOCK = threading.Lock()
+
+
 class ConfigStore:
     """`<root>/.taskmanager/config.yaml`, holding only the keys that were set."""
 
@@ -757,19 +764,39 @@ class ConfigStore:
         # raising refuses the write.
         self.guard = guard
 
-    def _load(self) -> dict[str, Any]:
-        if not self.path.exists():
-            return {}
+    def _parse(self, raw: bytes) -> dict[str, Any]:
         try:
-            loaded = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
+            loaded = yaml.safe_load(raw.decode("utf-8")) or {}
         except yaml.YAMLError as exc:
             raise ConfigError(f"{self.path} is not valid YAML") from exc
         if not isinstance(loaded, dict):
             raise ConfigError(f"{self.path} is not a mapping")
         return loaded
 
+    def _load(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {}
+        return self._parse(self.path.read_bytes())
+
     def read(self) -> dict[str, Any]:
-        return self.check_stored(self._load())
+        """The checked flat keys of the stored file, parsed only when its bytes differ from the
+        last ones read for this path. Keyed by content, not stat: a same-size rewrite within one
+        timestamp tick must still be seen."""
+        try:
+            raw = self.path.read_bytes()
+        except FileNotFoundError:
+            return {}
+        with _READ_LOCK:
+            hit = _READ_CACHE.get(self.path)
+        if hit is not None and hit[0] == raw:
+            return copy.deepcopy(hit[1])
+        flat = self.check_stored(self._parse(raw))
+        with _READ_LOCK:
+            _READ_CACHE.pop(self.path, None)
+            _READ_CACHE[self.path] = (raw, flat)
+            while len(_READ_CACHE) > READ_CACHE_PATHS:
+                del _READ_CACHE[next(iter(_READ_CACHE))]
+        return copy.deepcopy(flat)
 
     def hooks_as_merge(self) -> bool:
         """Stores each repository's `after_land` hook as `after_merge`, after copying the file to
@@ -851,7 +878,7 @@ class ConfigStore:
         if len(kept) == len(flat):
             return
         if kept:
-            self.path.write_text(yaml.safe_dump(_nest(kept), sort_keys=True), encoding="utf-8")
+            write_document(self.path, _nest(kept))
         else:
             self.path.unlink()
 
@@ -943,13 +970,14 @@ class ConfigStore:
             self._check_branches(flat)
             self.path.unlink(missing_ok=True)
 
-    def resolve(self, key: str, flag: Any = None) -> Resolved:
-        """Flag, then the key's environment variable, then the file, then the default."""
+    def resolve(self, key: str, flag: Any = None, stored: dict[str, Any] | None = None) -> Resolved:
+        """Flag, then the key's environment variable, then the file (`stored`, when the caller
+        has read it), then the default."""
         found = _repo_key(key)
         if found is not None:
-            return self._resolve_in_repos(found)
+            return self._resolve_in_repos(found, stored)
         if (harness := _harness_key(key)) is not None:
-            harnesses = self.resolve("harnesses")
+            harnesses = self.resolve("harnesses", stored=stored)
             name, tier = harness
             value = harnesses.value.get(name, {}).get("models", {}).get(tier)
             return Resolved(value, "default" if value is None else harnesses.source)
@@ -962,15 +990,15 @@ class ConfigStore:
                 return Resolved(_typed(key, os.environ[env]), "env")
             except ConfigError as exc:
                 raise ConfigError(f"{env} (environment): {exc}") from exc
-        file_values = self.read()
+        file_values = self.read() if stored is None else stored
         if key in file_values:
             return Resolved(file_values[key], "config")
         return Resolved(_default(key), "default")
 
-    def _resolve_in_repos(self, key: RepoKey) -> Resolved:
+    def _resolve_in_repos(self, key: RepoKey, stored: dict[str, Any] | None = None) -> Resolved:
         """A repository with no entry reads as the defaults every repository has; a key under
         it that is not set, such as a gate never configured, reads as None."""
-        repos = self.resolve("repos")
+        repos = self.resolve("repos", stored=stored)
         entry = repos.value.get(key.repo)
         node: Any = RepoConfig.model_validate(entry or {}).model_dump(mode="json")
         for part in key.path:
@@ -978,7 +1006,8 @@ class ConfigStore:
         return Resolved(node, "default" if entry is None else repos.source)
 
     def effective(self) -> dict[str, Resolved]:
-        return {key: self.resolve(key) for key in KEYS}
+        stored = self.read()
+        return {key: self.resolve(key, stored=stored) for key in KEYS}
 
     def project(self) -> ProjectConfig:
         values = {key: r.value for key, r in self.effective().items()}

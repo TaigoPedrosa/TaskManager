@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 import { landingEstate } from './landing_estate.mjs';
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
@@ -107,7 +107,7 @@ test('the columns are 8 and 4 of 12 and their heights do not follow each other',
 });
 
 test('the overflow variant scrolls the lead list inside itself and keeps the page from scrolling sideways', async () => {
-  const data = seeded('overflow');
+  const data = withLandedRuns(seeded('overflow'), 22);
   const landed = new Set(data.estate.runs.filter((r) => r.step === 'merge' && r.outcome === 'merged').map((r) => r.node));
   const page = await openData(data);
   try {

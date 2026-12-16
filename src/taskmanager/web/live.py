@@ -297,6 +297,7 @@ class LiveHub:
         self._newest: int | None = None
         self._archive_seen: int | None = None
         self._bodies: dict[str, dict[str, Any]] = {}
+        self._running: asyncio.Future[_Built] | None = None
 
     def open(self) -> None:
         # The ledger records a completion after the state write commits, so a rebuild that
@@ -495,11 +496,21 @@ class LiveHub:
                 del session.sent_bodies[node_id]
         return items
 
+    async def settle(self) -> None:
+        """Returns once a build a cancelled refresh left on its thread has finished, so the
+        connections it opens are closed with the rest."""
+        running, self._running = self._running, None
+        if running is not None:
+            await asyncio.wait([running])
+
     async def refresh(self) -> None:
         if not self._should_rebuild():
             return
         try:
-            built = await asyncio.to_thread(self._build, self._watched())
+            # Shielded so a cancelled tick leaves the build running on its thread, where `settle`
+            # can wait for it.
+            self._running = asyncio.ensure_future(asyncio.to_thread(self._build, self._watched()))
+            built = await asyncio.shield(self._running)
         except Exception as exc:
             # The change that failed must still read as unseen once the retry is due.
             self._last_versions = None

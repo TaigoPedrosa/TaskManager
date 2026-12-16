@@ -2,7 +2,6 @@ import gc
 import importlib.util
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -169,16 +168,8 @@ def test_the_overflow_variant_holds_long_columns_long_dependencies_and_a_long_co
     assert max(len(d["context"]) for d in overflow["estate"]["decisions"]) > 2000
 
 
-def test_the_overflow_variant_holds_more_landed_tasks_than_the_lead_list_shows(
-    overflow: dict[str, Any],
-) -> None:
-    landed = {
-        r["node"]
-        for r in overflow["estate"]["runs"]
-        if r["step"] == "merge" and r["outcome"] == "merged"
-    }
-
-    assert len(landed) >= 22
+def test_the_overflow_variant_holds_no_run(overflow: dict[str, Any]) -> None:
+    assert overflow["estate"]["runs"] == []
 
 
 def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
@@ -203,11 +194,17 @@ def test_a_root_keeps_the_estate_and_no_root_leaves_nothing_behind(
     assert list(scratch.glob("tm-seed-*")) == []
 
 
-def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
+def test_seeded_reads_the_variant_when_the_cache_path_is_relative(
+    built: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = SEEDED.parents[2]
+    monkeypatch.setenv("TM_SEED_CACHE", os.path.relpath(built, repo))
+    seed_json = variant_dir("empty", built) / "seed.json"
+    before = seed_json.stat().st_mtime_ns
+    entries = sorted(built.rglob("*"))
     script = (
         f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
-        "const a = seeded('empty'); const b = seeded('empty');"
-        "console.log(JSON.stringify([a === b, Object.keys(a)]));"
+        "console.log(JSON.stringify(Object.keys(seeded('empty'))));"
     )
     out = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -217,29 +214,9 @@ def test_seeded_runs_the_script_once_per_variant(tmp_path: Path) -> None:
         cwd=tmp_path,
     )
 
-    assert json.loads(out.stdout) == [True, ["estate", "events", "bodies"]]
-
-
-def test_seeded_reads_the_variant_when_the_cache_path_is_relative(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TM_SEED_CACHE", f".gate/seeds-{tmp_path.name}")
-    script = (
-        f"import {{ seeded }} from {json.dumps(SEEDED.as_uri())};"
-        "console.log(JSON.stringify(Object.keys(seeded('empty'))));"
-    )
-    try:
-        out = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            check=True,
-            capture_output=True,
-            text=True,
-            cwd=tmp_path,
-        )
-    finally:
-        shutil.rmtree(SEEDED.parents[2] / ".gate" / f"seeds-{tmp_path.name}", ignore_errors=True)
-
     assert json.loads(out.stdout) == ["estate", "events", "bodies"]
+    assert seed_json.stat().st_mtime_ns == before
+    assert sorted(built.rglob("*")) == entries
 
 
 def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_them(

@@ -13,7 +13,6 @@ times more on a journaling disk.
 """
 
 import argparse
-import copy
 import json
 import os
 import shutil
@@ -59,7 +58,6 @@ VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 # The implement lease the held run's backdated heartbeat outlives; long enough that the one
 # still implementing outlasts any seed and read.
 LEASE_SECONDS = 600
-LANDED_OVERFLOW = 22
 
 
 @contextmanager
@@ -80,25 +78,10 @@ command = typer.main.get_command(app)
 def building() -> Iterator[None]:
     """What a build runs inside. A landing job runs in `Seed.settled`, in this process: a
     detached one is an interpreter importing taskmanager per landing, and the last one outlives
-    the build. A detached command launches no runner either. A CLI call reads `config.yaml` about 21 times, so the parse is kept while the
-    file's inode, size and times stand; every write replaces the file."""
-    parsed: dict[Path, tuple[tuple[int, int, int, int], dict[str, Any]]] = {}
-    load = ConfigStore._load
-
-    def cached(self: ConfigStore) -> dict[str, Any]:
-        try:
-            st = self.path.stat()
-        except FileNotFoundError:
-            return load(self)
-        stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        if self.path not in parsed or parsed[self.path][0] != stamp:
-            parsed[self.path] = (stamp, load(self))
-        return copy.deepcopy(parsed[self.path][1])
-
+    the build. A detached command launches no runner either."""
     with (
         patch.object(MergeJobs, "_launch", lambda self, job: None),
         patch.object(CommandJobs, "_launch", lambda self, job, token: None),
-        patch.object(ConfigStore, "_load", cached),
     ):
         yield
 
@@ -112,6 +95,19 @@ class Seed:
         res = runner.invoke(command, [*owned_args(self.root, args), "-C", str(self.root)])
         assert res.exit_code == code, f"tm {' '.join(args)}: {res.output} {res.exception!r}"
         return res
+
+    def init(self) -> Result:
+        """`tm init`, whose doctor probes `claude` and `codegraph`: the seed keeps nothing the
+        probe prints, and a run of either costs a build seconds."""
+        real = shutil.which
+
+        def which(name: str, *args: Any, **kwargs: Any) -> str | None:
+            if name in ("claude", "codegraph"):
+                return None
+            return real(name, *args, **kwargs)
+
+        with patch.object(shutil, "which", which):
+            return self.tm("init")
 
     def claim(self, node: str, agent: str = "agent") -> dict[str, Any]:
         res = self.tm("task", "start", node, "--agent", agent, "--session", "seed")
@@ -271,7 +267,7 @@ def repository(root: Path) -> Path:
 
 def base(s: Seed, *, review: bool = True) -> Path:
     core = repository(s.root)
-    s.tm("init")
+    s.init()
     s.tm("config", "set", "repos.core.gates.main.command", "true")
     # Straight through the store, so the seeded history holds no extra event: the gate only
     # names its failures, and codegraph is a call each claim would otherwise wait on.
@@ -445,7 +441,7 @@ def containers(s: Seed) -> None:
 
 
 def empty(s: Seed) -> None:
-    s.tm("init")
+    s.init()
 
 
 def overflow(s: Seed) -> None:
@@ -457,11 +453,6 @@ def overflow(s: Seed) -> None:
     s.add(plan, long, " ".join(["A title long enough to wrap across several lines"] * 4))
     for i in range(40):
         s.add(plan, f"ready-{i:02d}", f"Ready task {i:02d}")
-    # More landed tasks than the Stats lead list shows at its 480px height.
-    for i in range(LANDED_OVERFLOW):
-        landed = s.add(plan, f"landed-{i:02d}", f"Landed task {i:02d}", "--no-review", "--no-fix")
-        s.implemented(landed)
-        s.land(landed)
     context = "\n\n".join(f"Paragraph {i}: " + "context " * 40 for i in range(8))
     assert len(context) > 2000
     s.tm(

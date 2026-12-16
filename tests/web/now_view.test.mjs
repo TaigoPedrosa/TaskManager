@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { loadPage, servedPage } from './dom.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
 const qa = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})]`;
@@ -277,7 +277,8 @@ test('a chip row that overflows ends in +N, which opens the whole row', async ()
 });
 
 test('long titles and ids stay inside the column', async () => {
-  await withPage({ variant: 'overflow' }, async (page) => {
+  await withPage({ data: withLandedRuns(seeded('overflow'), 22) }, async (page) => {
+    assert.equal(await page.eval(`${qa('.col[data-col="done"] .card')}.length`), 22);
     const m = await page.eval(`${qa('.card')}.map((c) => { const col = c.closest('.col').getBoundingClientRect(); const r = c.getBoundingClientRect(); return { inside: r.left >= col.left - 1 && r.right <= col.right + 1, t: c.querySelector('.t').getBoundingClientRect().right <= r.right }; })`);
     assert.ok(m.length > 0);
     assert.ok(m.every((x) => x.inside && x.t));

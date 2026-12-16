@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 
 const VARIANTS = ['empty', 'full', 'overflow'];
 const READY = {
@@ -61,6 +61,7 @@ for (const view of Object.keys(READY)) {
 
 test('Now counts the cards below the fold and drops the count at the bottom of a column', async () => {
   for (const variant of ['full', 'overflow']) {
+    const data = variant === 'overflow' ? withLandedRuns(seeded('overflow'), 22) : undefined;
     await withView('now', variant, async (page) => {
       const m = await page.eval(`(() => {
         const col = ${qa('.col')}.find((c) => c.querySelector('.colbody').scrollHeight > c.querySelector('.colbody').clientHeight);
@@ -75,7 +76,7 @@ test('Now counts the cards below the fold and drops the count at the bottom of a
       const col = `.col[data-col="${m.col}"]`;
       await page.eval(`${q(`${col} .colbody`)}.scrollTop = 1e6`);
       await wait(page, `${q(`${col} .colfade`)}.classList.contains('off')`, 'the count to go');
-    });
+    }, { data });
   }
 });
 
@@ -83,7 +84,7 @@ test('Stats scrolls an overflowing lead list inside itself', async () => {
   await withView('stats', 'overflow', async (page) => {
     const [h, client] = await page.eval(`[${q('.cbody')}.scrollHeight, ${q('.cbody')}.clientHeight]`);
     assert.ok(h > client);
-  });
+  }, { data: withLandedRuns(seeded('overflow'), 22) });
 });
 
 test('a filter nothing matches shows the empty state in each view that filters', async () => {

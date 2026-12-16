@@ -144,7 +144,8 @@ _TEMPLATE: dict[str, Path] = {}
 
 def _databases(base: Path) -> Path:
     """`.taskmanager` with its schemas applied, built once per process under `base`, the run's
-    base temp directory: running them takes over a second, and a test only needs a copy."""
+    base temp directory: a test writes into its estate, so it takes a copy and leaves the
+    template untouched."""
     if "databases" not in _TEMPLATE:
         _TEMPLATE["databases"] = _build_databases(base / "databases-template")
     return _TEMPLATE["databases"]

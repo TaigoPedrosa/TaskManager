@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
-import { seeded } from './seeded.mjs';
+import { seeded, withLandedRuns } from './seeded.mjs';
 import { landingEstate } from './landing_estate.mjs';
 
 async function open(data, { width = 1440, item } = {}) {
@@ -342,11 +342,12 @@ test('an event the window holds from before the range now drawn is left off the 
 });
 
 test('an overflowing estate keeps every lane in a canvas that scrolls inside the page', async () => {
-  const data = seeded('overflow');
+  const data = withLandedRuns(seeded('overflow'), 22);
   const page = await open(data);
   try {
     assert.deepEqual(page.errors, []);
     const want = await page.eval(`lanes({ from: ${nowOf(data) - 864e5}, to: ${nowOf(data)} }).lanes.length`);
+    assert.ok(want >= 22);
     assert.equal(await count(page, '.lane'), want);
     assert.equal(await page.eval(`${q('#tscroll')}.scrollHeight`) >= 44 + want * 28, true);
     assert.equal(await page.eval('document.body.scrollHeight <= innerHeight'), true);
