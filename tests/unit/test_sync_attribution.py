@@ -198,7 +198,7 @@ def test_a_parent_whose_run_names_no_failing_test_leaves_the_red_to_an_agent(
 
 
 def test_a_parent_run_past_its_timeout_stops_on_the_gate_timeout(tmp_path: Path) -> None:
-    claims, landing, api = estate(tmp_path, timeout=2)
+    claims, landing, api = estate(tmp_path, timeout=1)
     on_branch(api, "tm/P", "fail-old.txt", "x\n")
     push_main(api, "slow.txt", "s\n")
     branch_at(api, "tm/Y")

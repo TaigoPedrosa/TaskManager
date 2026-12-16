@@ -202,7 +202,22 @@ class Seed:
 
     def archived(self, spec: str) -> None:
         """Moves `spec` to the archive now, with no clock; a move that fails stops the seed,
-        since a spec left in the hot store reads as not archived."""
+        since a spec left in the hot store reads as not archived. A running job refuses it: the
+        archive moves the nodes a job still reads."""
+        with (
+            make_container(TaskManagerProvider(self.root)) as container,
+            container.get(DatabaseManager).get_state_connection() as conn,
+        ):
+            running = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM jobs WHERE state = ?", (JobState.RUNNING.value,)
+                )
+            ]
+        if running:
+            raise RuntimeError(
+                f"the seed could not archive {spec}: jobs still running: {', '.join(running)}"
+            )
         try:
             archive_spec(self.root, spec)
         except Exception as exc:

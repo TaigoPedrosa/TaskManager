@@ -1,14 +1,9 @@
-import subprocess
-import sys
-import tempfile
-from collections.abc import Generator
 from pathlib import Path
 
 import pytest
-from support.durations import calibration_seconds, check_scaled_budget, cpu_seconds, shared
-from support.seeds import VARIANTS, variant_dir
+from support.durations import calibration_seconds, check_scaled_budget
+from support.seeds import VARIANTS, recording, variant_dir
 
-TESTS = Path(__file__).parents[1]
 # Calibrations (calibration_seconds(), 0.39 CPU seconds here), each about twice the idle cost
 # here divided by it: empty 0.99, waitcycle 1.4, full 3.64, overflow 9.37 and record_frames 6.39 CPU seconds.
 # The runner spends about 2.3 times the CPU on the same work and scales its calibration alike.
@@ -30,38 +25,32 @@ def naming(root: Path) -> list[str]:
 
 
 @pytest.fixture(params=VARIANTS)
-def cold_build(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[str, float]:
-    with shared(), cpu_seconds() as spent:
-        variant_dir(request.param, tmp_path)
-    return request.param, spent.seconds
+def built(request: pytest.FixtureRequest, seed_cache: Path) -> Path:
+    """A fixture, not the test body: the build is charged to setup, where the shared build's
+    time is subtracted from the test's own."""
+    return variant_dir(request.param, seed_cache)
 
 
 @pytest.fixture
-def recorded_frames(monkeypatch: pytest.MonkeyPatch) -> Generator[tuple[Path, float, bytes]]:
-    with tempfile.TemporaryDirectory(prefix="tm-record-", dir="/dev/shm") as scratch:
-        monkeypatch.setenv("TM_SEED_SCRATCH", scratch)
-        with shared(), cpu_seconds() as spent:
-            done = subprocess.run(
-                [sys.executable, str(TESTS / "web" / "record_frames.py")],
-                check=True,
-                capture_output=True,
-            )
-        yield Path(scratch), spent.seconds, done.stdout
+def made(seed_cache: Path) -> Path:
+    return recording("record_frames.py", seed_cache)
 
 
-def test_a_variant_builds_cold_within_its_budget_and_leaves_no_process(
-    cold_build: tuple[str, float], tmp_path: Path
+def test_a_shared_variant_build_stays_within_its_budget_and_leaves_no_process(
+    built: Path,
 ) -> None:
-    variant, seconds = cold_build
+    variant = built.name
+    seconds = float((built / "cpu_seconds").read_text())
     check_scaled_budget(variant, seconds, BUDGET[variant], calibration_seconds())
-    assert naming(tmp_path) == []
+    assert naming(built) == []
 
 
-def test_the_frame_recorder_runs_cold_within_its_budget_and_leaves_no_process(
-    recorded_frames: tuple[Path, float, bytes],
+def test_the_shared_frame_recording_stays_within_its_budget_and_leaves_no_process(
+    made: Path,
 ) -> None:
-    scratch, seconds, stdout = recorded_frames
+    seconds = float(made.with_suffix(".cpu_seconds").read_text())
+    scratch = Path(made.with_suffix(".scratch").read_text())
+    assert made.read_text()
+    assert made.with_suffix(".left").read_text() == ""
     assert naming(scratch) == []
-    assert list(scratch.iterdir()) == []
-    assert stdout
     check_scaled_budget("record_frames", seconds, RECORD_BUDGET, calibration_seconds())

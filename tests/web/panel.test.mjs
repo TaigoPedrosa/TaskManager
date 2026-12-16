@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
@@ -62,9 +61,10 @@ const route = (page) => page.eval('JSON.stringify(route)').then(JSON.parse);
 
 test('the panel and its backdrop cover Now and Specs, and the backdrop, Escape and the close button each close it', async () => {
   for (const view of ['now', 'specs']) {
-    for (const how of ['backdrop', 'escape', 'close']) {
-      const page = await open('full', 'S1-P1-ready', { view });
-      try {
+    const page = await open('full', 'S1-P1-ready', { view });
+    try {
+      for (const how of ['backdrop', 'escape', 'close']) {
+        if (how !== 'backdrop') await page.eval("go({ item: 'S1-P1-ready' })");
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'block', `${view} backdrop`);
         assert.notEqual(await page.eval(`getComputedStyle(${q('#scrim')}).backgroundColor`), 'rgba(0, 0, 0, 0)');
         assert.equal(await page.eval(`getComputedStyle(${q('#panel')}).display`), 'flex');
@@ -74,9 +74,9 @@ test('the panel and its backdrop cover Now and Specs, and the backdrop, Escape a
         assert.equal((await route(page)).item, undefined, `${view} ${how}`);
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'none');
         assert.equal(await page.eval(`getComputedStyle(${q('#panel')}).display`), 'none');
-      } finally {
-        await page.close();
       }
+    } finally {
+      await page.close();
     }
   }
 });
@@ -415,8 +415,9 @@ test('the open item is watched and its Events tab reads the item window for that
 });
 
 test('every body part the server sends is drawn in the panel', async () => {
-  const parts = JSON.parse(execFileSync('uv', ['run', '--project', ROOT, '--quiet', 'python', '-c',
-    'import json; from taskmanager.web.bodies import _BODY_PARTS; print(json.dumps(_BODY_PARTS))'], { encoding: 'utf8' }));
+  const source = fs.readFileSync(`${ROOT}src/taskmanager/web/bodies.py`, 'utf8');
+  const parts = [...source.match(/_BODY_PARTS = \(([^)]*)\)/)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(parts, Object.keys(seeded('full').bodies['S1-P1-landed']).filter((k) => k !== 'sections'));
   const page = await openData(filled(), 'S1-P1-landed');
   // Each probe is true only when the panel draws the part's data from the filled task.
   const probes = {

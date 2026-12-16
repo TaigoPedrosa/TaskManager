@@ -12,7 +12,15 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel
-from test_guides import _SPAN, _assert_command_exists, _tm_commands, _tokens
+from test_guides import (
+    _SPAN,
+    GUIDE_FILES,
+    MARKDOWN_FILES,
+    _assert_command_exists,
+    _root_command,
+    _tm_commands,
+    _tokens,
+)
 
 from taskmanager.core.status import (
     Action,
@@ -38,12 +46,6 @@ from taskmanager.engine.config import (
 from taskmanager.engine.merge.resume import RESUME_AT
 
 REPO = Path(__file__).resolve().parents[2]
-GUIDE_FILES = sorted((REPO / "src/taskmanager/guides").glob("*.md"))
-MARKDOWN_FILES = [
-    *GUIDE_FILES,
-    *sorted((REPO / "plugin/skills").rglob("*.md")),
-    *sorted((REPO / "plugin/commands").glob("*.md")),
-]
 WORKFLOW = REPO / "plugin/workflows/tm-wave.js"
 TEXT_FILES = [*MARKDOWN_FILES, WORKFLOW]
 
@@ -247,11 +249,7 @@ def _workflow_problems(text: str) -> list[str]:
 def workflow_commands(text: str) -> list[str]:
     """Each `tm <command> ...` the workflow's strings and comments show, read as far as tm has
     the words: the words after it are prose, except one that is nearly a command tm lacks."""
-    import typer.main
-
-    from taskmanager.cli.main import app
-
-    root: Any = typer.main.get_command(app)
+    root: Any = _root_command()
     shown: set[str] = set()
     for found in _WORKFLOW_TM.finditer(text.replace("${TM}", "tm")):
         cmd, path = root, ["tm"]

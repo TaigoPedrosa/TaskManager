@@ -3,9 +3,16 @@
     uv run python tests/support/seeds.py <empty|full|overflow|waitcycle|released>
 
 prints the path of the variant's `seed.json`, building the variant first when it is not there.
-A variant lives in `$TM_SEED_CACHE/<hash>/<variant>/` as `estate/`, `seed.json` and `root`, the
-absolute path the build baked into the estate. Nothing reads or writes the shared estate but
+A variant lives in `$TM_SEED_CACHE/<hash>/<variant>/` as `estate/`, `seed.json`, `root`, the
+absolute path the build baked into the estate, and `cpu_seconds`, what that build cost. Nothing reads or writes the shared estate but
 `relocated_copy`, whose copy a test owns.
+
+    uv run python tests/support/seeds.py --recording <script>
+
+prints the path of the JSON a `tests/web` recorder printed, recording first when it is not there.
+It lives in `$TM_SEED_CACHE/<hash>/<script>-<key>.json`, `<key>` digesting the script and the
+static bundle the frames name, beside `.cpu_seconds`, what the recorder cost, `.scratch`, the
+scratch directory it ran in, and `.left`, the names that scratch still held when it ended.
 """
 
 import fcntl
@@ -26,7 +33,7 @@ import pytest
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from support.durations import shared
+from support.durations import cpu_seconds, shared
 
 TESTS = Path(__file__).resolve().parents[1]
 SEED_SCRIPT = TESTS / "web" / "seed_estate.py"
@@ -34,6 +41,8 @@ VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 SCRATCH_PREFIX = "tm-seed-"
 
 Build = Callable[[str, Path], str]
+Record = Callable[[str, Path], str]
+STATIC = TESTS.parent / "src" / "taskmanager" / "web" / "static"
 
 
 @cache
@@ -112,12 +121,67 @@ def variant_dir(variant: str, root: Path | None = None, build: Build = run_seed_
         try:
             estate = staging / "estate"
             estate.mkdir()
-            (staging / "seed.json").write_text(build(variant, estate))
+            with cpu_seconds() as spent:
+                seed = build(variant, estate)
+            (staging / "seed.json").write_text(seed)
+            (staging / "cpu_seconds").write_text(str(spent.seconds))
             (staging / "root").write_text(str(estate.resolve()))
             staging.rename(dest)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
+    return dest
+
+
+def recording_key(script: str) -> str:
+    digest = hashlib.sha256()
+    files = [TESTS / "web" / script, *sorted(p for p in STATIC.rglob("*") if p.is_file())]
+    for path in files:
+        digest.update(str(path.relative_to(TESTS.parent)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def run_recorder(script: str, scratch: Path) -> str:
+    return subprocess.run(
+        [sys.executable, str(TESTS / "web" / script)],
+        check=True,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "TM_SEED_SCRATCH": str(scratch)},
+    ).stdout
+
+
+def recording(script: str, root: Path | None = None, record: Record = run_recorder) -> Path:
+    """The JSON `tests/web/<script>` prints, recorded now under the lock when no process has
+    recorded it yet. It is written beside its destination and renamed into place, so a failed
+    recording leaves nothing."""
+    base = (root or cache_root()) / source_hash()
+    name = f"{script}-{recording_key(script)}"
+    dest = base / f"{name}.json"
+    with shared(), _locked(base / f"{name}.lock"):
+        if dest.exists():
+            return dest
+        scratch = scratch_dir()
+        try:
+            with cpu_seconds() as spent:
+                out = record(script, scratch)
+            left = sorted(p.name for p in scratch.iterdir())
+            for suffix, text in (
+                (".cpu_seconds", str(spent.seconds)),
+                (".scratch", str(scratch)),
+                (".left", "".join(f"{n}\n" for n in left)),
+            ):
+                (base / f"{name}{suffix}").write_text(text)
+            staging = base / f"{name}.json.recording"
+            staging.write_text(out)
+            staging.rename(dest)
+        except BaseException:
+            for suffix in (".cpu_seconds", ".scratch", ".left", ".json.recording"):
+                (base / f"{name}{suffix}").unlink(missing_ok=True)
+            raise
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
     return dest
 
 
@@ -221,6 +285,9 @@ def seeded_estate(seed_cache: Path, tmp_path: Path) -> Callable[[str], Path]:
 
 
 def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--recording":
+        sys.stdout.write(f"{recording(sys.argv[2])}\n")
+        return
     variant = sys.argv[1] if len(sys.argv) == 2 else ""
     if variant not in VARIANTS:
         sys.exit(f"usage: seeds.py <{'|'.join(VARIANTS)}>")

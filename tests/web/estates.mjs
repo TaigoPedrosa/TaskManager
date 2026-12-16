@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,26 +35,8 @@ export function exportedFull(prepare = () => {}) {
   }
 }
 
-const STATIC = path.join(ROOT, 'src/taskmanager/web/static');
-
-/** Every file the page is built from, which a live frame names through its bundle hash. */
-function staticFiles(dir = STATIC) {
-  return readdirSync(dir, { withFileTypes: true })
-    .sort((x, y) => (x.name < y.name ? -1 : 1))
-    .flatMap((e) => (e.isDirectory() ? staticFiles(path.join(dir, e.name)) : [path.join(dir, e.name)]));
-}
-
-/** The JSON a `tests/web` recorder prints, produced once per recorder and static-bundle hash and read from the seed cache afterwards. */
+/** The JSON a `tests/web` recorder prints, read from the seed cache where python recorded it. */
 export function recorded(script) {
-  const file = path.join(ROOT, 'tests/web', script);
-  const digest = createHash('sha256').update(readFileSync(file));
-  staticFiles().forEach((f) => digest.update(f).update(readFileSync(f)));
-  const key = digest.digest('hex').slice(0, 16);
-  const cached = path.join(variantDir('empty'), `${script}-${key}.json`);
-  if (existsSync(cached)) return JSON.parse(readFileSync(cached, 'utf8'));
-  const out = uv(['python', `tests/web/${script}`], { timeout: 300_000 });
-  const staging = `${cached}.${process.pid}`;
-  writeFileSync(staging, out);
-  renameSync(staging, cached);
-  return JSON.parse(out);
+  const file = uv(['python', 'tests/support/seeds.py', '--recording', script]).trim();
+  return JSON.parse(readFileSync(file, 'utf8'));
 }

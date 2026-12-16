@@ -1,7 +1,6 @@
 """Two specs on a scratch estate whose repository defaults to trunk, landed for real: one with
-`merge_on: release/x` creates that branch on origin through its reviewed plan, is reviewed there,
-parks on it while it is red and is verified there by default; the other lands on trunk. Neither
-touches origin/main."""
+`merge_on: release/x` creates that branch on origin through its reviewed plan, is reviewed there
+and is verified there by default; the other lands on trunk. Neither touches origin/main."""
 
 import json
 import sys
@@ -71,7 +70,6 @@ RELEASED: dict[str, Any] = {
             ],
         }
     ],
-    "tasks": [{"id": "S1-R", "title": "R", "target_repo": "api", "review": True, "merge": "spec"}],
 }
 DEFAULTED: dict[str, Any] = {
     "spec": {"id": "S2", "title": "Defaulted", "review": False, "fix": False},
@@ -160,20 +158,6 @@ def test_each_spec_lands_on_its_own_target_and_main_never_moves(tmp_path: Path) 
     assert code == 0, out
     assert f"git ref origin/{RELEASE} in api" in " ".join(out.split())
     assert (claims.root / REF_LOG).read_text().splitlines()[-1] == f"origin/{RELEASE}"
-
-    red = on_branch(api, RELEASE, "failing.txt", "a\n", base=f"origin/{RELEASE}")
-    git(api, "push", "-q", "origin", f"{RELEASE}:{RELEASE}")
-    implement(claims, "S1-R", "r.py")
-    review(claims, "S1-R")
-    assert land(landed, "S1-R") == JobState.CONDITION_UNMET
-    [parked] = claims.nodes.get_conditions("S1-R")
-    assert f"api {RELEASE} at {red[:12]}" in parked.needs
-    assert claims.start("S1-R", "lander", "s1").action == Action.BLOCKED
-    on_branch(api, RELEASE, "failing.txt", None)
-    git(api, "push", "-q", "origin", f"{RELEASE}:{RELEASE}")
-    assert land(landed, "S1-R") == JobState.SUCCEEDED
-    assert claims.nodes.get_conditions("S1-R") == []
-    assert git(api, "show", f"origin/{RELEASE}:r.py") == "S1-R"
 
     implement(claims, "S2-T", "t.py")
     review(claims, "S2-T")

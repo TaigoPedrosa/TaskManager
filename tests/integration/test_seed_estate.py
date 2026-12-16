@@ -13,7 +13,13 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from support.closing import closed_with_test
 from support.seeds import VARIANTS, variant_dir
+
+from taskmanager.core.models import Job
+from taskmanager.core.status import JobKind
+from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 
 SCRIPT = Path(__file__).parents[1] / "web" / "seed_estate.py"
 SEEDED = SCRIPT.with_name("seeded.mjs")
@@ -258,42 +264,51 @@ def test_every_seeded_node_reads_its_state_and_blockers_as_tm_task_get_prints_th
 
 
 def test_a_seed_whose_archive_of_old_fails_stops_and_names_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fresh_estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module = load()
-    failures = [sqlite3.OperationalError("database is locked")]
 
     def locked(root: Path, spec: str) -> None:
-        if failures:
-            raise failures.pop()
+        raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(module, "archive_spec", locked)
 
     with pytest.raises(RuntimeError, match=r"archive OLD: .*database is locked"):
-        module.seed(tmp_path, "full")
+        module.Seed(fresh_estate).archived("OLD")
 
-    # The seed's CLI runs leave connections in reference cycles until a collection.
     gc.collect()
 
 
-def test_the_seed_archives_old_while_no_landing_job_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_seed_refuses_to_archive_while_a_job_runs(
+    fresh_estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module = load()
-    archive = module.archive_spec
-    live: list[list[str]] = []
+    subprocess.run(["git", "init", "-q", str(fresh_estate)], check=True)
+    seed = module.Seed(fresh_estate)
+    seed.tm("spec", "add", "Old spec", "--slug", "OLD", "--no-review", "--no-fix")
+    seed.tm("plan", "add", "Old plan", "--spec", "OLD", "--slug", "P")
+    seed.tm(
+        "task",
+        "add",
+        "Old task",
+        "--plan",
+        "OLD-P",
+        "--slug",
+        "t",
+        "--repo",
+        ".",
+        "--no-review",
+        "--no-fix",
+    )
+    archived: list[str] = []
+    monkeypatch.setattr(module, "archive_spec", lambda root, spec: archived.append(spec))
+    db = closed_with_test(DatabaseManager(fresh_estate / ".taskmanager"))
+    job = JobRepository(db).create(
+        Job(kind=JobKind.MERGE, node_id="OLD-P-t", repo="core", target="main")
+    )
 
-    def watched(root: Path, spec: str) -> None:
-        with module.DatabaseManager(root / ".taskmanager") as db, db.get_state_connection() as conn:
-            rows = conn.execute(
-                "SELECT id FROM jobs WHERE state = ?", (module.JobState.RUNNING.value,)
-            ).fetchall()
-        live.append([r[0] for r in rows])
-        archive(root, spec)
+    with pytest.raises(RuntimeError, match=rf"archive OLD: .*{job.id}"):
+        seed.archived("OLD")
 
-    monkeypatch.setattr(module, "archive_spec", watched)
-
-    module.seed(tmp_path, "full")
     gc.collect()
-
-    assert live == [[]]
+    assert archived == []

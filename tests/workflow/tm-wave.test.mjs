@@ -158,8 +158,9 @@ const shellDiscover = (cmd, body) => {
   }
 }
 const HELD_STUB = `echo 'N T1 implement sonnet task core -'
+pad=$(printf 'x%.0s' $(seq 1 60))
 i=0
-while [ $i -lt 400 ]; do echo "H NODE-$i: waits for $(printf 'x%.0s' $(seq 1 60))"; i=$((i+1)); done
+while [ $i -lt 400 ]; do echo "H NODE-$i: waits for $pad"; i=$((i+1)); done
 echo 'W 3'`
 
 test('a held list over 25 KB passes the discovery checksum and the run claims its nodes', async () => {

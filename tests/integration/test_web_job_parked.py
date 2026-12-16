@@ -1,6 +1,8 @@
 import json
+import time
 from pathlib import Path
 
+import pytest
 import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
@@ -20,7 +22,7 @@ def tm(root: Path, *args: str) -> Result:
 
 
 def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landing_the_cli_parked(
-    estate: Path,
+    estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     core = copy_repo(estate.parent / "origin.git", estate / "core")
     for args in (
@@ -56,6 +58,8 @@ def test_the_web_body_shows_the_job_parked_item_inside_the_merge_step_of_a_landi
         tm(estate, "task", "start", "S1-P1-t", "--agent", "merger", "--session", "s").stdout
     )
     assert merge["action"] == "merge"
+    real_sleep = time.sleep
+    monkeypatch.setattr(time, "sleep", lambda seconds: real_sleep(min(seconds, 0.05)))
     waited = tm(estate, "job", "status", merge["job"], "--wait", "600")
     assert waited.exit_code == 0, waited.output
     state = json.loads(waited.stdout)["state"]

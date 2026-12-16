@@ -4,7 +4,7 @@ line naming the hold, `tm task start` ledgers it, and the web draws it in Blocke
 import gc
 import importlib.util
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -39,13 +39,12 @@ def _tm(root: Path, *args: str) -> str:
 
 
 @pytest.fixture(scope="module")
-def run(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Run]:
+def run(seeded_copies: Callable[[str], Path]) -> Iterator[Run]:
     spec = importlib.util.spec_from_file_location("seed_estate", SCRIPT)
     assert spec and spec.loader
     seed_estate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(seed_estate)
-    root = tmp_path_factory.mktemp("released")
-    seed_estate.seed(root, "released")
+    root = seeded_copies("released")
     payload = json.loads(_tm(root, "wave", "discover", "--session", "s").splitlines()[0])
     before = seed_estate.document(root)
     with pytest.MonkeyPatch.context() as patch:

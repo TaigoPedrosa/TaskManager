@@ -274,9 +274,11 @@ test('a row opens its item with Enter, and a click opens it too', async () => {
 });
 
 test('the controls sit on one 32px row with 8px between them and 16px above the tiles, at every width', async () => {
-  for (const width of [1440, 768, 375]) {
-    const page = await openData(seeded('full'), { width });
-    try {
+  const page = await openData(seeded('full'), { width: 1440 });
+  try {
+    for (const width of [1440, 768, 375]) {
+      await page.resize(width, 900);
+      await page.eval('new Promise((r) => requestAnimationFrame(() => r()))');
       const m = await page.eval(`(() => {
         const r = (s) => JSON.parse(JSON.stringify(document.querySelector(s).getBoundingClientRect()));
         const bar = r('.toolbar'); const win = r('[data-st="win"]'); const f = r('[data-st="filter"]'); const g = r('.grid12');
@@ -289,9 +291,9 @@ test('the controls sit on one 32px row with 8px between them and 16px above the 
       assert.ok(m.page[0] <= m.page[1], `${width}: no sideways page scroll`);
       assert.ok(m.tiles.every((w) => w === m.tiles[0]), `${width}: tiles share one width`);
       assert.deepEqual(page.errors, []);
-    } finally {
-      await page.close();
     }
+  } finally {
+    await page.close();
   }
 });
 
