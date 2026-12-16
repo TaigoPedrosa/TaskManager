@@ -5,7 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-16
+
 ### Added
+
+- The web's Settings dialog shows `config.yaml` as stored, which keys an environment variable
+  overrides, and writes or removes each editable key. `GET /api/config`, `PUT /api/config/{key}` and
+  `DELETE /api/config/{key}` go through the operation `tm config set` and `tm config unset` call
+  and record the same ledger row; a key outside `editable` answers 403, a refused value 400, and a
+  `default_branch` move the estate refuses 409. The snapshot carries the settings document's hash.
+- The Map, Stats and Timeline show a plan's and a spec's review and fix steps, one block per step.
+- A window picker on Stats and the Timeline: presets, a two-month calendar with range selection,
+  and a Range field that reads a range string. A live custom window has no end and ticks with the
+  view that shows it.
+- The web names each node's stored end state, Done, Abandoned, Superseded or Deferred, in every
+  view, and an archived node keeps its stored status.
 
 - The effects `defer_with_dependents` and `abandon_with_dependents` set a node aside together with
   every node that waits on it, and the container a rollup then moves. The wait-cycle decision's
@@ -29,6 +43,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   leaves the owner's grant.
 - `tm monitor --session` with no `--spec` reads the whole estate, and the `next:` line carries the
   scope a run was given. A stored scope in the session file is dropped.
+- Stats is reworked: the tiles sit in one row, with no Waiting on you tile. Agent time, bucketed at
+  30m, 1h, 6h or 1d, sits over its Aggregate, and Merged has the same bucket control. Wall time has
+  a Spec, Plan and Task level with collapsible rows, and one chart gives harness by tier.
+- The web takes the v4 prototype's visual changes that need no multi-harness or orchestration work.
+- Config parses with less work, and a simulated wave keeps its lock sets while no node moves in or
+  out of a set-aside state.
+
+### Fixed
+
+- A stopped gate closes its output pipe, so no worker inherits it.
+- A stopped web server waits for a snapshot build a cancelled refresh left running, so the
+  connections it opened close with it.
 
 ## [0.3.31] - 2026-12-16
 
@@ -1268,7 +1294,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.31...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.32...HEAD
+[0.3.32]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.31...v0.3.32
 [0.3.31]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...v0.3.31
 [0.3.30]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...v0.3.30
 [0.3.29]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...v0.3.29
