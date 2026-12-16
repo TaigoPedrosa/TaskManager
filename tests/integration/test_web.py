@@ -13,11 +13,13 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands.web import _find_available_port
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import (
     FileLock,
     Lease,
@@ -28,8 +30,10 @@ from taskmanager.core.models import (
 )
 from taskmanager.core.status import Action, DecisionStatus, Outcome, Status
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository, locked_key
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine.snapshot import SnapshotBuilder
 from taskmanager.web.app import create_app
 from taskmanager.web.static_export import export_static_html
 
@@ -41,7 +45,7 @@ _PNG_1PX = base64.b64decode(
 
 
 def test_web_api_endpoints_and_ui(estate: Path) -> None:
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
 
     # Add sample spec, plan, task
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Authentication Spec"))
@@ -73,41 +77,39 @@ def test_web_api_endpoints_and_ui(estate: Path) -> None:
         )
     )
 
-    fastapi_app = create_app(estate)
-    client = TestClient(fastapi_app)
+    with TestClient(create_app(estate)) as client:
+        # 1. Index HTML
+        res_index = client.get("/")
+        assert res_index.status_code == 200
+        assert f"<title>{estate.name}</title>" in res_index.text
 
-    # 1. Index HTML
-    res_index = client.get("/")
-    assert res_index.status_code == 200
-    assert f"<title>{estate.name}</title>" in res_index.text
+        # 2. /api/estate
+        body = client.get("/api/estate").json()
+        assert {"AUTH", "AUTH-T1"} <= set(body["nodes"])
 
-    # 2. /api/estate
-    estate = client.get("/api/estate").json()
-    assert {"AUTH", "AUTH-T1"} <= set(estate["nodes"])
+        # 4. /api/nodes/{id}
+        res_node = client.get("/api/nodes/AUTH-T1")
+        assert res_node.status_code == 200
+        node_detail = res_node.json()
+        assert node_detail["node"]["id"] == "AUTH-T1"
+        assert node_detail["node"]["priority"] == 85
+        assert node_detail["display"] == "READY"
+        assert len(node_detail["sections"]) == 1
+        assert node_detail["sections"][0]["header"] == "## Steps"
+        assert len(node_detail["verifications"]) == 1
 
-    # 4. /api/nodes/{id}
-    res_node = client.get("/api/nodes/AUTH-T1")
-    assert res_node.status_code == 200
-    node_detail = res_node.json()
-    assert node_detail["node"]["id"] == "AUTH-T1"
-    assert node_detail["node"]["priority"] == 85
-    assert node_detail["display"] == "READY"
-    assert len(node_detail["sections"]) == 1
-    assert node_detail["sections"][0]["header"] == "## Steps"
-    assert len(node_detail["verifications"]) == 1
+        # 5. /api/nodes/nonexistent -> 404
+        res_404 = client.get("/api/nodes/NONEXISTENT")
+        assert res_404.status_code == 404
 
-    # 5. /api/nodes/nonexistent -> 404
-    res_404 = client.get("/api/nodes/NONEXISTENT")
-    assert res_404.status_code == 404
-
-    # 6. WebSocket connection
-    with client.websocket_connect("/ws") as ws:
-        # Connection established successfully
-        assert ws is not None
+        # 6. WebSocket connection
+        with client.websocket_connect("/ws") as ws:
+            # Connection established successfully
+            assert ws is not None
 
 
 def test_static_html_export(estate: Path) -> None:
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
 
     out_file = estate / "dashboard.html"
@@ -122,7 +124,7 @@ def test_static_export_embeds_a_sections_own_markdown_image(estate: Path) -> Non
     # ![capture](evidence/x.png) renders client-side from the raw markdown (marked.parse), so
     # a relative path resolves against nothing once the file is opened from anywhere but the
     # exact export location -- the static export has no server left to serve it either.
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     node_repo.save_node(Node(id="AUTH", kind=NodeKind.SPEC, title="Auth Spec"))
     (estate / "evidence").mkdir()
     (estate / "evidence" / "x.png").write_bytes(_PNG_1PX)
@@ -271,7 +273,7 @@ SEEDED_DISPLAY = {
     "T-WAITING-REVIEW": "WAITING_REVIEW",
     "T-WAITING-FIX": "WAITING_FIX",
     "T-WAITING-MERGE": "WAITING_MERGE",
-    "T-COMPLETED": "COMPLETED",
+    "T-DONE": "DONE",
     "T-FAILED": "FAILED",
     "T-DEFERRED": "DEFERRED",
     "T-ABANDONED": "ABANDONED",
@@ -303,6 +305,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         NodeRelation(source_id="SPEC", target_id="PLAN", relation_type=RelationType.CONTAINS)
     )
     shared_path = "src/shared/module.py"
+    leased_only_path = "src/shared/leased_only.py"
 
     def add_task(task_id: str, status: Status, repo: str = "core", **fields: Any) -> None:
         node_repo.save_node(
@@ -330,7 +333,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
     add_task("T-WAITING-REVIEW", Status.IMPLEMENTED)
     add_task("T-WAITING-FIX", Status.REVIEWED, outcome=Outcome.REJECT)
     add_task("T-WAITING-MERGE", Status.REVIEWED, outcome=Outcome.APPROVE)
-    add_task("T-COMPLETED", Status.COMPLETED)
+    add_task("T-DONE", Status.DONE)
     add_task("T-FAILED", Status.FAILED)
     add_task("T-DEFERRED", Status.DEFERRED)
     add_task("T-ABANDONED", Status.ABANDONED)
@@ -342,7 +345,7 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         Status.REVIEWED,
         repo="web",
         outcome=Outcome.REJECT,
-        frontmatter={"declared_files": [shared_path]},
+        frontmatter={"declared_files": [leased_only_path]},
     )
     node_repo.save_node(
         Node(id="DECISION", kind=NodeKind.DECISION, title="Which way?", status=DecisionStatus.OPEN)
@@ -377,12 +380,19 @@ def every_display_project(estate_template: Path, tmp_path_factory: pytest.TempPa
         last_heartbeat=datetime.now(tz=UTC),
         ttl_seconds=86400,
     )
-    assert RuntimeRepository(db_mgr).claim(
+    runtime = RuntimeRepository(db_mgr)
+    snapshot = SnapshotBuilder(node_repo, runtime, JobRepository(db_mgr)).build()
+    domain = lock_domain(snapshot, "T-IMPLEMENTING", Action.IMPLEMENT)
+    assert runtime.claim(
         lease,
-        [FileLock(file_path=locked_key("web", shared_path), task_id="T-IMPLEMENTING")],
+        [
+            FileLock(domain=domain, file_path=locked_key("web", path), task_id="T-IMPLEMENTING")
+            for path in (shared_path, leased_only_path)
+        ],
         claimed,
     )
     _add_container_graphs(node_repo)
+    db_mgr.close()
     return root
 
 
@@ -398,9 +408,7 @@ def _add_container_graphs(node_repo: NodeRepository) -> None:
     node_repo.add_relation(
         NodeRelation(source_id="S", target_id="S-P1", relation_type=RelationType.CONTAINS)
     )
-    node_repo.save_node(
-        Node(id="S-P1-T1", kind=NodeKind.TASK, title="Task", status=Status.COMPLETED)
-    )
+    node_repo.save_node(Node(id="S-P1-T1", kind=NodeKind.TASK, title="Task", status=Status.DONE))
     node_repo.add_relation(
         NodeRelation(source_id="S-P1", target_id="S-P1-T1", relation_type=RelationType.CONTAINS)
     )
@@ -423,7 +431,7 @@ def _add_container_graphs(node_repo: NodeRepository) -> None:
         )
     )
     # The page shows Open/Answered/Withdrawn for a decision dependency rather than the stored
-    # NOT_STARTED/COMPLETED/ABANDONED, so the detail carries the dependency's own kind.
+    # NOT_STARTED/DONE/ABANDONED, so the detail carries the dependency's own kind.
     node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task"))
     node_repo.save_node(
         Node(
@@ -517,7 +525,7 @@ def test_node_detail_lists_every_section(client: TestClient) -> None:
 
 
 def test_node_bodies_carry_repo_and_models_for_filtering(client: TestClient) -> None:
-    completed = client.get("/api/nodes/T-COMPLETED").json()
+    completed = client.get("/api/nodes/T-DONE").json()
     implementing = client.get("/api/nodes/T-IMPLEMENTING").json()
 
     assert completed["node"]["target_repo"] == "core"
@@ -544,6 +552,7 @@ def test_static_export_embeds_every_seeded_node_and_the_shell(
 def test_index_names_the_project_from_config(estate: Path) -> None:
     (estate / ".taskmanager" / "config.yaml").write_text("name: Billing\n", encoding="utf-8")
 
-    res = TestClient(create_app(estate)).get("/")
+    with TestClient(create_app(estate)) as client:
+        res = client.get("/")
 
     assert "<title>Billing</title>" in res.text

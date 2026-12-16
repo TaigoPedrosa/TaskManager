@@ -36,7 +36,7 @@ SENSITIVE = {"sensitive": True}
         (Cycle(S.READY, container=True), None),
         (Cycle(S.IMPLEMENTED), Action.REVIEW),
         (Cycle(S.IMPLEMENTED, **UNREVIEWED), Action.MERGE),
-        (Cycle(S.IMPLEMENTED, container=True), Action.MERGE),
+        (Cycle(S.IMPLEMENTED, container=True), Action.REVIEW),
         (Cycle(S.IMPLEMENTED, container=True, **UNREVIEWED), Action.MERGE),
         (Cycle(S.REVIEWED, outcome=APPROVE), Action.MERGE),
         (Cycle(S.REVIEWED, outcome=REJECT), Action.FIX),
@@ -46,12 +46,11 @@ SENSITIVE = {"sensitive": True}
         (Cycle(S.FIXED, fix_for=MERGE_FAILED), Action.MERGE),
         (Cycle(S.FIXED, fix_for=REJECT, **SENSITIVE), Action.REVIEW),
         (Cycle(S.FIXED, fix_for=MERGE_FAILED, **SENSITIVE), Action.REVIEW),
-        (Cycle(S.LANDED, container=True), Action.REVIEW),
         (Cycle(S.IMPLEMENTING), None),
         (Cycle(S.REVIEWING), None),
         (Cycle(S.FIXING), None),
         (Cycle(S.MERGING), None),
-        (Cycle(S.COMPLETED), None),
+        (Cycle(S.DONE), None),
         (Cycle(S.FAILED), None),
         (Cycle(S.DEFERRED), None),
         (Cycle(S.ABANDONED), None),
@@ -73,7 +72,7 @@ def test_reviewed_without_an_outcome_is_refused_with_the_reset_fix() -> None:
         (Cycle(S.READY), Cycle(S.IMPLEMENTING, claimed_from=S.READY)),
         (
             Cycle(S.IMPLEMENTED),
-            Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=1),
+            Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=1, review_counted=True),
         ),
         (
             Cycle(S.IMPLEMENTED, **UNREVIEWED),
@@ -81,11 +80,13 @@ def test_reviewed_without_an_outcome_is_refused_with_the_reset_fix() -> None:
         ),
         (
             Cycle(S.IMPLEMENTED, container=True),
-            Cycle(S.MERGING, container=True, claimed_from=S.IMPLEMENTED),
-        ),
-        (
-            Cycle(S.LANDED, container=True),
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=1),
+            Cycle(
+                S.REVIEWING,
+                container=True,
+                claimed_from=S.IMPLEMENTED,
+                review_cycles=1,
+                review_counted=True,
+            ),
         ),
         (
             Cycle(S.REVIEWED, outcome=REJECT, review_cycles=1),
@@ -140,6 +141,7 @@ def test_reviewed_without_an_outcome_is_refused_with_the_reset_fix() -> None:
                 fix_for=REJECT,
                 claimed_from=S.FIXED,
                 review_cycles=2,
+                review_counted=True,
                 **SENSITIVE,
             ),
         ),
@@ -176,7 +178,7 @@ def test_a_claim_leaves_step_failures_to_the_step_that_ends() -> None:
         Cycle(S.REVIEWING),
         Cycle(S.FIXING),
         Cycle(S.MERGING),
-        Cycle(S.COMPLETED),
+        Cycle(S.DONE),
         Cycle(S.FAILED),
         Cycle(S.DEFERRED),
         Cycle(S.ABANDONED),
@@ -259,12 +261,18 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
             Cycle(S.REVIEWED, outcome=REJECT, review_cycles=2, **SENSITIVE),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=4),
+            Cycle(S.REVIEWING, container=True, claimed_from=S.IMPLEMENTED, review_cycles=4),
             E.REJECT,
             Cycle(S.REVIEWED, container=True, outcome=REJECT, review_cycles=4),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=4, **SENSITIVE),
+            Cycle(
+                S.REVIEWING,
+                container=True,
+                claimed_from=S.IMPLEMENTED,
+                review_cycles=4,
+                **SENSITIVE,
+            ),
             E.REJECT,
             Cycle(
                 S.FAILED,
@@ -280,41 +288,64 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
                 S.REVIEWING,
                 claimed_from=S.IMPLEMENTED,
                 review_cycles=5,
+                onto_target=False,
                 **NO_FIX,
                 **SENSITIVE,
             ),
             E.REJECT,
-            Cycle(S.REVIEWED, outcome=REJECT, review_cycles=5, **NO_FIX, **SENSITIVE),
+            Cycle(
+                S.REVIEWED,
+                outcome=REJECT,
+                review_cycles=5,
+                onto_target=False,
+                **NO_FIX,
+                **SENSITIVE,
+            ),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=1),
+            Cycle(S.REVIEWING, container=True, claimed_from=S.IMPLEMENTED, review_cycles=1),
             E.APPROVE,
-            Cycle(S.COMPLETED, container=True, outcome=APPROVE, review_cycles=1),
+            Cycle(S.REVIEWED, container=True, outcome=APPROVE, review_cycles=1),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=1),
+            Cycle(S.REVIEWING, container=True, claimed_from=S.IMPLEMENTED, review_cycles=1),
             E.REJECT,
             Cycle(S.REVIEWED, container=True, outcome=REJECT, review_cycles=1),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=1, **NO_FIX),
+            Cycle(
+                S.REVIEWING,
+                container=True,
+                onto_target=True,
+                claimed_from=S.IMPLEMENTED,
+                review_cycles=1,
+                **NO_FIX,
+            ),
             E.REJECT,
-            Cycle(S.FAILED, container=True, outcome=REJECT, review_cycles=1, **NO_FIX),
+            Cycle(
+                S.FAILED,
+                container=True,
+                onto_target=True,
+                outcome=REJECT,
+                review_cycles=1,
+                **NO_FIX,
+            ),
         ),
         (
             Cycle(S.MERGING, outcome=REJECT, claimed_from=S.REVIEWED, **NO_FIX),
-            E.LANDED,
-            Cycle(S.COMPLETED, outcome=REJECT, on_target=True, **NO_FIX),
+            E.MERGED,
+            Cycle(S.DONE, outcome=REJECT, on_target=True, **NO_FIX),
         ),
         (
-            Cycle(S.MERGING, container=True, claimed_from=S.IMPLEMENTED),
-            E.LANDED,
-            Cycle(S.LANDED, container=True, on_target=True),
-        ),
-        (
-            Cycle(S.MERGING, container=True, claimed_from=S.IMPLEMENTED, review_cycles=2),
-            E.LANDED,
-            Cycle(S.LANDED, container=True, review_cycles=2, on_target=True),
+            Cycle(
+                S.MERGING,
+                container=True,
+                outcome=APPROVE,
+                claimed_from=S.REVIEWED,
+                review_cycles=2,
+            ),
+            E.MERGED,
+            Cycle(S.DONE, container=True, outcome=APPROVE, review_cycles=2, on_target=True),
         ),
         (
             Cycle(
@@ -323,14 +354,16 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
                 outcome=MERGE_FAILED,
                 fix_for=MERGE_FAILED,
                 claimed_from=S.FIXED,
+                review_cycles=1,
                 merge_attempts=1,
             ),
-            E.LANDED,
+            E.MERGED,
             Cycle(
-                S.LANDED,
+                S.DONE,
                 container=True,
                 outcome=MERGE_FAILED,
                 fix_for=MERGE_FAILED,
+                review_cycles=1,
                 merge_attempts=1,
                 on_target=True,
             ),
@@ -344,9 +377,9 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
                 claimed_from=S.FIXED,
                 review_cycles=1,
             ),
-            E.LANDED,
+            E.MERGED,
             Cycle(
-                S.COMPLETED,
+                S.DONE,
                 container=True,
                 outcome=REJECT,
                 fix_for=REJECT,
@@ -356,8 +389,8 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
         ),
         (
             Cycle(S.MERGING, container=True, claimed_from=S.IMPLEMENTED, **UNREVIEWED),
-            E.LANDED,
-            Cycle(S.COMPLETED, container=True, on_target=True, **UNREVIEWED),
+            E.MERGED,
+            Cycle(S.DONE, container=True, on_target=True, **UNREVIEWED),
         ),
         (
             Cycle(S.MERGING, outcome=APPROVE, claimed_from=S.REVIEWED),
@@ -391,19 +424,31 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
             Cycle(S.READY, step_failures=1),
         ),
         (
-            Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=1),
+            Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=1, review_counted=True),
             E.RELEASE,
             Cycle(S.IMPLEMENTED, review_cycles=0, step_failures=1),
         ),
         (
-            Cycle(S.REVIEWING, claimed_from=S.FIXED, fix_for=REJECT, review_cycles=2),
+            Cycle(
+                S.REVIEWING,
+                claimed_from=S.FIXED,
+                fix_for=REJECT,
+                review_cycles=2,
+                review_counted=True,
+            ),
             E.EXPIRED,
             Cycle(S.FIXED, fix_for=REJECT, review_cycles=1, step_failures=1),
         ),
         (
-            Cycle(S.REVIEWING, container=True, claimed_from=S.LANDED, review_cycles=1),
+            Cycle(
+                S.REVIEWING,
+                container=True,
+                claimed_from=S.IMPLEMENTED,
+                review_cycles=1,
+                review_counted=True,
+            ),
             E.RELEASE,
-            Cycle(S.LANDED, container=True, review_cycles=0, step_failures=1),
+            Cycle(S.IMPLEMENTED, container=True, review_cycles=0, step_failures=1),
         ),
         (
             Cycle(
@@ -426,7 +471,13 @@ def test_a_claim_with_no_next_action_is_refused(cycle: Cycle) -> None:
             Cycle(S.REVIEWED, outcome=REJECT, fix_for=REJECT),
         ),
         (
-            Cycle(S.REVIEWING, claimed_from=S.IMPLEMENTED, review_cycles=1, step_failures=1),
+            Cycle(
+                S.REVIEWING,
+                claimed_from=S.IMPLEMENTED,
+                review_cycles=1,
+                review_counted=True,
+                step_failures=1,
+            ),
             E.RELEASE_BLOCKED,
             Cycle(S.IMPLEMENTED, review_cycles=0, step_failures=1),
         ),
@@ -467,7 +518,7 @@ _ACCEPTED = {
     (S.FIXING, E.COMPLETE),
     (S.REVIEWING, E.APPROVE),
     (S.REVIEWING, E.REJECT),
-    (S.MERGING, E.LANDED),
+    (S.MERGING, E.MERGED),
     (S.MERGING, E.OWN_DEFECT),
     (S.INVESTIGATING, E.COMPLETE),
     *itertools.product(
@@ -520,7 +571,7 @@ REJECTED_ROUND = (None, E.COMPLETE, None, E.REJECT)
 def test_a_rejected_task_lands_its_one_fix_without_a_second_review() -> None:
     fixed = _walk(Cycle(S.READY), *REJECTED_ROUND, None, E.COMPLETE)
     assert (fixed.status, next_action(fixed)) == (S.FIXED, Action.MERGE)
-    assert _walk(fixed, None, E.LANDED).status == S.COMPLETED
+    assert _walk(fixed, None, E.MERGED).status == S.DONE
 
 
 def test_a_sensitive_task_fails_when_the_one_review_of_its_fix_rejects() -> None:
@@ -529,22 +580,22 @@ def test_a_sensitive_task_fails_when_the_one_review_of_its_fix_rejects() -> None
     assert _walk(fixed, None, E.REJECT).status == S.FAILED
 
 
-def test_a_reviewed_container_lands_before_its_one_review_and_completes_on_approval() -> None:
-    landed = _walk(Cycle(S.IMPLEMENTED, container=True), None, E.LANDED)
-    assert (landed.status, next_action(landed)) == (S.LANDED, Action.REVIEW)
-    assert _walk(landed, None, E.APPROVE).status == S.COMPLETED
+def test_a_reviewed_container_is_reviewed_before_its_merge_and_done_once_merged() -> None:
+    approved = _walk(Cycle(S.IMPLEMENTED, container=True), None, E.APPROVE)
+    assert (approved.status, next_action(approved)) == (S.REVIEWED, Action.MERGE)
+    assert _walk(approved, None, E.MERGED).status == S.DONE
 
 
-def test_a_rejected_landed_container_lands_its_fix_and_completes_without_a_second_review() -> None:
-    landed = Cycle(S.IMPLEMENTED, container=True)
-    fixed = _walk(landed, None, E.LANDED, None, E.REJECT, None, E.COMPLETE)
+def test_a_rejected_container_merges_its_fix_without_a_second_review() -> None:
+    fixed = _walk(Cycle(S.IMPLEMENTED, container=True), None, E.REJECT, None, E.COMPLETE)
     assert (fixed.status, next_action(fixed)) == (S.FIXED, Action.MERGE)
-    assert _walk(fixed, None, E.LANDED).status == S.COMPLETED
+    assert _walk(fixed, None, E.MERGED).status == S.DONE
 
 
-def test_a_container_whose_landing_was_fixed_still_owes_its_one_review() -> None:
-    fixed = _walk(Cycle(S.IMPLEMENTED, container=True), None, E.OWN_DEFECT, None, E.COMPLETE)
-    assert _walk(fixed, None, E.LANDED).status == S.LANDED
+def test_a_container_whose_merge_failed_unreviewed_is_reviewed_before_merging_again() -> None:
+    fixed = Cycle(S.FIXED, container=True, outcome=MERGE_FAILED, fix_for=MERGE_FAILED)
+    assert next_action(fixed) == Action.REVIEW
+    assert _walk(fixed, None, E.APPROVE, None, E.MERGED).status == S.DONE
 
 
 def _minors_closed(c: Cycle) -> Cycle:
@@ -554,34 +605,33 @@ def _minors_closed(c: Cycle) -> Cycle:
 def test_a_task_approved_with_minor_findings_lands_then_fixes_them_without_a_review() -> None:
     approved = _walk(Cycle(S.READY, minors=True), None, E.COMPLETE, None, E.APPROVE)
     assert (approved.status, next_action(approved)) == (S.REVIEWED, Action.MERGE)
-    landed = _walk(approved, None, E.LANDED)
+    landed = _walk(approved, None, E.MERGED)
     assert (landed.status, landed.outcome, next_action(landed)) == (S.REVIEWED, APPROVE, Action.FIX)
     fixed = _minors_closed(_walk(landed, None, E.COMPLETE))
     assert (fixed.status, fixed.fix_for, next_action(fixed)) == (S.FIXED, APPROVE, Action.MERGE)
-    assert _walk(fixed, None, E.LANDED).status == S.COMPLETED
+    assert _walk(fixed, None, E.MERGED).status == S.DONE
 
 
 def test_a_sensitive_fix_of_minor_findings_lands_without_a_review() -> None:
     landed = _walk(Cycle(S.READY, minors=True, **SENSITIVE), None, E.COMPLETE, None, E.APPROVE)
-    fixed = _walk(landed, None, E.LANDED, None, E.COMPLETE)
+    fixed = _walk(landed, None, E.MERGED, None, E.COMPLETE)
     assert (fixed.status, next_action(fixed)) == (S.FIXED, Action.MERGE)
 
 
-def test_a_landed_container_approved_with_minor_findings_fixes_them_before_completing() -> None:
-    landed = _walk(Cycle(S.IMPLEMENTED, container=True, minors=True), None, E.LANDED)
-    approved = _walk(landed, None, E.APPROVE)
+def test_a_container_approved_with_minor_findings_fixes_them_before_its_merge() -> None:
+    approved = _walk(Cycle(S.IMPLEMENTED, container=True, minors=True), None, E.APPROVE)
     assert (approved.status, next_action(approved)) == (S.REVIEWED, Action.FIX)
     fixed = _minors_closed(_walk(approved, None, E.COMPLETE))
     assert (fixed.status, next_action(fixed)) == (S.FIXED, Action.MERGE)
-    assert _walk(fixed, None, E.LANDED).status == S.COMPLETED
+    assert _walk(fixed, None, E.MERGED).status == S.DONE
 
 
 def test_minor_findings_with_fix_off_complete_the_node_and_stay_open() -> None:
     approved = _walk(Cycle(S.READY, minors=True, **NO_FIX), None, E.COMPLETE, None, E.APPROVE)
-    landed = _walk(approved, None, E.LANDED)
-    assert (landed.status, landed.minors) == (S.COMPLETED, True)
-    container = _walk(Cycle(S.IMPLEMENTED, container=True, minors=True, **NO_FIX), None, E.LANDED)
-    assert _walk(container, None, E.APPROVE).status == S.COMPLETED
+    landed = _walk(approved, None, E.MERGED)
+    assert (landed.status, landed.minors) == (S.DONE, True)
+    container = _walk(Cycle(S.IMPLEMENTED, container=True, minors=True, **NO_FIX), None, E.APPROVE)
+    assert _walk(container, None, E.MERGED).status == S.DONE
 
 
 def test_a_review_of_a_landing_fix_uses_no_fix_round() -> None:
@@ -667,7 +717,7 @@ def test_defer_and_abandon_accept_every_stable_status_but_completed(status: Stat
 def test_defer_and_abandon_refuse_landed_code() -> None:
     for verb in (defer, abandon):
         with pytest.raises(LifecycleError, match="landed code"):
-            verb(Cycle(S.COMPLETED))
+            verb(Cycle(S.DONE))
 
 
 @pytest.mark.parametrize("status", [S.IMPLEMENTING, S.REVIEWING, S.FIXING, S.MERGING])
@@ -704,15 +754,14 @@ def test_defer_and_abandon_refuse_a_node_already_set_aside_and_say_what_to_do(
             MERGE_FAILED,
             Cycle(S.FIXED, outcome=MERGE_FAILED, fix_for=MERGE_FAILED, review_cycles=2),
         ),
-        (S.LANDED, None, Cycle(S.LANDED, review_cycles=2)),
-        (S.COMPLETED, None, Cycle(S.COMPLETED, review_cycles=2)),
+        (S.DONE, None, Cycle(S.DONE, review_cycles=2)),
     ],
 )
 def test_reset_moves_a_stable_node_and_keeps_its_review_count(
     to: Status, outcome: Outcome | None, after: Cycle
 ) -> None:
     reviewed = to not in (S.IMPLEMENTED, S.REVIEWED)
-    start = Cycle(S.LANDED, outcome=APPROVE, review_cycles=2 if reviewed else 0, step_failures=3)
+    start = Cycle(S.DONE, outcome=APPROVE, review_cycles=2 if reviewed else 0, step_failures=3)
     assert reset(start, to, outcome) == after
 
 
@@ -720,10 +769,10 @@ def test_reset_moves_a_stable_node_and_keeps_its_review_count(
 def test_reset_refuses_to_buy_a_review_on_a_node_that_was_reviewed(to: Status) -> None:
     outcome = REJECT if to == S.REVIEWED else None
     with pytest.raises(LifecycleError, match="another review without a count"):
-        reset(Cycle(S.LANDED, review_cycles=1), to, outcome)
+        reset(Cycle(S.DONE, review_cycles=1), to, outcome)
 
 
-@pytest.mark.parametrize("to", [S.READY, S.IMPLEMENTED, S.COMPLETED])
+@pytest.mark.parametrize("to", [S.READY, S.IMPLEMENTED, S.DONE])
 def test_reset_refuses_to_leave_failed_and_names_reopen(to: Status) -> None:
     with pytest.raises(LifecycleError, match="tm task reopen"):
         reset(Cycle(S.FAILED), to, None)
@@ -733,15 +782,14 @@ def test_reset_refuses_to_leave_failed_and_names_reopen(to: Status) -> None:
     ("cycle", "to", "outcome", "message"),
     [
         (Cycle(S.REVIEWING), S.READY, None, "in a step"),
-        (Cycle(S.COMPLETED), S.MERGING, None, "reset goes to"),
-        (Cycle(S.COMPLETED), S.DEFERRED, None, "reset goes to"),
-        (Cycle(S.COMPLETED), S.REVIEWED, None, "needs --outcome"),
-        (Cycle(S.COMPLETED), S.FIXED, None, "needs --outcome"),
-        (Cycle(S.COMPLETED), S.READY, REJECT, "applies to"),
-        (Cycle(S.COMPLETED), S.LANDED, REJECT, "applies to"),
-        (Cycle(S.COMPLETED), S.FIXED, APPROVE, "never approve"),
-        (Cycle(S.COMPLETED, **NO_FIX), S.FIXED, REJECT, "fix off"),
-        (Cycle(S.COMPLETED, **NO_FIX), S.REVIEWED, MERGE_FAILED, "fix off"),
+        (Cycle(S.DONE), S.MERGING, None, "reset goes to"),
+        (Cycle(S.DONE), S.DEFERRED, None, "reset goes to"),
+        (Cycle(S.DONE), S.REVIEWED, None, "needs --outcome"),
+        (Cycle(S.DONE), S.FIXED, None, "needs --outcome"),
+        (Cycle(S.DONE), S.READY, REJECT, "applies to"),
+        (Cycle(S.DONE), S.FIXED, APPROVE, "never approve"),
+        (Cycle(S.DONE, **NO_FIX), S.FIXED, REJECT, "fix off"),
+        (Cycle(S.DONE, **NO_FIX), S.REVIEWED, MERGE_FAILED, "fix off"),
     ],
 )
 def test_reset_refuses_a_target_the_cycle_cannot_route(

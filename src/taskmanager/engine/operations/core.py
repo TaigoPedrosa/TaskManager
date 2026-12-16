@@ -14,6 +14,7 @@ from taskmanager.core.enums import (
     LedgerCommand,
     NodeKind,
 )
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.models import (
     Lease,
     LedgerEvent,
@@ -31,7 +32,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
-from taskmanager.db.node_repo import NodeRepository, declared_files_of
+from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.chains import TOP, landing_target
@@ -102,9 +103,9 @@ def check_slug(slug: str) -> None:
         )
 
 
-def _land_on(land_on: str | None) -> dict[str, Any]:
-    # land_on lives in frontmatter, where the write's own check reads it and refuses it off a spec.
-    return {} if land_on is None else {"land_on": land_on}
+def _merge_on(merge_on: str | None) -> dict[str, Any]:
+    # merge_on lives in frontmatter, where the write's own check reads it and refuses it off a spec.
+    return {} if merge_on is None else {"merge_on": merge_on}
 
 
 def parse_merge(value: str) -> Merge:
@@ -134,15 +135,15 @@ def child_defaults(
     target gains; a `parentless` node has no parent branch and lands on its target."""
     if parent is None or not parent.review:
         own = child.kind in (NodeKind.TASK, NodeKind.SPEC)
-        lands_on = Merge.SPEC if parentless else Merge.PARENT
+        merges_on = Merge.SPEC if parentless else Merge.PARENT
     else:
-        files = declared_files_of(child, list(verifications))
-        own, lands_on = is_sensitive(child, files, config), Merge.PARENT
+        files = declared_paths(node_keys(child, list(verifications)))
+        own, merges_on = is_sensitive(child, files, config), Merge.PARENT
     return child.model_copy(
         update={
             "review": own if review is None else review,
             "fix": own if fix is None else fix,
-            "merge": lands_on if merge is None else merge,
+            "merge": merges_on if merge is None else merge,
         }
     )
 
@@ -406,7 +407,7 @@ class OperationsCore:
         return (node.branch if node is not None else None) or f"tm/{node_id}"
 
     def landing_branch(self, node_id: str, repo: str | None = None) -> str:
-        """The branch `node_id`'s chain lands on at the top: its spec's `land_on`, else
+        """The branch `node_id`'s chain lands on at the top: its spec's `merge_on`, else
         `repos.<repo>.default_branch` for `repo`, or with none named, for the node's own
         repository: its target_repo, else a container's first repository by name."""
         root, seen = node_id, {node_id}
@@ -414,9 +415,9 @@ class OperationsCore:
             root = parents[0]
             seen.add(root)
         spec = self.node_repo.get_node(root)
-        land_on = spec.frontmatter.get("land_on") if spec is not None else None
-        if land_on:
-            return str(land_on)
+        merge_on = spec.frontmatter.get("merge_on") if spec is not None else None
+        if merge_on:
+            return str(merge_on)
         return self.default_branch(self._own_repo(node_id, repo))
 
     def _own_repo(self, node_id: str, repo: str | None) -> str | None:
@@ -452,7 +453,7 @@ class OperationsCore:
 
     def check_default_branches(self, before: ProjectConfig, after: ProjectConfig) -> None:
         """Refuses moving a repository's default branch from `before` to `after` where the same
-        move through a spec's `land_on` is refused: a branch cut there that would land on the new
+        move through a spec's `merge_on` is refused: a branch cut there that would land on the new
         one from another base (rule 4, read per repository), a check naming `origin/main` moved
         off it (rule 5), or a wait drawn across targets (rule 13)."""
         root, tree = self._project_root(), self.snapshots.build()
@@ -501,7 +502,7 @@ class OperationsCore:
 
     def repos_of(self, node_id: str, repo_order: Sequence[str] = ()) -> list[str]:
         """A task's target repository; a container's, the repositories of its counted
-        descendants in landing order (`land_order`, then `repo_order`, then by name).
+        descendants in landing order (`merge_order`, then `repo_order`, then by name).
 
         Reads the node and its descendants straight from `node_repo` rather than through a built
         `Snapshot`: a single live claim or landing needs one node's repos, never the whole
@@ -517,7 +518,7 @@ class OperationsCore:
             for d in self.counted_descendants(node_id)
             if (child := self.node_repo.get_node(d)) is not None and child.target_repo
         }
-        return ordered_repos(found, node.land_order, repo_order)
+        return ordered_repos(found, node.merge_order, repo_order)
 
     def nothing_to_land(self, container_id: str) -> bool:
         """True when the container's branch changes nothing against its landing target in every

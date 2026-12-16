@@ -18,7 +18,7 @@ def stranded_dependents(ops: Operations, node_id: str) -> list[str]:
         if dependent is None or dependent.kind == NodeKind.DECISION:
             continue
         status = stored_status(dependent)
-        if status != Status.COMPLETED and status not in EXITS:
+        if status != Status.DONE and status not in EXITS:
             stranded.append(dependent_id)
     return stranded
 

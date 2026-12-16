@@ -8,6 +8,7 @@ from taskmanager.core.enums import (
     NodeKind,
     VerificationType,
 )
+from taskmanager.core.lockscope import LockKeyError, declared_keys
 from taskmanager.core.models import (
     NodeVerification,
 )
@@ -26,6 +27,15 @@ from taskmanager.engine.verification import (
 
 
 class VerificationWrites(OperationsCore):
+    @staticmethod
+    def _refuse_unlockable(ver: NodeVerification) -> None:
+        """A path the lock grammar refuses (absolute, `..`) is refused here, before it is stored,
+        so no claim of the node has to."""
+        try:
+            declared_keys({}, [ver])
+        except LockKeyError as exc:
+            raise OperationError(f"{ver.node_id}: {exc}", 400) from None
+
     def add_verification(
         self,
         task_id: str,
@@ -49,6 +59,7 @@ class VerificationWrites(OperationsCore):
             expected_pattern=pattern,
             codegraph_query_json=query_json,
         )
+        self._refuse_unlockable(ver)
         with self._checked({task_id}):
             self.node_repo.add_verification(ver)
             if ver.id is None:
@@ -101,6 +112,7 @@ class VerificationWrites(OperationsCore):
             target_path=target,
             expected_pattern=pattern,
         )
+        self._refuse_unlockable(ver)
         with self._checked({task_id}):
             self.node_repo.add_verification(ver)
             self._ledger(
@@ -208,10 +220,14 @@ class VerificationWrites(OperationsCore):
         return sets
 
     def record_results(
-        self, rows: list[NodeVerification], results: list[VerificationResult]
+        self,
+        rows: list[NodeVerification],
+        results: list[VerificationResult],
+        ran_by: str | None = None,
     ) -> None:
-        """One stored result per row, `results` in `rows`' order, each with the commit it read
-        and whether that commit holds work of its node's own branch."""
+        """One stored result per row, `results` in `rows`' order, each with the commit it read,
+        whether that commit holds work of its node's own branch, and the row's own start and
+        seconds. `ran_by` names who ran them, the actor when none is given."""
         ran_at = datetime.now(tz=UTC)
         own: dict[tuple[str, str | None], bool] = {}
         records = []
@@ -228,7 +244,9 @@ class VerificationWrites(OperationsCore):
                     passed=result.passed,
                     timed_out=result.timed_out,
                     ran_at=ran_at,
-                    ran_by=self.actor,
+                    ran_by=ran_by or self.actor,
+                    started_at=result.started_at,
+                    seconds=result.seconds,
                 )
             )
         self.node_repo.add_verification_results(records)

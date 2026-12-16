@@ -15,7 +15,7 @@ function spGroups(E) {
 
 function spOpen(E) {
   E.meta.specs.forEach((s) => {
-    if (!(s in SP.open)) SP.open[s] = nodeState(E.nodes[s], E) !== 'landed';
+    if (!(s in SP.open)) SP.open[s] = nodeState(E.nodes[s], E) !== 'done';
   });
   return SP.open;
 }
@@ -57,7 +57,7 @@ function spRows(E) {
     if (shown) spKids(n, E).forEach((c) => walk(c, depth + 1, id));
   };
   const specs = E.meta.specs.filter((s) => !fsp.length || fsp.includes(s));
-  const live = (s) => nodeState(E.nodes[s], E) !== 'landed';
+  const live = (s) => nodeState(E.nodes[s], E) !== 'done';
   [...specs.filter(live), ...specs.filter((s) => !live(s))].forEach((s) => walk(s, 0, null));
   return rows;
 }

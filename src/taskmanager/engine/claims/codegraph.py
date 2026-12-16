@@ -156,7 +156,7 @@ def _dependents(worktree: Path, deadline: float, name: str) -> set[str]:
 
 
 def _reaches(
-    worktree: Path, declared: list[str], held: dict[str, str], deadline: float
+    worktree: Path, declared: list[str], held: dict[str, dict[str, str]], deadline: float
 ) -> list[str]:
     lines: list[str] = []
     with ThreadPoolExecutor() as pool:
@@ -173,17 +173,23 @@ def _reaches(
             found = pool.map(partial(_dependents, worktree, deadline), names)
             for name, files in zip(names, found, strict=True):
                 lines += [
-                    f"{name} reaches {f} held by {held[f]}" for f in sorted(files & held.keys())
+                    f"{name} reaches {f} held by {holder} ({key})"
+                    for f in sorted(files & held.keys())
+                    for holder, key in held[f].items()
                 ]
     return lines
 
 
 def codegraph_lines(
-    checkout: Path, worktree: Path, declared: list[str], held: dict[str, str], lock: Path
+    checkout: Path,
+    worktree: Path,
+    declared: list[str],
+    held: dict[str, dict[str, str]],
+    lock: Path,
 ) -> list[str]:
     """What a claim prints after `codegraph: ` for a worktree of `checkout`: nothing when neither
     the CLI nor an index exists, and one `unavailable` line for any failure, never a raise.
-    `declared` and `held` are repository-relative; `held` maps a file to the node holding it;
+    `declared` and `held` are repository-relative; `held` maps a file to each live holder in the claim's domain and the key it holds;
     `lock` serialises the first claim's `init` of `checkout` across processes."""
     if shutil.which("codegraph") is None and not codegraph_index(checkout).is_file():
         return []

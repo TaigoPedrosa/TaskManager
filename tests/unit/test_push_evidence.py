@@ -4,13 +4,11 @@ import pytest
 from lifecycle_estate import (
     add,
     attach_landing,
-    git,
     make_estate,
     on_branch,
-    push_main,
     unsynced,  # noqa: F401
 )
-from support.owned import job_tok, owned_args
+from support.owned import owned_args
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands import job as job_cmd
@@ -18,7 +16,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.status import Action, JobState, Outcome, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -28,27 +26,20 @@ FAILING = Gate(failing_pattern=r"^(FAIL \S+)$", command="exit 1", junit=None, ti
 @pytest.fixture
 def unattributed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Claims, Landing, str, Path]:
+) -> tuple[Claims, MergeJobs, str, Path]:
     repos = {"api": RepoConfig(push=True, gates={"main": FAILING})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     landing = attach_landing(claims, False)
     landing.sleep = lambda seconds: None
-    monkeypatch.setattr(job_cmd, "_landing", lambda root, agent=None: landing)
+    monkeypatch.setattr(job_cmd, "_merge_jobs", lambda root, agent=None: landing)
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
     on_branch(claims.root / "api", "tm/T1", "app.py", "branch\n")
-    push_main(claims.root / "api", "app.py", "main\n")
     job_id = claims.start("T1", "merger", "s1").job
     assert job_id is not None
     assert landing.run(job_id) == JobState.NEEDS_AGENT
-    handed = claims.start("T1", "resolver", "s2")
-    assert handed.action == Action.MERGE and handed.worktree is not None
-    worktree = Path(handed.worktree)
-    (worktree / "app.py").write_text("both\n")
-    git(worktree, "add", "app.py")
-    git(worktree, "commit", "-q", "--no-edit")
-    assert landing.resume(job_id, token=job_tok(landing, job_id)) == JobState.NEEDS_AGENT
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "unattributed"
+    assert job is not None and job.result["reason"] == "unattributed" and job.worktree
+    worktree = Path(job.worktree)
     assert claims.start("T1", "agent", "s3").action == Action.MERGE
     return claims, landing, job_id, worktree
 
@@ -67,7 +58,7 @@ def pushes_on_red(claims: Claims) -> list[dict[str, object]]:
 
 
 def test_an_equal_pair_parks_the_job_on_the_red_target(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -81,7 +72,7 @@ def test_an_equal_pair_parks_the_job_on_the_red_target(
 
 
 def test_an_empty_pair_parks_the_job_on_the_red_target(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -94,7 +85,7 @@ def test_an_empty_pair_parks_the_job_on_the_red_target(
 
 
 def test_a_strict_subset_moves_the_target_and_ledgers_the_push(
-    unattributed: tuple[Claims, Landing, str, Path], tmp_path: Path
+    unattributed: tuple[Claims, MergeJobs, str, Path], tmp_path: Path
 ) -> None:
     claims, _, job_id, _ = unattributed
     tip = tmp_path / "tip.txt"
@@ -113,7 +104,7 @@ def test_a_strict_subset_moves_the_target_and_ledgers_the_push(
 
 
 def test_an_id_only_the_tip_fails_is_the_nodes_own_defect(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -130,7 +121,7 @@ def test_an_id_only_the_tip_fails_is_the_nodes_own_defect(
     "given", [[], ["--tip-failing", "a"], ["--base-failing", "a"]], ids=["none", "tip", "base"]
 )
 def test_push_without_both_sets_is_refused_naming_them(
-    unattributed: tuple[Claims, Landing, str, Path], given: list[str]
+    unattributed: tuple[Claims, MergeJobs, str, Path], given: list[str]
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -143,7 +134,7 @@ def test_push_without_both_sets_is_refused_naming_them(
 
 
 def test_the_sets_without_push_are_refused(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -153,7 +144,7 @@ def test_the_sets_without_push_are_refused(
 
 
 def test_a_set_file_that_cannot_be_read_is_refused(
-    unattributed: tuple[Claims, Landing, str, Path], tmp_path: Path
+    unattributed: tuple[Claims, MergeJobs, str, Path], tmp_path: Path
 ) -> None:
     claims, _, job_id, _ = unattributed
 
@@ -165,7 +156,7 @@ def test_a_set_file_that_cannot_be_read_is_refused(
 
 
 def test_push_answers_an_unattributed_stop_only(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
     job = claims.jobs.get(job_id)
@@ -180,7 +171,7 @@ def test_push_answers_an_unattributed_stop_only(
 
 
 def test_a_red_target_verdict_with_the_gate_gone_is_refused(
-    unattributed: tuple[Claims, Landing, str, Path],
+    unattributed: tuple[Claims, MergeJobs, str, Path],
 ) -> None:
     claims, _, job_id, _ = unattributed
     claims.config.repos["api"].gates.clear()

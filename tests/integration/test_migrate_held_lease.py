@@ -13,14 +13,16 @@ from typing import Any
 
 import pytest
 from click.testing import Result
+from support.closing import closed_with_test
 from support.owned import worked
+from support.schemas import migrated_through_every_step
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.commands.setup import _web_restart_command as web_restart_command
 from taskmanager.cli.common import _claims
 from taskmanager.cli.common import _live_web_record as live_web_record
 from taskmanager.cli.main import main
-from taskmanager.db.schema import STATE_SCHEMA_VERSION
+from taskmanager.db.state_registry import steps
 from taskmanager.engine.archive import archive_path
 
 from .test_investigate_upgrade import downgrade_to_schema_10, ok, rows
@@ -92,12 +94,10 @@ def claimed(tmp_path: Path) -> tuple[Path, str]:
     return root, json.loads(claim.stdout)["token"]
 
 
-def migrated_line(root: Path, found: int = 10) -> str:
-    backup = root / ".taskmanager" / f"state.db.schema{found}.bak"
-    return (
-        f"Migrated state.db from schema {found} to {STATE_SCHEMA_VERSION}; the schema-{found} "
-        f"copy is {backup}"
-    )
+def migrated_line(root: Path, db: str = "state.db") -> str:
+    backup = root / ".taskmanager" / f"{db}.schema10.bak"
+    took = " ".join(f"{db} took the state step {s.name}" for s in steps())
+    return f"Migrated {db} from schema 10; the copy from before is {backup} {took}"
 
 
 def test_a_step_refused_by_the_old_schema_closes_with_its_token_once_tm_db_migrate_keeps_its_lease(
@@ -115,8 +115,8 @@ def test_a_step_refused_by_the_old_schema_closes_with_its_token_once_tm_db_migra
     assert code == 1
     assert refused == (
         "state.db is schema 10; run `tm db migrate`, which copies it to "
-        f"{root / '.taskmanager' / 'state.db.schema10.bak'} and then migrates it to schema "
-        f"{STATE_SCHEMA_VERSION} keeping every lease, then run this command again"
+        f"{root / '.taskmanager' / 'state.db.schema10.bak'} and then applies every state step "
+        "it lacks keeping every lease, then run this command again"
     )
 
     migrated = ok(root, "db", "migrate")
@@ -125,7 +125,7 @@ def test_a_step_refused_by_the_old_schema_closes_with_its_token_once_tm_db_migra
         f"{migrated_line(root)} Kept the lease of {TASK} (agent-a): its step closes with this tm"
     )
     ok(root, "task", "heartbeat", TASK, *owner)
-    worked(_claims(root), TASK)
+    worked(closed_with_test(_claims(root)), TASK)
     ok(root, "verify", "run", TASK, "--ref", f"tm/{TASK}")
     ok(root, "task", "complete", TASK, *owner)
     assert json.loads(ok(root, "task", "get", TASK, "--json").stdout)["status"] == "IMPLEMENTED"
@@ -186,15 +186,13 @@ def test_tm_db_migrate_keeps_every_column_of_a_live_and_a_parked_lease_and_names
 
     migrated = ok(root, "db", "migrate")
 
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)]
-    archive_backup = root / ".taskmanager" / "archive.db.schema10.bak"
+    assert migrated_through_every_step(state_db)
     assert said(migrated) == (
         f"{migrated_line(root)} "
         f"Kept the leases of {TASK} (agent-a), {PARKED} (lander): their steps close with this tm "
         f"tm web (pid {os.getpid()}) may still run the code it started with: "
         f"`tm web stop -C {root}`, then `{web_restart_command('http://desktop:6702', root)}` "
-        f"Migrated archive.db from schema 10 to {STATE_SCHEMA_VERSION}; the schema-10 copy is "
-        f"{archive_backup}"
+        f"{migrated_line(root, 'archive.db')}"
     )
     assert leases(state_db) == ([*columns, "investigate_hash", "claim_ready_at"], before)
     assert rows(state_db, "SELECT investigate_hash FROM leases") == [(None,), (None,)]

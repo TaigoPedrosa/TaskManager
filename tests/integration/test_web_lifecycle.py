@@ -2,10 +2,12 @@
 flags and conditions, verbs instead of a status setter, and job state."""
 
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 
 from taskmanager.core.models import Lease
 from taskmanager.core.status import Action, DecisionStatus, Merge, Status
@@ -25,23 +27,28 @@ Web = tuple[TestClient, Path]
 def stored(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("lifecycle") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    ops = create_container(root).get(Operations)
-    spec = ops.add_spec("S", slug="S1")
-    plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True)
-    a = ops.add_task("a", plan, slug="a", review=True, fix=True, merge=Merge.SPEC)
-    ops.add_task("b", plan, slug="b", depends_on=[a], review=True, fix=True, merge=Merge.SPEC)
+    container = create_container(root)
+    try:
+        ops = container.get(Operations)
+        spec = ops.add_spec("S", slug="S1")
+        plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True)
+        a = ops.add_task("a", plan, slug="a", review=True, fix=True, merge=Merge.SPEC)
+        ops.add_task("b", plan, slug="b", depends_on=[a], review=True, fix=True, merge=Merge.SPEC)
+    finally:
+        container.close()
     return root
 
 
 @pytest.fixture
-def web(stored: Path, tmp_path: Path) -> Web:
+def web(stored: Path, tmp_path: Path) -> Iterator[Web]:
     root = tmp_path / "copy"
     shutil.copytree(stored, root, symlinks=True)
-    return TestClient(create_app(root)), root
+    with TestClient(create_app(root)) as client:
+        yield client, root
 
 
 def repo(root: Path) -> NodeRepository:
-    return NodeRepository(DatabaseManager(root / ".taskmanager"))
+    return NodeRepository(closed_with_test(DatabaseManager(root / ".taskmanager")))
 
 
 def test_nodes_carry_the_stored_status_display_phase_and_flags(web: Web) -> None:
@@ -65,7 +72,7 @@ def test_node_detail_carries_chains_dependencies_conditions_and_jobs(web: Web) -
     client, _root = web
     detail = client.get("/api/nodes/S1-P1-b").json()
     assert (detail["display"], detail["phase"]) == ("BLOCKED_BY_TASK", "QUEUED")
-    assert detail["node"]["landing_chain"] == ["S1-P1-b"]
+    assert detail["node"]["merge_chain"] == ["S1-P1-b"]
     assert detail["node"]["base_chain"] == ["main"]
     assert [(d["id"], d["status"], d["finished"]) for d in detail["dependency_details"]] == [
         ("S1-P1-a", "READY", False)
@@ -77,15 +84,17 @@ def test_detail_lists_conditions_with_their_stage_and_last_result(web: Web) -> N
     client, root = web
     res = client.post(
         "/api/nodes/S1-P1-a/conditions",
-        json={"needs": "staging up", "command": "true", "stage": "landing"},
+        json={"needs": "staging up", "command": "true", "stage": "merge"},
     )
     assert res.status_code == 201
     idx = res.json()["idx"]
     detail = client.get("/api/nodes/S1-P1-a").json()
     assert [(c["needs"], c["stage"], c["last_result"]) for c in detail["conditions"]] == [
-        ("staging up", "landing", None)
+        ("staging up", "merge", None)
     ]
-    create_container(root).get(CacheRepository).put_condition("S1-P1-a", idx, "true", 0)
+    closed_with_test(create_container(root)).get(CacheRepository).put_condition(
+        "S1-P1-a", idx, "true", 0
+    )
     detail = client.get("/api/nodes/S1-P1-a").json()
     assert detail["conditions"][0]["last_result"] == 0
     assert client.delete(f"/api/nodes/S1-P1-a/conditions/{idx}", headers=JSON).status_code == 200
@@ -103,7 +112,7 @@ def test_a_prose_condition_is_refused(web: Web) -> None:
 
 def test_there_is_no_route_that_sets_a_status(web: Web) -> None:
     client, _root = web
-    res = client.post("/api/nodes/S1-P1-a/status", json={"status": "COMPLETED"})
+    res = client.post("/api/nodes/S1-P1-a/status", json={"status": "DONE"})
     assert res.status_code in (404, 405)
     assert repo(web[1]).get_node("S1-P1-a").status == Status.READY  # type: ignore[union-attr]
 
@@ -157,13 +166,13 @@ def test_patch_sets_flags_merge_requires_and_land_order_through_validation(web: 
         "/api/nodes/S1-P1-a", json={"merge": "parent", "fix": False, "requires": ["figma"]}
     )
     assert ok.status_code == 200, ok.text
-    assert client.patch("/api/nodes/S1-P1", json={"land_order": ["api", "web"]}).status_code == 200
+    assert client.patch("/api/nodes/S1-P1", json={"merge_order": ["api", "web"]}).status_code == 200
     refused = client.patch("/api/nodes/S1-P1-b", json={"review": False})
     assert refused.status_code == 400
     node_repo = repo(root)
     a = node_repo.get_node("S1-P1-a")
     assert a is not None and (a.merge.value, a.fix, a.requires) == ("parent", False, ["figma"])
-    assert node_repo.get_node("S1-P1").land_order == ["api", "web"]  # type: ignore[union-attr]
+    assert node_repo.get_node("S1-P1").merge_order == ["api", "web"]  # type: ignore[union-attr]
     assert node_repo.get_node("S1-P1-b").review is True  # type: ignore[union-attr]
 
 
@@ -236,7 +245,7 @@ def test_decision_rows_use_decision_statuses_and_their_detail_lists_the_nodes_th
 
 def test_a_verification_its_node_cannot_run_is_refused_and_writes_nothing(web: Web) -> None:
     client, root = web
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     ops.add_task("c", "S1-P1", slug="c", merge=Merge.PARENT)
     res = client.post(
         "/api/nodes/S1-P1-c/verifications",
@@ -248,7 +257,7 @@ def test_a_verification_its_node_cannot_run_is_refused_and_writes_nothing(web: W
 
 def test_a_node_lists_the_edges_it_inherits_from_its_container_as_not_its_own(web: Web) -> None:
     client, root = web
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     ops.add_plan("Q", "S1", slug="P2")
     ops.add_task("c", "S1-P2", slug="c")
     ops.set_dependencies("S1-P2", ["S1-P1-a"], [])

@@ -6,8 +6,8 @@ import { seeded } from './seeded.mjs';
 
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
 const qa = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})]`;
-const COLS = ['waiting', 'implement', 'review', 'fix', 'merge', 'landed'];
-const NAMES = ['Waiting on you', 'Implement', 'Review', 'Fix', 'Merge', 'Landed'];
+const COLS = ['waiting', 'implement', 'review', 'fix', 'merge', 'done'];
+const NAMES = ['Waiting on you', 'Implement', 'Review', 'Fix', 'Merge', 'Done'];
 
 async function withPage(opts, fn) {
   const page = await openPage(opts);
@@ -40,13 +40,13 @@ test('the full fixture fills every column and Waiting on you holds a decision, a
     assert.deepEqual(await ids(page, 'review'), ['S1-P1-reviewing', 'S2']);
     assert.deepEqual(await ids(page, 'fix'), ['S1-P1-fixing', 'S1-P1-investigating', 'S1-P1-owed']);
     assert.deepEqual((await ids(page, 'merge')).sort(), ['S1-P1-merging', 'S1-P1-queued', 'S1-P3']);
-    assert.ok((await ids(page, 'landed')).includes('S1-P1-landed'));
+    assert.ok((await ids(page, 'done')).includes('S1-P1-landed'));
     assert.equal(await page.eval(`${qa('.col:not([data-col="waiting"]) .card .l1 svg')}.length`), 0);
     assert.equal(await page.eval(`${qa('.col[data-col="waiting"] .card .l1 > .ic')}.length`), waiting.length);
     assert.equal(await text(page, '.col[data-col="waiting"] .colhead .n'), String(waiting.length));
     assert.equal(await text(page, `.card[data-id="S1-P1-held"] .btn`), 'Take back');
     assert.equal(await text(page, `.card[data-id="decision-keep"] .btn`), 'Answer');
-    assert.equal(await text(page, `.card[data-id="S1-P1-failing"] .l3`), 'landing failed');
+    assert.equal(await text(page, `.card[data-id="S1-P1-failing"] .l3`), 'merge failed');
     assert.equal(await text(page, `.card[data-id="S1-P1-landed"] .l3`), 'S1');
   });
 });
@@ -129,7 +129,7 @@ test('opening a Landed card docks the panel, scrolls the board clear of it and a
     await waitFor(() => page.eval(`document.body.classList.contains('docked')`), 'the panel');
     assert.deepEqual(await route(page), { view: 'now', item: 'S1-P1-landed' });
     await waitFor(() => page.eval(`${q('#board')}.scrollLeft > 0`), 'the board to scroll');
-    const m = await page.eval(`(() => { const col = ${q('.col[data-col="landed"]')}.getBoundingClientRect(); const p = ${q('#panel')}.getBoundingClientRect(); const body = ${q('.col[data-col="landed"] .colbody')}.getBoundingClientRect(); const c = ${q('.card[data-id="S1-P1-landed"]')}.getBoundingClientRect(); const s = getComputedStyle(${q('#scrim')}); return { colRight: col.right, colLeft: col.left, panel: p.left, scrim: s.display, bg: s.backgroundColor, inside: c.top >= body.top && c.bottom <= body.bottom, sel: ${q('.card[data-id="S1-P1-landed"]')}.classList.contains('sel') }; })()`);
+    const m = await page.eval(`(() => { const col = ${q('.col[data-col="done"]')}.getBoundingClientRect(); const p = ${q('#panel')}.getBoundingClientRect(); const body = ${q('.col[data-col="done"] .colbody')}.getBoundingClientRect(); const c = ${q('.card[data-id="S1-P1-landed"]')}.getBoundingClientRect(); const s = getComputedStyle(${q('#scrim')}); return { colRight: col.right, colLeft: col.left, panel: p.left, scrim: s.display, bg: s.backgroundColor, inside: c.top >= body.top && c.bottom <= body.bottom, sel: ${q('.card[data-id="S1-P1-landed"]')}.classList.contains('sel') }; })()`);
     assert.ok(m.colRight <= m.panel - 16, `${m.colRight} <= ${m.panel - 16}`);
     assert.ok(m.colLeft >= 32, `${m.colLeft} >= 32`);
     assert.equal(m.scrim, 'block');
@@ -212,9 +212,9 @@ test('the count of a column is hiddenCount over the heights a test sets', () => 
 
 test('Ahead lists waiting tasks by wave, tones a ready chip and shows the open item as selected', async () => {
   await withPage({ variant: 'full' }, async (page) => {
-    // The seeded steps ran one after another, so each ended step takes a wave of its own and the waiting tasks begin 15 waves later than parallel runs would place them.
+    // The seeded steps ran one after another, so each ended step takes a wave of its own and the waiting tasks begin later than parallel runs would place them.
     const rows = await page.eval(`${qa('#ahead .wrow')}.map((r) => [r.querySelector('.wl').textContent.trim(), ${'[...r.querySelectorAll(".chip")]'}.map((c) => c.querySelector('span:not(.ic)').textContent)])`);
-    assert.deepEqual(rows, [['20', ['S1-P1-ready']], ['22', ['S1-P1-blocked', 'S1-P1-overlap']], ['24', ['S1-P1-waiting', 'S1-P2-inherited']], ['26', ['S1-P1', 'S1-P2']], ['27', ['S1']]]);
+    assert.deepEqual(rows, [['19', ['S1-P1-ready']], ['21', ['S1-P1-blocked', 'S1-P1-overlap']], ['23', ['S1-P1-waiting', 'S1-P2-inherited']], ['25', ['S1-P1', 'S1-P2']], ['26', ['S1']]]);
     assert.equal(await text(page, '#ahead .hd .n'), '8');
     const tone = await page.eval(`(() => { const s = getComputedStyle(${q('#ahead .chip[data-id="S1-P1-ready"]')}); return [s.backgroundColor, s.borderColor, s.color]; })()`);
     assert.deepEqual(tone, ['rgb(234, 246, 238)', 'rgb(191, 227, 203)', 'rgb(30, 107, 58)']);
@@ -328,7 +328,7 @@ test('a redraw never scrolls the board back to the opened card', async () => {
   });
 });
 
-test('a landed task older than a day leaves the Landed column', async () => {
+test('a landed task older than a day leaves the Done column', async () => {
   const data = structuredClone(seeded('full'));
   const day = 86400000;
   const now = Date.parse(data.estate.meta.now);
@@ -336,7 +336,7 @@ test('a landed task older than a day leaves the Landed column', async () => {
   run.end = new Date(now - day - 60000).toISOString();
   run.start = new Date(now - day - 120000).toISOString();
   await withOpen(data, async (page) => {
-    assert.ok(!(await ids(page, 'landed')).includes('S1-P1-landed'));
+    assert.ok(!(await ids(page, 'done')).includes('S1-P1-landed'));
   });
 });
 
@@ -378,7 +378,7 @@ test('Landed lists the latest landing first', async () => {
   const merge = data.estate.runs.find((r) => r.node === 'S1-P1-landed' && r.step === 'merge');
   data.estate.runs.push({ ...merge, id: 'h99', node: twin.id, start: new Date(Date.parse(merge.end) + 60000).toISOString(), end: new Date(Date.parse(merge.end) + 120000).toISOString() });
   await withOpen(data, async (page) => {
-    assert.deepEqual(await ids(page, 'landed'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'S2-P-t', 'S1-P1-landed']);
+    assert.deepEqual(await ids(page, 'done'), ['S1-P1-landed-later', 'S1-P3-t', 'S2-P', 'S1-P1-landed']);
   });
 });
 

@@ -26,7 +26,7 @@ codegraph:
 - <symbol> reaches <file> held by <other-id>
 ```
 
-`ready <path>` says your worktree holds its own copy of the index, built from the repository's index (the claim ran `codegraph init -y` on the repository first when it had none). Use `<path>` as `-p`. `<symbol> reaches <file> held by <other-id>` says a symbol in one of your declared files has direct dependents in a file the live lease of `<other-id>` holds, so changing what that symbol takes or returns changes code that node is working on: keep its signature and result as they are, or release the step blocked, naming `<other-id>`. In a sparse worktree (the claim's `sparse` names the repository) `ready <path>` indexes the cone only, so a `reaches` line never lists a dependent outside it. A failure prints `unavailable (<reason>)` instead, and no line ever blocks the claim: run `codegraph status <worktree>`, and `codegraph init -y <worktree>` when it has no index. When the workflow claimed for you, its prompt carries the same lines, each as `codegraph: <line>`, under its `Brief:` line.
+`ready <path>` says your worktree holds its own copy of the index, built from the repository's index (the claim ran `codegraph init -y` on the repository first when it had none). Use `<path>` as `-p`. `<symbol> reaches <file> held by <other-id>` says a symbol in one of your declared files has direct dependents in a file the live lease of `<other-id>` holds in your claim's lock domain, and names the holder's key, so changing what that symbol takes or returns changes code that node is working on: keep its signature and result as they are, or release the step blocked, naming `<other-id>`. In a sparse worktree `ready <path>` indexes the cone only, so a `reaches` line lists no dependent outside it. A failure prints `unavailable (<reason>)` instead, and no line ever blocks the claim: run `codegraph status <worktree>`, and `codegraph init -y <worktree>` when it has no index. A workflow's claim prompt carries the same lines as `codegraph: <line>`.
 
 ## fix
 
@@ -43,5 +43,5 @@ For each symbol the diff changes or removes, run `codegraph impact -p <path> --d
 The index is of `<repo>`'s checkout, which may sit at a commit other than the spec's target: read the code at the target (`git -C <repo> show <target>:<file>`), and run `codegraph sync --quiet <repo>` first, after `codegraph init -y <repo>` when `codegraph status <repo>` reports no index. Then author each task's `declared_files` from it:
 
 - `codegraph explore -p <repo> --max-files 10 "<the change>"` shows where the code the change touches lives.
-- `codegraph impact -p <repo> --depth 2 <symbol>` for each symbol a task changes: a dependent the change forces to change goes in the same task, with its file in that task's `declared_files`.
+- `codegraph impact -p <repo> --depth 2 <symbol>` for each symbol a task changes: a dependent the change forces to change goes in the same task, with its key, not only its file, in that task's `declared_files` or `shared_files`.
 - `codegraph node -p <repo> -f <file> --symbols-only` lists a file's symbols and the files that depend on it.

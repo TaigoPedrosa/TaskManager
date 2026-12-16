@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
@@ -24,14 +25,14 @@ def init(root: Path) -> None:
 
 def seeded(root: Path) -> None:
     init(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     ops.add_plan("P", ops.add_spec("S", slug="S1"), slug="P1")
 
 
 def test_export_writes_a_stored_id_with_path_parts_inside_the_directory(tmp_path: Path) -> None:
     root = tmp_path / "root"
     init(root)
-    repo = create_container(root).get(NodeRepository)
+    repo = closed_with_test(create_container(root)).get(NodeRepository)
     repo.save_node(Node(id="../../escaped", kind=NodeKind.PLAN, title="p"))
     repo.save_node(Node(id="a/b", kind=NodeKind.SPEC, title="s"))
     out = tmp_path / "deep" / "deeper" / "out"
@@ -53,7 +54,9 @@ def test_export_writes_a_stored_id_with_path_parts_inside_the_directory(tmp_path
 def test_export_again_drops_the_files_it_no_longer_emits(tmp_path: Path) -> None:
     root = tmp_path / "root"
     seeded(root)
-    create_container(root).get(BulkImporter).import_dict({"tasks": [{"id": "LONE", "title": "l"}]})
+    closed_with_test(create_container(root)).get(BulkImporter).import_dict(
+        {"tasks": [{"id": "LONE", "title": "l"}]}
+    )
     out = tmp_path / "out"
     assert runner.invoke(app, ["export", str(out), "-C", str(root)]).exit_code == 0
     assert (out / "_tasks.json").is_file()
@@ -97,14 +100,14 @@ def test_restore_refused_partway_leaves_the_estate_empty_and_copies_no_assets(
     res = runner.invoke(app, ["restore", str(out), "-C", str(fresh)])
 
     assert res.exit_code == 1, res.output
-    assert create_container(fresh).get(NodeRepository).list_nodes() == []
+    assert closed_with_test(create_container(fresh)).get(NodeRepository).list_nodes() == []
     assert not (fresh / ".taskmanager" / "assets").exists()
 
 
 def test_restore_into_a_root_whose_config_holds_a_refused_key_is_one_line(tmp_path: Path) -> None:
     source = tmp_path / "source"
     initialised(source, "-y")
-    ops = create_container(source).get(Operations)
+    ops = closed_with_test(create_container(source)).get(Operations)
     ops.add_plan("P", ops.add_spec("S", slug="S1"), slug="P1")
     out = tmp_path / "out"
     assert runner.invoke(app, ["export", str(out), "-C", str(source)]).exit_code == 0

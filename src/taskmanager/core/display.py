@@ -27,7 +27,7 @@ _WAITING = {
 def phase(status: Status) -> Phase:
     if status == Status.READY:
         return Phase.QUEUED
-    if status in EXITS or status in (Status.COMPLETED, Status.FAILED):
+    if status in EXITS or status in (Status.DONE, Status.FAILED):
         return Phase(status.value)
     return Phase.DISPATCHED
 
@@ -36,7 +36,7 @@ def display_status(c: Cycle, f: Facts) -> DisplayStatus:
     """The one status a reader sees; the first matching condition wins."""
     if c.status == Status.FAILED and next_action(c) == Action.INVESTIGATE:
         return DisplayStatus.WAITING_INVESTIGATE
-    if c.status in EXITS or c.status in (Status.COMPLETED, Status.FAILED):
+    if c.status in EXITS or c.status in (Status.DONE, Status.FAILED):
         return DisplayStatus(c.status.value)
     if c.status == Status.MERGING and f.job_needs_agent:
         # An open decision on the landing holds the job's hand-over.
@@ -57,8 +57,6 @@ def display_status(c: Cycle, f: Facts) -> DisplayStatus:
     if c.status == Status.READY:
         started = c.container and f.descendant_started
         return DisplayStatus.IMPLEMENTING if started else DisplayStatus.READY
-    if c.status == Status.LANDED:
-        return DisplayStatus.LANDED
     action = next_action(c)
     assert action is not None, f"{c.status} is stable and not READY, so it has a next step"
     return _WAITING[action]

@@ -1,7 +1,10 @@
 """An estate made by `tm init`, built once per session and copied per test."""
 
 import gc
+import os
 import shutil
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,30 @@ from taskmanager.engine.archive import _ensure_archive
 from taskmanager.engine.claims.start import ClaimsStart
 
 FAILING_PATTERN = r"^(FAIL \S+)$"
+
+
+@contextmanager
+def only_the_tests_own_tools(own: Path) -> Iterator[None]:
+    """tm runs codegraph and claude only once `shutil.which` finds them, so one installed on the
+    machine would make a test slower, and its output, depend on that machine. Inside, either is
+    found only under `own`. A claude is judged by where PATH holds it, not where a link leads,
+    since a test may link the machine's claude into its own bin directory."""
+    which = shutil.which
+
+    def tests_own(cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
+        found = which(cmd, mode, path)
+        if found is None:
+            return found
+        name = os.path.basename(cmd)
+        if name == "codegraph":
+            return found if Path(found).resolve().is_relative_to(own) else None
+        if name == "claude":
+            return found if Path(found).absolute().is_relative_to(own) else None
+        return found
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shutil, "which", tests_own)
+        yield
 
 
 def init_estate(root: Path) -> None:
@@ -33,7 +60,8 @@ def init_estate(root: Path) -> None:
 @pytest.fixture(scope="session")
 def estate_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("estate-template") / "estate"
-    init_estate(root)
+    with only_the_tests_own_tools(tmp_path_factory.getbasetemp().resolve()):
+        init_estate(root)
     # A connection tm left open would checkpoint into the template when it is collected.
     gc.collect()
     checkpoint(root)
@@ -50,10 +78,11 @@ def estate(estate_template: Path, tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def memory_estate(estate: Path) -> DatabaseManager:
+def memory_estate(estate: Path) -> Generator[DatabaseManager]:
     """The code opens each database by file path, so no `:memory:` connection reaches it: the
     manager runs over the copy."""
-    return DatabaseManager(estate / ".taskmanager")
+    with DatabaseManager(estate / ".taskmanager") as manager:
+        yield manager
 
 
 @pytest.fixture(autouse=True)

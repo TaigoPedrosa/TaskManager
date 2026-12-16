@@ -2,6 +2,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Condition, Node
@@ -20,7 +21,7 @@ COMMAND = "test -f ready"
 class Kit:
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.db = DatabaseManager(root / ".taskmanager")
+        self.db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         self.nodes = NodeRepository(self.db)
         self.cache = CacheRepository(self.db)
         self.ledger = LedgerRepository(self.db)
@@ -171,8 +172,11 @@ def test_the_stored_row_is_read_and_replaced_inside_one_immediate_transaction(ki
 def test_a_flip_from_claims_opened_for_a_session_carries_that_session_as_actor(kit: Kit) -> None:
     kit.store(COMMAND, 1)
     kit.set_ready(True)
-    Claims.open(
-        kit.root, ConfigStore(kit.root).project().model_copy(update={"condition_ttl": 0}), "S"
-    ).conditions.unmet("T1", ConditionStage.CLAIM)
+    claims = closed_with_test(
+        Claims.open(
+            kit.root, ConfigStore(kit.root).project().model_copy(update={"condition_ttl": 0}), "S"
+        )
+    )
+    claims.conditions.unmet("T1", ConditionStage.CLAIM)
     flips = [e for e in kit.ledger.list_events("T1") if e.command == "condition met"]
     assert [e.actor_id for e in flips] == ["S"]

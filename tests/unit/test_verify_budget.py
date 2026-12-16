@@ -1,6 +1,8 @@
+import itertools
 import os
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -90,19 +92,36 @@ def test_rows_run_jobs_at_a_time_and_a_spent_budget_kills_the_running_and_skips_
         assert killed.message == f"timed out: verification budget of {BUDGET} s spent"
     assert (fourth.passed, fourth.timed_out) == (False, True)
     assert fourth.message == f"not run: verification budget of {BUDGET} s spent"
+    assert (fourth.started_at, fourth.seconds) == (None, None)
+    for ran in (first, second, third):
+        assert ran.started_at is not None
+        assert ran.seconds is not None
     assert max(int((estate / f"seen.{n}").read_text()) for n in (1, 2, 3)) == 2
     assert not (estate / "seen.4").exists()
 
 
-def test_results_come_back_in_row_order_with_the_seconds_the_clock_read(
-    estate: Path, clock: FakeClock
+def test_results_come_back_in_row_order_with_each_rows_own_start_and_seconds(
+    estate: Path,
 ) -> None:
+    ticks = itertools.count(step=2.5)
+    starts = iter(datetime(2030, 1, 1, 0, 0, n, tzinfo=UTC) for n in range(3))
+
+    class Ticking:
+        def monotonic(self) -> float:
+            return next(ticks)
+
+        def now(self) -> datetime:
+            return next(starts)
+
     rows = [command(f"echo {n}", n) for n in (0, 1, 2)]
 
-    done = VerificationEngine(estate, clock=clock).verify_all(rows, jobs=2)
+    done = VerificationEngine(estate, clock=Ticking()).verify_all(rows, jobs=1)
 
     assert [r.message for r in done] == ["0", "1", "2"]
-    assert [r.seconds for r in done] == [0.0, 0.0, 0.0]
+    assert [r.seconds for r in done] == [2.5, 2.5, 2.5]
+    assert [r.started_at for r in done] == [
+        datetime(2030, 1, 1, 0, 0, n, tzinfo=UTC) for n in range(3)
+    ]
 
 
 def test_two_codegraph_rows_at_one_sha_run_one_after_the_other(

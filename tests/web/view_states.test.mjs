@@ -121,15 +121,16 @@ test('a filter nothing matches shows the empty state in each view that filters',
   });
 });
 
-test('a custom window with no events says so in Stats and Timeline', async () => {
+test('a custom window with no events says so in Timeline and leaves Stats the landing parked now', async () => {
   const now = Date.parse(seeded('full').estate.meta.now);
   const from = now - 3 * 864e5;
   const to = now - 2 * 864e5;
   await withView('stats', 'full', async (page) => {
     await customWindow(page, '[data-st="win"]', from, to);
-    await wait(page, `!!${q('.stempty')}`, 'the empty window');
-    assert.match(await text(page, '.stempty span'), /^No steps from /);
-    assert.equal(await count(page, '.tile'), 0);
+    await wait(page, `${qa('.tile .tv')}.length > 0 && ${q('.tile .tv')}.textContent === '0'`, 'the empty window');
+    assert.equal(await count(page, '.stempty'), 0, 'a landing parked or running now keeps the page');
+    assert.equal(await text(page, '.tile:nth-child(5) .tv'), '0s');
+    assert.deepEqual(await page.eval(`${qa('.chart')}.find((c) => c.querySelector('h3').firstChild.textContent === 'Slowest merges').querySelectorAll('.hb .ic')`.concat('.length')), 2);
   });
   await withView('timeline', 'full', async (page) => {
     await customWindow(page, '[data-act="win"]', from, to);
@@ -139,14 +140,14 @@ test('a custom window with no events says so in Stats and Timeline', async () =>
   });
 });
 
-test('an archived spec renders as landed in Specs, Map and Timeline', async () => {
+test('an archived spec renders as done in Specs, Map and Timeline', async () => {
   const { estate } = seeded('full');
   assert.equal(estate.nodes.OLD.archived, true);
   await withView('specs', 'full', async (page) => {
-    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Landed');
+    assert.equal(await page.eval(`${q('.trow[data-id="OLD"] .ic')}.getAttribute('aria-label')`), 'Done');
   });
   await withView('map', 'full', async (page) => {
-    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-landed'));
+    assert.ok((await page.eval(`${q('.mapcard[data-id="OLD"]')}.className`)).includes('tint-done'));
   });
   await withView('timeline', 'full', async (page) => {
     const labels = await page.eval(`${qa('.lane [data-act="open"]')}.map((b) => b.dataset.id)`);

@@ -48,8 +48,7 @@ def test_enums_values() -> None:
     assert VerificationType.TEST_COMMAND.value == "test_command"
     assert VerificationType.CODEGRAPH_QUERY.value == "codegraph_query"
 
-    assert LockType.WRITE.value == "write"
-    assert LockType.READ.value == "read"
+    assert [m.value for m in LockType] == ["exclusive", "shared"]
 
     assert TransferMode.ALL.value == "all"
     assert TransferMode.NONE.value == "none"
@@ -222,16 +221,20 @@ def test_a_lease_holds_an_investigation_and_never_a_blocked_claim() -> None:
         Lease(task_id="T", agent_id="a", session_id="s", branch_name="b", action="blocked")
 
 
-def test_file_lock() -> None:
-    lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
-    assert lock.file_path == "src/auth/jwt.py"
-    assert lock.task_id == "AUTH-T01"
-    assert lock.lock_type == LockType.WRITE
-    assert lock.lock_type.value == "write"
+def test_a_file_lock_is_the_whole_file_exclusive_unless_it_names_a_scope_and_mode() -> None:
+    lock = FileLock(domain="AUTH", file_path="api:src/auth/jwt.py", task_id="AUTH-T01")
+    assert (lock.domain, lock.scope, lock.lock_type) == ("AUTH", "", LockType.EXCLUSIVE)
+    assert lock.key == "api:src/auth/jwt.py"
 
-    read_lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01", lock_type=LockType.READ)
-    assert read_lock.lock_type == LockType.READ
-    assert read_lock.lock_type.value == "read"
+    shared = FileLock(
+        domain="AUTH",
+        file_path="api:src/auth/jwt.py",
+        scope="::Token",
+        task_id="AUTH-T01",
+        lock_type=LockType.SHARED,
+    )
+    assert shared.key == "api:src/auth/jwt.py::Token"
+    assert shared.lock_type.value == "shared"
 
 
 def test_ledger_event() -> None:
@@ -269,8 +272,8 @@ UNREADABLE_CYCLES = [
         id="resume-at-a-step",
     ),
     pytest.param(
-        {"status": Status.FAILED, "resume_at": Status.COMPLETED},
-        "resume_at COMPLETED",
+        {"status": Status.FAILED, "resume_at": Status.DONE},
+        "resume_at DONE",
         id="resume-at-completed",
     ),
     pytest.param(
@@ -313,7 +316,7 @@ def test_every_readable_cycle_shape_is_accepted() -> None:
         outcome=Outcome.MERGE_FAILED,
         fix_for=Outcome.MERGE_FAILED,
     )
-    for resume in (Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED, Status.LANDED):
+    for resume in (Status.READY, Status.IMPLEMENTED, Status.REVIEWED, Status.FIXED):
         Node(id="T", kind=NodeKind.TASK, title="T", status=Status.FAILED, resume_at=resume)
     Node(
         id="T",

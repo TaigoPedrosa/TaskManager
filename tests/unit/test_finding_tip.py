@@ -16,8 +16,16 @@ from click.testing import Result
 from fastapi.testclient import TestClient
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from lifecycle_estate import add, make_estate
+from support.closing import closed_with_test
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    holds_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import _claims
@@ -25,7 +33,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Finding
 from taskmanager.core.status import Severity, Status
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.engine.claims.findings import _hash_of, filed_tips
 from taskmanager.web.app import create_app
 
@@ -112,7 +120,8 @@ def test_a_finding_keeps_the_tip_it_was_filed_against_and_every_reader_shows_it(
     assert [f["tip"] for f in listed(root)] == [{"core": tip}]
     got = json.loads(ok(root, "task", "get", TASK, "--json").stdout)
     assert [(f["number"], f["tip"]) for f in got["findings"]] == [(1, {"core": tip})]
-    body = TestClient(create_app(root)).get(f"/api/nodes/{TASK}").json()
+    with TestClient(create_app(root)) as client:
+        body = client.get(f"/api/nodes/{TASK}").json()
     assert [f["tip"] for f in body["findings"]] == [{"core": tip}]
 
 
@@ -165,7 +174,7 @@ def test_a_landing_finding_keeps_the_tip_its_branch_stood_at(root: Path) -> None
     step = claim(root, "impl")
     tip = committed(root, Path(step["worktree"]), "a.py")
     ok(root, "task", "complete", TASK)
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     with claims.nodes.transaction():
         node = claims.node(TASK)
         claims.nodes.save_node(
@@ -175,33 +184,27 @@ def test_a_landing_finding_keeps_the_tip_its_branch_stood_at(root: Path) -> None
     claims.landing_failed(TASK, "the gate fails on a.py")
 
     [finding] = listed(root)
-    assert (finding["source"], finding["tip"]) == ("landing", {"core": tip})
+    assert (finding["source"], finding["tip"]) == ("merge", {"core": tip})
 
 
-def test_a_review_of_landed_code_files_its_finding_against_the_target_it_landed_on(
-    tmp_path: Path,
-) -> None:
+def test_a_containers_review_files_its_finding_against_its_own_branch(tmp_path: Path) -> None:
     claims = make_estate(tmp_path)
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.LANDED)
-    add(claims, "P-a", parent="P", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.IMPLEMENTED)
+    add(claims, "P-a", parent="P", review=False, fix=False, status=Status.DONE)
+    api = claims.root / "api"
+    git(api, "branch", "--no-track", "tm/P", claims.target_ref("P", "api"))
     assert claims.start("P", "reviewer", "s1").action == "review"
 
     ok(claims.root, "finding", "add", "P", "--at", "api/a.py:f", "--breaks", "b", "--minor")
 
-    target = git(claims.root / "api", "rev-parse", claims.target_ref("P", "api"))
     [finding] = claims.nodes.get_findings("P")
-    assert finding.tip == {"api": target}
+    assert finding.tip == {"api": git(api, "rev-parse", "tm/P")}
 
 
-def test_a_review_of_landed_code_files_against_the_target_and_a_node_with_no_branch_has_no_tip(
-    root: Path,
-) -> None:
-    claims = _claims(root)
-    git(root / "core", "branch", claims.target_ref(TASK, "core"), "origin/main")
-    target = git(root / "core", "rev-parse", "origin/main")
+def test_a_node_with_no_branch_files_its_finding_against_no_tip(root: Path) -> None:
+    claims = closed_with_test(_claims(root))
 
-    assert filed_tips(claims, TASK, landed=True) == {"core": target}
     assert filed_tips(claims, TASK) is None
 
 
@@ -225,29 +228,29 @@ def test_tm_db_migrate_from_schema_15_keeps_a_live_lease_and_closes_an_untipped_
     step = claim(root, "fix-1")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 15)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 15")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 15 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 15;" in migrated
     assert f"Kept the lease of {TASK} (fix-1)" in migrated
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE name = 'node_findings'"
         with closing(sqlite3.connect(state_db)) as conn:
             assert conn.execute("SELECT * FROM leases").fetchall() == [
                 (*lease, None, lease[6]) for lease in leases
             ]
             assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-            assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+            assert holds_every_step(conn)
     finally:
         fresh.close()
     assert [f["tip"] for f in listed(root)] == [None]

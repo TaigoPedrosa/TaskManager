@@ -130,7 +130,7 @@ class NodeParsing:
                 acceptable_models=pick("acceptable_models", []),
                 frontmatter=frontmatter(),
                 requires=list(pick("requires", [])),
-                land_order=list(pick("land_order", [])),
+                merge_order=list(pick("merge_order", [])),
                 branch=pick("branch", None),
                 outcome=_optional(Outcome, pick("outcome", None)),
                 verdict=pick("verdict", None),
@@ -144,7 +144,7 @@ class NodeParsing:
                 merge_attempts=int(pick("merge_attempts", 0)),
                 step_failures=int(pick("step_failures", 0)),
                 # A stated status says where the node is, as a reset does: on its target only
-                # at LANDED or COMPLETED, unless the document states `on_target` beside it.
+                # at DONE, unless the document states `on_target` beside it.
                 on_target=data.get("on_target", False)
                 if "status" in data
                 else pick("on_target", False),
@@ -159,6 +159,7 @@ class NodeParsing:
                     if "status" in data
                     else pick("fix_disputed", False)
                 ),
+                resync=dict(data.get("resync", {}) if "status" in data else pick("resync", {})),
             )
         except ValidationError as exc:
             reasons = "; ".join(str(e["msg"]).removeprefix("Value error, ") for e in exc.errors())

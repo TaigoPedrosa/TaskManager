@@ -1,10 +1,11 @@
 """A seeded variant is built once however many workers ask for it, and each test copies it."""
 
 import threading
+import time
 from pathlib import Path
 
 import pytest
-from support.seeds import relocate, variant_dir
+from support.seeds import recording, relocate, variant_dir
 
 WAIT = 30
 
@@ -39,6 +40,46 @@ def test_two_workers_asking_for_one_variant_build_it_once(tmp_path: Path) -> Non
     assert builds == ["full"]
     assert len(found) == 2
     assert found[0] == found[1]
+
+
+def test_a_build_records_its_cpu_seconds_and_a_found_variant_keeps_them(tmp_path: Path) -> None:
+    builds: list[str] = []
+
+    def build(variant: str, estate: Path) -> str:
+        builds.append(variant)
+        until = time.process_time() + 0.2
+        while time.process_time() < until:
+            pass
+        return "{}"
+
+    first = variant_dir("full", tmp_path, build)
+    recorded = (first / "cpu_seconds").read_text()
+    second = variant_dir("full", tmp_path, build)
+
+    assert builds == ["full"]
+    assert second == first
+    assert (second / "cpu_seconds").read_text() == recorded
+    assert float(recorded) >= 0.1
+
+
+def test_a_recording_is_made_once_with_its_cpu_seconds_and_a_found_one_keeps_them(
+    tmp_path: Path,
+) -> None:
+    calls: list[str] = []
+
+    def record(script: str, scratch: Path) -> str:
+        calls.append(script)
+        until = time.process_time() + 0.2
+        while time.process_time() < until:
+            pass
+        return "{}"
+
+    first = recording("record_frames.py", tmp_path, record)
+    second = recording("record_frames.py", tmp_path, record)
+
+    assert calls == ["record_frames.py"]
+    assert second == first
+    assert float(first.with_suffix(".cpu_seconds").read_text()) >= 0.1
 
 
 def test_a_build_that_fails_leaves_nothing_and_the_next_asker_builds(tmp_path: Path) -> None:

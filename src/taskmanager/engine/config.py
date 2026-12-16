@@ -3,6 +3,7 @@ import fcntl
 import os
 import re
 import shlex
+import shutil
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,7 +38,7 @@ from taskmanager.engine.sparse import check_directory
 __all__ = ["VERIFY_TIMEOUT"]
 
 DEFAULT_KEY_ENV: Final = "TASKMANAGER_OPENAI_API_KEY"
-# Where a chain lands at the top when neither its spec's `land_on` nor its repository's
+# Where a chain lands at the top when neither its spec's `merge_on` nor its repository's
 # `default_branch` names a branch.
 DEFAULT_BRANCH: Final = "main"
 # The remote a repository fetches from and lands on when `repos.<repo>.remote` is not set.
@@ -185,7 +186,7 @@ GATE_KEYS: Final = (
 # `repos` mapping. The mapping-valued ones, the repository's whole entry included, take YAML.
 _REPO_LEAVES: Final = (
     "default_branch",
-    "after_land",
+    "after_merge",
     *(f"gates.{gate}.{field}" for gate in _GATE_NAMES for field in GATE_KEYS),
 )
 _REPO_MAPPINGS: Final = (
@@ -206,7 +207,7 @@ _VALID: Final = ", ".join(
         "harnesses.<name>.models.<light|standard|strong>",
         "repos.<repo>[.default_branch|.gates[.<main|parent>[."
         + "|.".join(GATE_KEYS)
-        + "]]|.after_land|.unlocked_files|.migrations|.remote|.push|.codegraph|.sparse|.generated]",
+        + "]]|.after_merge|.unlocked_files|.migrations|.remote|.push|.codegraph|.sparse|.generated]",
     )
 )
 
@@ -336,7 +337,7 @@ class RepoConfig(BaseModel):
     # A command run in the landing worktree after a container's push to its spec's target, with
     # {target}, {branch}, {node} and {repo} filled in; its exit never undoes the landing.
     # Left out of the stored file while unset, so no repository carries an empty hook.
-    after_land: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    after_merge: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     gates: dict[Literal["main", "parent"], Gate] = Field(default_factory=dict)
     unlocked_files: list[str] = Field(default_factory=lambda: list(UNLOCKED_FILES))
     migrations: list[str] = Field(default_factory=lambda: list(MIGRATIONS))
@@ -563,7 +564,7 @@ def _repo_key(key: str) -> RepoKey | None:
     if not repo or {
         "gates",
         "default_branch",
-        "after_land",
+        "after_merge",
         "unlocked_files",
         "migrations",
         "remote",
@@ -730,6 +731,21 @@ def _carry_wave_size_over(flat: dict[str, Any]) -> dict[str, Any]:
     return flat
 
 
+def hooks_in_merge_words(document: dict[str, Any]) -> dict[str, Any] | None:
+    """`document` with each repository's `after_land` hook stored as `after_merge`; None when it
+    holds no `after_land`."""
+    repos = document.get("repos")
+    if not isinstance(repos, dict) or not any(
+        isinstance(entry, dict) and "after_land" in entry for entry in repos.values()
+    ):
+        return None
+    renamed = copy.deepcopy(document)
+    for entry in renamed["repos"].values():
+        if isinstance(entry, dict) and "after_land" in entry:
+            entry["after_merge"] = entry.pop("after_land")
+    return renamed
+
+
 class ConfigStore:
     """`<root>/.taskmanager/config.yaml`, holding only the keys that were set."""
 
@@ -755,10 +771,29 @@ class ConfigStore:
     def read(self) -> dict[str, Any]:
         return self.check_stored(self._load())
 
+    def hooks_as_merge(self) -> bool:
+        """Stores each repository's `after_land` hook as `after_merge`, after copying the file to
+        `config.yaml.bak`, and says whether it changed anything. Read and written raw, under the
+        lock, before any read through the model, which refuses the old key."""
+        with self._locked():
+            renamed = hooks_in_merge_words(self._load())
+            if renamed is None:
+                return False
+            shutil.copy2(self.path, self.path.with_name(f"{self.path.name}.bak"))
+            write_document(self.path, renamed)
+            return True
+
+    def read_in_merge_words(self) -> dict[str, Any]:
+        """`read`, with a stored `after_land` hook typed as `after_merge`: the file as a reader
+        inside `tm db migrate` sees it before `hooks_as_merge` writes the rename."""
+        raw = self._load()
+        return self.check_stored(hooks_in_merge_words(raw) or raw)
+
     def check_migrated(self) -> None:
         """Refuses, writing nothing, a stored file that would not read once state migration 12
         rewrote it."""
         loaded = self._load()
+        loaded = hooks_in_merge_words(loaded) or loaded
         self.check_stored(rewrite_stored([], loaded).document or loaded)
 
     @staticmethod
@@ -786,9 +821,11 @@ class ConfigStore:
 
     def claude_ids_as_tiers(self) -> list[str]:
         """Rewrites each Claude id `models.*` holds into its tier and returns the keys that
-        changed; with none, the file is not written."""
+        changed; with none, the file is not written. Read and written raw, so a stored
+        `after_land` stays for `hooks_as_merge` to rename once the state migration commits."""
         with self._locked():
-            flat = self.read()
+            raw = self._load()
+            flat = self.check_stored(hooks_in_merge_words(raw) or raw)
             rewritten = {
                 key: claude_ids_as_tiers(value)
                 if isinstance(value, list)
@@ -798,7 +835,9 @@ class ConfigStore:
             }
             changed = sorted(key for key, value in rewritten.items() if value != flat[key])
             if changed:
-                self._write(flat | rewritten)
+                for key in changed:
+                    raw["models"][key.removeprefix("models.")] = rewritten[key]
+                write_document(self.path, raw)
             return changed
 
     def _drop_removed(self, keys: Iterable[str]) -> None:

@@ -8,6 +8,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, Self
 
+from dishka import Container
+
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import CONTAINERS, NodeKind, RelationType
 from taskmanager.core.lifecycle import Caps, LifecycleError
@@ -37,10 +39,15 @@ from taskmanager.engine.snapshot import SnapshotBuilder, apply_cycle, roll_up_an
 from taskmanager.engine.validation import Refusal, validate
 
 LIVE_JOBS = frozenset({JobState.RUNNING, JobState.NEEDS_AGENT})
+# The reason a merge job ends with when its merge conflicts: the next claim syncs the target into
+# the branch, where the sync's agent resolves it.
+TARGET_MOVED = "target moved"
 
 
 # (source, base, carrier): see ClaimsSync._sync_pairs.
 SyncPair = tuple[str, str, str]
+# (source ref, branch, repository, gate): `gate` runs the repository's `parent` gate on the merge.
+SyncUnit = tuple[str, str, str, bool]
 
 
 _log = logging.getLogger(__name__)
@@ -92,10 +99,10 @@ def require_harness(harness: str, config: ProjectConfig) -> None:
         )
 
 
-class LandingJobs(Protocol):
-    def start_land(self, node_id: str) -> str: ...
+class MergeJobs(Protocol):
+    def start_merge(self, node_id: str) -> str: ...
 
-    def start_sync(self, node_id: str, pairs: list[SyncPair]) -> str: ...
+    def start_sync(self, node_id: str, units: list[SyncUnit]) -> str: ...
 
 
 class _UnmovedBranches:
@@ -144,7 +151,8 @@ class ClaimsCore:
         self.snapshots = snapshots
         self.conditions = conditions
         # Set by the landing engine when it is built: it needs these claims to move nodes.
-        self.landing: LandingJobs | None = None
+        self.landing: MergeJobs | None = None
+        self._container: Container | None = None
         self.caps = Caps(
             fix_rounds_task=config.max_fix_rounds.task,
             fix_rounds_container=config.max_fix_rounds.container,
@@ -165,7 +173,7 @@ class ClaimsCore:
         cfg = config or ConfigStore(root).project()
         jobs = JobRepository(db)
         cache = CacheRepository(db)
-        return cls(
+        claims = cls(
             root,
             cfg,
             ops,
@@ -181,6 +189,14 @@ class ClaimsCore:
                 ops.actor,
             ),
         )
+        claims._container = container
+        return claims
+
+    def close(self) -> None:
+        """Closes the container `open` built, with the database manager it holds."""
+        container, self._container = self._container, None
+        if container is not None:
+            container.close()
 
     def node(self, node_id: str) -> Node:
         found = self.nodes.get_node(node_id)
@@ -294,12 +310,17 @@ class ClaimsCore:
         self.ops.append_entry(node_id, key, text)
 
     def declare(
-        self, node_id: str, paths: list[str], agent: str | None = None, token: str | None = None
+        self,
+        node_id: str,
+        paths: list[str],
+        agent: str | None = None,
+        token: str | None = None,
+        shared: bool = False,
     ) -> list[str]:
-        """Adds `paths` to the files the implement or fix step holding `node_id` declares, locking
-        them; returns every file the node now declares."""
+        """Adds the keys `paths` write to those the implement or fix step holding `node_id`
+        declares, locking them, shared when `shared`; returns every key the node now declares."""
         self._held(node_id, (Status.IMPLEMENTING, Status.FIXING), agent, token)
-        return self.ops.declare_files(node_id, paths)
+        return self.ops.declare_files(node_id, paths, shared)
 
     def known_repos(self) -> list[str]:
         """Every repository the estate names that is cloned under the root."""

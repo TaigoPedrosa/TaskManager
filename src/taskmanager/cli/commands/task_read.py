@@ -22,8 +22,9 @@ from taskmanager.cli.common import (
     _stderr,
     _view,
 )
-from taskmanager.core.enums import NodeKind, RenderView
+from taskmanager.core.enums import CONTAINERS, NodeKind, RenderView
 from taskmanager.core.lifecycle import next_action
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import Lease, Node, backup_of
 from taskmanager.core.status import (
     Action,
@@ -36,8 +37,8 @@ from taskmanager.core.status import (
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine.chains import landing_chain
-from taskmanager.engine.snapshot import SnapshotBuilder, stored_status, waits_on
+from taskmanager.engine.chains import merge_chain
+from taskmanager.engine.snapshot import SnapshotBuilder, knot_cycle, stored_status, waits_on
 from taskmanager.renderers.markdown import MarkdownRenderer
 
 
@@ -48,7 +49,7 @@ def _task_spec_id(node_repo: NodeRepository, task_id: str) -> str | None:
 
 
 def _stage(dep: str, landing: set[str]) -> str:
-    return (ConditionStage.LANDING if dep in landing else ConditionStage.CLAIM).value
+    return (ConditionStage.MERGE if dep in landing else ConditionStage.CLAIM).value
 
 
 def _next_action(container: Container, node: Node) -> str | None:
@@ -62,7 +63,7 @@ def _next_action(container: Container, node: Node) -> str | None:
         return None
     if status == Status.MERGING:
         jobs = container.get(JobRepository).for_node(node.id)
-        waiting = any(j.kind == JobKind.LAND and j.state == JobState.NEEDS_AGENT for j in jobs)
+        waiting = any(j.kind == JobKind.MERGE and j.state == JobState.NEEDS_AGENT for j in jobs)
         return Action.MERGE.value if waiting else None
     action = next_action(container.get(SnapshotBuilder).cycle(node))
     return action.value if action is not None else None
@@ -178,17 +179,19 @@ def task_get(
                 "fix_for": task.fix_for.value if task.fix_for else None,
                 "claimed_from": task.claimed_from.value if task.claimed_from else None,
                 "review_cycles": task.review_cycles,
+                "review_counted": task.review_counted,
                 "merge_attempts": task.merge_attempts,
                 "step_failures": task.step_failures,
                 "investigations": task.investigations,
                 "resume_at": task.resume_at.value if task.resume_at else None,
                 "fix_disputed": task.fix_disputed,
+                "resync": task.resync,
                 "branch": task.branch or f"tm/{task_id}",
                 "backup": backup_of(task, merge.content if merge else ""),
                 "requires": task.requires,
-                "land_order": task.land_order,
-                "landing_chain": [] if is_decision else landing_chain(snapshot, task_id),
-                "lands_on": None if is_decision else snapshot.nodes[task_id].top,
+                "merge_order": task.merge_order,
+                "merge_chain": [] if is_decision else merge_chain(snapshot, task_id),
+                "merges_on": None if is_decision else snapshot.nodes[task_id].top,
                 "depends_on": [
                     ({"id": d, "status": n.status.value} if n else {"id": d})
                     | {"stage": _stage(d, landing)}
@@ -196,11 +199,24 @@ def task_get(
                 ],
                 "blocked_by": [d for d, n in deps.items() if n is None] + waiting,
                 "awaiting_decisions": awaiting,
+                "wait_cycle": knot_cycle(snapshot, task_id),
                 "conditions": [
                     c.model_dump(mode="json", exclude={"node_id"})
                     for c in node_repo.get_conditions(task_id)
                 ],
-                "declared_files": node_repo.declared_files(task_id),
+                "declared_files": task.frontmatter.get("declared_files") or [],
+                "shared_files": task.frontmatter.get("shared_files") or [],
+                "locks": [
+                    {"key": str(k.key), "mode": k.mode.value}
+                    for k in ([] if is_decision else SnapshotBuilder.lock_set(task_id, snapshot))
+                ],
+                "lock_domain": None
+                if is_decision
+                else lock_domain(
+                    snapshot,
+                    task_id,
+                    Action.FIX if task.kind in CONTAINERS else Action.IMPLEMENT,
+                ),
                 "findings": [
                     f.model_dump(mode="json", exclude={"node_id"})
                     for f in node_repo.get_findings(task_id)
@@ -239,16 +255,20 @@ def task_get(
     print(f"[bold]Priority:[/] {task.priority}")
     print(f"[bold]Models:[/] {escape(', '.join(task.acceptable_models))}")
     if deps:
-        named = [f"{d} (landing)" if d in landing else d for d in deps]
+        named = [f"{d} (merge)" if d in landing else d for d in deps]
         print(f"[bold]Depends On:[/] {escape(', '.join(named))}")
     if verifications:
         v_str = ", ".join(f"{v.verification_type.value}:{v.target_path}" for v in verifications)
         print(f"[bold]Verifications:[/] {escape(v_str)}")
+    cycle = knot_cycle(snapshot, task_id)
+    if cycle:
+        print(f"[bold]Wait cycle:[/] {escape(' <- '.join(cycle))}")
 
 
 def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     """The lease with what a claim printed beyond it, so a reader that lost the claim's output
-    can rebuild it: the repositories the step touches, each one's base and remote."""
+    can rebuild it: the repositories the step touches, each one's base and remote, and the
+    merges a review of resolved syncs reads alone."""
     base = lease.model_dump(mode="json", exclude={"task_id"})
     if lease.action is None:
         return base
@@ -256,13 +276,16 @@ def _lease_doc(task_id: str, lease: Lease, path: Path | None) -> dict[str, Any]:
     node = claims.node(task_id)
     action = Action(lease.action)
     repos = claims.step_repos(node, action)
+    ranges = claims.step_ranges(node, action)
+    if ranges:
+        repos = [repo for repo in repos if repo in ranges]
     worktrees = claims.step_worktrees(node, action, repos, lease.worktree_path)
     return {
         **base,
         "repos": repos,
         "worktrees": worktrees,
         "sparse": claims.lease_sparse(node, action, repos, worktrees),
-        "squashes": claims.squashes_of(node, action, repos),
         "bases": {r: claims.target_of(task_id, r) for r in repos},
         "remotes": {r: claims.config.remote(r) for r in repos},
+        **({"ranges": ranges} if ranges else {}),
     }

@@ -5,7 +5,7 @@ description: Use when about to claim, build, review, fix, merge or hand off a ta
 
 # TaskManager
 
-`tm` is a local CLI over a SQLite task graph: it holds the specs, plans and tasks, claims each step of one with a lease and tells you which step it is, cuts the worktree the work happens in, lands the branch on its parent's branch or on the branch its spec targets, and verifies it there. It is the only record of what is planned, claimed, built and finished, and the only thing that writes it.
+`tm` is a local CLI over a SQLite task graph: it holds the specs, plans and tasks, claims each step of one with a lease and tells you which step it is, cuts the worktree the work happens in, merges the branch into its parent's branch or on the branch its spec targets, and verifies it there. It is the only record of what is planned, claimed, built and finished, and the only thing that writes it.
 
 `tm` and this plugin install together, at one version, through `install.sh`: `curl -fsSL https://raw.githubusercontent.com/TaigoPedrosa/TaskManager/main/install.sh | bash`. When `tm` is not on PATH, say so and stop; run nothing in its place.
 
@@ -24,7 +24,7 @@ tm guide <topic>    # the built-in guidance, then this project's addendum
 | a step printed as `action: review` | `tm guide review` |
 | a step printed as `action: fix` | `tm guide fix` |
 | a step printed as `action: investigate` | `tm guide investigate` |
-| a landing or a sync tm stopped for an agent | `tm guide merge` |
+| a merge or a sync tm stopped for an agent | `tm guide merge` |
 | starting a piece of work from a tracker item, a file or the user's words | `/taskmanager:init` |
 | designing a spec `/taskmanager:init` recorded | `/taskmanager:design` |
 | turning an approved design into plans and tasks | `/taskmanager:plan` |

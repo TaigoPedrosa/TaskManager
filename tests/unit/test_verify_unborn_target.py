@@ -30,7 +30,7 @@ def build(root: Path, remote: str | None = "origin") -> Claims:
     )
     add(claims, "S", NodeKind.SPEC)
     add(claims, "T1", parent="S", checks=False)
-    claims.ops.update_node("S", frontmatter_set={"land_on": TARGET})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": TARGET})
     claims.nodes.add_verification(
         NodeVerification(
             node_id="T1", verification_type=VerificationType.FILE_EXISTS, target_path="api/f.py"
@@ -82,7 +82,7 @@ def test_a_target_on_the_remote_is_read_as_itself(estate: Path) -> None:
 @pytest.mark.parametrize("target", [TARGET, "main"], ids=["unborn", "the-default-branch"])
 def test_with_no_remote_a_target_reads_the_local_default_branch(estate: Path, target: str) -> None:
     claims = build(estate, remote=None)
-    claims.ops.update_node("S", frontmatter_set={"land_on": target})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": target})
     commit(lose_remote(claims), "f.py", "x\n", "f")
 
     assert messages(claims) == (True, ["File exists (git ref main in api)", "main"])

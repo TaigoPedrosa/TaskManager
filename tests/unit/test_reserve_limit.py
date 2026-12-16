@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from support.proofs import prove_estate
 from typer.testing import CliRunner
 
@@ -24,7 +25,7 @@ def estate(tmp_path: Path) -> Path:
     ConfigStore(root).set("repos.api.gates.main.failing_pattern", r"^(FAIL \S+)$")
     ConfigStore(root).set("dispatch.wave_size", "5")
     ConfigStore(root).set("dispatch.slots", "5")
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("Limit", slug="L")
     plan = ops.add_plan("Limit", spec, slug="P", review=False, fix=False)
     for name in ("A", "B", "C"):

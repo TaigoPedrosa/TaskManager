@@ -16,12 +16,12 @@ from lifecycle_estate import (
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import GateRun
-from taskmanager.core.status import DecisionStatus, JobState, Merge, Status
+from taskmanager.core.status import DecisionStatus, JobKind, JobState, Merge, Status
 from taskmanager.engine import gates
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing.resume import RESUME_AT
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge.resume import RESUME_AT
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
@@ -57,7 +57,7 @@ def parent_gate(tmp_path: Path, timeout: int = 60) -> Gate:
     )
 
 
-def estate(tmp_path: Path, timeout: int = 60) -> tuple[Claims, Landing, Path]:
+def estate(tmp_path: Path, timeout: int = 60) -> tuple[Claims, MergeJobs, Path]:
     config = ProjectConfig(
         repos={
             "api": RepoConfig(
@@ -68,12 +68,12 @@ def estate(tmp_path: Path, timeout: int = 60) -> tuple[Claims, Landing, Path]:
     claims = make_estate(tmp_path, config=config)
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     return claims, attach_landing(claims), api
 
 
-def synced(claims: Claims, landing: Landing) -> tuple[JobState, dict[str, object]]:
+def synced(claims: Claims, landing: MergeJobs) -> tuple[JobState, dict[str, object]]:
     first = claims.start("X", "implementer", "s1")
     assert first.job is not None
     state = landing.run(first.job)
@@ -161,7 +161,7 @@ def test_a_job_stopped_for_parent_red_resumes_at_the_gate_in_the_same_worktree(
     resumed = landing.resume(handed.job, agent="resolver", token=handed.token)
 
     job = claims.jobs.get(handed.job)
-    assert RESUME_AT["parent red"] == "gate"
+    assert RESUME_AT[JobKind.SYNC]["parent red"] == "gate"
     assert job is not None and job.worktree == stopped.worktree
     assert job.result["resumed_from"]["reason"] == "parent red"
     assert resumed == JobState.NEEDS_AGENT and job.result["reason"] == "parent red"
@@ -198,7 +198,7 @@ def test_a_parent_whose_run_names_no_failing_test_leaves_the_red_to_an_agent(
 
 
 def test_a_parent_run_past_its_timeout_stops_on_the_gate_timeout(tmp_path: Path) -> None:
-    claims, landing, api = estate(tmp_path, timeout=2)
+    claims, landing, api = estate(tmp_path, timeout=1)
     on_branch(api, "tm/P", "fail-old.txt", "x\n")
     push_main(api, "slow.txt", "s\n")
     branch_at(api, "tm/Y")

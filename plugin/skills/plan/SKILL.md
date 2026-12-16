@@ -31,7 +31,7 @@ Read all of it before writing a line:
 - `tm section get <spec-id>`: the `design` section first, then `source` and `context`;
 - `tm render <spec-id> --view full`: the plans and tasks the spec already holds; a second run adds to them and changes them in place (`tm guide plan` §7), never slices from scratch;
 - `tm decision list` and `tm decision get` for every decision the spec raised: an answer is a ruling the plan carries;
-- `tm task get <spec-id> --yaml`: `land_order` names the repos, `lands_on` the branch every node lands on;
+- `tm task get <spec-id> --yaml`: `merge_order` names the repos, `merges_on` the branch every node merges into;
 - `tm guide plan`, in full.
 
 Cite the guide's sections in what follows; never restate a rule from it into a section, where it would drift from the guide.
@@ -71,14 +71,14 @@ tm import --format yaml --file "$doc"
 
 ## 6. Prove
 
-tm holds a task's claim until each of its verifications has failed on a commit without its work, and the spec's first claim until each repository's main gate has run tests on the target (`tm guide plan` §6); `tm wave discover` prints each hold as an `H` line (`unproved: <label> never seen red`, `no verifications`, `no declared_files`, `gate unproved on <repo> <target>`). Clear the holds instead of proving by hand: run each task's verifications against its landing target, and each repository's gate:
+tm holds a task's claim until each of its verifications has failed on a commit without its work, and the spec's first claim until each repository's main gate has run tests on the target (`tm guide plan` §6); `tm wave discover` prints each hold as an `H` line (`unproved: <label> never seen red`, `no verifications`, `no declared_files`, `gate unproved on <repo> <target>`). Clear the holds instead of proving by hand: run each task's verifications against its merge target, and each repository's gate:
 
 ```
 tm verify run <task-id>
 tm gate run <repo> --spec <spec-id>
 ```
 
-With no `--ref`, this reads the branch `tm task get <task-id> --yaml` prints as `lands_on`: the local branch, or `<remote>/<branch>` after a fetch where `repos.<repo>.push` is on. A `lands_on` branch tm has not created yet (it creates it on the first claim) reads as the repository's default branch, so a verification fails for its missing deliverable and not for a missing ref; `--ref <ref>` reads any other ref.
+With no `--ref`, this reads the branch `tm task get <task-id> --yaml` prints as `merges_on`: the local branch, or `<remote>/<branch>` after a fetch where `repos.<repo>.push` is on. A `merges_on` branch tm has not created yet (it creates it on the first claim) reads as the repository's default branch, so a verification fails for its missing deliverable and not for a missing ref; `--ref <ref>` reads any other ref.
 
 Each run must exit 1 with every verification `FAILED` for want of the deliverable, and none failing for another reason (a typo in a path, a command that cannot run). A verification that passes on the target proves nothing and stays held: rewrite it so it checks this task's own deliverable, put it back with `tm verify remove` and `tm verify add` (or fix the document and re-import while nothing is claimed), and run it again. `No verifications to run.` is a miss from step 4: add one.
 
@@ -105,11 +105,11 @@ It must offer the first task or tasks. When it offers nothing, read what it prin
 
 Report, in this order:
 
-- the spec id and its landing branch;
-- each plan with its landing shape, and its tasks with their `depends_on`;
+- the spec id and its target branch;
+- each plan with its merge shape, and its tasks with their `depends_on`;
 - each task's verification and the `tm verify run` result that proved it fails;
 - what the design leaves for later, each as its own node with the `depends_on` it waits on;
-- the graph's depth and the tasks ready at each level, as `tm import` prints them, with the waits discovery imposes beyond `depends_on` (a shared path, a migration turn); a chain that no shared file or call explains is a defect, fixed before hand-off;
+- the graph's depth and the tasks ready at each level, as `tm import` prints them, with the waits discovery imposes beyond `depends_on` (a conflicting key, a migration turn); a chain that no conflicting same-domain key or call explains is a defect, fixed before hand-off;
 - the next stage: dispatch, with `tm wave discover` naming what starts first.
 
 Never write the plan as a markdown file in the repo, and never export the estate into the repo to keep one: the spec and its nodes are the plan.

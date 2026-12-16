@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 import types
 import warnings
 from collections.abc import Callable, Iterator
@@ -22,17 +23,28 @@ import pytest
 import yaml
 from click.testing import Result
 from integration.flow_estate import copied, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.polls import short_polls
+from support.schemas import (
+    NEWER_STEP,
+    TAKE_NEWER_STEP,
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    migrated_through_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import _claims
 from taskmanager.cli.main import app
 from taskmanager.core.models import Job
 from taskmanager.core.status import Action, JobKind, JobState
+from taskmanager.db import connection, state_registry
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
 from taskmanager.di.container import create_container
 from taskmanager.engine import command as command_module
 from taskmanager.engine.claims import core as claims_core
@@ -111,15 +123,17 @@ def state(root: Path, sql: str, *params: object) -> list[Any]:
 
 
 def job_of(root: Path, job_id: str) -> Job:
-    job = create_container(root).get(JobRepository).get(job_id)
+    job = closed_with_test(create_container(root)).get(JobRepository).get(job_id)
     assert job is not None, job_id
     return job
 
 
 def status(root: Path, job_id: str, wait: int = 0) -> dict[str, Any]:
-    doc: dict[str, Any] = yaml.safe_load(
-        ok(root, "job", "status", job_id, "--wait", str(wait)).stdout
-    )
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        doc: dict[str, Any] = yaml.safe_load(
+            ok(root, "job", "status", job_id, "--wait", str(wait)).stdout
+        )
     return doc
 
 
@@ -171,8 +185,44 @@ def running(monkeypatch: pytest.MonkeyPatch, *beats: Any) -> Command:
     return command
 
 
-def run(root: Path, job_id: str, token: str) -> JobState:
-    return CommandJobs(root, _claims(root)).run(job_id, token)
+def run(
+    root: Path, job_id: str, token: str, sleep: Callable[[float], None] = lambda _seconds: None
+) -> JobState:
+    return CommandJobs(root, closed_with_test(_claims(root)), sleep=sleep).run(job_id, token)
+
+
+class Holder:
+    """A second connection that holds the write lock of the estate's state database."""
+
+    def __init__(self, root: Path) -> None:
+        self.conn = sqlite3.connect(root / ".taskmanager" / "state.db", isolation_level=None)
+        self.held = False
+
+    def take(self) -> None:
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.held = True
+
+    def release(self) -> None:
+        if self.held:
+            self.conn.execute("ROLLBACK")
+            self.held = False
+
+    def lapse_lease(self) -> None:
+        old = (datetime.now(tz=UTC) - timedelta(days=1)).isoformat()
+        self.conn.execute("UPDATE leases SET last_heartbeat = ?", (old,))
+        self.conn.execute("COMMIT")
+        self.conn.execute("BEGIN IMMEDIATE")
+
+
+@pytest.fixture
+def holder(root: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Holder]:
+    ConfigStore(root).set("db.busy_timeout", "0")
+    monkeypatch.setattr(connection, "PATIENT_TRY", 0)
+    monkeypatch.setattr(connection, "_STOP", threading.Event())
+    held = Holder(root)
+    yield held
+    held.release()
+    held.conn.close()
 
 
 def aged(root: Path) -> str:
@@ -319,23 +369,29 @@ def test_a_runner_whose_estate_moved_to_a_newer_schema_stops_the_command(
     root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    newer = f"PRAGMA user_version = {STATE_SCHEMA_VERSION + 1}"
+    newer = TAKE_NEWER_STEP
     command = running(monkeypatch, lambda: state(root, newer))
 
     assert run(root, job_id, step["token"]) == JobState.EXPIRED
 
     assert command.terminated
-    state(root, f"PRAGMA user_version = {STATE_SCHEMA_VERSION}")
+    state(root, f"DELETE FROM state_steps_applied WHERE name = '{NEWER_STEP}'")
     assert job_of(root, job_id).state == JobState.RUNNING, "a newer tm's sweep ends it"
 
 
 @pytest.mark.usefixtures("unlaunched")
+@pytest.mark.parametrize("case", ["raised", "held"])
 def test_a_beat_that_meets_a_locked_database_is_missed_and_the_command_goes_on(
-    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    root: Path,
+    step: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    holder: Holder,
+    case: str,
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
     get_lease = RuntimeRepository.get_lease
     locked = [True]
+    slept: list[float] = []
 
     def get_lease_once_locked(self: RuntimeRepository, node_id: str) -> object:
         if locked:
@@ -344,12 +400,82 @@ def test_a_beat_that_meets_a_locked_database_is_missed_and_the_command_goes_on(
         return get_lease(self, node_id)
 
     def lock() -> None:
-        monkeypatch.setattr(RuntimeRepository, "get_lease", get_lease_once_locked)
+        if case == "raised":
+            monkeypatch.setattr(RuntimeRepository, "get_lease", get_lease_once_locked)
+        else:
+            holder.take()
 
-    command = running(monkeypatch, lock, 0)
+    beats = [lock, 0] if case == "raised" else [lock, holder.release, 0]
+    command = running(monkeypatch, *beats)
 
-    assert run(root, job_id, step["token"]) == JobState.SUCCEEDED
-    assert not command.terminated and not locked
+    assert run(root, job_id, step["token"], slept.append) == JobState.SUCCEEDED
+    assert not command.terminated
+    assert (not locked) if case == "raised" else (not slept)
+
+
+@pytest.mark.usefixtures("unlaunched")
+def test_a_command_end_that_finds_the_write_lock_held_is_recorded_once_it_frees(
+    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    job_id = detached(root, step["token"], "make", "test")
+    command = running(monkeypatch, holder.take, 0)
+
+    def free(_seconds: float) -> None:
+        holder.release()
+
+    assert run(root, job_id, step["token"], free) == JobState.SUCCEEDED
+
+    job = job_of(root, job_id)
+    assert (job.state, job.result["exit_code"]) == (JobState.SUCCEEDED, 0)
+    assert not command.terminated
+
+
+@pytest.mark.usefixtures("unlaunched")
+def test_a_command_end_whose_lease_lapses_while_it_waits_writes_nothing(
+    root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch, holder: Holder
+) -> None:
+    job_id = detached(root, step["token"], "make", "test")
+    running(monkeypatch, holder.take, 3)
+
+    assert run(root, job_id, step["token"], lambda _seconds: holder.lapse_lease()) == (
+        JobState.FAILED
+    )
+
+    holder.release()
+    job = job_of(root, job_id)
+    assert job.state == JobState.RUNNING
+    assert "exit_code" not in job.result
+
+
+def test_the_runner_module_turns_sigterm_into_an_exit_that_stops_every_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[object] = []
+
+    def stub(self: CommandJobs, _job_id: str, _token: str) -> JobState:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return JobState.SUCCEEDED
+
+    stopped = threading.Event()
+    monkeypatch.setattr(connection, "_STOP", stopped)
+    monkeypatch.setattr(CommandJobs, "run", stub)
+    monkeypatch.setattr(
+        command_module.Claims,
+        "open",
+        lambda _root: types.SimpleNamespace(jobs=None, close=lambda: None),
+    )
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        command_module.main(["run", "job-1", "--root", str(tmp_path)])
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    handler = seen[0]
+    assert callable(handler)
+    with pytest.raises(SystemExit) as exited:
+        handler(signal.SIGTERM, None)
+    assert exited.value.code == 128 + signal.SIGTERM
+    assert stopped.is_set()
 
 
 @pytest.mark.usefixtures("unlaunched")
@@ -427,7 +553,7 @@ def test_the_steps_end_expires_its_command_job_and_stops_its_runner(
     root: Path, step: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    container = create_container(root)
+    container = closed_with_test(create_container(root))
     runtime, jobs = container.get(RuntimeRepository), container.get(JobRepository)
     assert node_busy(runtime, jobs, TASK)
     stopped: list[Job] = []
@@ -445,7 +571,7 @@ def test_a_running_command_job_counts_as_its_step_and_never_holds_discovery(
     root: Path, step: dict[str, Any]
 ) -> None:
     job_id = detached(root, step["token"], "make", "test")
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     node = claims.node(TASK)
     snap = claims.snapshots.build()
 
@@ -470,7 +596,7 @@ def test_a_sweep_fails_a_command_job_whose_runner_died_and_keeps_the_step(
     dead.wait(timeout=BOUND_MS / 1000)
     state(root, "UPDATE jobs SET pid = ?", dead.pid)
 
-    _claims(root).sweep()
+    closed_with_test(_claims(root)).sweep()
 
     job = job_of(root, job_id)
     assert (job.state, job.result["error"]) == (
@@ -587,11 +713,11 @@ def test_tm_db_migrate_waits_on_a_running_command_job(
         job = job_of(root, job_id)
         assert job.pid is not None
         with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as db:
+            pre_registry(db, 17)
             before_schema_21(db)
             before_schema_20(db)
             before_schema_19(db)
             before_schema_18(db)
-            db.execute("PRAGMA user_version = 17")
             db.commit()
 
         refused = tm(root, "db", "migrate")
@@ -606,7 +732,7 @@ def test_tm_db_migrate_waits_on_a_running_command_job(
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 17 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 17;" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
 
 
@@ -635,6 +761,7 @@ CREATE INDEX idx_jobs_node ON jobs(node_id);
 def at_schema_16(state_db: Path) -> None:
     """`state_db` as schema 16 wrote it, holding two landing jobs out of id order."""
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 16)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -645,7 +772,6 @@ def at_schema_16(state_db: Path) -> None:
             + "INSERT INTO jobs (id, kind, node_id, repo, target, state, heartbeat) VALUES "
             + f"('land-b', 'land', '{TASK}', 'core', 'main', 'succeeded', '2026-12-01'), "
             + f"('land-a', 'sync', '{TASK}', 'core', 'main', 'expired', '2026-12-02');\n"
-            + "PRAGMA user_version = 16;\n"
         )
 
 
@@ -660,14 +786,17 @@ def test_tm_db_migrate_from_schema_16_keeps_every_lease_and_job_and_takes_comman
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 16 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 16;" in migrated
     assert f"Kept the lease of {TASK} ({AGENT})" in migrated
-    assert state(root, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert migrated_through_every_step(root / ".taskmanager" / "state.db")
     assert state(root, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
-    assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == jobs
+    assert state(root, "SELECT rowid, * FROM jobs ORDER BY rowid") == [
+        (*job[:2], "merge" if job[2] == "land" else job[2], *job[3:], None, None, "[]")
+        for job in jobs
+    ]
     schema = "SELECT name, sql FROM sqlite_master WHERE tbl_name = 'jobs' ORDER BY name"
     with closing(sqlite3.connect(":memory:")) as fresh:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         assert state(root, schema) == fresh.execute(schema).fetchall()
     job_id = detached(root, step["token"], "make", "test")
     assert job_of(root, job_id).kind == JobKind.COMMAND

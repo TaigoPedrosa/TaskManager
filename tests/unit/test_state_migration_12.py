@@ -8,17 +8,25 @@ from pathlib import Path
 
 import pytest
 import yaml
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.closing import closed_with_test
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    migrated_through_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.models import Node, NodeRelation, NodeVerification
 from taskmanager.core.status import Status
-from taskmanager.db import connection, strip
+from taskmanager.db import strip
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import STATE_MIGRATIONS
 from taskmanager.db.strip import LIMIT_CAP, rewrite_stored, strip_command, strip_rows
 from taskmanager.engine import config as config_module
 from taskmanager.engine.archive import archive_path, archive_spec
@@ -324,7 +332,7 @@ def test_migrate_strips_rows_and_gate_commands_clamps_limits_and_sets_the_wrappe
     assert yaml.safe_load(config.read_text()) == MIGRATED_CONFIG
     assert ConfigStore(tmp_path).project().run_wrapper == WRAPPER
     assert rows(state_db, "SELECT * FROM leases") == [(*LEASE, None, LEASE[6])]
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert migrated_through_every_step(state_db)
     backup = DatabaseManager(tmp_path / ".taskmanager").state_backup(11)
     assert rows(backup, COMMANDS)[0] == ("T", "unit", WRAPPED)
     changed = [
@@ -407,7 +415,14 @@ def test_each_migration_run_holds_only_the_row_timeouts_it_took_out(tmp_path: Pa
     schema_11_estate(tmp_path)
     db = DatabaseManager(tmp_path / ".taskmanager")
 
-    first = (db.migrate_state(), db.row_timeouts)
+    config = ConfigStore(tmp_path)
+    # The named steps read the config, so the stored one is migrated first, as `tm db migrate` does.
+    first = (
+        db.migrate_state(
+            before_commit=lambda _: config.migrate_stored(db.wrappers, db.row_timeouts)
+        ),
+        db.row_timeouts,
+    )
     second = (db.migrate_state(), db.row_timeouts)
     db.close()
 
@@ -428,8 +443,7 @@ def test_a_step_after_the_strip_that_fails_leaves_config_yaml_as_it_was(
     def failing(conn: sqlite3.Connection) -> None:
         raise RuntimeError("the next schema failed")
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", STATE_SCHEMA_VERSION + 1)
-    monkeypatch.setitem(STATE_MIGRATIONS, STATE_SCHEMA_VERSION + 1, failing)
+    monkeypatch.setitem(STATE_MIGRATIONS, 13, failing)
     done = runner.invoke(app, ["db", "migrate", "-C", str(tmp_path)])
 
     assert isinstance(done.exception, RuntimeError)
@@ -493,7 +507,7 @@ def archived_template(estate_template: Path, tmp_path_factory: pytest.TempPathFa
     shutil.copytree(estate_template, root, symlinks=True)
     nodes = NodeRepository(DatabaseManager(root / ".taskmanager"))
     for node_id, kind in (("S", NodeKind.SPEC), ("S-T", NodeKind.TASK)):
-        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
+        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.DONE))
     nodes.add_relation(
         NodeRelation(source_id="S", target_id="S-T", relation_type=RelationType.CONTAINS)
     )
@@ -518,12 +532,12 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
     conn.execute("ALTER TABLE nodes DROP COLUMN fix_disputed")
     conn.execute("ALTER TABLE node_relations DROP COLUMN stage")
     conn.execute("ALTER TABLE external_relations DROP COLUMN stage")
+    pre_registry(conn, 11)
     before_schema_21(conn)
     before_schema_20(conn)
     before_schema_19(conn)
     before_schema_18(conn)
     conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-    conn.execute("PRAGMA user_version = 11")
     conn.commit()
     conn.close()
     config = ConfigStore(archived).document()
@@ -540,7 +554,7 @@ def test_an_archived_row_is_stripped_by_the_archive_pass_and_comes_back_stripped
 def test_restore_rewrites_an_exports_rows_and_config_as_the_migration_does(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     wrapped_row(nodes, "T")
     export = tmp_path / "export"
@@ -562,7 +576,7 @@ def test_restore_rewrites_an_exports_rows_and_config_as_the_migration_does(
 def test_restore_of_an_export_with_no_config_keeps_its_archives_wrapper_in_the_estates_config(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     nodes.add_verification(
         NodeVerification(
@@ -600,7 +614,10 @@ def timed_row(nodes: NodeRepository, command: str) -> None:
 def test_restore_of_an_export_without_config_sets_the_limit_from_its_rows(
     archived: Path, tmp_path: Path
 ) -> None:
-    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 90 {PLAIN}")
+    timed_row(
+        NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager"))),
+        f"timeout 90 {PLAIN}",
+    )
     export = tmp_path / "export"
     tm("export", str(export), "-C", str(archived))
     (export / "_config.json").unlink()
@@ -617,7 +634,10 @@ def test_restore_of_an_export_without_config_sets_the_limit_from_its_rows(
 def test_restore_of_an_export_with_config_names_each_row_above_the_limit_once(
     archived: Path, tmp_path: Path
 ) -> None:
-    timed_row(NodeRepository(DatabaseManager(archived / ".taskmanager")), f"timeout 500 {PLAIN}")
+    timed_row(
+        NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager"))),
+        f"timeout 500 {PLAIN}",
+    )
     export = tmp_path / "export"
     tm("export", str(export), "-C", str(archived))
     (export / "_config.json").write_text(json.dumps({"verify_budget": 200}))
@@ -665,7 +685,7 @@ def test_a_row_above_the_limit_is_named_by_the_label_state_db_holds_once_strippe
 def test_restore_names_a_row_above_the_limit_by_the_label_it_restores(
     archived: Path, tmp_path: Path
 ) -> None:
-    nodes = NodeRepository(DatabaseManager(archived / ".taskmanager"))
+    nodes = NodeRepository(closed_with_test(DatabaseManager(archived / ".taskmanager")))
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T"))
     nodes.add_verification(
         NodeVerification(

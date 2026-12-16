@@ -33,7 +33,7 @@ def tree(tmp_path: Path) -> Claims:
 
 
 def supersede(claims: Claims, node_id: str) -> None:
-    add(claims, "S2", NodeKind.SPEC, status=Status.COMPLETED)
+    add(claims, "S2", NodeKind.SPEC, status=Status.DONE)
     claims.ops.supersede(node_id, "S2")
 
 

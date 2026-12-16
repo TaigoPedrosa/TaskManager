@@ -46,10 +46,10 @@ from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigStore, project_name
 from taskmanager.engine.decisions import read_decision
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder, stored_status
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import ColdStores, Stores, archive_stores
 from taskmanager.web.bodies import BodyRepos, attachments_with_size, build_bodies
 from taskmanager.web.estate import EstateError, build_estate
 from taskmanager.web.events import EventType, Window, event_view, events_in, read_events
@@ -70,10 +70,10 @@ class SpecCreate(BaseModel):
     priority: int = 50
     review: bool = True
     fix: bool = True
-    land_on: str | None = None
+    merge_on: str | None = None
 
 
-# `land_on` is written as given and refused by the write's own check, which allows it on a spec
+# `merge_on` is written as given and refused by the write's own check, which allows it on a spec
 # only, so a plan or a non-spec update naming it gets that rule's message, not a silent drop.
 # `merge` is a plain string in every body below, so a refused value reaches `parse_merge` and its
 # message rather than a schema error.
@@ -86,7 +86,7 @@ class PlanCreate(BaseModel):
     review: bool | None = None
     fix: bool | None = None
     merge: str | None = None
-    land_on: str | None = None
+    merge_on: str | None = None
 
 
 class TaskCreate(BaseModel):
@@ -115,8 +115,8 @@ class NodeUpdate(BaseModel):
     fix: bool | None = None
     merge: str | None = None
     requires: list[str] | None = None
-    land_order: list[str] | None = None
-    land_on: str | None = None
+    merge_order: list[str] | None = None
+    merge_on: str | None = None
 
 
 class NoteRequest(BaseModel):
@@ -415,7 +415,7 @@ def _decision_item(node: Node, node_repo: NodeRepository, assets_dir: Path) -> d
 
 
 # The tasks a decision cannot be made to block: finished, or set aside for good.
-_NOT_ADDABLE = frozenset({Status.COMPLETED, Status.ABANDONED, Status.SUPERSEDED})
+_NOT_ADDABLE = frozenset({Status.DONE, Status.ABANDONED, Status.SUPERSEDED})
 
 
 def _sigterm_self() -> None:
@@ -440,7 +440,7 @@ def create_app(
     operations = container.get(Operations).with_actor("web")
     snapshots = container.get(SnapshotBuilder)
     # A verb or a lease release may start or stop a landing, so the claims carry the engine.
-    claims = Landing.open(project_root).claims
+    claims = MergeJobs.open(project_root).claims
 
     def claims_as(actor: str) -> Claims:
         scoped = copy.copy(claims)
@@ -479,16 +479,22 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-        await live_hub.refresh()
-        watcher_task = asyncio.create_task(live_loop())
+        live_hub.open()
         try:
-            yield
-        finally:
-            watcher_task.cancel()
+            await live_hub.refresh()
+            watcher_task = asyncio.create_task(live_loop())
             try:
-                await watcher_task
-            except asyncio.CancelledError:
-                pass
+                yield
+            finally:
+                watcher_task.cancel()
+                try:
+                    await watcher_task
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            live_hub.close()
+            claims.close()
+            container.close()
 
     # No /docs or /redoc: both pages load unpinned scripts from a CDN into this origin.
     app = FastAPI(title="TaskManager Visualizer", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -504,8 +510,16 @@ def create_app(
         """One snapshot per request, so every display in one response reads the same tree."""
         return DisplayView(snapshots, cache, _condition_ttl())
 
-    def cold_stores() -> Stores:
-        return archive_stores(project_root, cache, _condition_ttl(), assets_dir)
+    def cold_stores() -> Iterator[ColdStores]:
+        """The archive's stores of one request, opened on first use and closed once it is
+        answered."""
+        cold = ColdStores(lambda: archive_stores(project_root, cache, _condition_ttl(), assets_dir))
+        try:
+            yield cold
+        finally:
+            cold.close()
+
+    Cold = Annotated[ColdStores, Depends(cold_stores)]
 
     def _body_repos() -> BodyRepos:
         return BodyRepos(
@@ -529,14 +543,15 @@ def create_app(
         return at if at.tzinfo else at.replace(tzinfo=UTC)
 
     @app.get("/api/estate")
-    def get_estate() -> dict[str, Any]:
+    def get_estate(cold: Cold) -> dict[str, Any]:
         try:
-            return build_estate(hot_stores(), cold_stores(), datetime.now(tz=UTC))
+            return build_estate(hot_stores(), cold(), datetime.now(tz=UTC))
         except EstateError as exc:
             raise HTTPException(500, str(exc)) from exc
 
     @app.get("/api/events")
     def get_events(
+        cold: Cold,
         id: str | None = None,
         from_: Annotated[str | None, Query(alias="from")] = None,
         to: str | None = None,
@@ -546,7 +561,7 @@ def create_app(
         specs: str | None = None,
     ) -> dict[str, Any]:
         if id is not None:
-            source = read_events(hot_stores(), cold_stores())
+            source = read_events(hot_stores(), cold())
             row = next((r for r in source.rows if r.id == id), None)
             if row is None:
                 raise HTTPException(404, "Event not found")
@@ -563,7 +578,7 @@ def create_app(
             kinds,
             frozenset(t for t in specs.split(",") if t) if specs else frozenset(),
         )
-        return events_in(window, hot_stores(), cold_stores())
+        return events_in(window, hot_stores(), cold())
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -581,9 +596,9 @@ def create_app(
     # `:path` on this and the decision routes: a stored decision id can hold a `/` from its
     # repository's path, and the decision pane reads its detail here.
     @app.get("/api/nodes/{node_id:path}")
-    def get_node_detail(node_id: str) -> dict[str, Any]:
+    def get_node_detail(node_id: str, cold: Cold) -> dict[str, Any]:
         view = new_view()
-        detail = _node_details([node_id], view, _body_repos(), cold_stores).get(node_id)
+        detail = _node_details([node_id], view, _body_repos(), cold).get(node_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Node not found")
         return detail
@@ -603,7 +618,7 @@ def create_app(
                 body.priority,
                 review=body.review,
                 fix=body.fix,
-                land_on=body.land_on,
+                merge_on=body.merge_on,
             )
         return {"id": spec_id}
 
@@ -619,7 +634,7 @@ def create_app(
                 review=body.review,
                 fix=body.fix,
                 merge=body.merge,
-                land_on=body.land_on,
+                merge_on=body.merge_on,
             )
         return {"id": plan_id}
 
@@ -645,8 +660,8 @@ def create_app(
     @app.patch("/api/nodes/{node_id}")
     def patch_node(node_id: str, body: NodeUpdate, actor: Actor) -> dict[str, Any]:
         frontmatter_set = body.frontmatter_set
-        if body.land_on is not None:
-            frontmatter_set = {**(frontmatter_set or {}), "land_on": body.land_on}
+        if body.merge_on is not None:
+            frontmatter_set = {**(frontmatter_set or {}), "merge_on": body.merge_on}
         with _refusals():
             changed = operations.with_actor(actor).update_node(
                 node_id,
@@ -660,7 +675,7 @@ def create_app(
                 fix=body.fix,
                 merge=body.merge,
                 requires=body.requires,
-                land_order=body.land_order,
+                merge_order=body.merge_order,
             )
         return changed
 
@@ -991,10 +1006,13 @@ def create_app(
     # Registered last, so a view path never shadows /api, /assets, /vendor or /ws.
     @app.get("/", response_class=HTMLResponse)
     @app.get("/{view}", response_class=HTMLResponse)
-    async def page(view: str = "now") -> str:
+    async def page(view: str = "now") -> HTMLResponse:
         if view not in PAGE_VIEWS:
             raise HTTPException(404, "Not Found")
-        return get_web_html(project_name(project_root))
+        # A reload must fetch the build the server runs now, not a cached page.
+        return HTMLResponse(
+            get_web_html(project_name(project_root)), headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/{view}/{node_id:path}")
     async def item_page(view: str, node_id: str) -> RedirectResponse:

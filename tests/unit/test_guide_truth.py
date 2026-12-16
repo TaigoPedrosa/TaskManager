@@ -12,7 +12,15 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 import pytest
 from pydantic import BaseModel
-from test_guides import _SPAN, _assert_command_exists, _tm_commands, _tokens
+from test_guides import (
+    _SPAN,
+    GUIDE_FILES,
+    MARKDOWN_FILES,
+    _assert_command_exists,
+    _root_command,
+    _tm_commands,
+    _tokens,
+)
 
 from taskmanager.core.status import (
     Action,
@@ -21,28 +29,23 @@ from taskmanager.core.status import (
     DisplayStatus,
     Event,
     FindingState,
+    JobKind,
     JobState,
     Outcome,
     Phase,
     Severity,
     Status,
 )
-from taskmanager.engine import landing
+from taskmanager.engine import merge as merge_runner
 from taskmanager.engine.config import (
     KEYS,
     LEASE_TTL_DEFAULTS,
     TIERS,
     ProjectConfig,
 )
-from taskmanager.engine.landing.resume import RESUME_AT
+from taskmanager.engine.merge.resume import RESUME_AT
 
 REPO = Path(__file__).resolve().parents[2]
-GUIDE_FILES = sorted((REPO / "src/taskmanager/guides").glob("*.md"))
-MARKDOWN_FILES = [
-    *GUIDE_FILES,
-    *sorted((REPO / "plugin/skills").rglob("*.md")),
-    *sorted((REPO / "plugin/commands").glob("*.md")),
-]
 WORKFLOW = REPO / "plugin/workflows/tm-wave.js"
 TEXT_FILES = [*MARKDOWN_FILES, WORKFLOW]
 
@@ -53,9 +56,13 @@ def _name(path: Path) -> str:
 
 STATES = {str(s) for enum in (Status, DisplayStatus, Phase, DecisionStatus) for s in enum}
 _NEEDS_AGENT_REASON = re.compile(r'_needs_agent\(\s*job,\s*"([^"]+)"')
-LANDING_REASONS = set(RESUME_AT) | set(
-    _NEEDS_AGENT_REASON.findall(
-        "".join(p.read_text() for p in sorted(Path(landing.__file__).parent.glob("*.py")))
+LANDING_REASONS = (
+    set(RESUME_AT[JobKind.MERGE])
+    | set(RESUME_AT[JobKind.SYNC])
+    | set(
+        _NEEDS_AGENT_REASON.findall(
+            "".join(p.read_text() for p in sorted(Path(merge_runner.__file__).parent.glob("*.py")))
+        )
     )
 )
 VOCABULARY = {
@@ -242,11 +249,7 @@ def _workflow_problems(text: str) -> list[str]:
 def workflow_commands(text: str) -> list[str]:
     """Each `tm <command> ...` the workflow's strings and comments show, read as far as tm has
     the words: the words after it are prose, except one that is nearly a command tm lacks."""
-    import typer.main
-
-    from taskmanager.cli.main import app
-
-    root: Any = typer.main.get_command(app)
+    root: Any = _root_command()
     shown: set[str] = set()
     for found in _WORKFLOW_TM.finditer(text.replace("${TM}", "tm")):
         cmd, path = root, ["tm"]
@@ -273,7 +276,7 @@ def test_a_text_naming_a_state_tm_lacks_fails_and_one_naming_real_names_passes()
     assert _markdown_problems("Run `tm task reset x --to READYY`.")
     assert _workflow_problems("a node is BLOCKED_BY_MOON")
     assert _workflow_problems("if (s.status === 'READYY') {}")
-    assert _workflow_problems("new Set(['DONE'])")
+    assert _workflow_problems("new Set(['FINISHED'])")
     assert _workflow_problems("if (c.action === 'merg') {}")
     assert (
         _markdown_problems(

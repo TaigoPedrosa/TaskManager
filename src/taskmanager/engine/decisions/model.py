@@ -115,7 +115,7 @@ def answered_decisions(
                 "option": answer.option,
                 "label": label or "a custom answer",
                 "note": "\n\n".join(t for t in (answer.text, answer.rationale) if t),
-                "stage": "landing" if landing else "claim",
+                "stage": "merge" if landing else "claim",
             }
         owner = parent_of(owner)
     return list(found.values())

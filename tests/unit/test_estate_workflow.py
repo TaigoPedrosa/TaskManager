@@ -1,13 +1,15 @@
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from test_estate import copy_stores, fast_templates  # noqa: F401
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind, VerificationType
+from taskmanager.core.enums import LockType, NodeKind, VerificationType
 from taskmanager.core.models import Node, NodeVerification
 from taskmanager.core.status import Status
 from taskmanager.db.connection import DatabaseManager
@@ -23,7 +25,7 @@ runner = CliRunner()
 def ops_with_code_to_land(root: Path, monkeypatch: pytest.MonkeyPatch) -> Operations:
     """Operations on the estate at `root` that read every container as having code to land:
     these estates have no repositories for the git check to read."""
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     monkeypatch.setattr(ops, "nothing_to_land", lambda _container: False)
     return ops
 
@@ -47,9 +49,10 @@ def init_repo(path: Path) -> None:
 
 
 @pytest.fixture
-def db(tmp_path: Path) -> DatabaseManager:
+def db(tmp_path: Path) -> Iterator[DatabaseManager]:
     copy_stores(tmp_path / "db")
-    return DatabaseManager(tmp_path / "db")
+    with DatabaseManager(tmp_path / "db") as manager:
+        yield manager
 
 
 def task(node_repo: NodeRepository, task_id: str, **kw: object) -> Node:
@@ -58,11 +61,15 @@ def task(node_repo: NodeRepository, task_id: str, **kw: object) -> Node:
     return node
 
 
-def test_declared_files_are_paths_from_frontmatter_and_path_verifications(
+def test_declared_keys_are_the_frontmatter_keys_then_the_path_verifications_files(
     db: DatabaseManager,
 ) -> None:
     repo = NodeRepository(db)
-    task(repo, "T-1", frontmatter={"declared_files": ["web/a.tsx", "web/b.tsx"]})
+    task(
+        repo,
+        "T-1",
+        frontmatter={"declared_files": ["web/a.tsx"], "shared_files": ["web/b.tsx"]},
+    )
     repo.add_verification(
         NodeVerification(
             node_id="T-1", verification_type=VerificationType.FILE_EXISTS, target_path="web/c.tsx"
@@ -76,7 +83,11 @@ def test_declared_files_are_paths_from_frontmatter_and_path_verifications(
             expected_pattern="true",
         )
     )
-    assert repo.declared_files("T-1") == ["web/c.tsx", "web/a.tsx", "web/b.tsx"]
+    assert [(str(k.key), k.mode) for k in repo.declared_keys("T-1")] == [
+        ("web/a.tsx", LockType.EXCLUSIVE),
+        ("web/b.tsx", LockType.SHARED),
+        ("web/c.tsx", LockType.EXCLUSIVE),
+    ]
 
 
 def test_a_repeated_verification_is_stored_once(db: DatabaseManager) -> None:
@@ -210,7 +221,9 @@ def test_task_update_changes_only_what_it_is_given(tmp_path: Path) -> None:
         ],
     )
     assert res.exit_code == 0, res.output
-    node = NodeRepository(DatabaseManager(tmp_path / ".taskmanager")).get_node("S1-P1-t1")
+    node = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))).get_node(
+        "S1-P1-t1"
+    )
     assert node is not None
     assert node.acceptable_models == ["claude-sonnet-5", "gemini-3.8-flash-high"]
     assert node.target_repo == "web"
@@ -246,10 +259,6 @@ def test_an_export_restores_into_a_fresh_root_and_exports_identically(tmp_path: 
     for plan in ("P1", "P2"):
         runner.invoke(app, ["plan", "add", plan, "--spec", "S1", "--slug", plan, "-C", str(source)])
     runner.invoke(app, ["task", "add", "a", "--plan", "S1-P1", "--slug", "a", "-C", str(source)])
-    # A sibling that stays READY, so deferring "a" below doesn't leave the plan with no counted
-    # child: `task defer` never re-derives the plan's own stored status the way `tm import`
-    # does, and an all-set-aside plan would round-trip differently.
-    runner.invoke(app, ["task", "add", "c", "--plan", "S1-P1", "--slug", "c", "-C", str(source)])
     # A dependency across plans: restoring one plan at a time would refuse it.
     runner.invoke(
         app,
@@ -448,7 +457,7 @@ def test_task_get_json_names_blockers_and_the_lease(tmp_path: Path) -> None:
     assert doc["blocked_by"] == ["S1-P1-a"]
     assert doc["depends_on"] == [{"id": "S1-P1-a", "status": "READY", "stage": "claim"}]
     assert doc["lease"] is None
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     node_repo = NodeRepository(db)
     node = node_repo.get_node("S1-P1-a")
     assert node is not None
@@ -549,7 +558,7 @@ def test_supersede_refuses_a_missing_replacement_and_a_node_under_a_live_lease(
     bad = runner.invoke(app, ["task", "supersede", "S1-P1-a", "NOTHING", "-C", root])
     assert bad.exit_code == 1 and "nothing was changed" in bad.output
 
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     node_repo, runtime_repo = NodeRepository(db), RuntimeRepository(db)
     node = node_repo.get_node("S1-P1-a")
     assert node is not None
@@ -630,11 +639,11 @@ def test_plan_list_reports_the_state_its_tasks_add_up_to(
     _seed_estate(tmp_path)
     rows = json.loads(runner.invoke(app, ["plan", "list", "--json", "-C", str(tmp_path)]).stdout)
     assert rows[0]["status"] == "READY" and rows[0]["state"] == "READY"
-    node_repo = NodeRepository(DatabaseManager(tmp_path / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager")))
     for task_id in ("S1-P1-a", "S1-P1-b"):
         node = node_repo.get_node(task_id)
         assert node is not None
-        node.status = Status.COMPLETED
+        node.status = Status.DONE
         node_repo.save_node(node)
     roll_up_ancestors(ops_with_code_to_land(tmp_path, monkeypatch), "S1-P1-a")
     rows = json.loads(runner.invoke(app, ["plan", "list", "--json", "-C", str(tmp_path)]).stdout)
@@ -741,13 +750,13 @@ def test_reimporting_a_document_keeps_the_progress_it_does_not_state(db: Databas
                 {
                     "id": "P",
                     "title": "P",
-                    "tasks": [{"id": "P-1", "title": "a", "status": "COMPLETED", "priority": 20}],
+                    "tasks": [{"id": "P-1", "title": "a", "status": "DONE", "priority": 20}],
                 }
             ],
         }
     )
     stated = repo.get_node("P-1")
-    assert stated is not None and stated.status == Status.COMPLETED and stated.priority == 20
+    assert stated is not None and stated.status == Status.DONE and stated.priority == 20
 
 
 def test_a_document_that_states_checks_replaces_them_and_verify_can_list_and_remove(
@@ -843,7 +852,7 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
     runner.invoke(app, ["plan", "add", "P2", "--spec", "S1", "--slug", "P2", "-C", root])
     runner.invoke(app, ["task", "add", "a", "--plan", "S1-P1", "--slug", "a", "-C", root])
     runner.invoke(app, ["task", "add", "b", "--plan", "S1-P2", "--slug", "b", "-C", root])
-    node_repo = NodeRepository(DatabaseManager(tmp_path / ".taskmanager"))
+    node_repo = NodeRepository(closed_with_test(DatabaseManager(tmp_path / ".taskmanager")))
     ops = ops_with_code_to_land(tmp_path, monkeypatch)
 
     def spec_row() -> dict[str, str]:
@@ -860,15 +869,15 @@ def test_a_specs_state_rolls_up_from_its_plans_the_way_a_plans_does_from_its_tas
     set_status("S1-P1-a", Status.IMPLEMENTED)
     assert (spec_row()["status"], spec_row()["state"]) == ("READY", "IMPLEMENTING")
     for task_id in ("S1-P1-a", "S1-P2-b"):
-        set_status(task_id, Status.COMPLETED)
+        set_status(task_id, Status.DONE)
         roll_up_ancestors(ops, task_id)
     assert (spec_row()["status"], spec_row()["state"]) == ("READY", "IMPLEMENTING")
     for plan_id in ("S1-P1", "S1-P2"):
-        set_status(plan_id, Status.COMPLETED)
+        set_status(plan_id, Status.DONE)
     roll_up_ancestors(ops, "S1-P1")
-    assert (spec_row()["status"], spec_row()["state"]) == ("IMPLEMENTED", "WAITING_MERGE")
+    assert (spec_row()["status"], spec_row()["state"]) == ("IMPLEMENTED", "WAITING_REVIEW")
     get_out = runner.invoke(app, ["spec", "get", "S1", "-C", root]).stdout
-    assert "Status: IMPLEMENTED" in get_out and "State: WAITING_MERGE" in get_out
+    assert "Status: IMPLEMENTED" in get_out and "State: WAITING_REVIEW" in get_out
 
 
 def test_render_recursive_walks_spec_to_plans_to_tasks_in_order(tmp_path: Path) -> None:
@@ -921,7 +930,7 @@ def test_render_recursive_survives_a_relation_cycle(tmp_path: Path) -> None:
     init(root)
     runner.invoke(app, ["spec", "add", "S", "--slug", "S1", "-C", root])
     runner.invoke(app, ["plan", "add", "P", "--spec", "S1", "--slug", "P1", "-C", root])
-    repo = NodeRepository(DatabaseManager(Path(root) / ".taskmanager"))
+    repo = NodeRepository(closed_with_test(DatabaseManager(Path(root) / ".taskmanager")))
     repo.add_relation(
         NodeRelation(source_id="S1-P1", target_id="S1", relation_type=RelationType.CONTAINS)
     )

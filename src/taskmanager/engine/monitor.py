@@ -14,7 +14,7 @@ from taskmanager.engine.claims import Claims
 from taskmanager.engine.conditions import ConditionRunner
 from taskmanager.engine.decisions import DecisionData
 from taskmanager.engine.selection import _in_scope
-from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.engine.snapshot import lock_peers
 from taskmanager.engine.stepgraph import Snapshot
 
 MONITOR_ACTOR: Final = "monitor"
@@ -232,7 +232,7 @@ class Monitor:
         held: dict[tuple[str, int], tuple[ConditionStage, datetime]] = {}
         for node_id, conditions in data.conditions.items():
             node = data.nodes[node_id]
-            if node.status in EXITS or node.status == Status.COMPLETED:
+            if node.status in EXITS or node.status == Status.DONE:
                 continue
             if not _in_scope(snap, node, specs):
                 continue
@@ -267,8 +267,8 @@ class Monitor:
 
 
 def _watched(snap: Snapshot, specs: list[str]) -> set[str]:
-    """The nodes outside `specs` that a node inside them waits on: by an edge, a declared file
-    both touch, or the migration chain of their repository."""
+    """The nodes outside `specs` that a node inside them waits on: by an edge, a lock key meeting
+    one of theirs on the branch its edits land on, or the migration chain of their repository."""
     data = snap.graph_data()
     scoped = [
         n.id
@@ -277,13 +277,9 @@ def _watched(snap: Snapshot, specs: list[str]) -> set[str]:
     ]
     watched = {dep for n in scoped for dep in snap.inherited_edges(n)}
     chain_repos = {snap.nodes[n].repo for n in scoped if snap.nodes[n].writes_migration}
-    mine = {key for n in scoped for key in SnapshotBuilder.lock_set(n, snap)}
+    watched |= {other for n in scoped for other in lock_peers(snap, data.nodes[n])}
     for other in snap.nodes.values():
-        if other.kind == NodeKind.DECISION:
-            continue
-        if other.writes_migration and other.repo in chain_repos:
-            watched.add(other.id)
-        if mine.intersection(SnapshotBuilder.lock_set(other.id, snap)):
+        if other.kind != NodeKind.DECISION and other.writes_migration and other.repo in chain_repos:
             watched.add(other.id)
     return watched
 

@@ -63,10 +63,10 @@ def test_land_on_with_new_branch_sets_the_cut_branches_aside_in_the_same_write(
     api = claims.root / "api"
     branch_at(api, "tm/T")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")
 
     assert code == 0, output
-    assert stored(claims, "S").frontmatter["land_on"] == "release/2"
+    assert stored(claims, "S").frontmatter["merge_on"] == "release/2"
     assert not has_branch(api, "tm/T")
     assert has_branch(api, "tm/T@1")
     assert "retired: tm/T@1" in section(claims, "T", "merge")
@@ -106,7 +106,7 @@ def test_new_branch_keeps_a_branch_already_cut_from_the_new_target(tmp_path: Pat
     branch_at(api, "tm/T")
     branch_at(api, "tm/U", "origin/release/2~1")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")
 
     assert code == 0, output
     assert has_branch(api, "tm/T@1")
@@ -119,7 +119,7 @@ def test_a_change_without_new_branch_is_still_refused_under_a_cut_branch(tmp_pat
     api = claims.root / "api"
     branch_at(api, "tm/T")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2")
 
     assert code == 1
     assert "T: its branch exists and was not cut from release/2" in output
@@ -164,23 +164,23 @@ def test_new_branch_is_refused_when_a_node_it_moves_is_in_a_step(tmp_path: Path)
     branch_at(api, "tm/U")
     claims.start("U", "worker", "w1")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")
 
     assert code == 1
     assert "U: its branch exists and was not cut from release/2" in output
     assert has_branch(api, "tm/T")
     assert has_branch(api, "tm/U")
-    assert "land_on" not in stored(claims, "S").frontmatter
+    assert "merge_on" not in stored(claims, "S").frontmatter
 
 
 def test_new_branch_is_refused_for_a_node_whose_code_landed(tmp_path: Path) -> None:
     claims = estate(tmp_path)
     api = claims.root / "api"
     branch_at(api, "tm/T")
-    landed = stored(claims, "T").model_copy(update={"status": Status.LANDED})
+    landed = stored(claims, "T").model_copy(update={"status": Status.DONE})
     claims.nodes.save_node(landed)
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")
 
     assert code == 1
     assert "T: its branch exists and was not cut from release/2; its code has landed" in output
@@ -191,10 +191,10 @@ def test_a_second_retirement_keeps_the_first_retired_line(tmp_path: Path) -> Non
     claims = estate(tmp_path)
     api = claims.root / "api"
     branch_at(api, "tm/T")
-    assert tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")[0] == 0
+    assert tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")[0] == 0
     branch_at(api, "tm/T", "origin/release/2")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=main", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=main", "--new-branch")
 
     assert code == 0, output
     assert has_branch(api, "tm/T@2")
@@ -220,14 +220,14 @@ def test_a_branch_set_aside_comes_back_when_a_later_one_cannot_be(
 
     monkeypatch.setattr(type(claims), "_retire", retire_once)
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2", "--new-branch")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2", "--new-branch")
 
     assert code == 1
     assert "could not retire" in output
     assert has_branch(api, "tm/T")
     assert has_branch(api, "tm/U")
     assert not has_branch(api, "tm/T@1")
-    assert "land_on" not in stored(claims, "S").frontmatter
+    assert "merge_on" not in stored(claims, "S").frontmatter
 
 
 def test_a_branch_set_aside_comes_back_when_the_write_does_not_commit(
@@ -254,7 +254,7 @@ def test_a_branch_set_aside_comes_back_when_the_write_does_not_commit(
     monkeypatch.setattr(NodeRepository, "transaction", failing)
 
     with pytest.raises(RuntimeError, match="commit failed"):
-        claims.update_on_new_branch("S", frontmatter_set={"land_on": "release/2"})
+        claims.update_on_new_branch("S", frontmatter_set={"merge_on": "release/2"})
 
     assert has_branch(api, "tm/T")
     assert not has_branch(api, "tm/T@1")

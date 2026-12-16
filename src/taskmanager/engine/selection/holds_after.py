@@ -2,29 +2,36 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Self
 
 from taskmanager.core.enums import CONTAINERS
+from taskmanager.core.lockscope import LockKey, lock_domain
 from taskmanager.core.models import Node
 from taskmanager.core.status import Action, ConditionStage
 from taskmanager.db.cache_repo import _command_hash
-from taskmanager.db.node_repo import declared_files_of
+from taskmanager.db.node_repo import node_keys
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.selection.holds_before import blocked_reason_before_condition
-from taskmanager.engine.snapshot import SnapshotBuilder, file_holders
+from taskmanager.engine.snapshot import (
+    SnapshotBuilder,
+    closes_knot,
+    cycle_text,
+    file_holders,
+    released_waits,
+)
 from taskmanager.engine.stepgraph import Snapshot
 
 
 def ordered_repos(
-    found: set[str], land_order: Sequence[str], repo_order: Sequence[str]
+    found: set[str], merge_order: Sequence[str], repo_order: Sequence[str]
 ) -> list[str]:
-    """`found`, `land_order` first, then `repo_order`, then by name -- the one ordering
+    """`found`, `merge_order` first, then `repo_order`, then by name -- the one ordering
     `Operations.repos_of` (a single live node) and `repos_of` below (a whole snapshot) both sort
     by, so a container's repository order never depends on which of the two read it."""
-    order = [*land_order, *repo_order]
+    order = [*merge_order, *repo_order]
     return sorted(found, key=lambda r: (order.index(r) if r in order else len(order), r))
 
 
 def repos_of(snap: Snapshot, node_id: str, repo_order: Sequence[str] = ()) -> list[str]:
     """A task's target repository; a container's, the repositories of its counted descendants in
-    landing order (`land_order`, then `repo_order`, then by name)."""
+    landing order (`merge_order`, then `repo_order`, then by name)."""
     data = snap.graph_data()
     node = data.nodes.get(node_id)
     if node is None:
@@ -36,20 +43,16 @@ def repos_of(snap: Snapshot, node_id: str, repo_order: Sequence[str] = ()) -> li
         for d in snap.counted_descendants(node_id)
         if (child := data.nodes.get(d)) is not None and child.target_repo
     }
-    return ordered_repos(found, node.land_order, repo_order)
+    return ordered_repos(found, node.merge_order, repo_order)
 
 
-def _locked_files(node_id: str, action: Action | None, snap: Snapshot) -> list[str]:
-    """The files a claim of `node_id` locks, through the one lock-set implementation
+def _locked_files(node_id: str, action: Action | None, snap: Snapshot) -> list[LockKey]:
+    """The keys a claim of `node_id` locks, through the one lock-set implementation
     (`SnapshotBuilder.lock_set`) `Claims` itself locks through -- so the set a claim takes and the
     set discovery checks can never drift apart."""
     if action not in (Action.IMPLEMENT, Action.FIX):
         return []
     return SnapshotBuilder.lock_set(node_id, snap)
-
-
-def _conflicts(files: list[str], snap: Snapshot) -> dict[str, str]:
-    return SnapshotBuilder.conflicts(files, snap)
 
 
 def unproved_reason(node: Node, snap: Snapshot) -> str | None:
@@ -59,7 +62,7 @@ def unproved_reason(node: Node, snap: Snapshot) -> str | None:
     rows = data.verifications.get(node.id, [])
     if not rows:
         return "no verifications"
-    if not declared_files_of(node, rows):
+    if not node_keys(node, rows):
         return "no declared_files"
     unproved = [v.target_path for v in rows if (node.id, v.row_key) not in data.proved]
     if not unproved:
@@ -84,12 +87,20 @@ def blocked_reason_after_condition(
         return unproved
     if action == Action.MERGE and not repos_of(snap, node.id, repo_order):
         return "nothing to land: no task under it names a target_repo"
-    conflicts = _conflicts(_locked_files(node.id, action, snap), snap)
-    if conflicts:
-        return f"declared files locked: {', '.join(sorted(conflicts))}"
-    holders = file_holders(snap, node)
+    keys = _locked_files(node.id, action, snap)
+    held = SnapshotBuilder.conflicts(keys, lock_domain(snap, node.id, action), snap) if keys else {}
+    if held:
+        return "declared files locked: " + ", ".join(
+            f"{k.key} ({k.mode}, {held[str(k.key)].task_id})"
+            for k in sorted(keys, key=lambda k: str(k.key))
+            if str(k.key) in held
+        )
+    freed = released_waits(snap).get(node.id)
+    holders = [h for h in file_holders(snap, node) if freed is None or h != freed.holder]
     if holders:
         return f"declared files wait on {', '.join(holders)} to land"
+    if action == Action.IMPLEMENT and (closing := closes_knot(snap, node)) is not None:
+        return f"starting it closes a wait cycle: {cycle_text(closing[1])}"
     return None
 
 
@@ -106,7 +117,7 @@ def _condition_reason_cached(
     data = snap.graph_data()
     stages = {ConditionStage.CLAIM}
     if action == Action.MERGE:
-        stages.add(ConditionStage.LANDING)
+        stages.add(ConditionStage.MERGE)
     for condition in data.conditions.get(node.id, []):
         if condition.stage not in stages:
             continue

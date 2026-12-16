@@ -36,13 +36,15 @@ from taskmanager.engine.archive import (
 )
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web import ui
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive, close_stores
 from taskmanager.web.bodies import (
     BodyRepos,
     _condition_result,
     body_items,
     bulk_jobs,
     bulk_steps,
+    job_body,
     lease_dict,
     refresh_relations,
 )
@@ -60,7 +62,7 @@ from taskmanager.web.events import (
 
 _MAX_WATCH: Final = 200
 type WindowName = Literal["timeline", "item"]
-_KINDS: Final = ("node", "run", "decision")
+_KINDS: Final = ("node", "run", "decision", "merge")
 # Meta fields every build moves, so a build that changed nothing else sends no `meta` op.
 _MOVING: Final = frozenset({"now", "hash"})
 
@@ -84,7 +86,7 @@ def _runtime_parts(
     for node_id in ids:
         parts[node_id] = {
             "lease": lease_dict(data.leases.get(node_id)),
-            "jobs": [j.model_dump(mode="json") for j in jobs.get(node_id, [])],
+            "jobs": [job_body(j) for j in jobs.get(node_id, [])],
             "steps": steps.get(node_id, []),
             "conditions": [
                 {
@@ -135,13 +137,14 @@ class _Index:
     node: Mapping[str, Any]
     run: Mapping[str, Any]
     decision: Mapping[str, Any]
+    merge: Mapping[str, Any]
     meta: Mapping[str, Any]
 
     def entry(self, node_id: str) -> Any:
         return self.node.get(node_id) or self.decision.get(node_id)
 
 
-_NOTHING: Final = _Index({}, {}, {}, {})
+_NOTHING: Final = _Index({}, {}, {}, {}, {})
 
 
 def _index(document: Mapping[str, Any]) -> _Index:
@@ -149,6 +152,7 @@ def _index(document: Mapping[str, Any]) -> _Index:
         document["nodes"],
         {r["id"]: r for r in document["runs"]},
         {d["id"]: d for d in document["decisions"]},
+        {x["id"]: x for x in document["merges"]},
         {k: v for k, v in document["meta"].items() if k not in _MOVING},
     )
 
@@ -255,14 +259,12 @@ class LiveHub:
         self._assets_dir = assets_dir
         self._condition_ttl = condition_ttl
         self._clock = clock
+        self._state_db = state_db
+        self._cache_db = cache_db
         # Dedicated connections that never write: a connection sees its own commits as no
         # change, so the ones a rebuild reads and writes through could never see the change
-        # they exist to detect.
-        self._state_conn = sqlite3.connect(str(state_db), check_same_thread=False)
-        self._cache_conn = sqlite3.connect(str(cache_db), check_same_thread=False)
-        # The ledger records a completion after the state write commits, so a rebuild that
-        # state's change started may read the ledger before the completion lands in it.
-        self._ledger_conn = sqlite3.connect(str(node_repo.db.ledger_db), check_same_thread=False)
+        # they exist to detect. `open` makes them, so a hub never opened holds no descriptor.
+        self._watchers: tuple[sqlite3.Connection, ...] = ()
         self._ledger = LedgerRepository(node_repo.db)
         self._root = node_repo.db.taskmanager_dir.parent
         self._config = ConfigStore(self._root)
@@ -277,6 +279,10 @@ class LiveHub:
         # The archive's stores are opened again only when archive.db changes.
         self._archive_conn: sqlite3.Connection | None = None
         self._cold_stores: tuple[int, Stores] | None = None
+        # A build thread and a subscribe thread both call `_cold`, and one may still be reading
+        # the stores another replaces, so a replaced pair is closed only a generation later.
+        self._cold_lock = threading.Lock()
+        self._retired: Stores | None = None
         # Guards the swap, the diff and the send against a subscribe answered meanwhile: both
         # read and write a session's `sent*` fields, and a subscribe must always start from
         # what was last actually sent.
@@ -292,6 +298,28 @@ class LiveHub:
         self._archive_seen: int | None = None
         self._bodies: dict[str, dict[str, Any]] = {}
 
+    def open(self) -> None:
+        # The ledger records a completion after the state write commits, so a rebuild that
+        # state's change started may read the ledger before the completion lands in it.
+        self._watchers = tuple(
+            sqlite3.connect(str(path), check_same_thread=False)
+            for path in (self._state_db, self._cache_db, self._node_repo.db.ledger_db)
+        )
+
+    def close(self) -> None:
+        """Closes the watchers, the archive connection and every cold store the hub holds."""
+        watchers, self._watchers = self._watchers, ()
+        for conn in watchers:
+            conn.close()
+        archive_conn, self._archive_conn = self._archive_conn, None
+        if archive_conn is not None:
+            archive_conn.close()
+        cold, self._cold_stores = self._cold_stores, None
+        retired, self._retired = self._retired, None
+        for stores in (cold[1] if cold is not None else None, retired):
+            if stores is not None:
+                close_stores(stores)
+
     def _body_repos(self) -> BodyRepos:
         return BodyRepos(
             node_repo=self._node_repo,
@@ -306,13 +334,17 @@ class LiveHub:
         _logger.warning("spec %s was not archived: %s", spec_id, type(exc).__name__)
 
     def _cold(self) -> Stores:
-        version = self._archive_version()
-        if self._cold_stores is None or self._cold_stores[0] != version:
-            stores = archive_stores(
-                self._root, self._cache, self._condition_ttl(), self._assets_dir
-            )
-            self._cold_stores = (version, stores)
-        return self._cold_stores[1]
+        with self._cold_lock:
+            version = self._archive_version()
+            if self._cold_stores is None or self._cold_stores[0] != version:
+                stores = archive_stores(
+                    self._root, self._cache, self._condition_ttl(), self._assets_dir
+                )
+                if self._retired is not None:
+                    close_stores(self._retired)
+                self._retired = self._cold_stores[1] if self._cold_stores is not None else None
+                self._cold_stores = (version, stores)
+            return self._cold_stores[1]
 
     def _hash(self) -> str:
         assert self.document is not None
@@ -358,6 +390,11 @@ class LiveHub:
         self._bodies.update(bodies_with_archive(view, self._body_repos(), wanted, self._cold))
 
     def _process_frame(self, session: Session, text: str) -> dict[str, Any]:
+        # Every answer, an error included, names the build that sent it, so a page served by
+        # another build reloads instead of applying a frame it cannot read.
+        return {**self._answer_frame(session, text), "bundle": ui.bundle_hash()}
+
+    def _answer_frame(self, session: Session, text: str) -> dict[str, Any]:
         try:
             raw = json.loads(text)
         except json.JSONDecodeError:
@@ -490,7 +527,13 @@ class LiveHub:
                 if items:
                     await self._send(
                         session,
-                        {"type": "update", "re": None, "hash": self._hash(), "items": items},
+                        {
+                            "type": "update",
+                            "re": None,
+                            "hash": self._hash(),
+                            "bundle": ui.bundle_hash(),
+                            "items": items,
+                        },
                     )
 
     def _rekeyed_items(self, session: Session, built: _Built) -> list[dict[str, Any]]:
@@ -516,8 +559,7 @@ class LiveHub:
         if self._build_retry is not None and self._clock() < self._build_retry:
             return False
         versions = tuple(
-            conn.execute("PRAGMA data_version").fetchone()[0]
-            for conn in (self._state_conn, self._cache_conn, self._ledger_conn)
+            conn.execute("PRAGMA data_version").fetchone()[0] for conn in self._watchers
         )
         # The width keys come from config.yaml, which no database version moves.
         versions += self._config_stamp()
@@ -539,7 +581,7 @@ class LiveHub:
         """Moves when another connection commits to archive.db, as the other databases' versions
         do; opening the file reads leave it unchanged."""
         if self._archive_conn is None:
-            archived_repo(self._root)
+            archived_repo(self._root).db.close()
             self._archive_conn = sqlite3.connect(
                 str(archive_path(self._root)), check_same_thread=False
             )
@@ -601,7 +643,7 @@ class LiveHub:
 
         self._deadline = _next_deadline(
             data.leases,
-            self._cache_conn,
+            self._watchers[1],
             self._condition_ttl(),
             next_boundary,
             now,

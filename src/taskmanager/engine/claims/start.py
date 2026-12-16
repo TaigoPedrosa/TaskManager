@@ -1,5 +1,6 @@
 """Claiming a node's next step."""
 
+import functools
 import shutil
 import sqlite3
 import sys
@@ -13,7 +14,14 @@ from urllib.parse import quote
 from taskmanager.core import lifecycle
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import Cycle
-from taskmanager.core.models import FileLock, Lease, LeaseAction, Node
+from taskmanager.core.lockscope import (
+    LockKey,
+    LockKeyError,
+    declared_paths,
+    lock_domain,
+    unlocated_keys,
+)
+from taskmanager.core.models import Lease, LeaseAction, Node
 from taskmanager.core.status import (
     IN_STEP,
     Action,
@@ -24,11 +32,12 @@ from taskmanager.core.status import (
     Status,
 )
 from taskmanager.db.cache_repo import CacheRepository
+from taskmanager.db.runtime_repo import describe_conflicts, lock_row, row_key
 from taskmanager.engine import gates, selection
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims.close import reads_hash
 from taskmanager.engine.claims.codegraph import CODEGRAPH_INIT_TIMEOUT, codegraph_lines
-from taskmanager.engine.claims.core import LandingJobs, UnknownHarness, _log, require_harness
+from taskmanager.engine.claims.core import MergeJobs, UnknownHarness, _log, require_harness
 from taskmanager.engine.claims.findings import ClaimsFindings
 from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.claims.sweep import ClaimsSweep
@@ -38,13 +47,18 @@ from taskmanager.engine.decisions import open_failed_decision
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.routing import model_for, resolve
 from taskmanager.engine.selection.holds_before import parked_job_decisions
-from taskmanager.engine.snapshot import apply_cycle, roll_up_ancestors
+from taskmanager.engine.snapshot import (
+    apply_cycle,
+    released_waits,
+    roll_up_ancestors,
+    with_cycle,
+)
 from taskmanager.engine.stepgraph import Snapshot
 from taskmanager.engine.verification import TreeIndexError, indexed_tree
 
 
 class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
-    def _locked_files(self, node: Node, action: Action | None, snap: Snapshot) -> list[str]:
+    def _locked_files(self, node: Node, action: Action | None, snap: Snapshot) -> list[LockKey]:
         """The same union a claim locks and the display's `files_conflict` reads: one walk over
         the snapshot, through `SnapshotBuilder.lock_set`, so the two can never drift apart."""
         if action not in (Action.IMPLEMENT, Action.FIX):
@@ -55,16 +69,21 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         """Why `node` cannot be claimed now, the first reason in claimability order; None when
         it can. `engine.selection` holds the graph rules, read only from `snap`'s one bulk read;
         a condition needs a command run, which only this live check can do, between the rules
-        that must block ahead of it and the ones (starting with "no next action") that don't."""
+        that must block ahead of it and the ones (starting with "no next action") that don't.
+        Last, once every rule lets the node through, the claim's own key check, so discovery never
+        offers a claim that check refuses."""
         reason = selection.blocked_reason_before_condition(node, snap, action)
         if reason is not None:
             return reason
         reason = self._condition_reason(node, snap, action)
         if reason is not None:
             return reason
-        return selection.blocked_reason_after_condition(
+        reason = selection.blocked_reason_after_condition(
             node, snap, action, repo_order=self.config.repo_order
         )
+        if reason is not None:
+            return with_cycle(snap, node.id, reason)
+        return self._unlocated_reason(node, action)
 
     def gate_unproved(self, node: Node, snap: Snapshot) -> str | None:
         """Why the first claim under `node`'s spec waits: a repository the spec names has no
@@ -99,7 +118,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         data = snap.graph_data()
         stages = [
             ConditionStage.CLAIM,
-            *([ConditionStage.LANDING] if action == Action.MERGE else []),
+            *([ConditionStage.MERGE] if action == Action.MERGE else []),
         ]
         for stage in stages:
             # A node with none of this stage's conditions is met by definition: skip the runner
@@ -186,14 +205,19 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         # A FAILED node has no branch to sync, and a sync job there could never end.
         pairs = [] if action == Action.INVESTIGATE else self._sync_pairs(node.id, snap)
         units = self.sync_units(pairs) if pairs else []
+        # The node's own branch goes last: it takes its target in after the bases above it caught
+        # up. A container whose code is on its target already has nothing to take in.
+        if self.is_container(node) and action in (Action.REVIEW, Action.MERGE):
+            units += [] if node.on_target else self.own_target_units(node.id)
         own = self.own_sync_unit(node.id)
         units += [own] if own else []
         if units:
-            # A dependency landed below a branch this node builds on, or the node's own branch
-            # lacks what its base gained while it waited: that branch catches up before any step
+            # A dependency landed below a branch this node builds on, the node's own branch
+            # lacks what its base gained while it waited or met it in a conflicted merge, or a
+            # container's target moved past its branch: that branch catches up before any step
             # starts on it, never after.
-            job = self._landing().start_sync(node.id, pairs)
-            branches = ", ".join(dict.fromkeys(base for _, base, _ in units))
+            job = self._merge_jobs().start_sync(node.id, units)
+            branches = ", ".join(dict.fromkeys(branch for _, branch, _, _ in units))
             return ClaimResult(Action.BLOCKED, f"syncing {branches}", job=job)
         return self._claim(node, cycle, action, agent, session, ttl, worktree_dir, snap, harness)
 
@@ -255,7 +279,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         lease = self.runtime.get_lease(node.id)
         if job is None or lease is None or lease.ttl_seconds is not None:
             return None
-        action = Action.MERGE if job.kind == JobKind.LAND else Action.SYNC
+        action = Action.MERGE if job.kind == JobKind.MERGE else Action.SYNC
         decisions = parked_job_decisions(self.snapshots.build(), node.id, job)
         if decisions:
             return ClaimResult(Action.BLOCKED, f"awaiting decision {', '.join(decisions)}")
@@ -315,7 +339,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             task_id=node.id,
             agent_id=agent,
             session_id=session,
-            branch_name=self._step_branch(after, action),
+            branch_name=self.branch_of(node.id),
             ttl_seconds=ttl or self.ttl_for(action),
             action=cast(LeaseAction, action),
             review_hash=self._findings_hash(node.id) if action == Action.REVIEW else None,
@@ -324,11 +348,16 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                 reads_hash(self.nodes, node) if action == Action.INVESTIGATE else None
             ),
         )
-        locks = [
-            FileLock(file_path=f, task_id=node.id) for f in self._locked_files(node, action, snap)
-        ]
-        if not self.runtime.claim(lease, locks, after):
-            return ClaimResult(Action.BLOCKED, "claimed by another session at the same instant")
+        files = self._locked_files(node, action, snap)
+        domain = lock_domain(snap, node.id, action) if files else ""
+        locks = [lock_row(domain, key, node.id) for key in files]
+        outcome = self.runtime.claim(lease, locks, after)
+        if not outcome:
+            why = describe_conflicts(locks, outcome.held) or "another claim moved it first"
+            return ClaimResult(Action.BLOCKED, f"{node.id} not started: {why}")
+        freed = (
+            released_waits(snap).get(node.id) if action in (Action.IMPLEMENT, Action.FIX) else None
+        )
         self._ledger(
             "task start",
             node.id,
@@ -339,6 +368,15 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                 "route": route,
                 "model": model,
                 "harness": harness,
+                **(
+                    {
+                        "released_holds": [
+                            {"holder": freed.holder, "key": freed.key, "cycle": list(freed.cycle)}
+                        ]
+                    }
+                    if freed is not None
+                    else {}
+                ),
             },
         )
         try:
@@ -371,11 +409,11 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
                     409,
                 ) from exc
             raise OperationError(message, 409) from exc
-        own = [lock.file_path for lock in locks]
+        own = declared_paths(files)
         if action == Action.REVIEW:
             lines = self._review_index(begun)
         else:
-            lines = self._codegraph(own, begun.worktrees, snap)
+            lines = self._codegraph(own, begun.worktrees, snap, domain)
         return replace(
             begun,
             model=model,
@@ -385,6 +423,56 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             codegraph=lines,
             uncommitted=self._uncommitted(begun.worktrees),
         )
+
+    def _unlocated_reason(self, node: Node, action: Action | None) -> str | None:
+        """Why the task's own keys cannot be claimed: one the grammar refuses, or one that names
+        nothing in its file in any tree it is located in and is no new name its parent allows."""
+        if action not in (Action.IMPLEMENT, Action.FIX):
+            return None
+        try:
+            held = self.nodes.declared_keys(node.id, strict=True)
+        except LockKeyError as exc:
+            return f"{node.id}: {exc}"
+        if self.is_container(node) or all(k.key.kind == "file" for k in held):
+            return None
+        repo = self.repos_of(node.id)[0]
+        repo_dir = self.root / repo
+        trees = [
+            functools.partial(gitops.show, repo_dir, ref)
+            for ref in self._located_refs(node.id, repo)
+        ]
+        problems = unlocated_keys(node.id, held, *trees)
+        return "; ".join(problems) if problems else None
+
+    def _located_refs(self, node_id: str, repo: str) -> list[str]:
+        """Where a key may exist: the claim's base, the tip of each of the task's branches (the live
+        one and every one a fix after landing retired as `<branch>@<n>`), and the commit each of
+        those was cut from. A name the task's own work added locates at a tip before it lands, and
+        one it removed locates at a fork point after the branch was continued or recut."""
+        base = self._base_text_ref(node_id, repo)
+        repo_dir = self.root / repo
+        branch = self.branch_of(node_id)
+        tips = [gitops.rev_parse(repo_dir, f"refs/heads/{branch}")]
+        while retired := gitops.rev_parse(repo_dir, f"refs/heads/{branch}@{len(tips)}"):
+            tips.append(retired)
+        held = [tip for tip in tips if tip]
+        forks = [gitops.fork_point(repo_dir, tip, base) for tip in held]
+        return list(dict.fromkeys([base, *held, *(fork for fork in forks if fork)]))
+
+    def _base_text_ref(self, node_id: str, repo: str) -> str:
+        """The ref the node's branch is cut from, read without creating it: the nearest container
+        branch it lands on that exists, else its top, else the repository's default branch."""
+        repo_dir = self.root / repo
+        top, parent = node_id, self.ops.landing_parent(node_id)
+        while parent:
+            ref = f"refs/heads/{self.branch_of(parent)}"
+            if gitops.rev_parse(repo_dir, ref):
+                return ref
+            top, parent = parent, self.ops.landing_parent(parent)
+        ref = self.ops.target_ref(top, repo)
+        if gitops.rev_parse(repo_dir, ref):
+            return ref
+        return self.ops.top_ref(repo, self.ops.default_branch(repo))
 
     @staticmethod
     def _model_note(route: str, model: str | None, harness: str) -> str | None:
@@ -400,7 +488,9 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             found[repo] = [*found[repo], *paths]
         return {repo: paths for repo, paths in found.items() if paths}
 
-    def _codegraph(self, own: list[str], worktrees: dict[str, str], snap: Snapshot) -> list[str]:
+    def _codegraph(
+        self, own: list[str], worktrees: dict[str, str], snap: Snapshot, domain: str
+    ) -> list[str]:
         # `start` swept expired leases before building `snap`, so every lock in it is live.
         locks = snap.graph_data().file_locks
         lines: list[str] = []
@@ -410,7 +500,13 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             prefix = f"{repo}:"
             # Another repository's key keeps its prefix, so it never equals a path codegraph
             # prints for this one.
-            held = {lock.file_path.removeprefix(prefix): lock.task_id for lock in locks}
+            held: dict[str, dict[str, str]] = {}
+            for lock in locks:
+                if lock.domain == domain:
+                    key = row_key(lock).key
+                    held.setdefault(key.path.removeprefix(prefix), {}).setdefault(
+                        lock.task_id, str(key).removeprefix(prefix)
+                    )
             lines += codegraph_lines(
                 self.root / repo,
                 Path(worktree),
@@ -446,8 +542,11 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
     ) -> ClaimResult:
         if action == Action.INVESTIGATE:
             return ClaimResult(action, branch=self.branch_of(node.id), base=self.target_of(node.id))
-        branch = self._step_branch(node, action)
+        branch = self.branch_of(node.id)
         repos = self.step_repos(node, action)
+        ranges = self.step_ranges(node, action)
+        if ranges:
+            repos = [repo for repo in repos if repo in ranges]
         # Before any branch moves or tree is cut, so a refused value undoes the claim whole.
         cones = {repo: self.sparse_dirs(node.id, repo) for repo in repos}
         worktree: str | None = None
@@ -456,7 +555,7 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             worktree, worktrees = self._cut(
                 node, repos, worktree_dir, token, fix=action == Action.FIX, cones=cones
             )
-        job = self._landing().start_land(node.id) if action == Action.MERGE else None
+        job = self._merge_jobs().start_merge(node.id) if action == Action.MERGE else None
         bases = {repo: self.base_of(node.id, repo) for repo in repos}
         return ClaimResult(
             action,
@@ -472,11 +571,11 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
             worktrees,
             bases=bases,
             remotes={repo: self.config.remote(repo) for repo in repos},
-            squashes=self.squashes_of(node, action, repos),
             sparse=self._sparse_map(action, worktrees, cones),
+            ranges=ranges,
         )
 
-    def _landing(self) -> LandingJobs:
+    def _merge_jobs(self) -> MergeJobs:
         if self.landing is None:
             raise OperationError("no landing engine is attached to these claims", 500)
         return self.landing

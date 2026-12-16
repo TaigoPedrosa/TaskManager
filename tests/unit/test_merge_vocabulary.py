@@ -1,4 +1,5 @@
 import json
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -23,21 +24,22 @@ def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
 
 
 def stored(root: Path, node_id: str) -> Node | None:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_node(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_node(node_id)
 
 
 @pytest.fixture
 def root(estate: Path) -> Path:
     plan = {"id": "S-P", "title": "P", "tasks": [{"id": "S-P-a", "title": "a"}]}
-    BulkImporter(NodeRepository(DatabaseManager(estate / ".taskmanager"))).import_dict(
-        {"spec": SPEC, "plans": [plan]}
-    )
+    with DatabaseManager(estate / ".taskmanager") as db:
+        BulkImporter(NodeRepository(db)).import_dict({"spec": SPEC, "plans": [plan]})
     return estate
 
 
 @pytest.fixture
-def client(root: Path) -> TestClient:
-    return TestClient(create_app(root))
+def client(root: Path) -> Generator[TestClient]:
+    with TestClient(create_app(root)) as client:
+        yield client
 
 
 def test_import_merge_main_is_refused_and_writes_nothing(root: Path) -> None:

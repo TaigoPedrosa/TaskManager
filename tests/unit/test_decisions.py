@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.status import DecisionStatus
 from taskmanager.db.connection import DatabaseManager
@@ -15,7 +16,7 @@ from taskmanager.engine.verification import VerificationEngine
 
 @pytest.fixture
 def ops_setup(estate: Path) -> tuple[NodeRepository, Operations]:
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     node_repo = NodeRepository(db)
     ops = Operations(
         node_repo,

@@ -14,13 +14,19 @@ def task_declare(
     node_id: str,
     add: Annotated[
         list[str],
-        typer.Option("--add", help="A path the step now edits, repeatable"),
+        typer.Option("--add", help="A lock key the step now edits, repeatable"),
     ],
+    shared: Annotated[
+        bool,
+        typer.Option("--shared", help="Add the keys shared: new children only, no edit in place"),
+    ] = False,
     agent: _AgentOption = None,
     token: _TokenOption = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
-    """Declare and lock more paths from the implement or fix step holding the node."""
+    """Declare and lock more keys from the implement or fix step holding the node."""
     with _refusing():
-        declared = _claims(_get_root(path), agent).declare(node_id, add, agent=agent, token=token)
+        declared = _claims(_get_root(path), agent).declare(
+            node_id, add, agent=agent, token=token, shared=shared
+        )
     print(f"[green]{node_id} declares: {escape(', '.join(declared))}[/green]")

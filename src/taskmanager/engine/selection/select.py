@@ -2,9 +2,11 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from taskmanager.core.lockscope import conflicts, lock_domain
 from taskmanager.core.status import Action
 from taskmanager.engine.selection.candidates import Candidate, _reserved
 from taskmanager.engine.selection.holds_after import _locked_files
+from taskmanager.engine.snapshot import closes_knot, cycle_text, release_text, released_waits
 from taskmanager.engine.stepgraph import Snapshot, migration_holders
 
 
@@ -69,8 +71,10 @@ def select(
     held: list[str] = []
     chosen: list[dict[str, object]] = []
     taken = _reserved(exclude, snap, only_claimable=True)
-    for path, owner in _reserved(reserved, snap).items():
-        taken[path] = owner
+    for key, owner in _reserved(reserved, snap).items():
+        taken[key] = owner
+    # Whoever this wave starts, or another run is about to, counts as started for the check.
+    starting = list(dict.fromkeys(taken.values()))
     chain_holders: dict[str, dict[str, str]] = {}
     free = dict(tier_free)
     waiting = 0
@@ -85,6 +89,7 @@ def select(
         repo = node.target_repo or ""
         migration = snap.nodes[node.id].writes_migration
         files = _locked_files(node.id, cand.action, snap)
+        domain = lock_domain(snap, node.id, cand.action) if files else ""
         why: list[str] = []
         if cand.action == Action.IMPLEMENT and migration:
             if repo not in chain_holders:
@@ -92,9 +97,20 @@ def select(
             holder = chain_holders[repo].get(node.id)
             if holder is not None:
                 why.append(f"{repo} migration chain held by {holder}")
-        overlapping = list(dict.fromkeys(taken[path] for path in files if path in taken))
+        overlapping = list(
+            dict.fromkeys(
+                owner
+                for key in files
+                for (held_domain, theirs), owner in taken.items()
+                if held_domain == domain and conflicts(key, theirs)
+            )
+        )
         if overlapping:
             why.append(f"declared_files overlap {', '.join(overlapping)}")
+        if cand.action == Action.IMPLEMENT and starting:
+            closing = closes_knot(snap, node, starting)
+            if closing is not None:
+                why.append(f"starting it closes a wait cycle: {cycle_text(closing[1])}")
         tier = tier_of(cand.model, strong)
         if free.get(tier, 1) <= 0:
             why.append(f"no free {tier}-model slot")
@@ -104,8 +120,14 @@ def select(
         if why:
             held.append(f"{node.id}: {'; '.join(why)}")
             continue
+        freed = (
+            released_waits(snap).get(node.id)
+            if cand.action in (Action.IMPLEMENT, Action.FIX)
+            else None
+        )
         chosen.append(
             {
+                **({"released": release_text(freed)} if freed is not None else {}),
                 "id": node.id,
                 "kind": node.kind,
                 "action": cand.action,
@@ -116,8 +138,9 @@ def select(
                 "job": cand.job,
             }
         )
-        for path in files:
-            taken.setdefault(path, node.id)
+        starting.append(node.id)
+        for locked in files:
+            taken.setdefault((domain, locked), node.id)
         if tier in free:
             free[tier] -= 1
     return Selection(chosen=chosen, held=held, waiting_for_slot=waiting)

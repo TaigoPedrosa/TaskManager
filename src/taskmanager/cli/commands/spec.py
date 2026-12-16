@@ -10,6 +10,7 @@ from taskmanager.cli.common import (
     _JSON_OPTION,
     _STATE_OPTION,
     _YAML_OPTION,
+    _close_on_exit,
     _emit,
     _get_container,
     _get_root,
@@ -40,10 +41,10 @@ def spec_add(
     fix: Annotated[
         bool, typer.Option("--fix/--no-fix", help="A rejection is fixed on this node")
     ] = True,
-    land_on: Annotated[
+    merge_on: Annotated[
         str | None,
         typer.Option(
-            "--land-on",
+            "--merge-on",
             metavar="<branch>",
             help="The branch the spec lands on (default: repos.<repo>.default_branch)",
         ),
@@ -55,7 +56,9 @@ def spec_add(
     ops = _get_container(root).get(Operations)
     text = _text_input(title, title_file, "the title", "--title-file")
     with _refusing():
-        spec_id = ops.add_spec(text, slug, priority, order, review=review, fix=fix, land_on=land_on)
+        spec_id = ops.add_spec(
+            text, slug, priority, order, review=review, fix=fix, merge_on=merge_on
+        )
     print(f"[green]Added spec {spec_id}[/green]")
 
 
@@ -76,13 +79,10 @@ def spec_list(
 ) -> None:
     """List specs with their derived state."""
     root = _get_root(path)
-    rows = _list_rows(
-        _get_container(root),
-        NodeKind.SPEC,
-        status,
-        state,
-        archived_repo(root) if archived else None,
-    )
+    cold = archived_repo(root) if archived else None
+    if cold is not None:
+        _close_on_exit(cold.db.close)
+    rows = _list_rows(_get_container(root), NodeKind.SPEC, status, state, cold)
     if json_output or yaml_output:
         _emit(rows, yaml_output)
         return

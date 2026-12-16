@@ -3,6 +3,7 @@
 import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -16,9 +17,9 @@ def _tm(root: Path, *args: str) -> str:
     return result.output
 
 
-def _made_here(tmp_path: Path) -> Path:
-    root = tmp_path / "made"
-    root.mkdir()
+@pytest.fixture(scope="module")
+def made(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("made")
     _tm(root, "init")
     return root
 
@@ -27,13 +28,11 @@ def test_tm_root_prints_the_copys_path(fresh_estate: Path) -> None:
     assert _tm(fresh_estate, "root").strip() == str(fresh_estate)
 
 
-def test_config_list_prints_what_a_fresh_init_prints(fresh_estate: Path, tmp_path: Path) -> None:
-    made = _made_here(tmp_path)
+def test_config_list_prints_what_a_fresh_init_prints(fresh_estate: Path, made: Path) -> None:
     assert _tm(fresh_estate, "config", "list") == _tm(made, "config", "list")
 
 
-def test_doctor_prints_what_a_fresh_init_prints(fresh_estate: Path, tmp_path: Path) -> None:
-    made = _made_here(tmp_path)
+def test_doctor_prints_what_a_fresh_init_prints(fresh_estate: Path, made: Path) -> None:
     copy_out = _tm(fresh_estate, "doctor").replace(str(fresh_estate), "<root>")
     made_out = _tm(made, "doctor").replace(str(made), "<root>")
     assert copy_out == made_out

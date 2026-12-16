@@ -136,14 +136,16 @@ def verify_list(
 
 
 def _last_cell(record: VerificationRecord | None) -> str:
-    """`FAIL 1a2b3c4 own branch 2026-12-05 01:02 cli`: how the row's latest run ended, the commit
-    it read, whether that commit holds the node's own work, when and by whom."""
+    """`FAIL 1a2b3c4 own branch 2026-12-05 01:02 4.2 s cli`: how the row's latest run ended, the
+    commit it read, whether that commit holds the node's own work, when, its seconds when it
+    holds them, and by whom."""
     if record is None:
         return "never run"
     outcome = "PASS" if record.passed else "TIMEOUT" if record.timed_out else "FAIL"
     sha = record.commit_sha[:7] if record.commit_sha else "no commit"
     where = " own branch" if record.on_own_branch else ""
-    return f"{outcome} {sha}{where} {record.ran_at:%Y-%m-%d %H:%M} {record.ran_by}"
+    took = "" if record.seconds is None else f" {record.seconds:.1f} s"
+    return f"{outcome} {sha}{where} {record.ran_at:%Y-%m-%d %H:%M}{took} {record.ran_by}"
 
 
 @verify_app.command("remove")

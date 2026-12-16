@@ -1,5 +1,6 @@
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 from taskmanager.core.enums import (
     LedgerCommand,
@@ -17,6 +18,7 @@ from taskmanager.core.status import (
     DecisionStatus,
     Ruling,
 )
+from taskmanager.db.schema import OWED_ACTOR, OWED_RE
 from taskmanager.engine.decisions import (
     DecisionAnswer,
     DecisionData,
@@ -39,6 +41,34 @@ from taskmanager.engine.snapshot import (
 
 if TYPE_CHECKING:
     from taskmanager.engine.operations import Operations
+
+# What each owed step's decision asks: the debt as its question names it, the way to pay it, and
+# the option that does.
+_OWED: Final = {
+    "review": (
+        "its review still owed",
+        "review it",
+        "review|Review it|{reopen}a review task whose verification reads those commits|none",
+    ),
+    "fix": (
+        "the fix of its minor findings still owed",
+        "fix them",
+        "fix|Fix them|{reopen}a fix task for its open minor findings|none",
+    ),
+}
+
+
+def _owed_question(node_id: str, owed: str, was: str, squashes: Mapping[str, str]) -> str:
+    commits = (
+        f"its squash commits are {', '.join(f'{repo} {sha}' for repo, sha in squashes.items())}"
+        if squashes
+        else "its :merge records no squash commit"
+    )
+    debt, pay, _ = _OWED[owed]
+    return (
+        f"{node_id} is merged with {debt} (migrated from {was}); {commits}. "
+        f"Accept it as merged, or {pay}?"
+    )
 
 
 class DecisionWrites(OperationsCore):
@@ -131,7 +161,7 @@ class DecisionWrites(OperationsCore):
         blocks: list[str] | None = None,
         subject: str | None = None,
         custom_effect: DecisionEffect = DecisionEffect.NONE,
-        blocks_landing: list[str] | None = None,
+        blocks_merge: list[str] | None = None,
         findings: list[str] | None = None,
     ) -> str:
         if slug:
@@ -147,13 +177,13 @@ class DecisionWrites(OperationsCore):
             opt.recommended = opt.key == recommend
 
         stages = {task_id: ConditionStage.CLAIM for task_id in blocks or []}
-        twice = sorted(set(stages) & set(blocks_landing or []))
+        twice = sorted(set(stages) & set(blocks_merge or []))
         if twice:
             raise OperationError(
-                f"{', '.join(twice)} named in both --blocks and --blocks-landing: name each once",
+                f"{', '.join(twice)} named in both --blocks and --blocks-merge: name each once",
                 400,
             )
-        stages.update({task_id: ConditionStage.LANDING for task_id in blocks_landing or []})
+        stages.update({task_id: ConditionStage.MERGE for task_id in blocks_merge or []})
         for task_id in stages:
             self._refuse_unlinkable(task_id)
         if subject is not None and self.node_repo.get_node(subject) is None:
@@ -203,6 +233,34 @@ class DecisionWrites(OperationsCore):
             payload={"question": question, **({"findings": named} if named else {})},
         )
         return decision_id
+
+    def raise_owed_reviews(self, squashes: Callable[[str], Mapping[str, str]]) -> list[str]:
+        """One decision for each node whose `:merge` holds an owed review or fix and that has none
+        yet, keyed by the node's id, so a run that stopped partway raises only the ones it
+        missed. `squashes` reads a node's squash commits. Each is about its node and blocks
+        nothing. Returns the ids it raised."""
+        raised = []
+        for node in self.node_repo.list_nodes():
+            merge = self.node_repo.get_section(node.id, "merge")
+            if merge is None or (found := OWED_RE.search(merge.content)) is None:
+                continue
+            if self.node_repo.get_node(f"decision-owed-review-{node.id}") is not None:
+                continue
+            owed, was = found.group(1), found.group(2)
+            reopen = f"tm task reopen {node.id}, then tm task add "
+            raised.append(
+                self.add_decision(
+                    _owed_question(node.id, owed, was, squashes(node.id)),
+                    slug=f"owed-review-{node.id}",
+                    options=[
+                        "accept|Accept as merged|nothing changes|none",
+                        _OWED[owed][2].format(reopen=reopen),
+                    ],
+                    raised_by=OWED_ACTOR,
+                    subject=node.id,
+                )
+            )
+        return raised
 
     def answer_decision(
         self,

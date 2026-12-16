@@ -77,7 +77,7 @@ def test_a_test_command_passes_on_exit_zero_and_says_why_it_failed_otherwise(
 def test_a_test_command_that_prints_reports_its_output(tmp_path: Path) -> None:
     result = VerificationEngine(tmp_path).verify_assertion(command("echo out; echo err >&2"))
 
-    assert result.message == "out"
+    assert result.message == "out\nerr"
 
 
 def test_a_row_with_no_command_fails(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ description: Use when planning a wave, dispatching a subagent, routing a task to
 
 # Dispatching with TaskManager
 
-`tm` holds the specs, plans and tasks, decides the next step of each, locks the files a claim covers, lands finished work and records every state change. It is the only record of what is planned, claimed, built and finished — there is no second tracker, and nothing it can answer is written down anywhere else.
+`tm` holds the specs, plans and tasks, decides the next step of each, locks the files a claim covers, merges finished work and records every state change. It is the only record of what is planned, claimed, built and finished — there is no second tracker, and nothing it can answer is written down anywhere else.
 
 Install `tm` and this plugin together through `install.sh`, as the `taskmanager` skill says. When `tm` is not on PATH, say so and stop; run nothing in its place.
 
@@ -20,9 +20,9 @@ tm guide <topic>    # the built-in guidance, then this project's addendum
 
 | Doing | Topic |
 |:--|:--|
-| running waves, routing models, holding landings, handling failures | `tm guide dispatch` |
-| authoring new specs, plans and tasks, or amending landed ones | `tm guide plan` |
-| turning a ticket, an outside request or a defect report against landed work into nodes | `tm guide intake` |
+| running waves, routing models, holding merges, handling failures | `tm guide dispatch` |
+| authoring new specs, plans and tasks, or amending merged ones | `tm guide plan` |
+| turning a ticket, an outside request or a defect report against merged work into nodes | `tm guide intake` |
 | first contact with `tm`, or a command you have not met | `tm guide overview` |
 
 Run `tm guide dispatch` before the first dispatch of the session. It names the arguments, the tick, how an answer is bound and which changes are weighed; the project's conventions come with it.

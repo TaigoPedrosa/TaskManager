@@ -21,12 +21,12 @@ from taskmanager.core.models import Job
 from taskmanager.core.status import Action, JobKind, JobState, Merge, Outcome, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
 
-def squashed_spec(tmp_path: Path) -> tuple[Claims, Landing, Path]:
+def squashed_spec(tmp_path: Path) -> tuple[Claims, MergeJobs, Path]:
     """Spec S added a.py and b.py and landed squashed; an unrelated commit then moved main."""
     claims, landing, api = local_spec(tmp_path)
     on_branch(api, "tm/S", "a.py", "a\n")
@@ -36,7 +36,7 @@ def squashed_spec(tmp_path: Path) -> tuple[Claims, Landing, Path]:
     return claims, landing, api
 
 
-def reland(claims: Claims, landing: Landing) -> tuple[str, JobState]:
+def reland(claims: Claims, landing: MergeJobs) -> tuple[str, JobState]:
     claims.nodes.save_node(
         stored(claims, "S").model_copy(update={"status": Status.FIXED, "fix_for": Outcome.REJECT})
     )
@@ -65,7 +65,7 @@ def test_a_fix_on_a_squashed_branch_merges_only_its_own_range_onto_the_target_he
 
 def test_a_landing_with_no_earlier_squash_keeps_the_history_merge(tmp_path: Path) -> None:
     _, landing, _ = local_spec(tmp_path)
-    job = Job(kind=JobKind.LAND, node_id="S", repo="api", target="main")
+    job = Job(kind=JobKind.MERGE, node_id="S", repo="api", target="main")
 
     assert landing._squash_tip(job, [job], "tm/S", "main") is None
 
@@ -79,29 +79,23 @@ def test_a_tip_the_branch_no_longer_holds_keeps_the_history_merge(tmp_path: Path
     assert landing._squash_tip(job, [job], "tm/S", "main") is None
 
 
-def test_a_real_conflict_after_the_squash_is_handed_to_an_agent_with_its_paths(
-    tmp_path: Path,
-) -> None:
+def test_a_real_conflict_after_the_squash_ends_the_job_as_target_moved(tmp_path: Path) -> None:
     claims, landing, api = squashed_spec(tmp_path)
     commit(api, "a.py", "a on main\n", "main edits a")
     on_branch(api, "tm/S", "a.py", "a on branch\n")
 
     job_id, state = reland(claims, landing)
 
-    assert state == JobState.NEEDS_AGENT
+    assert state == JobState.CONDITION_UNMET
     job = claims.jobs.get(job_id)
-    assert job is not None and job.result["reason"] == "conflict" and job.worktree
-    worktree = Path(job.worktree)
-    assert git(worktree, "diff", "--name-only", "--diff-filter=U") == "a.py"
-    assert "<<<<<<<" in (worktree / "a.py").read_text()
-    assert git(worktree, "rev-parse", "MERGE_HEAD") == git(api, "rev-parse", "tm/S")
+    assert job is not None and job.result["reason"] == "target moved"
 
 
 def test_a_sync_after_a_squash_merges_only_the_range_after_it(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     on_branch(api, "tm/P", "a.py", "a\n")
     on_branch(api, "tm/P", "b.py", "b\n")
@@ -113,7 +107,7 @@ def test_a_sync_after_a_squash_merges_only_the_range_after_it(tmp_path: Path) ->
     on_branch(api, "tm/P", "a.py", "a fixed\n")
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="P",
             repo="api",
             target="main",
@@ -172,7 +166,7 @@ def test_a_squash_the_branch_carries_is_passed_over_for_an_earlier_one(tmp_path:
 
     def succeeded(squash: str, tip: str) -> Job:
         return Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="S",
             repo="api",
             target="main",
@@ -191,7 +185,7 @@ def test_a_sync_into_a_branch_carrying_the_squash_merges_on_gits_own_base(
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     on_branch(api, "tm/P", "a.py", LINES)
     tip = git(api, "rev-parse", "tm/P")
@@ -203,7 +197,7 @@ def test_a_sync_into_a_branch_carrying_the_squash_merges_on_gits_own_base(
     branch_at(api, "tm/Y")
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="P",
             repo="api",
             target="main",

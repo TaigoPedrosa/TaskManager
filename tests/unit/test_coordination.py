@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from support.clock import FakeClock
+from support.leases import take_lease
 
 from taskmanager.core.enums import LockType, NodeKind, RelationType
 from taskmanager.core.models import Condition, FileLock, GateRun, Job, Lease, Node, NodeRelation
@@ -66,9 +67,10 @@ def test_init_creates_the_cache_and_the_coordination_tables(db: DatabaseManager)
 
 def test_a_lease_keeps_its_action_review_hash_route_and_null_ttl(db: DatabaseManager) -> None:
     repo = RuntimeRepository(db)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", action=Action.MERGE, review_hash="abc", route="sonnet", ttl_seconds=None),
-        [FileLock(file_path="a.py", task_id="T1")],
+        [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
     loaded = repo.get_lease("T1")
     assert loaded is not None
@@ -82,21 +84,22 @@ def test_a_lease_keeps_its_action_review_hash_route_and_null_ttl(db: DatabaseMan
 
 def test_every_lease_and_every_lock_is_listed(db: DatabaseManager) -> None:
     repo = RuntimeRepository(db)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T2", agent="agent-b", route="opus"),
         [
-            FileLock(file_path="b.py", task_id="T2"),
-            FileLock(file_path="a.py", task_id="T2", lock_type=LockType.READ),
+            FileLock(domain="P", file_path="b.py", task_id="T2"),
+            FileLock(domain="P", file_path="a.py", task_id="T2", lock_type=LockType.SHARED),
         ],
     )
-    repo.acquire_lease(_lease("T1"), [])
+    take_lease(repo, _lease("T1"), [])
     assert [(lease.task_id, lease.agent_id, lease.route) for lease in repo.list_leases()] == [
         ("T1", "agent-a", None),
         ("T2", "agent-b", "opus"),
     ]
     assert repo.list_locks() == [
-        FileLock(file_path="a.py", task_id="T2", lock_type=LockType.READ),
-        FileLock(file_path="b.py", task_id="T2"),
+        FileLock(domain="P", file_path="a.py", task_id="T2", lock_type=LockType.SHARED),
+        FileLock(domain="P", file_path="b.py", task_id="T2"),
     ]
 
 
@@ -104,13 +107,13 @@ def test_every_lease_and_every_lock_is_listed(db: DatabaseManager) -> None:
 def test_a_null_ttl_lease_never_expires(db: DatabaseManager, clock: FakeClock) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(days=30)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=None, last_heartbeat=long_ago),
-        [FileLock(file_path="a.py", task_id="T1")],
+        [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
     assert repo.sweep_expired_leases() == []
-    assert repo.is_file_locked("a.py")
-    assert repo.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-a"}
+    assert [k.task_id for k in repo.list_locks()] == ["T1"]
 
 
 def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
@@ -118,9 +121,10 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = datetime(2000, 1, 1, tzinfo=UTC)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", action=Action.MERGE, ttl_seconds=60, last_heartbeat=long_ago),
-        [FileLock(file_path="a.py", task_id="T1")],
+        [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
     repo.park("T1")
     assert repo.sweep_expired_leases() == []
@@ -135,7 +139,7 @@ def test_a_parked_lease_outlives_its_ttl_until_one_agent_takes_it_over(
         lease.action,
         lease.token,
     ) == ("agent-b", "s2", 900, "sonnet", Action.MERGE, "tok-b")
-    assert repo.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-b"}
+    assert [k.task_id for k in repo.list_locks()] == ["T1"]
     assert repo.take_over("T1", "agent-c", "s3", 900, "opus", "tok-c") is False
     assert repo.take_over("T9", "agent-c", "s3", 900, "opus", "tok-c") is False
 
@@ -146,25 +150,28 @@ def test_an_expired_ttl_lease_is_swept_and_frees_its_files(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(hours=1)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
-        [FileLock(file_path="a.py", task_id="T1")],
+        [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
-    assert not repo.is_file_locked("a.py")
     assert repo.sweep_expired_leases() == ["T1"]
+    assert repo.list_locks() == []
     assert repo.get_lease("T1") is None
 
 
 def test_a_claim_writes_the_lease_the_locks_and_the_status_together(db: DatabaseManager) -> None:
     _task(db, "T1")
     runtime = RuntimeRepository(db)
-    assert runtime.claim(_lease("T1"), [FileLock(file_path="a.py", task_id="T1")], _claimed("T1"))
+    assert runtime.claim(
+        _lease("T1"), [FileLock(domain="P", file_path="a.py", task_id="T1")], _claimed("T1")
+    )
     node = NodeRepository(db).get_node("T1")
     assert node is not None
     assert (node.status, node.claimed_from) == (Status.IMPLEMENTING, Status.READY)
     lease = runtime.get_lease("T1")
     assert lease is not None and lease.action == Action.IMPLEMENT
-    assert runtime.get_conflicting_tasks(["a.py"]) == {"a.py": "Task: T1, Agent: agent-a"}
+    assert [k.task_id for k in runtime.list_locks()] == ["T1"]
 
 
 def _status_moved(db: DatabaseManager) -> None:
@@ -173,13 +180,15 @@ def _status_moved(db: DatabaseManager) -> None:
 
 def _lease_exists(db: DatabaseManager) -> None:
     _task(db, "T1")
-    RuntimeRepository(db).acquire_lease(_lease("T1", agent="earlier"), [])
+    take_lease(RuntimeRepository(db), _lease("T1", agent="earlier"), [])
 
 
 def _file_held(db: DatabaseManager) -> None:
     _task(db, "T1")
     _task(db, "T2")
-    RuntimeRepository(db).acquire_lease(_lease("T2"), [FileLock(file_path="a.py", task_id="T2")])
+    take_lease(
+        RuntimeRepository(db), _lease("T2"), [FileLock(domain="P", file_path="a.py", task_id="T2")]
+    )
 
 
 def _node_missing(db: DatabaseManager) -> None:
@@ -198,9 +207,9 @@ def test_a_refused_claim_leaves_both_databases_unchanged(
     CacheRepository(db).put_condition("T1", 1, "true", 0)
     before = _dump(db)
     claimed = RuntimeRepository(db).claim(
-        _lease("T1"), [FileLock(file_path="a.py", task_id="T1")], _claimed("T1")
+        _lease("T1"), [FileLock(domain="P", file_path="a.py", task_id="T1")], _claimed("T1")
     )
-    assert claimed is False
+    assert not claimed
     assert _dump(db) == before
 
 
@@ -230,9 +239,9 @@ def test_two_racing_claims_on_one_node_leave_exactly_one_lease(
 
     def claim(agent: str) -> None:
         lease = _lease(node_id, agent=agent)
-        locks = [FileLock(file_path="shared.py", task_id=node_id)]
+        locks = [FileLock(domain="P", file_path="shared.py", task_id=node_id)]
         barrier.wait()
-        results[agent] = RuntimeRepository(db).claim(lease, locks, _claimed(node_id))
+        results[agent] = bool(RuntimeRepository(db).claim(lease, locks, _claimed(node_id)))
 
     threads = [threading.Thread(target=claim, args=(a,)) for a in ("agent-a", "agent-b")]
     for t in threads:
@@ -257,9 +266,9 @@ def test_a_job_gets_an_id_and_reads_back_whole(db: DatabaseManager) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
     job = jobs.create(
-        Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", step="build")
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", step="build")
     )
-    assert job.id.startswith("land-")
+    assert job.id.startswith("merge-")
     assert jobs.get(job.id) == job
     assert jobs.get("land-missing") is None
 
@@ -285,7 +294,7 @@ def test_a_job_that_left_the_live_states_takes_no_more_progress_or_racing_state(
 ) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main"))
+    job = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main"))
     live = {JobState.RUNNING, JobState.NEEDS_AGENT}
     assert jobs.set_state(job.model_copy(update={"state": JobState.EXPIRED}), live) is True
 
@@ -300,10 +309,10 @@ def test_jobs_are_listed_per_node_and_by_waiting_for_an_agent(db: DatabaseManage
     _task(db, "T1")
     _task(db, "T2")
     jobs = JobRepository(db)
-    running = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main"))
+    running = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main"))
     waiting = jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="web",
             target="main",
@@ -321,7 +330,9 @@ def test_jobs_are_listed_per_node_and_by_waiting_for_an_agent(db: DatabaseManage
 def test_every_job_state_is_stored(db: DatabaseManager, state: JobState) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    job = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", state=state))
+    job = jobs.create(
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", state=state)
+    )
     assert jobs.get(job.id) == job
 
 
@@ -332,7 +343,7 @@ def test_the_schema_refuses_an_unknown_job_kind_or_state(
     db: DatabaseManager, column: str, value: str
 ) -> None:
     _task(db, "T1")
-    job = JobRepository(db).create(Job(kind=JobKind.LAND, node_id="T1", repo="c", target="main"))
+    job = JobRepository(db).create(Job(kind=JobKind.MERGE, node_id="T1", repo="c", target="main"))
     with db.get_state_connection() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(f"UPDATE jobs SET {column} = ? WHERE id = ?", (value, job.id))
 
@@ -340,8 +351,8 @@ def test_the_schema_refuses_an_unknown_job_kind_or_state(
 def test_a_branch_lock_has_one_holder_at_a_time(db: DatabaseManager) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    first = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
-    second = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
+    first = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
+    second = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
     assert jobs.acquire_branch("core", "tm/P", first.id) is True
     assert jobs.acquire_branch("core", "tm/P", first.id) is True
     assert jobs.acquire_branch("core", "tm/P", second.id) is False
@@ -357,8 +368,8 @@ def test_a_branch_lock_held_by_a_job_no_longer_running_is_taken_over(
 ) -> None:
     _task(db, "T1")
     jobs = JobRepository(db)
-    dead = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
-    live = jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="core", target="tm/P"))
+    dead = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
+    live = jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="tm/P"))
     assert jobs.acquire_branch("core", "tm/P", dead.id)
     jobs.set_state(dead.model_copy(update={"state": JobState.NEEDS_AGENT}))
     assert jobs.acquire_branch("core", "tm/P", live.id) is True
@@ -492,9 +503,10 @@ def test_a_sweep_holds_the_write_lock_so_a_heartbeat_cannot_land_mid_sweep(
 ) -> None:
     repo = RuntimeRepository(db)
     long_ago = clock.now() - timedelta(hours=1)
-    repo.acquire_lease(
+    take_lease(
+        repo,
         _lease("T1", ttl_seconds=60, last_heartbeat=long_ago),
-        [FileLock(file_path="a.py", task_id="T1")],
+        [FileLock(domain="P", file_path="a.py", task_id="T1")],
     )
     other = _contender(db)
     outcome: list[str] = []

@@ -65,7 +65,7 @@ def test_a_sensitive_task_and_a_spec_are_offered_their_review_on_the_strong_mode
     add(claims, "T1", status=Status.IMPLEMENTED, models=["small"])
     add(claims, "T2", status=Status.IMPLEMENTED, models=["small"])
     claims.ops.update_node("T1", frontmatter_set={"sensitive": "crypto"})
-    add(claims, "S1", NodeKind.SPEC, status=Status.LANDED, review=True, models=["small"])
+    add(claims, "S1", NodeKind.SPEC, status=Status.IMPLEMENTED, review=True, models=["small"])
 
     assert review_route(claims, "T1") == "big-1"
     assert review_route(claims, "T2") == "small"

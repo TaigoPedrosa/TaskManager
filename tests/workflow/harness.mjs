@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
 
 export const TM_VERSION = readFileSync(new URL('../../pyproject.toml', import.meta.url), 'utf8').match(/^version = "([^"]+)"/m)[1]
 export const SOURCE = readFileSync(new URL('../../plugin/workflows/tm-wave.js', import.meta.url), 'utf8')
@@ -71,21 +71,6 @@ export function landedRepo(dir, { id, landings = [id], inner = [], onto = 'main'
   git('branch', 'tm/S1', 'main')
 }
 
-// A repository whose main holds one commit per subject, oldest first, each adding its own file;
-// origin/main points at the last. Every git call throws on a non-zero exit, so a fixture that
-// failed to build fails the test.
-export function squashedRepo(dir, subjects) {
-  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { stdio: 'pipe' })
-  mkdirSync(dir, { recursive: true })
-  git('init', '-q', '-b', 'main')
-  subjects.forEach((subject, i) => {
-    writeFileSync(`${dir}/f${i}.txt`, subject)
-    git('add', `f${i}.txt`)
-    git('commit', '-q', '-m', subject)
-  })
-  git('update-ref', 'refs/remotes/origin/main', 'main')
-}
-
 export const json = (value, exit = 0) => ({ text: JSON.stringify(value), exit })
 
 // What `tm wave discover --lines` prints for this batch.
@@ -110,7 +95,9 @@ function queue(list) {
 
 // `parked` names jobs already stopped for an agent before the run starts, as an earlier tick left them.
 // `lists` maps a list command, as `task list --plan P1`, to the ids of the rows it prints; a list not named prints none.
-export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, releaseExit = 0, releaseErr = '', discover, corrupt = () => false, reshape = (inner, stdout) => stdout, worktreeDir = 'worktrees', removeExit = 0, installedVersion = TM_VERSION, rules = {}, rulesExit = 0 } = {}) {
+// `branches` maps a repository to the branches it holds, for the probe of where a container's branch
+// exists; without it a repository on disk answers from its own git, and any other holds every branch.
+export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked = [], lists = {}, branches, releaseExit = 0, releaseErr = '', discover, corrupt = () => false, reshape = (inner, stdout) => stdout, worktreeDir = 'worktrees', removeExit = 0, installedVersion = TM_VERSION, rules = {}, rulesExit = 0 } = {}) {
   const state = structuredClone(nodes)
   const starts = Object.fromEntries(Object.entries(start).map(([id, list]) => [id, queue(list)]))
   // Each launch is a file of its own, as tm names one, so a second claim never reads the first's result.
@@ -153,6 +140,16 @@ export function makeTm({ chosen = [], nodes = {}, start = {}, job = {}, parked =
     }
     m = inner.match(/^\S+ ((?:task|plan) list --(?:plan|spec) \S+) --json$/)
     if (m) return json((lists[m[1]] || []).map(id => ({ id, kind: m[1].split(' ')[0] })))
+    m = inner.match(/^\{ (git -C .*); true; \}$/)
+    if (m) {
+      const probes = m[1].split('; ').map(p => p.match(/^git -C (\S+)\/([^/\s]+) rev-parse --verify -q refs\/heads\/(\S+) >\/dev\/null && echo (\S+)$/))
+      if (probes.every(Boolean)) {
+        const holds = ([, root, repo, branch]) => branches
+          ? (branches[repo] || []).includes(branch)
+          : !existsSync(`${root}/${repo}`) || spawnSync('git', ['-C', `${root}/${repo}`, 'rev-parse', '--verify', '-q', `refs/heads/${branch}`]).status === 0
+        return { text: probes.filter(holds).map(p => p[4]).join('\n'), exit: 0 }
+      }
+    }
     m = inner.match(/^\S+ rules (\S+) --dir (\S+)$/)
     if (m) return { text: (rules[m[1]] || []).map(f => `${m[2]}/${f}`).join('\n'), exit: rulesExit }
     m = inner.match(/^\{ \S+ config get worktree_dir && \{ cd (\S+) && pwd; \}; \}$/)

@@ -47,7 +47,7 @@ def estate(
     tmp_path: Path,
     default: str = "main",
     *,
-    land_on: str | None = None,
+    merge_on: str | None = None,
     status: Status = Status.READY,
     cut: bool = True,
 ) -> Claims:
@@ -55,8 +55,8 @@ def estate(
     config = ProjectConfig(repos={"api": RepoConfig(push=True, default_branch=default)})
     claims = make_estate(tmp_path, config=config)
     add(claims, "S", NodeKind.SPEC)
-    if land_on is not None:
-        claims.ops.update_node("S", frontmatter_set={"land_on": land_on})
+    if merge_on is not None:
+        claims.ops.update_node("S", frontmatter_set={"merge_on": merge_on})
     add(claims, "T", parent="S", merge=Merge.SPEC, status=status)
     api = claims.root / "api"
     fork_develop(api)
@@ -106,19 +106,19 @@ def test_a_refused_default_branch_moves_once_the_node_is_reopened_on_a_new_branc
 
 
 @pytest.mark.parametrize(
-    ("land_on", "status", "cut"),
+    ("merge_on", "status", "cut"),
     [
         ("release/2", Status.READY, True),
         (None, Status.READY, False),
-        (None, Status.COMPLETED, True),
+        (None, Status.DONE, True),
         (None, Status.SUPERSEDED, True),
     ],
     ids=["spec-names-its-target", "no-branch-cut", "completed", "superseded"],
 )
 def test_moving_the_default_branch_is_accepted_when_nothing_cut_from_it_still_lands_there(
-    tmp_path: Path, land_on: str | None, status: Status, cut: bool
+    tmp_path: Path, merge_on: str | None, status: Status, cut: bool
 ) -> None:
-    claims = estate(tmp_path, land_on=land_on, status=status, cut=cut)
+    claims = estate(tmp_path, merge_on=merge_on, status=status, cut=cut)
 
     code, output = tm(
         claims, "config", "set", "repos", "{api: {default_branch: develop, push: true}}"
@@ -227,8 +227,8 @@ def crossing_estate(tmp_path: Path, dep: Status, owner: Status) -> Claims:
     ("dep", "owner", "refused"),
     [
         (Status.READY, Status.READY, True),
-        (Status.COMPLETED, Status.READY, False),
-        (Status.READY, Status.COMPLETED, False),
+        (Status.DONE, Status.READY, False),
+        (Status.READY, Status.DONE, False),
     ],
     ids=["both-still-land", "dependency-landed", "dependent-landed"],
 )
@@ -245,21 +245,21 @@ def test_moving_a_default_branch_refuses_splitting_a_dependency_still_to_land_ac
 
 
 @pytest.mark.parametrize(
-    ("status", "land_on", "refused"),
+    ("status", "merge_on", "refused"),
     [
         (Status.READY, None, True),
-        (Status.COMPLETED, None, False),
+        (Status.DONE, None, False),
         (Status.READY, "release/2", False),
     ],
     ids=["moved-off-main", "landed", "target-unmoved"],
 )
 def test_moving_a_default_branch_refuses_moving_a_check_naming_origin_main_off_main(
-    tmp_path: Path, status: Status, land_on: str | None, refused: bool
+    tmp_path: Path, status: Status, merge_on: str | None, refused: bool
 ) -> None:
     claims = make_estate(tmp_path)
     add(claims, "S", NodeKind.SPEC)
-    if land_on is not None:
-        claims.ops.update_node("S", frontmatter_set={"land_on": land_on})
+    if merge_on is not None:
+        claims.ops.update_node("S", frontmatter_set={"merge_on": merge_on})
     add(claims, "T", parent="S", status=status)
     claims.nodes.add_verification(
         NodeVerification(

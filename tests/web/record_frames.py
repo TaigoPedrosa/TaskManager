@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from dishka import make_container
+from dishka import Container, make_container
 from seed_estate import LEASE_SECONDS, Seed, building, full, scratch
 from typer.testing import Result
 
@@ -80,6 +80,7 @@ class Recorder(Seed):
         self.loop = asyncio.new_event_loop()
         self.socket = Socket()
         self.hub: LiveHub | None = None
+        self.container: Container | None = None
         self.session: Session | None = None
         # How far the hub's clock runs ahead of the wall clock the CLI writes with.
         self.ahead = timedelta()
@@ -93,7 +94,7 @@ class Recorder(Seed):
         return res
 
     def open_hub(self) -> None:
-        container = make_container(TaskManagerProvider(self.root))
+        self.container = container = make_container(TaskManagerProvider(self.root))
         node_repo = container.get(NodeRepository)
         self.hub = LiveHub(
             snapshots=container.get(SnapshotBuilder),
@@ -106,9 +107,17 @@ class Recorder(Seed):
             cache_db=node_repo.db.cache_db,
             clock=lambda: datetime.now(tz=UTC) + self.ahead,
         )
+        self.hub.open()
         self.refresh()
         self.session = self.hub.open_session(self.socket)
         self.loop.run_until_complete(self.hub.handle_frame(self.session, subscribe(1)))
+
+    def close(self) -> None:
+        self.loop.close()
+        if self.hub is not None:
+            self.hub.close()
+        if self.container is not None:
+            self.container.close()
 
     def refresh(self) -> None:
         assert self.hub is not None
@@ -127,6 +136,13 @@ def record(root: Path) -> dict[str, Any]:
 
 def recorded(root: Path) -> dict[str, Any]:
     s = Recorder(root)
+    try:
+        return replay(s)
+    finally:
+        s.close()
+
+
+def replay(s: Recorder) -> dict[str, Any]:
     full(s)
     archive_due(s.root, datetime.now(tz=UTC) + timedelta(days=30))
     s.refresh()
@@ -138,7 +154,6 @@ def recorded(root: Path) -> dict[str, Any]:
     assert s.hub is not None
     fresh = Socket()
     s.loop.run_until_complete(s.hub.handle_frame(s.hub.open_session(fresh), subscribe(1)))
-    s.loop.close()
     return {
         "watch": WATCH,
         "windows": WINDOWS,

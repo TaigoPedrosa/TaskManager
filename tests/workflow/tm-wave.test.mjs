@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { SOURCE, TM_VERSION, discovery, djb2, json, landedRepo, makeTm, meta, realCksum, runWave, scriptCksum, squashedRepo } from './harness.mjs'
+import { SOURCE, TM_VERSION, discovery, djb2, json, landedRepo, makeTm, meta, realCksum, runWave, scriptCksum } from './harness.mjs'
 
 const ARGS = { session: 's1', worktreeDir: '/wt', root: '/est' }
 const T1 = { id: 'T1', kind: 'task', action: 'implement', model: 'claude-sonnet-5-5', repos: ['core'], requires: [], job: null, migration: false }
@@ -15,7 +15,7 @@ const claim = (action, extra = {}) =>
   json({ action, reason: null, model: 'claude-sonnet-5-5', job: null, repos: ['core'], branch: 'tm/T1', base: 'main', worktree: null, worktrees: {}, token: 'k1', ...extra })
 const jobAt = (state, extra = {}) =>
   json({
-    id: 'J1', kind: 'land', node_id: 'T1', repo: 'core', target: 'main', state, step: 'gate',
+    id: 'J1', kind: 'merge', node_id: 'T1', repo: 'core', target: 'main', state, step: 'checks',
     worktree: '/est/.worktrees/land-T1', pid: 4242, heartbeat: null, result: null, ...extra,
   })
 const starts = ops => ops.filter(c => / task start /.test(c))
@@ -158,8 +158,9 @@ const shellDiscover = (cmd, body) => {
   }
 }
 const HELD_STUB = `echo 'N T1 implement sonnet task core -'
+pad=$(printf 'x%.0s' $(seq 1 60))
 i=0
-while [ $i -lt 400 ]; do echo "H NODE-$i: waits for $(printf 'x%.0s' $(seq 1 60))"; i=$((i+1)); done
+while [ $i -lt 400 ]; do echo "H NODE-$i: waits for $pad"; i=$((i+1)); done
 echo 'W 3'`
 
 test('a held list over 25 KB passes the discovery checksum and the run claims its nodes', async () => {
@@ -291,7 +292,7 @@ test('a discovery line of an unknown shape claims nothing', async () => {
 })
 
 test('discovery lines carry kind, repos and requires through to the claim', async () => {
-  const tm = makeTm({ chosen: [{ ...T1, kind: 'plan', repos: ['api', 'web'], requires: ['figma'] }], nodes: { T1: node('COMPLETED', null) } })
+  const tm = makeTm({ chosen: [{ ...T1, kind: 'plan', repos: ['api', 'web'], requires: ['figma'] }], nodes: { T1: node('DONE', null) } })
   const { logs, errors } = await runWave({ args: ARGS, tm })
   assert.deepEqual(errors, [])
   assert.ok(logs.some(l => l.startsWith('wave: T1@implement/claude-sonnet-5-5')))
@@ -315,7 +316,7 @@ test('a READY task takes one step per run: implement, then review, then merge', 
         () => (tm.set('T1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1' })),
       ],
     },
-    job: { J1: [() => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded', { step: 'complete' }))] },
+    job: { J1: [() => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded', { step: 'complete' }))] },
   })
   const agents = (prompt, opts) => {
     if (opts.label === 'implement:T1') tm.set('T1', { status: 'IMPLEMENTED', next_action: 'review' })
@@ -338,7 +339,7 @@ test('a READY task takes one step per run: implement, then review, then merge', 
 
   const mergeTick = await runWave({ args: ARGS, tm, agents })
   assert.deepEqual(mergeTick.errors, [])
-  assert.equal(mergeTick.result.results[0].status, 'COMPLETED')
+  assert.equal(mergeTick.result.results[0].status, 'DONE')
   assert.deepEqual(mergeTick.work, [])
   assert.equal(starts(mergeTick.ops).length, 1)
 
@@ -355,7 +356,7 @@ test('read() names exactly the fields it uses, and never sees the rest', async (
   })
   const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
   const { ops, result } = await runWave({ args: ARGS, tm, agents })
-  assert.match(gets(ops)[0], /tm task get T1 --json --fields status,next_action,outcome,merge /)
+  assert.match(gets(ops)[0], /tm task get T1 --json --fields status,next_action,outcome,merge,review_cycles /)
   assert.equal(result.results[0].status, 'IMPLEMENTED')
 })
 
@@ -378,7 +379,7 @@ test('every agent runs under a phase the meta declares, across the run each step
         () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', { step: 'build', result: 'conflict' })),
         jobAt('needs_agent', { step: 'build', result: 'conflict' }),
         jobAt('running'),
-        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+        () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded')),
       ],
     },
   })
@@ -404,7 +405,7 @@ test('every agent runs under a phase the meta declares, across the run each step
   for (const call of calls) assert.ok(titles.includes(call.opts.phase), `${call.opts.label} runs under ${call.opts.phase}`)
   assert.equal(ticks[4].work.length, 0, 'the run whose job stops for an agent dispatches nobody')
   assert.equal(ticks[4].result.results[0].status, 'MERGING')
-  assert.equal(ticks[5].result.results[0].status, 'COMPLETED')
+  assert.equal(ticks[5].result.results[0].status, 'DONE')
 })
 
 for (const [claimed, models, id] of [
@@ -790,22 +791,39 @@ for (const action of ['implement', 'fix']) {
 
 const SPEC_LEASE = { ...LEASE, agent_id: 'wf-s1-S1', token: 'k9', branch_name: 'tm/S1', repos: ['a', 'b'], bases: { a: 'main', b: 'main' }, remotes: { a: null, b: null } }
 
-test('a landed container review rebuilt from its lease reads each squashed repository through its squash', async () => {
+test('a container review rebuilt from its lease cuts its branch where it exists and the target where it does not', async () => {
   const tm = makeTm({
     chosen: [{ id: 'S1', kind: 'spec', action: 'review', model: 'claude-opus-5-5', repos: ['a', 'b'], requires: [], job: null, migration: false }],
-    nodes: { S1: { ...node('LANDED', 'review'), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'review', worktree_path: null, worktrees: {}, squashes: { a: 'abc123' } } } },
-    start: { S1: [() => (tm.set('S1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['a', 'b'], branch: 'origin/main', base: 'main' }))] },
+    nodes: { S1: { ...node('IMPLEMENTED', 'review'), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'review', worktree_path: null, worktrees: {} } } },
+    branches: { a: ['tm/S1'] },
+    start: { S1: [() => (tm.set('S1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['a', 'b'], branch: 'tm/S1', base: 'main' }))] },
     reshape: dropAByte,
   })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
-  assert.ok(work[0].prompt.includes('git -C /wt/a-S1-review-k9 show abc123'), work[0].prompt)
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/a-S1-review-k9 tm/S1, '), work[0].prompt)
+  assert.ok(work[0].prompt.includes('git -C /wt/a-S1-review-k9 diff main...HEAD'), work[0].prompt)
+  assert.ok(work[1].prompt.includes('worktree add --no-checkout --detach /wt/b-S1-review-k9 main, '), work[1].prompt)
   assert.ok(work[1].prompt.includes('git -C /wt/b-S1-review-k9 log -p --diff-merges=first-parent'), work[1].prompt)
+})
+
+test('a resync review rebuilt from its lease reads only the resolved merges', async () => {
+  const tm = makeTm({
+    chosen: [{ id: 'S1', kind: 'spec', action: 'review', model: 'claude-opus-5-5', repos: ['a'], requires: [], job: null, migration: false }],
+    nodes: { S1: { ...node('REVIEWED', 'review', { outcome: 'approve', review_cycles: 1 }), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'review', worktree_path: null, worktrees: {}, repos: ['a'], ranges: { a: ['abc123^!'] } } } },
+    branches: { a: ['tm/S1'] },
+    start: { S1: [() => (tm.set('S1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['a'], branch: 'tm/S1', base: 'main', ranges: { a: ['abc123^!'] } }))] },
+    reshape: dropAByte,
+  })
+  const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
+  assert.equal(work.length, 1)
+  assert.ok(work[0].prompt.includes("git -C /wt/a-S1-review-k9 log -p --remerge-diff 'abc123^!'"), work[0].prompt)
+  assert.ok(!work[0].prompt.includes('diff main...HEAD'), work[0].prompt)
 })
 
 test('a container fix rebuilt from its lease names the worktree of each repository', async () => {
   const tm = makeTm({
     chosen: [{ id: 'S1', kind: 'spec', action: 'fix', model: 'claude-opus-5-5', repos: ['a', 'b'], requires: [], job: null, migration: false }],
-    nodes: { S1: { ...node('REVIEWED', 'fix', { outcome: 'reject' }), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'fix', worktree_path: '/wt/S1', worktrees: { a: '/wt/S1/a', b: '/wt/S1/b' }, squashes: {} } }},
+    nodes: { S1: { ...node('REVIEWED', 'fix', { outcome: 'reject' }), id: 'S1', kind: 'spec', lease: { ...SPEC_LEASE, action: 'fix', worktree_path: '/wt/S1', worktrees: { a: '/wt/S1/a', b: '/wt/S1/b' } } }},
     start: { S1: [() => (tm.set('S1', { status: 'FIXING', next_action: null }), claim('fix', { repos: ['a', 'b'], branch: 'tm/S1', worktree: '/wt/S1', worktrees: { a: '/wt/S1/a', b: '/wt/S1/b' } }))] },
     reshape: dropAByte,
   })
@@ -951,7 +969,7 @@ test('a landing its own claim started is handed to an agent only by a later clai
         () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', { step: 'build', result: 'conflict in src/a.py' })),
         jobAt('needs_agent', { step: 'build', result: 'conflict in src/a.py' }),
         jobAt('running'),
-        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+        () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded')),
       ],
     },
   })
@@ -975,7 +993,7 @@ test('a landing its own claim started is handed to an agent only by a later clai
     !handoverTick.work[0].prompt.includes('conflict in src/a.py'),
     'the job result is not read for this prompt, and the merge agent reads it itself with tm job status',
   )
-  assert.equal(handoverTick.result.results[0].status, 'COMPLETED')
+  assert.equal(handoverTick.result.results[0].status, 'DONE')
   assert.deepEqual(releases(handoverTick.ops), [])
 })
 
@@ -992,7 +1010,7 @@ test('a landing the handed agent left stopped is released under its claim and co
 })
 
 test('a landing that stops again after the agent resumed it is left parked, not released, for the next claim', async () => {
-  const again = { step: 'gate', result: { reason: 'unattributed', resumed: 1 } }
+  const again = { step: 'checks', result: { reason: 'unattributed', resumed: 1 } }
   const tm = makeTm({
     chosen: [{ ...T1, action: 'merge' }],
     nodes: { T1: node('MERGING', 'merge') },
@@ -1008,7 +1026,7 @@ test('a landing that stops again after the agent resumed it is left parked, not 
         jobAt('needs_agent', { step: 'build', result: { reason: 'conflict' } }),
         () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', again)),
         jobAt('needs_agent', again),
-        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+        () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded')),
       ],
     },
   })
@@ -1025,7 +1043,7 @@ test('a landing that stops again after the agent resumed it is left parked, not 
   assert.deepEqual(releases(completeTick.ops), [])
   assert.equal(starts(completeTick.ops).length, 1)
   assert.ok(completeTick.work[0].prompt.includes('--token k3'))
-  assert.equal(completeTick.result.results[0].status, 'COMPLETED')
+  assert.equal(completeTick.result.results[0].status, 'DONE')
 })
 
 test("a container's landing follows the next repository's job to the end", async () => {
@@ -1036,13 +1054,13 @@ test("a container's landing follows the next repository's job to the end", async
     start: { P1: [() => (tm.set('P1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1', repos: ['core', 'web'], branch: 'tm/P1' }))] },
     job: {
       J1: [jobAt('succeeded', { node_id: 'P1', result: { verify: 'ok', next: 'J2' } })],
-      J2: [() => (tm.set('P1', { status: 'COMPLETED' }), jobAt('succeeded', { id: 'J2', node_id: 'P1', repo: 'web' }))],
+      J2: [() => (tm.set('P1', { status: 'DONE' }), jobAt('succeeded', { id: 'J2', node_id: 'P1', repo: 'web' }))],
     },
   })
   const { ops, result, errors } = await runWave({ args: ARGS, tm })
   assert.deepEqual(errors, [])
   assert.ok(ops.some(c => / job status J2 --wait 540 /.test(c)))
-  assert.equal(result.results[0].status, 'COMPLETED')
+  assert.equal(result.results[0].status, 'DONE')
 })
 
 test('a running job is polled with --wait, under the long runner timeout, until it leaves running', async () => {
@@ -1050,7 +1068,7 @@ test('a running job is polled with --wait, under the long runner timeout, until 
     chosen: [{ ...T1, action: 'merge' }],
     nodes: { T1: node('REVIEWED', 'merge', { outcome: 'approve' }) },
     start: { T1: [() => (tm.set('T1', { status: 'MERGING', next_action: null }), claim('merge', { job: 'J1' }))] },
-    job: { J1: [jobAt('running'), jobAt('running'), () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded'))] },
+    job: { J1: [jobAt('running'), jobAt('running'), () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded'))] },
   })
   const { calls, work } = await runWave({ args: ARGS, tm })
   const waits = calls.filter(c => c.kind === 'op' && / job status J1 --wait 540 --fields \S+ 2>&1\)/.test(c.cmd))
@@ -1140,22 +1158,23 @@ test('a sync the handed agent left stopped is released under its claim, so its l
 })
 
 const BRIEF_READERS = /tm render|task render|note list|Brief:|Notes:/
-const landedSpec = (repos, extra = {}, { id = 'S1', kind = 'spec' } = {}) => {
+const containerSpec = (repos, extra = {}, { id = 'S1', kind = 'spec', branches } = {}) => {
   const tm = makeTm({
     chosen: [{ id, kind, action: 'review', model: 'claude-opus-5-5', repos, requires: [], job: null, migration: false }],
-    nodes: { [id]: { ...node('LANDED', 'review'), id, kind } },
-    start: { [id]: [() => (tm.set(id, { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos, branch: 'origin/main', base: 'main', ...extra }))] },
+    nodes: { [id]: { ...node('IMPLEMENTED', 'review'), id, kind } },
+    branches,
+    start: { [id]: [() => (tm.set(id, { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos, branch: `tm/${id}`, base: 'main', ...extra }))] },
   })
   return tm
 }
 // The seam reviewer, the one prompt that names the closing verb, completes the node.
 const closesOn = (tm, id = 'S1') => prompt => {
-  if (prompt.includes(`tm task review ${id}`)) tm.set(id, { status: 'COMPLETED', next_action: null })
+  if (prompt.includes(`tm task review ${id}`)) tm.set(id, { status: 'DONE', next_action: null })
   return 'done'
 }
 
-test('a spec review from LANDED fans out per repo and the seam reviewer closes', async () => {
-  const tm = landedSpec(['a', 'b'])
+test('a spec review fans out per repo and the seam reviewer closes', async () => {
+  const tm = containerSpec(['a', 'b'])
   const { work, errors } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
   assert.deepEqual(errors, [])
   assert.deepEqual(work.map(w => w.opts.label), ['review:S1:a', 'review:S1:b', 'review:S1'])
@@ -1176,7 +1195,7 @@ test('a spec review from LANDED fans out per repo and the seam reviewer closes',
 })
 
 test('a spec review whose repository reviewer died runs no seam reviewer and releases the claim naming the repository', async () => {
-  const tm = landedSpec(['a', 'b'])
+  const tm = containerSpec(['a', 'b'])
   const { work, ops, result } = await runWave({
     args: { ...ARGS, reviewerTypes: REVIEWERS },
     tm,
@@ -1188,7 +1207,7 @@ test('a spec review whose repository reviewer died runs no seam reviewer and rel
 })
 
 test('a one-repo spec review runs one reviewer that closes', async () => {
-  const tm = landedSpec(['a'])
+  const tm = containerSpec(['a'])
   const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
   assert.equal(work.length, 1)
   assert.ok(work[0].prompt.includes('tm task review S1 --agent wf-s1-S1 --token k1'), work[0].prompt)
@@ -1231,7 +1250,7 @@ test('no review prompt sends the reviewer to the brief', async () => {
     start: { T1: [() => (again.set('T1', { status: 'REVIEWING', next_action: null }), claim('review'))] },
   })
   prompts.push(...(await runWave({ args: ARGS, tm: again, agents: () => (again.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })).work)
-  const container = landedSpec(['a', 'b'])
+  const container = containerSpec(['a', 'b'])
   prompts.push(...(await runWave({ args: ARGS, tm: container, agents: closesOn(container) })).work)
   assert.equal(prompts.length, 5)
   for (const { prompt } of prompts) {
@@ -1241,52 +1260,58 @@ test('no review prompt sends the reviewer to the brief', async () => {
 })
 
 test('a reviewer gets only the repos the claim names', async () => {
-  const tm = landedSpec(['a', 'b'], { bases: { a: 'main', b: 'main', c: 'main' }, remotes: { a: null, b: null, c: null } })
+  const tm = containerSpec(['a', 'b'], { bases: { a: 'main', b: 'main', c: 'main' }, remotes: { a: null, b: null, c: null } })
   const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
   assert.equal(work.length, 3)
   for (const { prompt } of work) assert.doesNotMatch(prompt, /\/c-S1|\/est\/c\b|\bc at\b/, prompt)
 })
 
-test('a landed container with no squash in a repository is read through its landing merges, and one with a squash through it', async () => {
-  const tm = landedSpec(['a', 'b'], { squashes: { a: 'abc123' } }, { id: 'S2', kind: 'spec' })
+test('a container review reads its diff where its branch exists, and elsewhere what its children merged straight onto the target', async () => {
+  const tm = containerSpec(['a', 'b'], {}, { id: 'S2', kind: 'spec', branches: { a: ['tm/S2'] } })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm, 'S2') })
-  assert.ok(work[0].prompt.includes('git -C /wt/a-S2-review-k1 show abc123'), work[0].prompt)
+  assert.ok(work[0].prompt.includes('git -C /wt/a-S2-review-k1 diff origin/main...HEAD'), work[0].prompt)
   assert.ok(!work[0].prompt.includes('--diff-merges'), work[0].prompt)
+  assert.ok(scopeOf(work[0]).startsWith('Scope: the whole diff of tm/S2 from its base, in a: '), scopeOf(work[0]))
   assert.ok(work[1].prompt.includes('git -C /wt/b-S2-review-k1 log -p --diff-merges=first-parent'), work[1].prompt)
-  assert.ok(!work[1].prompt.includes('show HEAD'), work[1].prompt)
+  assert.ok(scopeOf(work[1]).startsWith('Scope: what the nodes under S2 merged straight onto origin/main, where tm/S2 is absent, in b: '), scopeOf(work[1]))
+  const seam = scopeOf(work[2])
+  assert.ok(seam.startsWith('Scope: the whole diff of tm/S2 from its base, and what the nodes under S2 merged straight onto origin/main, where tm/S2 is absent, in each repository it touched: '), seam)
 })
 
-test('a landed review with no squash at all carries the lineage walk', async () => {
-  const tm = landedSpec(['a'])
+test('a container review whose branch exists nowhere carries the lineage walk', async () => {
+  const tm = containerSpec(['a'], {}, { branches: {} })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
-  assert.ok(work[0].prompt.includes("log -p --diff-merges=first-parent -E --grep '^merge[(](S1)[)]: land [^ ]+ on main$' HEAD --"), work[0].prompt)
+  assert.ok(work[0].prompt.includes("log -p --diff-merges=first-parent -E --grep '^merge[(](S1)[)]: (land [^ ]+ on|merge [^ ]+ into) main$' HEAD --"), work[0].prompt)
+  assert.ok(work[0].prompt.includes('worktree add --no-checkout --detach /wt/a-S1-review-k1 origin/main, '), work[0].prompt)
 })
 
-test('a landed review whose nodes under it cannot be read is released without a reviewer', async () => {
-  const tm = landedSpec(['a'])
+test('a container review whose nodes under it cannot be read is released without a reviewer', async () => {
+  const tm = containerSpec(['a'], {}, { branches: {} })
   const { work, ops } = await runWave({ args: ARGS, tm, agents: closesOn(tm), lose: (o, cmd) => / plan list /.test(cmd) })
   assert.deepEqual(work, [])
   assert.equal(releases(ops).length, 1)
 })
 
-test('a landed review reads the commit its landing squashed to, not the head of the target', async t => {
-  const root = mkdtempSync(join(tmpdir(), 'wave-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  squashedRepo(join(root, 'core'), ['P1: first plan', 'P12: later plan', 'S1: the spec'])
-  const squash = execFileSync('git', ['-C', join(root, 'core'), 'rev-parse', 'main~2'], { encoding: 'utf8' }).trim()
-  for (const [id, kind] of [['S1', 'spec'], ['P1', 'plan']]) {
-    const tm = landedSpec(['core'], { squashes: { core: squash } }, { id, kind })
-    const { work } = await runWave({ args: { ...ARGS, root }, tm, agents: closesOn(tm, id) })
-    const [command] = work[0].prompt.match(/git -C \S+ show [0-9a-f]+/) || []
-    assert.equal(command, `git -C /wt/core-${id}-review-k1 show ${squash}`, work[0].prompt)
-    assert.ok(!work[0].prompt.includes('show HEAD'), work[0].prompt)
-    const patch = execFileSync('sh', ['-c', command.replace(/-C \S+/, `-C ${root}/core`)], { encoding: 'utf8' })
-    assert.deepEqual([...patch.matchAll(/^diff --git a\/(\S+)/gm)].map(m => m[1]), ['f0.txt'], command)
-  }
+test('a container review whose branch could not be looked for is released without a reviewer', async () => {
+  const tm = containerSpec(['a', 'b'])
+  const { work, ops, result } = await runWave({ args: ARGS, tm, agents: closesOn(tm), lose: (o, cmd) => / rev-parse --verify /.test(cmd) })
+  assert.deepEqual(work, [])
+  assert.equal(releases(ops).length, 1)
+  assert.ok(result.results[0].trail.includes('released, the repositories holding tm/S1 could not be read'), result.results[0].trail)
+})
+
+test('a task review looks for no branch and walks no lineage', async () => {
+  const tm = makeTm({
+    chosen: [{ ...T1, action: 'review' }],
+    nodes: { T1: node('IMPLEMENTED', 'review') },
+    start: { T1: [() => (tm.set('T1', { status: 'REVIEWING', next_action: null }), claim('review'))] },
+  })
+  const { ops } = await runWave({ args: ARGS, tm, agents: () => (tm.set('T1', { status: 'REVIEWED', next_action: null }), 'done') })
+  assert.ok(!ops.some(c => / rev-parse --verify | plan list | task list /.test(c)), ops.join('\n'))
 })
 
 test("a review reads the spec's target on each repository's own remote, and locally where it has none", async () => {
-  const tm = landedSpec(['core', 'web'], { bases: { core: 'trunk', web: 'main' }, remotes: { core: null, web: 'upstream' } })
+  const tm = containerSpec(['core', 'web'], { bases: { core: 'trunk', web: 'main' }, remotes: { core: null, web: 'upstream' } }, { branches: {} })
   const { work } = await runWave({ args: ARGS, tm, agents: closesOn(tm) })
   const seam = work.at(-1).prompt
   assert.ok(seam.includes('core at /wt/core-S1-review-seam-k1, cut with git -C /est/core worktree add --no-checkout --detach /wt/core-S1-review-seam-k1 trunk, then git -C /wt/core-S1-review-seam-k1 reset --hard -q'), seam)
@@ -1304,19 +1329,18 @@ const filesOf = command => [...execFileSync('sh', ['-c', command], { encoding: '
 
 // T9 lands on main beside every container and is no node under it.
 const PLAN_CHILDREN = { 'task list --plan P1': ['C1', 'C2'] }
-const LANDED = [
-  { name: 'its own landing merge', id: 'P1', kind: 'plan', lists: PLAN_CHILDREN, landings: ['T9', 'P1'], inner: ['C1'], files: ['C1.txt', 'P1.txt'] },
-  { name: 'no landing merge, and children that landed on main', id: 'P1', kind: 'plan', lists: PLAN_CHILDREN, landings: ['C1', 'T9', 'C2'], files: ['C1.txt', 'C2.txt'] },
-  { name: 'no landing merge, and nothing under it landed', id: 'P1', kind: 'plan', lists: PLAN_CHILDREN, landings: ['T9'], files: [] },
+const MERGED_UNDER = [
+  { name: 'children that merged onto main', id: 'P1', kind: 'plan', lists: PLAN_CHILDREN, landings: ['C1', 'T9', 'C2'], files: ['C1.txt', 'C2.txt'] },
+  { name: 'nothing under it merged', id: 'P1', kind: 'plan', lists: PLAN_CHILDREN, landings: ['T9'], files: [] },
   {
-    name: 'no landing merge, and a plan and a task under it that landed on main', id: 'S2', kind: 'spec',
+    name: 'a plan and a task under it that merged onto main', id: 'S2', kind: 'spec',
     lists: { 'plan list --spec S2': ['PL1'], 'task list --spec S2': ['C1', 'C3'] }, landings: ['PL1', 'T9', 'C3'], files: ['C3.txt', 'PL1.txt'],
   },
 ]
 
 for (const target of ['origin/main', 'tm/S1']) {
-  for (const { name, id, kind, lists, landings, inner, files } of LANDED) {
-    test(`a landed ${kind}'s review on ${target} with ${name} names only revisions there, and reads every landing under it`, async t => {
+  for (const { name, id, kind, lists, landings, inner, files } of MERGED_UNDER) {
+    test(`a ${kind}'s review on ${target} with no branch of its own and ${name} names only revisions there, and reads every merge under it`, async t => {
       const root = mkdtempSync(join(tmpdir(), 'wave-'))
       t.after(() => rmSync(root, { recursive: true, force: true }))
       const onto = target === 'origin/main' ? 'main' : target
@@ -1324,11 +1348,11 @@ for (const target of ['origin/main', 'tm/S1']) {
       for (const repo of repos) landedRepo(join(root, repo), { id, landings, inner, onto })
       const tm = makeTm({
         chosen: [{ id, kind, action: 'review', model: 'claude-opus-5-5', repos, requires: [], job: null, migration: false }],
-        nodes: { [id]: { ...node('LANDED', 'review', { merge: target === 'tm/S1' ? 'parent' : 'spec' }), id, kind } },
+        nodes: { [id]: { ...node('IMPLEMENTED', 'review', { merge: target === 'tm/S1' ? 'parent' : 'spec' }), id, kind } },
         lists,
-        start: { [id]: [() => (tm.set(id, { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos, branch: target, base: onto }))] },
+        start: { [id]: [() => (tm.set(id, { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos, branch: `tm/${id}`, base: onto }))] },
       })
-      const agents = () => (tm.set(id, { status: 'COMPLETED', next_action: null }), 'done')
+      const agents = () => (tm.set(id, { status: 'REVIEWED', next_action: null }), 'done')
       const { work, errors } = await runWave({ args: { ...ARGS, root, reviewerTypes: REVIEWERS }, tm, agents })
       assert.deepEqual(errors, [])
       assert.equal(work[0].opts.agentType, 'branch-reviewer')
@@ -1339,68 +1363,70 @@ for (const target of ['origin/main', 'tm/S1']) {
   }
 }
 
-test("a landed plan's review on origin/release/1.0 reads only the landings that name release/1.0, a dot matching only a dot", async t => {
+test("a plan's review on origin/release/1.0 reads only the merges that name release/1.0, a dot matching only a dot", async t => {
   const root = mkdtempSync(join(tmpdir(), 'wave-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   landedRepo(join(root, 'core'), {
-    id: 'P1', landings: ['P1', 'C2', 'C3'], inner: ['C1'], onto: 'release/1.0', elsewhere: { C2: 'releaseX1.0', C3: 'release/1X0' },
+    id: 'P1', landings: ['C1', 'C2', 'C3'], onto: 'release/1.0', elsewhere: { C2: 'releaseX1.0', C3: 'release/1X0' },
   })
   const tm = makeTm({
     chosen: [{ id: 'P1', kind: 'plan', action: 'review', model: 'claude-opus-5-5', repos: ['core'], requires: [], job: null, migration: false }],
-    nodes: { P1: { ...node('LANDED', 'review'), id: 'P1', kind: 'plan' } },
+    nodes: { P1: { ...node('IMPLEMENTED', 'review'), id: 'P1', kind: 'plan' } },
     lists: { 'task list --plan P1': ['C1', 'C2', 'C3'] },
-    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'origin/release/1.0', base: 'release/1.0' }))] },
+    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'tm/P1', base: 'release/1.0' }))] },
   })
-  const agents = () => (tm.set('P1', { status: 'COMPLETED', next_action: null }), 'done')
+  const agents = () => (tm.set('P1', { status: 'REVIEWED', next_action: null }), 'done')
   const { work, errors } = await runWave({ args: { ...ARGS, root, reviewerTypes: REVIEWERS }, tm, agents })
   assert.deepEqual(errors, [])
   const scope = scopeOf(work[0])
-  assert.ok(scope.startsWith('Scope: what P1 landed on origin/release/1.0, '), scope)
-  assert.deepEqual(filesOf(landingCommand(work[0].prompt, root, 'core')), ['C1.txt', 'P1.txt'])
+  assert.ok(scope.startsWith('Scope: what the nodes under P1 merged straight onto origin/release/1.0, where tm/P1 is absent, '), scope)
+  assert.deepEqual(filesOf(landingCommand(work[0].prompt, root, 'core')), ['C1.txt'])
 })
 
-test("a landed plan's review reads each repository's landings on that repository's own target", async t => {
+test("a plan's review reads each repository's merges on that repository's own target", async t => {
   const root = mkdtempSync(join(tmpdir(), 'wave-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  landedRepo(join(root, 'core'), { id: 'P1', landings: ['P1'], onto: 'trunk' })
-  landedRepo(join(root, 'web'), { id: 'P1', landings: ['P1'], inner: ['C1'] })
+  landedRepo(join(root, 'core'), { id: 'P1', landings: ['C1'], onto: 'trunk' })
+  landedRepo(join(root, 'web'), { id: 'P1', landings: ['C1', 'C2'] })
   const tm = makeTm({
     chosen: [{ id: 'P1', kind: 'plan', action: 'review', model: 'claude-opus-5-5', repos: ['core', 'web'], requires: [], job: null, migration: false }],
-    nodes: { P1: { ...node('LANDED', 'review'), id: 'P1', kind: 'plan' } },
-    lists: { 'task list --plan P1': ['C1'] },
-    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['core', 'web'], branch: 'origin/trunk', base: 'trunk', bases: { core: 'trunk', web: 'main' } }))] },
+    nodes: { P1: { ...node('IMPLEMENTED', 'review'), id: 'P1', kind: 'plan' } },
+    lists: { 'task list --plan P1': ['C1', 'C2'] },
+    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', repos: ['core', 'web'], branch: 'tm/P1', base: 'trunk', bases: { core: 'trunk', web: 'main' } }))] },
   })
-  const agents = () => (tm.set('P1', { status: 'COMPLETED', next_action: null }), 'done')
+  const agents = () => (tm.set('P1', { status: 'REVIEWED', next_action: null }), 'done')
   const { work, errors } = await runWave({ args: { ...ARGS, root, reviewerTypes: REVIEWERS }, tm, agents })
   assert.deepEqual(errors, [])
-  assert.ok(work[0].prompt.includes('landed on origin/trunk,') && work[1].prompt.includes('landed on origin/main,'), work[0].prompt)
-  assert.deepEqual(filesOf(landingCommand(work[0].prompt, root, 'core')), ['P1.txt'])
-  assert.deepEqual(filesOf(landingCommand(work[1].prompt, root, 'web')), ['C1.txt', 'P1.txt'])
+  assert.ok(work[0].prompt.includes('merged straight onto origin/trunk,') && work[1].prompt.includes('merged straight onto origin/main,'), work[0].prompt)
+  assert.deepEqual(filesOf(landingCommand(work[0].prompt, root, 'core')), ['C1.txt'])
+  assert.deepEqual(filesOf(landingCommand(work[1].prompt, root, 'web')), ['C1.txt', 'C2.txt'])
 })
 
-test("a landed spec's review reads the landings of a plan nested under its plan, and of the tasks under that", async () => {
+test("a spec's review reads the merges of a plan nested under its plan, and of the tasks under that", async () => {
   const tm = makeTm({
     chosen: [{ id: 'S2', kind: 'spec', action: 'review', model: 'claude-opus-5-5', repos: ['core'], requires: [], job: null, migration: false }],
-    nodes: { S2: { ...node('LANDED', 'review'), id: 'S2', kind: 'spec' } },
+    nodes: { S2: { ...node('IMPLEMENTED', 'review'), id: 'S2', kind: 'spec' } },
+    branches: {},
     lists: { 'plan list --spec S2': ['P1'], 'plan list --spec P1': ['P2'], 'task list --plan P1': ['C1'], 'task list --plan P2': ['C2'] },
-    start: { S2: [() => (tm.set('S2', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'origin/main', base: 'main' }))] },
+    start: { S2: [() => (tm.set('S2', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'tm/S2', base: 'main' }))] },
   })
-  const agents = () => (tm.set('S2', { status: 'COMPLETED', next_action: null }), 'done')
+  const agents = () => (tm.set('S2', { status: 'REVIEWED', next_action: null }), 'done')
   const { work, errors } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents })
   assert.deepEqual(errors, [])
-  assert.ok(scopeOf(work[0]).includes('^merge[(](S2|P1|P2|C1|C2)[)]: land '), scopeOf(work[0]))
+  assert.ok(scopeOf(work[0]).includes('^merge[(](S2|P1|P2|C1|C2)[)]: (land [^ ]+ on|merge [^ ]+ into) '), scopeOf(work[0]))
 })
 
-test("a landed plan's review reads a nested plan's own landing and its tasks", async () => {
+test("a plan's review reads a nested plan's own merge and its tasks", async () => {
   const tm = makeTm({
     chosen: [{ id: 'P1', kind: 'plan', action: 'review', model: 'claude-opus-5-5', repos: ['core'], requires: [], job: null, migration: false }],
-    nodes: { P1: { ...node('LANDED', 'review'), id: 'P1', kind: 'plan' } },
+    nodes: { P1: { ...node('IMPLEMENTED', 'review'), id: 'P1', kind: 'plan' } },
+    branches: {},
     lists: { 'plan list --spec P1': ['P2'], 'task list --plan P1': ['C1'], 'task list --plan P2': ['C2'] },
-    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'origin/main', base: 'main' }))] },
+    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { model: 'claude-opus-5-5', branch: 'tm/P1', base: 'main' }))] },
   })
-  const agents = () => (tm.set('P1', { status: 'COMPLETED', next_action: null }), 'done')
+  const agents = () => (tm.set('P1', { status: 'REVIEWED', next_action: null }), 'done')
   const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents })
-  assert.ok(scopeOf(work[0]).includes('^merge[(](P1|P2|C1|C2)[)]: land '), scopeOf(work[0]))
+  assert.ok(scopeOf(work[0]).includes('^merge[(](P1|P2|C1|C2)[)]: (land [^ ]+ on|merge [^ ]+ into) '), scopeOf(work[0]))
 })
 
 for (const [kind, id] of [['task', 'T1'], ['plan', 'P1']]) {
@@ -1408,7 +1434,7 @@ for (const [kind, id] of [['task', 'T1'], ['plan', 'P1']]) {
     const repos = kind === 'task' ? ['core'] : ['core', 'web']
     const tm = makeTm({
       chosen: [{ ...T1, id, kind, action: 'review', repos }],
-      nodes: { [id]: node('FIXED', 'review', { id, kind, outcome: 'reject' }) },
+      nodes: { [id]: node('FIXED', 'review', { id, kind, outcome: 'reject', review_cycles: 1 }) },
       start: { [id]: [() => (tm.set(id, { status: 'REVIEWING', next_action: null }), claim('review', { repos, branch: `tm/${id}` }))] },
     })
     const agents = () => (tm.set(id, { status: 'REVIEWED', next_action: null }), 'done')
@@ -1425,6 +1451,22 @@ for (const [kind, id] of [['task', 'T1'], ['plan', 'P1']]) {
     assert.ok(work[0].prompt.includes(`/wt/core-${id}-review-k1`))
   })
 }
+
+test("a container's first review, claimed from its merge's fix, gets the first-review prompt", async () => {
+  const repos = ['core', 'web']
+  const tm = makeTm({
+    chosen: [{ ...T1, id: 'P1', kind: 'plan', action: 'review', repos }],
+    nodes: { P1: node('FIXED', 'review', { id: 'P1', kind: 'plan', outcome: 'merge_failed', review_cycles: 0 }) },
+    start: { P1: [() => (tm.set('P1', { status: 'REVIEWING', next_action: null }), claim('review', { repos, branch: 'tm/P1' }))] },
+  })
+  const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm, 'P1') })
+  assert.deepEqual(work.map(w => w.opts.agentType), ['branch-reviewer', 'branch-reviewer', 'branch-reviewer'])
+  for (const { prompt } of work) {
+    assert.ok(prompt.includes('tm finding add P1 --agent wf-s1-P1 --token k1'), prompt)
+    assert.ok(!prompt.includes('Record no finding of your own'), prompt)
+  }
+  assert.ok(work[2].prompt.includes('until you recorded a finding with tm finding add since the claim'), work[2].prompt)
+})
 
 test('a container fix across repositories names the worktree tm cut in each', async () => {
   const P1 = { id: 'P1', kind: 'plan', action: 'fix', model: 'claude-opus-5-5', repos: ['core', 'web'], requires: [], job: null, migration: false }
@@ -1530,7 +1572,7 @@ test('read, start and job each keep their transcript small next to a job log the
     job: {
       J1: [
         jobAt('running'),
-        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded', { result: { tail, next: null, resumed: 0 } })),
+        () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded', { result: { tail, next: null, resumed: 0 } })),
       ],
     },
   })
@@ -1711,7 +1753,7 @@ const stoppedLanding = kind => {
   return tm
 }
 
-for (const kind of ['land', 'sync']) {
+for (const kind of ['merge', 'sync']) {
   test(`a ${kind} agent's prompt reads the merge guide whole, offers the blocked release and the resume forms tm accepts on it`, async () => {
     const tm = stoppedLanding(kind)
     const agents = (prompt, opts) => (/-agent:/.test(opts.label) && tm.resume('J1'), 'done')
@@ -1719,7 +1761,7 @@ for (const kind of ['land', 'sync']) {
     const second = await runWave({ args: ARGS, tm, agents })
     const prompt = second.work.find(w => /-agent:/.test(w.opts.label))?.prompt
     assert.ok(prompt, 'a landing agent ran')
-    const token = kind === 'land' ? 'k2' : 'k1'
+    const token = kind === 'merge' ? 'k2' : 'k1'
     assert.ok(prompt.includes('Read tm guide merge and follow it.'), prompt)
     assert.ok(!prompt.includes('from the step after its claim'), prompt)
     assert.ok(prompt.includes(`tm task release T1 --agent wf-s1-T1 --token ${token} --blocked naming the decision or condition its node waits on`), prompt)
@@ -1727,7 +1769,7 @@ for (const kind of ['land', 'sync']) {
     assert.ok(prompt.includes('keeps its lease itself'), prompt)
     assert.ok(prompt.includes(`tm section append T1:merge --agent wf-s1-T1 --token ${token} --file <path> before the resume or the release`), prompt)
     assert.ok(prompt.includes(`--push --tip-failing <ids> --base-failing <ids>`), prompt)
-    assert.equal(prompt.includes('--own-defect "<finding>"'), kind === 'land', prompt)
+    assert.equal(prompt.includes('--own-defect "<finding>"'), kind === 'merge', prompt)
     assert.ok(!prompt.includes('<container-id>'), prompt)
     assert.equal(prompt.includes('neither side of the merge is its work'), kind === 'sync', prompt)
     assert.ok(!prompt.includes('one line'), prompt)
@@ -1756,7 +1798,7 @@ test('an implement prompt shows the heartbeat with the lease flags, the gate lan
 })
 
 test('a split review: repository reviewers get an exit for a question the code cannot answer that never releases, and the seam reviewer asks only the seam', async () => {
-  const tm = landedSpec(['a', 'b'])
+  const tm = containerSpec(['a', 'b'])
   const [a, , seam] = (await workOf(tm, closesOn(tm), { ...ARGS, reviewerTypes: REVIEWERS })).map(w => w.prompt)
   assert.ok(a.includes('A question the code cannot answer is not a finding: name it in your reply.'), a)
   assert.ok(a.includes('Never release the step'), a)
@@ -1768,7 +1810,7 @@ test('a split review: repository reviewers get an exit for a question the code c
 })
 
 test('a one-repository container review reads every part whole as well as what lies between parts', async () => {
-  const tm = landedSpec(['a'])
+  const tm = containerSpec(['a'])
   const [w] = await workOf(tm, closesOn(tm), { ...ARGS, reviewerTypes: REVIEWERS })
   assert.ok(w.prompt.includes('read every part whole'), w.prompt)
   assert.ok(!w.prompt.includes('only between its parts'), w.prompt)
@@ -1826,7 +1868,7 @@ test('implement, fix and land prompts name the cone of each sparse repository an
         () => (tm.set('T1', { next_action: 'merge' }), jobAt('needs_agent', { step: 'build', result: 'conflict' })),
         jobAt('needs_agent', { step: 'build', result: 'conflict' }),
         jobAt('running'),
-        () => (tm.set('T1', { status: 'COMPLETED' }), jobAt('succeeded')),
+        () => (tm.set('T1', { status: 'DONE' }), jobAt('succeeded')),
       ],
     },
   })
@@ -1877,7 +1919,7 @@ test('without rulesDir tm rules is never run and the prompt has no rules line', 
 })
 
 test('a container reviewer and the seam reviewer may list the nodes under it, and each may read a job', async () => {
-  const tm = landedSpec(['a', 'b'])
+  const tm = containerSpec(['a', 'b'])
   const { work } = await runWave({ args: { ...ARGS, reviewerTypes: REVIEWERS }, tm, agents: closesOn(tm) })
   const isolation = prompt => prompt.split('\n').find(l => l.startsWith('Isolation:'))
   const [a, , seam] = work.map(w => isolation(w.prompt))

@@ -1,5 +1,5 @@
-"""A spec that landed as one squashed commit, its review rejected: the fix claim continues
-`tm/S` with its target merged in, so every tip the branch had stays in its history."""
+"""A spec whose merge put one squashed commit on its target and then failed: the fix claim
+continues `tm/S` with its target merged in, so every tip the branch had stays in its history."""
 
 from pathlib import Path
 from subprocess import CalledProcessError
@@ -21,7 +21,7 @@ from lifecycle_estate import (
 from support.owned import tok
 
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.status import Action, JobState, Merge, Outcome, Severity, Status
+from taskmanager.core.status import Action, JobState, Merge, Outcome, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.claims.result import ClaimResult
@@ -35,7 +35,7 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def build_landed(root: Path) -> Claims:
-    """S landed on main as one squash, recorded in its `:merge`."""
+    """S, reviewed, merged onto main as one squash, recorded in its `:merge`."""
     repos = {
         "api": RepoConfig(
             push=True, gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")}
@@ -43,14 +43,23 @@ def build_landed(root: Path) -> Claims:
     }
     claims = make_estate(root, config=ProjectConfig(repos=repos))
     landing = attach_landing(claims)
-    add(claims, "S", NodeKind.SPEC, review=True, fix=True, status=Status.IMPLEMENTED)
-    add(claims, "T", parent="S", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(
+        claims,
+        "S",
+        NodeKind.SPEC,
+        review=True,
+        fix=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.APPROVE,
+        review_cycles=1,
+    )
+    add(claims, "T", parent="S", merge=Merge.PARENT, status=Status.DONE)
     api = claims.root / "api"
     on_branch(api, "tm/S", "f.py", "f\n")
     merge = claims.start("S", "merger", "s1")
     assert merge.action == Action.MERGE and merge.job is not None, merge
     assert landing.run(merge.job) == JobState.SUCCEEDED
-    assert stored(claims, "S").status == Status.LANDED
+    assert stored(claims, "S").status == Status.DONE
     assert claims.recorded_squashes("S")["api"] == git(api, "rev-parse", TARGET)
     return claims
 
@@ -66,11 +75,13 @@ def landed(templates: Templates, tmp_path: Path) -> tuple[Claims, Path]:
     return claims, claims.root / "api"
 
 
-def reject(claims: Claims) -> None:
-    review = claims.start("S", "reviewer", "s1")
-    assert review.action == Action.REVIEW, review
-    claims.add_finding("S", Severity.BLOCKING, "f.py", "f is wrong", token=tok(claims, "S"))
-    assert claims.review("S", approve=False, token=tok(claims, "S")) == Status.REVIEWED
+def merge_failed(claims: Claims) -> None:
+    """S's merge failed in another repository after its squash reached main in api."""
+    claims.nodes.save_node(
+        stored(claims, "S").model_copy(
+            update={"status": Status.REVIEWED, "outcome": Outcome.MERGE_FAILED}
+        )
+    )
 
 
 def fix(claims: Claims) -> ClaimResult:
@@ -95,12 +106,12 @@ def leftover(claims: Claims, api: Path) -> Path:
     return path
 
 
-def test_a_landed_specs_fix_continues_its_branch_with_the_target_merged_in(
+def test_a_merged_specs_fix_continues_its_branch_with_the_target_merged_in(
     landed: tuple[Claims, Path],
 ) -> None:
     claims, api = landed
     push_main(api, "later.py", "later\n")
-    reject(claims)
+    merge_failed(claims)
     old, head = git(api, "rev-parse", "tm/S"), git(api, "rev-parse", TARGET)
 
     result = fix(claims)
@@ -128,7 +139,7 @@ def test_a_branch_the_target_already_holds_is_fast_forwarded(
     git(api, "worktree", "remove", "--force", str(scratch))
     git(api, "fetch", "-q", "origin")
     head = git(api, "rev-parse", TARGET)
-    reject(claims)
+    merge_failed(claims)
 
     fix(claims)
 
@@ -144,7 +155,7 @@ def test_a_branch_already_holding_the_base_head_is_not_moved_notes_nothing_and_r
 ) -> None:
     claims, api = landed
     push_main(api, "later.py", "later\n")
-    reject(claims)
+    merge_failed(claims)
     fix(claims)
     claims.release("S", token=tok(claims, "S"))
     continued, note = git(api, "rev-parse", "tm/S"), merge_note(claims)
@@ -154,9 +165,7 @@ def test_a_branch_already_holding_the_base_head_is_not_moved_notes_nothing_and_r
     assert git(api, "rev-parse", "tm/S") == continued
     assert merge_note(claims) == note
     claims.release("S", token=tok(claims, "S"))
-    assert claims.reset("S", Status.COMPLETED, "the fix found nothing to change") == (
-        Status.COMPLETED
-    )
+    assert claims.reset("S", Status.DONE, "the fix found nothing to change") == (Status.DONE)
 
 
 def test_a_clean_leftover_worktree_moves_with_the_branch(landed: tuple[Claims, Path]) -> None:
@@ -164,7 +173,7 @@ def test_a_clean_leftover_worktree_moves_with_the_branch(landed: tuple[Claims, P
     push_main(api, "later.py", "later\n")
     path = leftover(claims, api)
     old = git(path, "rev-parse", "HEAD")
-    reject(claims)
+    merge_failed(claims)
 
     result = fix(claims)
 
@@ -183,7 +192,7 @@ def test_a_dirty_leftover_worktree_is_set_aside_with_its_change_and_the_fix_gets
     path = leftover(claims, api)
     old = git(path, "rev-parse", "HEAD")
     (path / "f.py").write_text("half done\n")
-    reject(claims)
+    merge_failed(claims)
 
     result = fix(claims)
 
@@ -203,7 +212,7 @@ def test_a_branch_moved_before_its_move_refuses_the_claim_naming_it(
 ) -> None:
     claims, api = landed
     push_main(api, "later.py", "later\n")
-    reject(claims)
+    merge_failed(claims)
     tip = git(api, "rev-parse", "tm/S")
     stale = git(api, "rev-parse", "tm/S~1")
     read = gitops.rev_parse
@@ -228,7 +237,7 @@ def test_a_target_that_edited_the_specs_line_again_still_continues_its_branch(
 ) -> None:
     claims, api = landed
     push_main(api, "f.py", "edited again\n")
-    reject(claims)
+    merge_failed(claims)
     old = git(api, "rev-parse", "tm/S")
 
     fix(claims)
@@ -269,7 +278,7 @@ def test_a_worktree_whose_branch_moved_since_the_read_refuses_the_claim_and_stay
     read = git(path, "rev-parse", "HEAD")
     git(path, "reset", "-q", "--hard", "HEAD~1")
     moved = git(api, "rev-parse", "tm/S")
-    reject(claims)
+    merge_failed(claims)
     stale_read(monkeypatch, "tm/S", read)
 
     refused(claims)
@@ -287,7 +296,7 @@ def test_a_worktree_whose_branch_gained_a_commit_since_the_read_refuses_the_clai
     path = leftover(claims, api)
     read = git(path, "rev-parse", "HEAD")
     gained = commit(path, "later.py", "later\n", "takes what main took")
-    reject(claims)
+    merge_failed(claims)
     stale_read(monkeypatch, "tm/S", read)
     stale = gitops.rev_parse
 
@@ -309,7 +318,7 @@ def test_a_worktree_that_cannot_be_moved_back_still_refuses_the_claim_naming_the
     path = leftover(claims, api)
     read = git(path, "rev-parse", "HEAD")
     git(path, "reset", "-q", "--hard", "HEAD~1")
-    reject(claims)
+    merge_failed(claims)
     stale_read(monkeypatch, "tm/S", read)
     move = gitops.move_worktree
     moves: list[Path] = []
@@ -335,7 +344,7 @@ def test_a_worktree_that_cannot_be_set_aside_refuses_the_claim_and_keeps_its_bra
     path = leftover(claims, api)
     tip = git(api, "rev-parse", "tm/S")
     (path / "f.py").write_text("half done\n")
-    reject(claims)
+    merge_failed(claims)
 
     def locked(repo: Path, old: Path, new: Path) -> None:
         raise CalledProcessError(128, ["git", "worktree", "move"], "", "locked")
@@ -356,7 +365,7 @@ def test_a_clean_worktree_whose_untracked_file_the_move_would_overwrite_refuses_
     path = leftover(claims, api)
     tip = git(api, "rev-parse", "tm/S")
     (path / "later.py").write_text("mine\n")
-    reject(claims)
+    merge_failed(claims)
 
     refused(claims)
 
@@ -370,7 +379,7 @@ def test_a_set_aside_worktree_takes_the_first_free_name(landed: tuple[Claims, Pa
     path = leftover(claims, api)
     path.with_name("api@1").mkdir()
     (path / "f.py").write_text("half done\n")
-    reject(claims)
+    merge_failed(claims)
 
     fix(claims)
 
@@ -395,7 +404,7 @@ def test_a_tasks_branch_is_proven_landed_by_ancestry_alone(tmp_path: Path) -> No
     assert gitops.holds_nothing_past(api, TARGET, "tm/T")
 
     with pytest.raises(OperationError, match="tm/T is not on main in api"):
-        claims.reset("T", Status.COMPLETED, "landed by hand")
+        claims.reset("T", Status.DONE, "landed by hand")
 
 
 def test_a_reset_is_refused_when_the_recorded_squash_left_the_target(
@@ -407,7 +416,7 @@ def test_a_reset_is_refused_when_the_recorded_squash_left_the_target(
     git(api, "fetch", "-q", "origin")
 
     with pytest.raises(OperationError, match=f"{squash[:12]} is not on main in api: land it"):
-        claims.reset("S", Status.COMPLETED, "landed")
+        claims.reset("S", Status.DONE, "landed")
 
 
 def test_a_claim_refused_after_continuing_a_branch_still_names_the_worktree_it_set_aside(
@@ -417,7 +426,7 @@ def test_a_claim_refused_after_continuing_a_branch_still_names_the_worktree_it_s
     push_main(api, "later.py", "later\n")
     path = leftover(claims, api)
     (path / "f.py").write_text("half done\n")
-    reject(claims)
+    merge_failed(claims)
 
     def refuse(*args: object, **kwargs: object) -> Path:
         raise OperationError("web refused", 409)
@@ -440,7 +449,7 @@ def test_a_fix_claim_retires_a_branch_whose_dead_cut_is_locked(
     push_main(api, "later.py", "later\n")
     dead = claims.root / "elsewhere"
     git(api, "worktree", "add", "-q", "--lock", "--reason", "tm cut lease DEAD", str(dead), "tm/S")
-    reject(claims)
+    merge_failed(claims)
 
     assert fix(claims).action == Action.FIX
 

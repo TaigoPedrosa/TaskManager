@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from lifecycle_estate import gated, make_repo
+from support.closing import closed_with_test
 from support.seeds import checkpoint
 
 from taskmanager.db.connection import DatabaseManager
@@ -21,7 +22,10 @@ def make_estate(
 ) -> Claims:
     """Gives the `estate` fixture's copy a repository per name, `config` as the file the claims
     open from, and a ledger with no event: `tm init` wrote the first ones."""
-    with DatabaseManager(estate / ".taskmanager").get_ledger_connection() as conn:
+    with (
+        DatabaseManager(estate / ".taskmanager") as manager,
+        manager.get_ledger_connection() as conn,
+    ):
         conn.execute("DELETE FROM ledger_events")
         conn.execute("DELETE FROM sqlite_sequence WHERE name = 'ledger_events'")
         conn.commit()
@@ -31,7 +35,7 @@ def make_estate(
     (estate / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(estate, cfg)
+    return closed_with_test(Claims.open(estate, cfg))
 
 
 _ARCHIVED: dict[Path, Path] = {}

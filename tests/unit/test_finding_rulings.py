@@ -16,15 +16,21 @@ from click.testing import Result
 from fastapi.testclient import TestClient
 from integration.flow_estate import based, copied, quick_tm  # noqa: F401
 from pydantic import ValidationError
+from support.closing import closed_with_test
 from support.owned import owned_args
-from support.schemas import before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_20,
+    before_schema_21,
+    holds_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.common import _claims
 from taskmanager.cli.main import app
 from taskmanager.core.models import Finding
 from taskmanager.core.status import Ruling, Severity
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.web.app import create_app
 
 TASK = "S1-P1-a"
@@ -251,7 +257,7 @@ def test_the_ledger_records_each_ruling_and_each_lifting_on_the_findings_node(
     ok(root, "decision", "answer", decision, "--option", "drop")
     ok(root, "decision", "reopen", decision)
 
-    events = _claims(root).ops.ledger_repo.events_of([TASK])[TASK]
+    events = closed_with_test(_claims(root)).ops.ledger_repo.events_of([TASK])[TASK]
 
     assert [e.payload for e in events if e.command == "finding ruled"] == [
         {"number": 1, "ruling": "dismissed", "decision": decision},
@@ -319,7 +325,7 @@ def test_an_answer_refused_for_a_finding_gone_since_the_decision_rules_nothing(
     root: Path,
 ) -> None:
     decision = raise_ruling(root, findings=f"{TASK}#1,{TASK}#2")
-    claims = _claims(root)
+    claims = closed_with_test(_claims(root))
     [first, _] = claims.nodes.get_findings(TASK)
     claims.nodes.replace_findings(TASK, [first])
 
@@ -344,7 +350,8 @@ def test_every_reader_of_a_finding_carries_its_ruling(root: Path) -> None:
         ("minor", decision),
         (None, None),
     ]
-    body = TestClient(create_app(root)).get(f"/api/nodes/{TASK}").json()
+    with TestClient(create_app(root)) as client:
+        body = client.get(f"/api/nodes/{TASK}").json()
     assert [(f["ruling"], f["ruled_by"]) for f in body["findings"]] == [
         ("minor", decision),
         (None, None),
@@ -407,24 +414,24 @@ def test_tm_db_migrate_from_schema_19_keeps_a_live_lease_and_rules_no_finding(
     step = claim(root, "fix-1")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 19)
         before_schema_21(conn)
         before_schema_20(conn)
-        conn.execute("PRAGMA user_version = 19")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 19 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 19;" in migrated
     assert f"Kept the lease of {TASK} (fix-1)" in migrated
     schema = "SELECT sql FROM sqlite_master WHERE name = 'node_findings'"
     with closing(sqlite3.connect(":memory:")) as fresh, closing(sqlite3.connect(state_db)) as conn:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         assert conn.execute("SELECT * FROM leases").fetchall() == [
             (*lease, lease[6]) for lease in leases
         ]
         assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,) == (23,)
+        assert holds_every_step(conn)
     assert [f["ruling"] for f in listed(root)] == [None, None]
     assert step["action"] == "fix"
     ok(root, "finding", "dispute", TASK, "1", "--evidence", "the row is never read")

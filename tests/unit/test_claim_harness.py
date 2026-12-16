@@ -69,7 +69,7 @@ def hand_over(claims: Claims) -> None:
     )
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",

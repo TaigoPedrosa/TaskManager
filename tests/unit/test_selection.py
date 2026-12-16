@@ -6,10 +6,12 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from support.leases import take_lease
 from support.proofs import checked
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.lifecycle import LifecycleError
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import Condition, FileLock, Job, Lease, Node, NodeRelation
 from taskmanager.core.status import (
     Action,
@@ -75,7 +77,9 @@ class Estate:
     def lease(
         self, node_id: str, files: tuple[str, ...] = (), age: timedelta = timedelta(0)
     ) -> None:
-        self.runtime.acquire_lease(
+        domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
+        assert not take_lease(
+            self.runtime,
             Lease(
                 task_id=node_id,
                 agent_id=f"agent-{node_id}",
@@ -84,7 +88,7 @@ class Estate:
                 ttl_seconds=60,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
-            [FileLock(file_path=f, task_id=node_id) for f in files],
+            [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files],
         )
 
     def job(self, node_id: str, kind: JobKind, state: JobState, repo: str = "api") -> str:
@@ -142,7 +146,7 @@ def test_next_step_of_a_ready_task_is_implement(world: Estate) -> None:
 
 
 def test_next_step_of_a_completed_node_is_nothing(world: Estate) -> None:
-    node = world.add("T", status=Status.COMPLETED)
+    node = world.add("T", status=Status.DONE)
     assert selection.next_step(node, world.snap()) == (None, None)
 
 
@@ -170,8 +174,8 @@ def test_a_node_the_lifecycle_cannot_read_is_held_and_its_siblings_are_still_cho
 
 
 def test_blocked_reason_of_a_completed_node_is_that_it_has_no_next_action(world: Estate) -> None:
-    node = world.add("T", status=Status.COMPLETED)
-    assert selection.blocked_reason(node, world.snap(), None) == "COMPLETED has no next action"
+    node = world.add("T", status=Status.DONE)
+    assert selection.blocked_reason(node, world.snap(), None) == "DONE has no next action"
 
 
 def test_blocked_reason_waits_on_an_unsatisfied_edge(world: Estate) -> None:
@@ -198,7 +202,7 @@ def test_blocked_reason_sees_a_lease_another_session_holds(world: Estate) -> Non
 
 def test_blocked_reason_sees_a_live_landing_job(world: Estate) -> None:
     node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    job_id = world.job("T", JobKind.LAND, JobState.RUNNING)
+    job_id = world.job("T", JobKind.MERGE, JobState.RUNNING)
     reason = selection.blocked_reason(node, world.snap(), Action.MERGE)
     assert reason == f"landing job {job_id} is running"
 
@@ -212,6 +216,7 @@ def test_blocked_reason_needs_a_target_repo_to_implement(world: Estate) -> None:
 
 def test_blocked_reason_sees_declared_files_another_lease_locks(world: Estate) -> None:
     node = world.add("T", frontmatter={"declared_files": ["api/app.py"]})
+    world.add("OTHER", status=Status.IMPLEMENTING, claimed_from=Status.READY)
     world.lease("OTHER", files=("api:api/app.py",))
     reason = selection.blocked_reason(node, world.snap(), Action.IMPLEMENT)
     assert reason is not None and "declared files locked" in reason
@@ -248,8 +253,7 @@ def test_an_implement_waits_until_a_started_node_declaring_its_file_lands(
 @pytest.mark.parametrize(
     ("holder", "waiter"),
     [
-        pytest.param({"status": Status.COMPLETED}, APP, id="holder-landed"),
-        pytest.param({"status": Status.LANDED}, APP, id="holder-landed-review-owed"),
+        pytest.param({"status": Status.DONE}, APP, id="holder-landed"),
         pytest.param({"status": Status.READY}, APP, id="holder-not-started"),
         pytest.param({"status": Status.ABANDONED}, APP, id="holder-set-aside"),
         pytest.param({"status": Status.IMPLEMENTED, "target_repo": "web"}, APP, id="other-repo"),
@@ -306,7 +310,7 @@ def test_a_wave_holds_the_implement_and_offers_the_file_holders_review(world: Es
 def test_blocked_reason_sees_a_cached_landing_condition_ahead_of_a_merge(world: Estate) -> None:
     node = world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
     condition = world.nodes.add_condition(
-        Condition(node_id="T", needs="deploy", command="false", stage=ConditionStage.LANDING)
+        Condition(node_id="T", needs="deploy", command="false", stage=ConditionStage.MERGE)
     )
     cache = {("T", condition.idx): (_command_hash("false"), 1)}
     reason = selection.blocked_reason(node, world.snap(), Action.MERGE, cached_conditions=cache)

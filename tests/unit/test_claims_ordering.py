@@ -29,7 +29,7 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 class FakeLanding:
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         return "job-1"
 
 
@@ -38,7 +38,7 @@ def merging_node(tmp_path: Path) -> tuple[Claims, Job]:
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
     claims.landing = FakeLanding()
     claims.start("T1", "merger", "s1")
-    job = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    job = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     return claims, job
 
 
@@ -232,7 +232,7 @@ def test_a_claim_and_a_reset_are_refused_when_the_fetch_fails_and_only_a_stale_t
     with pytest.raises(OperationError, match="could not fetch main"):
         claims.start("T1", "agent", "s1")
     with pytest.raises(OperationError, match="could not fetch main"):
-        claims.reset("T1", Status.LANDED, "landed by hand")
+        claims.reset("T1", Status.DONE, "landed by hand")
 
     assert stored(claims, "T1").status == Status.READY
     assert git(claims.root / "api", "branch", "--list", "tm/T1") == ""
@@ -242,7 +242,7 @@ def test_a_land_on_branch_the_remote_deleted_reads_as_the_default_branch(tmp_pat
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "S", NodeKind.SPEC)
     add(claims, "T1", parent="S")
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
     api, origin = claims.root / "api", claims.root.parent / "origins" / "api.git"
     git(api, "push", "-q", "origin", "main:release/2")
     git(api, "fetch", "-q", "origin", "release/2")
@@ -325,7 +325,7 @@ def test_only_a_claim_needs_the_top_branch_fetched_fresh(tmp_path: Path) -> None
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "S", NodeKind.SPEC)
     add(claims, "T1", parent="S")
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
     break_origin(claims, "api")
 
     assert claims.fetched_top("T1", "api") == "main"

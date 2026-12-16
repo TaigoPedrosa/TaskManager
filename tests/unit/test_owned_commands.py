@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def reviewing(estate: Path) -> tuple[Claims, str]:
 
 
 def beat(estate: Path, node: str = "T1") -> datetime:
-    with sqlite3.connect(estate / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(estate / ".taskmanager" / "state.db")) as db:
         (stamp,) = db.execute(
             "SELECT last_heartbeat FROM leases WHERE task_id = ?", (node,)
         ).fetchone()
@@ -47,7 +48,7 @@ def beat(estate: Path, node: str = "T1") -> datetime:
 def age(estate: Path, seconds: int, node: str = "T1") -> datetime:
     """Moves the lease's last heartbeat `seconds` into the past and returns the stamp."""
     old = datetime.now(tz=UTC) - timedelta(seconds=seconds)
-    with sqlite3.connect(estate / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(estate / ".taskmanager" / "state.db")) as db, db:
         db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (old.isoformat(), node)
         )
@@ -130,7 +131,7 @@ def test_a_section_append_on_a_node_with_no_step_or_no_node_needs_no_token(estat
 
 def test_a_job_resume_without_the_token_is_refused(estate: Path) -> None:
     claims, _ = implementing(estate)
-    job = claims.jobs.create(Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main"))
+    job = claims.jobs.create(Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main"))
     claims.jobs.set_state(
         job.model_copy(update={"state": JobState.NEEDS_AGENT, "result": {"reason": "conflict"}})
     )
@@ -221,12 +222,12 @@ def test_a_lapsed_lease_is_recovered_by_its_expiry_and_its_token_closes_nothing(
 
 def test_the_owner_taking_the_step_back_from_the_web_needs_no_token(estate: Path) -> None:
     claims, _ = implementing(estate)
-    client = TestClient(create_app(estate))
     headers = {"content-type": "application/json"}
 
-    assert client.delete("/api/nodes/T1/lease", headers=headers).status_code == 200
-    assert claims.nodes.get_node("T1").status == Status.READY
-    refused = client.delete("/api/nodes/T1/lease", headers=headers)
+    with TestClient(create_app(estate)) as client:
+        assert client.delete("/api/nodes/T1/lease", headers=headers).status_code == 200
+        assert claims.nodes.get_node("T1").status == Status.READY
+        refused = client.delete("/api/nodes/T1/lease", headers=headers)
     assert refused.status_code == 409 and "holds no lease" in refused.text
 
 

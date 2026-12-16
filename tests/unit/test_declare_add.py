@@ -82,9 +82,22 @@ def test_add_refuses_a_path_a_started_unlanded_task_declares_and_names_it(
     code, output = declare(estate, token, "src/c.py", "src/b.py")
 
     assert code == 1
-    assert "src/b.py is declared by T2" in output
+    assert "api:src/b.py (exclusive) conflicts with T2's api:src/b.py (exclusive)" in output
     assert declared(claims, "T1") == ["src/a.py"]
     assert locked(claims, "T1") == {SEEDED, "api:src/a.py"}
+
+
+def test_add_refuses_a_directory_holding_a_path_a_started_unlanded_task_declares(
+    estate: Path,
+) -> None:
+    claims, token = started(estate)
+    add(claims, "T2", files=["src/dir/b.py"], status=Status.IMPLEMENTED)
+
+    code, output = declare(estate, token, "src/dir")
+
+    assert code == 1
+    assert "api:src/dir (exclusive) conflicts with T2's api:src/dir/b.py (exclusive)" in output
+    assert declared(claims, "T1") == ["src/a.py"]
 
 
 def test_add_refuses_a_path_a_task_holding_a_live_claim_declares(estate: Path) -> None:
@@ -95,7 +108,7 @@ def test_add_refuses_a_path_a_task_holding_a_live_claim_declares(estate: Path) -
     code, output = declare(estate, token, "src/b.py")
 
     assert code == 1
-    assert "src/b.py is declared by T2" in output
+    assert "api:src/b.py (exclusive) conflicts with T2's api:src/b.py (exclusive)" in output
     assert locked(claims, "T1") == {SEEDED, "api:src/a.py"}
 
 
@@ -103,8 +116,7 @@ def test_add_refuses_a_path_a_task_holding_a_live_claim_declares(estate: Path) -
     ("repo", "kind", "status"),
     [
         ("api", NodeKind.TASK, Status.READY),
-        ("api", NodeKind.TASK, Status.LANDED),
-        ("api", NodeKind.TASK, Status.COMPLETED),
+        ("api", NodeKind.TASK, Status.DONE),
         ("api", NodeKind.TASK, Status.ABANDONED),
         ("web", NodeKind.TASK, Status.IMPLEMENTED),
         ("api", NodeKind.PLAN, Status.IMPLEMENTED),
@@ -146,6 +158,19 @@ def test_add_with_no_path_is_refused(estate: Path) -> None:
     assert code == 1
     assert "at least one path" in output
     assert declared(claims, "T1") == ["src/a.py"]
+
+
+def test_add_of_a_key_the_grammar_does_not_read_is_refused_and_declares_nothing(
+    estate: Path,
+) -> None:
+    claims, token = started(estate)
+
+    code, output = declare(estate, token, "src/b.py", "/abs/c.py")
+
+    assert code == 1
+    assert "lock key '/abs/c.py' is refused: the path is absolute; tm accepts" in output
+    assert declared(claims, "T1") == ["src/a.py"]
+    assert locked(claims, "T1") == {SEEDED, "api:src/a.py"}
 
 
 def test_add_of_an_unknown_task_is_refused(estate: Path) -> None:

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -21,7 +22,7 @@ def tm(*args: str) -> str:
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
     tm("init", "-C", str(tmp_path))
-    ops = create_container(tmp_path).get(Operations)
+    ops = closed_with_test(create_container(tmp_path)).get(Operations)
     ops.add_task("t", ops.add_plan("plan", ops.add_spec("spec", slug="S"), slug="P"), slug="t")
     for key in KEYS:
         body = "\n".join(f"{key} line {i}" for i in range(120)) if key == "merge" else f"{key} text"

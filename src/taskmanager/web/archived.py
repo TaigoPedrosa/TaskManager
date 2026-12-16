@@ -36,3 +36,26 @@ def bodies_with_archive(
         cold_view, cold_repos = cold()
         bodies |= build_bodies(cold_view, missing, repos=cold_repos)
     return bodies
+
+
+def close_stores(stores: Stores) -> None:
+    """Closes the manager `archive_stores` opened, which its view and bodies share."""
+    stores[1].node_repo.db.close()
+
+
+class ColdStores:
+    """The archive's stores of one call: opened on the first read, closed by `close`."""
+
+    def __init__(self, open_stores: Callable[[], Stores]) -> None:
+        self._open = open_stores
+        self._stores: Stores | None = None
+
+    def __call__(self) -> Stores:
+        if self._stores is None:
+            self._stores = self._open()
+        return self._stores
+
+    def close(self) -> None:
+        stores, self._stores = self._stores, None
+        if stores is not None:
+            close_stores(stores)

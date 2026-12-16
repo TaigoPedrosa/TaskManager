@@ -21,7 +21,14 @@ from lifecycle_estate import (  # noqa: F401
     unsynced,
     worked,
 )
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    holds_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -29,24 +36,33 @@ from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import Merge, Status
+from taskmanager.db import state_registry
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
 from taskmanager.engine.archive import ARCHIVE_FILE, archive_path, archive_spec, unarchive_spec
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.engine.verification import VerificationEngine
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos, build_bodies
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 runner = CliRunner()
 
-RESULT_FIELDS = {"commit_sha", "on_own_branch", "passed", "timed_out", "ran_at", "ran_by"}
+RESULT_FIELDS = {
+    "commit_sha",
+    "on_own_branch",
+    "passed",
+    "timed_out",
+    "ran_at",
+    "ran_by",
+    "started_at",
+    "seconds",
+}
 
 
 def tm(root: Path, *args: str) -> Result:
@@ -79,7 +95,8 @@ def check(claims: Claims, node_id: str, target: str) -> NodeVerification:
 
 
 def results(root: Path, node_id: str) -> list[VerificationRecord]:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_verification_results(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_verification_results(node_id)
 
 
 def listed(root: Path, node_id: str) -> list[dict[str, Any]]:
@@ -102,11 +119,11 @@ def record(node_id: str, key: str, **fields: Any) -> VerificationRecord:
 
 
 def bodies(root: Path, ids: list[str]) -> dict[str, dict[str, Any]]:
-    db = DatabaseManager(root / ".taskmanager")
-    nodes, jobs, cache = NodeRepository(db), JobRepository(db), CacheRepository(db)
-    view = DisplayView(SnapshotBuilder(nodes, RuntimeRepository(db), jobs), cache, 300)
-    assets = db.taskmanager_dir / "assets"
-    return build_bodies(view, ids, repos=BodyRepos(nodes, jobs, cache, 300, assets))
+    with DatabaseManager(root / ".taskmanager") as db:
+        nodes, jobs, cache = NodeRepository(db), JobRepository(db), CacheRepository(db)
+        view = DisplayView(SnapshotBuilder(nodes, RuntimeRepository(db), jobs), cache, 300)
+        assets = db.taskmanager_dir / "assets"
+        return build_bodies(view, ids, repos=BodyRepos(nodes, jobs, cache, 300, assets))
 
 
 # -- what a run writes ------------------------------------------------------------------------
@@ -142,7 +159,13 @@ def test_a_red_at_the_base_is_recorded_without_the_tasks_work(tmp_path: Path) ->
 
     [stored] = results(root, "T1")
     assert stored == record(
-        "T1", row.row_key, commit_sha=base, ran_at=stored.ran_at, on_own_branch=False
+        "T1",
+        row.row_key,
+        commit_sha=base,
+        ran_at=stored.ran_at,
+        on_own_branch=False,
+        started_at=stored.started_at,
+        seconds=stored.seconds,
     )
 
 
@@ -173,7 +196,7 @@ def _target_unborn(claims: Claims) -> None:
     add(claims, "S", NodeKind.SPEC)
     spec = claims.nodes.get_node("S")
     assert spec is not None
-    claims.nodes.save_node(spec.model_copy(update={"frontmatter": {"land_on": "release/unborn"}}))
+    claims.nodes.save_node(spec.model_copy(update={"frontmatter": {"merge_on": "release/unborn"}}))
     add(claims, "T1", parent="S", checks=False)
 
 
@@ -216,6 +239,27 @@ def test_the_landings_run_records_its_results_at_the_ref_it_read(tmp_path: Path)
 
     [stored] = results(root, "P-a")
     assert (stored.passed, stored.commit_sha, stored.on_own_branch) == (True, sha, True)
+
+
+def test_a_landings_rows_are_stored_as_run_by_its_job_and_hold_their_own_start_and_seconds(
+    tmp_path: Path,
+) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    check(claims, "T1", "README.md")
+
+    assert claims.verify("T1", "origin/main", ran_by="land-0123456789ab").passed
+    assert claims.verify("T1", "origin/main").passed
+
+    landed, direct = results(root, "T1")
+    assert (landed.ran_by, direct.ran_by) == ("land-0123456789ab", "cli")
+    for stored in (landed, direct):
+        assert stored.started_at is not None
+        assert stored.seconds is not None
+        assert stored.seconds >= 0
+    [last] = listed(root, "T1")
+    assert last["last"]["seconds"] == direct.seconds
+    assert last["last"]["started_at"] == direct.started_at.isoformat().replace("+00:00", "Z")
 
 
 def test_a_cached_pass_and_a_row_with_no_ref_are_recorded_with_what_they_read(
@@ -289,6 +333,30 @@ def test_verify_list_shows_each_rows_last_run(tmp_path: Path) -> None:
         False,
         None,
     ]
+
+
+def test_the_row_cell_and_the_brief_show_the_seconds_a_row_took_and_none_when_it_holds_none(
+    tmp_path: Path,
+) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    timed, untimed = check(claims, "T1", "a.txt"), check(claims, "T1", "b.txt")
+    claims.nodes.add_verification_results(
+        [
+            record("T1", timed.row_key, passed=True, seconds=4.25),
+            record("T1", untimed.row_key, passed=True),
+        ]
+    )
+
+    wide = runner.invoke(app, ["verify", "list", "T1", "-C", str(root)], env={"COLUMNS": "300"})
+    table = " ".join(wide.stdout.split())
+    brief = ok(root, "render", "T1", "--view", "subagent").stdout
+
+    assert "PASS c0ffee1 2026-12-01 09:30 4.2 s cli" in table
+    assert "PASS c0ffee1 2026-12-01 09:30 cli" in table
+    assert "own branch" not in table
+    assert "base, 4.2 s, by cli" in brief
+    assert "base, by cli" in brief
 
 
 def test_task_get_carries_each_rows_last_result(tmp_path: Path) -> None:
@@ -365,6 +433,27 @@ def test_a_restore_of_an_export_without_results_stores_none(tmp_path: Path) -> N
     assert results(restored, "T1") == []
 
 
+def test_a_restore_of_results_exported_without_times_stores_none(tmp_path: Path) -> None:
+    claims, root = estate(tmp_path)
+    add(claims, "T1", checks=False)
+    check(claims, "T1", "README.md")
+    run(root, "T1", "--ref", "origin/main")
+    dump = tmp_path / "dump"
+    ok(root, "export", str(dump))
+    doc = json.loads((dump / "_tasks.json").read_text())
+    [exported] = doc["tasks"][0]["verification_results"]
+    assert exported["seconds"] is not None
+    for key in ("started_at", "seconds"):
+        del exported[key]
+    (dump / "_tasks.json").write_text(json.dumps(doc))
+
+    restored = restore_root(tmp_path)
+    ok(restored, "restore", str(dump))
+
+    [stored] = results(restored, "T1")
+    assert (stored.started_at, stored.seconds) == (None, None)
+
+
 def test_a_restore_refuses_a_malformed_result_naming_its_node(tmp_path: Path) -> None:
     claims, root = estate(tmp_path)
     add(claims, "T1", checks=False)
@@ -388,8 +477,8 @@ def restore_root(tmp_path: Path) -> Path:
 
 
 def finished_spec(claims: Claims) -> NodeVerification:
-    add(claims, "Z", NodeKind.SPEC, status=Status.COMPLETED)
-    add(claims, "Z-T", parent="Z", status=Status.COMPLETED, checks=False)
+    add(claims, "Z", NodeKind.SPEC, status=Status.DONE)
+    add(claims, "Z-T", parent="Z", status=Status.DONE, checks=False)
     row = check(claims, "Z-T", "README.md")
     claims.nodes.add_verification_results([record("Z-T", row.row_key, passed=True)])
     return row
@@ -403,9 +492,12 @@ def test_results_move_with_their_spec_into_the_archive_and_back(tmp_path: Path) 
     archive_spec(root, "Z")
 
     assert results(root, "Z-T") == []
-    db = DatabaseManager(root / ".taskmanager")
-    view, repos = archive_stores(root, CacheRepository(db), 300, db.taskmanager_dir / "assets")
-    [cold] = build_bodies(view, ["Z-T"], repos=repos)["Z-T"]["verifications"]
+    with DatabaseManager(root / ".taskmanager") as db:
+        stores = archive_stores(root, CacheRepository(db), 300, db.taskmanager_dir / "assets")
+        try:
+            [cold] = build_bodies(stores[0], ["Z-T"], repos=stores[1])["Z-T"]["verifications"]
+        finally:
+            close_stores(stores)
     assert cold["last"] == before[0].last()
 
     unarchive_spec(root, "Z")
@@ -443,23 +535,23 @@ def test_tm_db_migrate_from_schema_14_adds_the_table_and_keeps_a_live_lease(
     claims.nodes.db.close()
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 14)
         conn.execute("DROP TABLE verification_results")
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 14")
         conn.commit()
         leases = conn.execute("SELECT * FROM leases").fetchall()
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 14 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 14;" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = (
             "SELECT type, name, sql FROM sqlite_master "
             "WHERE tbl_name = 'verification_results' ORDER BY name"
@@ -469,7 +561,7 @@ def test_tm_db_migrate_from_schema_14_adds_the_table_and_keeps_a_live_lease(
                 (*lease, None, lease[6]) for lease in leases
             ]
             assert conn.execute(schema).fetchall() == fresh.execute(schema).fetchall()
-            assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+            assert holds_every_step(conn)
     finally:
         fresh.close()
     assert step.token is not None

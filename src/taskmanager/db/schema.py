@@ -2,22 +2,11 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable
-from enum import StrEnum
-from typing import Any, Final
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, Final, NamedTuple
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models.verification import NodeVerification
-from taskmanager.core.status import (
-    DecisionStatus,
-    FindingSource,
-    FindingState,
-    JobKind,
-    JobState,
-    Ruling,
-    Severity,
-    Status,
-)
 from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_RUNS_SQL
 from taskmanager.db.strip import Rewrite, migration_12
 from taskmanager.db.utils import to_db_timestamp
@@ -27,28 +16,42 @@ __all__ = ["CACHE_SCHEMA_SQL", "GATE_RUNS_SQL", "VERIFY_RUNS_SQL"]
 # audit.db and cache.db: neither has moved past its first shape yet.
 SCHEMA_VERSION = 1
 
-# state.db: bumped and migrated separately, since it changes far more often than the ledger
-# or the cache.
-STATE_SCHEMA_VERSION = 23
+# state.db before the step registry: the version its frozen migration chain ends at, which
+# `state_steps.baseline` spells out. A pre-registry estate migrates through the chain to it and
+# then takes the registry's steps.
+FROZEN_STATE_VERSION: Final = 23
+# Every registry database's `user_version`: above any pre-registry tm's own, so that tm refuses it
+# as too new instead of reading a schema it does not know.
+REGISTRY_SENTINEL: Final = 1_000_000
 
-
-def _values(enum: type[StrEnum]) -> str:
-    return ", ".join(f"'{member.value}'" for member in enum)
+# The enums' values as 0.3.30 stored them, so the chain replays what it meant whatever an enum
+# holds since: a value added later reaches a database through a registry step.
+_DECISION_STATUSES: Final = "'OPEN', 'ANSWERED', 'WITHDRAWN'"
+_CYCLE_STATUSES_V10: Final = (
+    "'READY', 'IMPLEMENTING', 'IMPLEMENTED', 'REVIEWING', 'REVIEWED', 'FIXING', 'FIXED', "
+    "'MERGING', 'LANDED', 'COMPLETED', 'FAILED', 'DEFERRED', 'ABANDONED', 'SUPERSEDED'"
+)
+_CYCLE_STATUSES: Final = _CYCLE_STATUSES_V10.replace("'MERGING', ", "'MERGING', 'INVESTIGATING', ")
+_FINDING_SOURCES_V6: Final = "'review', 'landing'"
+_SEVERITIES: Final = "'blocking', 'minor'"
+_FINDING_STATES: Final = "'open', 'closed', 'disputed'"
+_RULINGS: Final = "'upheld', 'dismissed', 'minor'"
+_JOB_KINDS: Final = "'land', 'sync', 'command'"
+_JOB_STATES: Final = (
+    "'running', 'needs_agent', 'succeeded', 'own_defect', 'condition_unmet', 'expired', 'failed'"
+)
 
 
 def _status_check(cycle_statuses: str) -> str:
     return (
-        f"CHECK ((kind = 'decision' AND status IN ({_values(DecisionStatus)})) "
+        f"CHECK ((kind = 'decision' AND status IN ({_DECISION_STATUSES})) "
         f"OR (kind <> 'decision' AND status IN ({cycle_statuses})))"
     )
 
 
-# Built from the enums so the vocabulary SQLite enforces and the one the code writes cannot drift.
-NODE_STATUS_CHECK = _status_check(_values(Status))
+_NODE_STATUS_CHECK = _status_check(_CYCLE_STATUSES)
 # Schemas 3 to 10 stored the statuses before INVESTIGATING.
-_NODE_STATUS_CHECK_V10 = _status_check(
-    ", ".join(f"'{s.value}'" for s in Status if s is not Status.INVESTIGATING)
-)
+_NODE_STATUS_CHECK_V10 = _status_check(_CYCLE_STATUSES_V10)
 
 # `ALTER TABLE ... ADD COLUMN` writes a new column's text straight after the last column's, so
 # the fresh `nodes` below carries it there too and both store the same `sqlite_master.sql`.
@@ -98,16 +101,12 @@ _NODES_BODY_SQL_V12 = (
     + """
     CHECK (fix <= review),
     """
-    + NODE_STATUS_CHECK
+    + _NODE_STATUS_CHECK
     + "\n)"
 )
 # A fix that closed with a blocking finding disputed, whose dispute only a verdict reads. Schema 13
 # adds it after `resume_at`, where `ALTER TABLE ... ADD COLUMN` writes it.
 _FIX_DISPUTED_COLUMN = "fix_disputed INTEGER NOT NULL DEFAULT 0 CHECK (fix_disputed IN (0, 1))"
-_NODES_BODY_SQL = _NODES_BODY_SQL_V12.replace(
-    "'LANDED')),\n    CHECK ((status",
-    f"'LANDED')), {_FIX_DISPUTED_COLUMN},\n    CHECK ((status",
-)
 
 # Which of a node's steps an edge holds: `landing` holds only its merge step, and only on the node
 # that declares it. Schema 14 adds it after `metadata_json`, where `ALTER TABLE ... ADD COLUMN`
@@ -139,21 +138,18 @@ _LEASES_BODY_SQL_V18 = """
 # its result is computed. Null while the claim runs; schema 21 stamps a lease that already exists
 # with its `acquired_at`, since its claim ended before the column did.
 _CLAIM_READY_COLUMN: Final = "claim_ready_at TIMESTAMP"
-_LEASES_BODY_SQL = (
-    _LEASES_BODY_SQL_V18.removesuffix(")") + f", {_INVESTIGATE_HASH_COLUMN}, {_CLAIM_READY_COLUMN})"
-)
 
 # Schema 6's table, which the migration that adds it replays. Its `rev` triggers live here, not
 # with the others: those are replayed by migrations older than it.
 _FINDINGS_SQL_V6 = f"""CREATE TABLE IF NOT EXISTS node_findings (
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     number INTEGER NOT NULL CHECK (number > 0),
-    source TEXT NOT NULL CHECK (source IN ({_values(FindingSource)})),
-    severity TEXT NOT NULL CHECK (severity IN ({_values(Severity)})),
+    source TEXT NOT NULL CHECK (source IN ({_FINDING_SOURCES_V6})),
+    severity TEXT NOT NULL CHECK (severity IN ({_SEVERITIES})),
     at TEXT NOT NULL CHECK (trim(at) <> ''),
     breaks TEXT NOT NULL CHECK (trim(breaks) <> ''),
     rule TEXT,
-    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ({_values(FindingState)})),
+    state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ({_FINDING_STATES})),
     answer TEXT,
     PRIMARY KEY (node_id, number)
 );
@@ -178,18 +174,13 @@ END;
 """
 
 # The tip a finding was filed against, as JSON by repository. Schema 16 adds it after `answer`,
-# where `ALTER TABLE ... ADD COLUMN` writes it; schema 18 drops `rule`, whose line
-# `ALTER TABLE ... DROP COLUMN` takes out whole; schema 20 adds the owner's ruling and the
+# where `ALTER TABLE ... ADD COLUMN` writes it; schema 20 adds the owner's ruling and the
 # decision that carried it after `tip`.
 _FINDING_TIP_COLUMN = "tip TEXT"
 _FINDING_RULING_COLUMNS: Final = (
-    f"ruling TEXT CHECK (ruling IN ({_values(Ruling)}))",
+    f"ruling TEXT CHECK (ruling IN ({_RULINGS}))",
     "ruled_by TEXT",
 )
-_FINDINGS_SQL = _FINDINGS_SQL_V6.replace(
-    "    answer TEXT,\n",
-    f"    answer TEXT, {', '.join((_FINDING_TIP_COLUMN, *_FINDING_RULING_COLUMNS))},\n",
-).replace("    rule TEXT,\n", "")
 
 # The deletions an implement or fix step's red-check ran, which schema 7 wrote, schema 8 rebuilt
 # to take `waived` and schema 18 drops; spelled out, so the migrations replay what they meant.
@@ -302,15 +293,15 @@ CREATE TABLE IF NOT EXISTS reservations (
 );
 """
 
-# Built from the enums, as `nodes` is. Schema 17 rebuilds the table so its CHECKs take the
-# `command` kind and the `failed` state; `rowid` is copied because every reader orders by it.
+# Schema 17 rebuilds the table so its CHECKs take the `command` kind and the `failed` state;
+# `rowid` is copied because every reader orders by it.
 _JOBS_BODY_SQL = f"""
     id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL CHECK (kind IN ({_values(JobKind)})),
+    kind TEXT NOT NULL CHECK (kind IN ({_JOB_KINDS})),
     node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     repo TEXT NOT NULL,
     target TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ({_values(JobState)})),
+    state TEXT NOT NULL CHECK (state IN ({_JOB_STATES})),
     step TEXT,
     worktree TEXT,
     pid INTEGER,
@@ -331,114 +322,8 @@ _MIGRATION_17 = (
     + _JOBS_INDEX_SQL
 )
 
-# Quoted because `ALTER TABLE ... RENAME TO` writes the new name quoted, so a fresh estate and
-# one the migrations below rebuilt store byte-identical `sqlite_master.sql` for `nodes` and
-# `jobs`.
-STATE_SCHEMA_SQL = (
-    '\nCREATE TABLE IF NOT EXISTS "nodes" ('
-    + _NODES_BODY_SQL
-    + """;
-
-CREATE TABLE IF NOT EXISTS node_sections (
-    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    section_key TEXT NOT NULL,
-    ordinal INTEGER NOT NULL,
-    header TEXT NOT NULL,
-    content TEXT NOT NULL,
-    PRIMARY KEY (node_id, section_key)
-);
-
-CREATE TABLE IF NOT EXISTS node_relations (
-    source_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    target_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    relation_type TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}', """
-    + RELATION_STAGE_COLUMN
-    + """,
-    PRIMARY KEY (source_id, target_id, relation_type)
-);
-
-CREATE TABLE IF NOT EXISTS node_verifications (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    verification_type TEXT NOT NULL,
-    target_path TEXT NOT NULL,
-    expected_pattern TEXT,
-    codegraph_query_json TEXT
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_node_verifications ON node_verifications (
-    node_id, verification_type, target_path, COALESCE(expected_pattern, '')
-);
-
-CREATE TABLE IF NOT EXISTS node_conditions (
-    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-    idx INTEGER NOT NULL,
-    needs TEXT NOT NULL,
-    command TEXT NOT NULL CHECK (trim(command) <> ''),
-    stage TEXT NOT NULL DEFAULT 'claim' CHECK (stage IN ('claim', 'landing')),
-    PRIMARY KEY (node_id, idx)
-);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
-    node_id UNINDEXED,
-    title,
-    frontmatter_text,
-    content_text,
-    tokenize='porter unicode61'
-);
-
-CREATE TABLE IF NOT EXISTS embedding_metadata (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    provider TEXT NOT NULL,
-    model_name TEXT NOT NULL,
-    dimensions INTEGER NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
--- One row per embedded (node, target, section): the hash of the text its vectors were made from.
-CREATE TABLE IF NOT EXISTS index_state (
-    node_id TEXT NOT NULL,
-    target_type TEXT NOT NULL,
-    section_key TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    PRIMARY KEY (node_id, target_type, section_key)
-);
-
--- Leases live beside the nodes so a claim checks and writes both in one transaction.
-CREATE TABLE IF NOT EXISTS "leases" ("""
-    + _LEASES_BODY_SQL
-    + """;
-
-CREATE TABLE IF NOT EXISTS file_locks (
-    file_path TEXT PRIMARY KEY,
-    task_id TEXT NOT NULL REFERENCES leases(task_id) ON DELETE CASCADE,
-    lock_type TEXT NOT NULL DEFAULT 'write'
-);
-
-CREATE TABLE IF NOT EXISTS "jobs" ("""
-    + _JOBS_BODY_SQL
-    + ";\n\n"
-    + _JOBS_INDEX_SQL
-    + """
-CREATE TABLE IF NOT EXISTS branch_locks (
-    repo TEXT NOT NULL,
-    branch TEXT NOT NULL,
-    holder TEXT NOT NULL,
-    heartbeat TIMESTAMP NOT NULL,
-    PRIMARY KEY (repo, branch)
-);
-"""
-    + "\n"
-    + _FINDINGS_SQL
-    + _NOTES_SQL
-    + _RESERVATIONS_SQL
-    + _RESULTS_SQL
-)
-
 # One node's `rev` moves on any change to the node itself or to a section, verification,
-# condition or relation naming it. Shared by the fresh schema and the migration below so the
-# two write sets can never drift apart.
+# condition or relation naming it. Replayed by every migration below that drops `nodes`.
 NODE_REV_TRIGGERS_SQL = """
 CREATE TRIGGER IF NOT EXISTS trg_nodes_rev
 AFTER UPDATE ON nodes
@@ -521,7 +406,8 @@ BEGIN
 END;
 """
 
-# Applied in order to an estate below STATE_SCHEMA_VERSION, each key the version it produces: a
+# Applied in order to a pre-registry estate below FROZEN_STATE_VERSION, each key the version it
+# produces, and frozen there: every later change is a step of `db.state_registry`. Each is a
 # script, or a rewrite run on the migrating connection where the change needs Python, which may
 # return a `Rewrite`: one line per stored value it changed, and the wrappers it took out.
 #
@@ -555,7 +441,7 @@ def _rebuild_nodes(body: str, select: str) -> str:
 _NODES_BODY_SQL_V10 = (
     _NODES_BODY_SQL_V12.replace(_INVESTIGATION_COLUMNS + "\n", "")
     .replace(_CLAIMED_FROM_CHECK + ", 'FAILED')", _CLAIMED_FROM_CHECK + ")")
-    .replace(NODE_STATUS_CHECK, _NODE_STATUS_CHECK_V10)
+    .replace(_NODE_STATUS_CHECK, _NODE_STATUS_CHECK_V10)
 )
 _NODE_COLUMNS_V10 = _NODE_COLUMNS_V2 + ", on_target"
 _LEASE_COLUMNS = (
@@ -652,6 +538,259 @@ def claude_ids_as_tiers_in_nodes(conn: sqlite3.Connection, among: str = "nodes")
         conn.execute(
             "UPDATE nodes_fts SET frontmatter_text = ? WHERE node_id = ?",
             (json.dumps(frontmatter), node_id),
+        )
+
+
+# What a landing job's steps and recorded phases were called, for the step that renames them and
+# for a restore of an export that holds the old names.
+JOB_STEP_RENAMES: Final = {
+    "start": "merge-ref",
+    "gate": "checks",
+    "push": "merge",
+    "verify": "merge",
+}
+PHASE_PART_RENAMES: Final = {"after_land": "after_merge"}
+# The sources a finding's CHECK takes once a merge job's findings say `merge`. A merge job wrote
+# its own name as the finding's `at` too, renamed with the source.
+MERGE_FINDING_SOURCES: Final = "'review', 'merge'"
+FINDING_AT_RENAMES: Final = {"landing": "merge"}
+
+
+def job_step_case() -> str:
+    """An SQL expression reading a landing job's old step as its new name."""
+    arms = " ".join(f"WHEN '{old}' THEN '{new}'" for old, new in JOB_STEP_RENAMES.items())
+    return f"CASE WHEN kind = 'land' THEN CASE step {arms} ELSE step END ELSE step END"
+
+
+def phases_in_merge_words(raw: str) -> str:
+    """A job's recorded phases, as JSON, with the steps and parts renamed."""
+    phases = json.loads(raw)
+    for phase in phases:
+        phase["step"] = JOB_STEP_RENAMES.get(phase["step"], phase["step"])
+        for part in phase.get("parts", []):
+            part["name"] = PHASE_PART_RENAMES.get(part["name"], part["name"])
+    return json.dumps(phases)
+
+
+def _completed_as_done(value: Any) -> Any:
+    if value == "COMPLETED":
+        return "DONE"
+    if isinstance(value, list):
+        return [_completed_as_done(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _completed_as_done(v) for k, v in value.items()}
+    return value
+
+
+def merge_words_in_ledger(conn: sqlite3.Connection, among: str = "ledger_events") -> None:
+    """The ledger rows `among` names, an SQL row source holding `ledger_events`' columns (by
+    default every row), in the merge words: each `COMPLETED` in the payload and diff is `DONE`,
+    the command `job land` is `job merge` and the payload event `landed` is `merged`."""
+    for column in ("payload_json", "diff_json"):
+        rows = conn.execute(
+            f"SELECT id, {column} FROM (SELECT * FROM {among}) WHERE {column} LIKE '%COMPLETED%'"
+        ).fetchall()
+        conn.executemany(
+            f"UPDATE ledger_events SET {column} = ? WHERE id = ?",
+            [(json.dumps(_completed_as_done(json.loads(raw))), row_id) for row_id, raw in rows],
+        )
+    landings = conn.execute(
+        f"SELECT id, payload_json FROM (SELECT * FROM {among}) WHERE command = 'job land'"
+    ).fetchall()
+    for row_id, raw in landings:
+        payload = json.loads(raw)
+        if payload.get("event") == "landed":
+            payload["event"] = "merged"
+        conn.execute(
+            "UPDATE ledger_events SET command = 'job merge', payload_json = ? WHERE id = ?",
+            (json.dumps(payload), row_id),
+        )
+
+
+OWED_LINE: Final = "owed: {owed} (migrated from {status})"
+# Group 1 is what is owed, `review` or `fix`; group 2 the status the node held before the merge
+# words.
+OWED_RE: Final = re.compile(r"^owed: (review|fix) \(migrated from ([A-Z]+)\)$", re.MULTILINE)
+# The ledger command of a node's move to DONE with its review or fix owed, and its actor, who
+# also raises the owner's decision on it.
+OWED_MOVE_COMMAND: Final = "db migrate"
+OWED_ACTOR: Final = "tm-db-migrate"
+_OWING_CONTAINER: Final = frozenset({"REVIEWED", "FIXING", "FIXED"})
+_STANDS_AT_CLAIMED_FROM: Final = frozenset({"REVIEWING", "MERGING"})
+_STANDS_AT_RESUME_AT: Final = frozenset({"FAILED", "INVESTIGATING"})
+
+
+class OwedMove(NamedTuple):
+    node_id: str
+    # The status it held before the move.
+    status: str
+    # `review` or `fix`, as `owed_step` reads it.
+    owed: str
+    at: str
+    # The status it holds after the move.
+    to: str = "DONE"
+
+
+def owed_step(
+    kind: str,
+    status: str,
+    claimed_from: str | None,
+    resume_at: str | None,
+    on_target: bool,
+    outcome: str | None,
+) -> str | None:
+    """What a node stored before the merge words still owes on code already on its target:
+    `review` when it stands at `LANDED`, or is a container on its target at a post-merge review or
+    fix of that code, at whichever step it stands; `fix` when that review approved it, as its
+    `outcome` keeps through the fix of the minor findings left; None when it owes neither."""
+    if "LANDED" in (status, claimed_from, resume_at):
+        return "review"
+    if kind not in ("plan", "spec") or not on_target:
+        return None
+    if status in _STANDS_AT_RESUME_AT:
+        at = resume_at
+    elif status in _STANDS_AT_CLAIMED_FROM:
+        at = claimed_from
+    else:
+        at = status
+    if at not in _OWING_CONTAINER:
+        return None
+    return "fix" if outcome == "approve" else "review"
+
+
+def with_owed_line(merge: str, owed: str, status: str) -> str:
+    """A `:merge` section's content with what a node that was at `status` owes added as its own
+    paragraph."""
+    line = OWED_LINE.format(owed=owed, status=status)
+    return f"{merge}\n\n{line}" if merge else line
+
+
+def owed_moves(rows: Iterable[Sequence[Any]]) -> list[OwedMove]:
+    """The move of each node that owes a review or fix, as `owed_step` reads it, from rows of
+    `id, kind, status, claimed_from, resume_at, on_target, outcome`."""
+    now = to_db_timestamp()
+    return [
+        OwedMove(node_id, status, step, now)
+        for node_id, kind, status, claimed_from, resume_at, on_target, outcome in rows
+        if (step := owed_step(kind, status, claimed_from, resume_at, on_target, outcome))
+    ]
+
+
+def owed_as_done(conn: sqlite3.Connection) -> list[OwedMove]:
+    """Each node that owes a review or fix, as `owed_step` reads it, moved to `DONE` now with
+    its lease released, its live jobs expired and what it owes written on its `:merge`."""
+    owed = owed_moves(
+        conn.execute(
+            "SELECT id, kind, status, claimed_from, resume_at, on_target, outcome "
+            "FROM nodes ORDER BY id"
+        ).fetchall()
+    )
+    move_owed(conn, owed)
+    return owed
+
+
+def move_owed(conn: sqlite3.Connection, owed: list[OwedMove]) -> None:
+    """Each of `owed`'s nodes moved to `DONE` with its lease released, its live jobs expired
+    and what it owes written on its `:merge`."""
+    for move in owed:
+        conn.execute(
+            "UPDATE nodes SET status = 'DONE', claimed_from = NULL, resume_at = NULL, "
+            "on_target = 1, updated_at = ? WHERE id = ?",
+            (move.at, move.node_id),
+        )
+        _unheld(conn, move.node_id, move.at)
+        _owed_on_merge(conn, move)
+
+
+def _unheld(conn: sqlite3.Connection, node_id: str, now: str) -> None:
+    # Foreign keys are off while a migration runs, so the locks do not follow the lease.
+    conn.execute("DELETE FROM file_locks WHERE task_id = ?", (node_id,))
+    conn.execute("DELETE FROM leases WHERE task_id = ?", (node_id,))
+    conn.execute(
+        "UPDATE jobs SET state = 'expired', ended_at = ? "
+        "WHERE node_id = ? AND state IN ('running', 'needs_agent')",
+        (now, node_id),
+    )
+
+
+def _owed_on_merge(conn: sqlite3.Connection, move: OwedMove) -> None:
+    """What `move`'s node owes written on its `:merge`, as its own paragraph."""
+    node_id, status, step = move.node_id, move.status, move.owed
+    held = conn.execute(
+        "SELECT content FROM node_sections WHERE node_id = ? AND section_key = 'merge'",
+        (node_id,),
+    ).fetchone()
+    if held is None:
+        conn.execute(
+            "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+            "SELECT ?, 'merge', COALESCE(MAX(ordinal), 0) + 1, '## Merge', ? "
+            "FROM node_sections WHERE node_id = ?",
+            (node_id, with_owed_line("", step, status), node_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE node_sections SET content = ? WHERE node_id = ? AND section_key = 'merge'",
+            (with_owed_line(held[0], step, status), node_id),
+        )
+    conn.execute(
+        "UPDATE nodes_fts SET content_text = (SELECT COALESCE(GROUP_CONCAT(content, ' '), '') "
+        "FROM (SELECT content FROM node_sections WHERE node_id = ? ORDER BY ordinal)) "
+        "WHERE node_id = ?",
+        (node_id, node_id),
+    )
+
+
+# A plan or spec the old order sent to its merge before its first review, whose merge has not
+# finished.
+_MERGING_UNREVIEWED: Final = (
+    "SELECT id, claimed_from FROM nodes WHERE kind IN ('plan', 'spec') AND review = 1 "
+    "AND review_cycles = 0 AND on_target = 0 AND status = 'MERGING' ORDER BY id"
+)
+_SQUASH_LINE: Final = re.compile(r"^squash: ", re.MULTILINE)
+
+
+def unreviewed_merges_rewound(conn: sqlite3.Connection) -> list[OwedMove]:
+    """Each plan or spec the old order sent to its merge before its first review and whose merge
+    had not finished, put back at the status its merge was claimed from, as a release leaves it,
+    its lease released and its merge jobs ended: its one review then runs on its branch before
+    it merges. One whose merge already put a repository's code on its target, as a `squash:`
+    line on its `:merge` records, owes that code's review too, written as an owed review."""
+    moves: list[OwedMove] = []
+    now = to_db_timestamp()
+    for node_id, claimed_from in conn.execute(_MERGING_UNREVIEWED).fetchall():
+        move = OwedMove(node_id, "MERGING", "review", now, claimed_from)
+        conn.execute(
+            "UPDATE nodes SET status = ?, claimed_from = NULL, updated_at = ? WHERE id = ?",
+            (claimed_from, now, node_id),
+        )
+        _unheld(conn, node_id, now)
+        merge = conn.execute(
+            "SELECT content FROM node_sections WHERE node_id = ? AND section_key = 'merge'",
+            (node_id,),
+        ).fetchone()
+        if merge is not None and _SQUASH_LINE.search(merge[0]):
+            _owed_on_merge(conn, move)
+        moves.append(move)
+    return moves
+
+
+def record_owed_moves(ledger: sqlite3.Connection, moves: list[OwedMove]) -> None:
+    """One ledger event for each move `ledger` holds none for yet, so a migration retried after
+    its ledger write committed and its state write did not records each move once."""
+    for node_id, status, step, now, to in moves:
+        ledger.execute(
+            "INSERT INTO ledger_events (timestamp, actor_id, command, target_id, payload_json, "
+            "diff_json) SELECT ?, ?, ?, ?, ?, '{}' WHERE NOT EXISTS (SELECT 1 FROM ledger_events "
+            "WHERE command = ? AND target_id = ?)",
+            (
+                now,
+                OWED_ACTOR,
+                OWED_MOVE_COMMAND,
+                node_id,
+                json.dumps({"from": status, "to": to, "owed": step}),
+                OWED_MOVE_COMMAND,
+                node_id,
+            ),
         )
 
 

@@ -1,4 +1,4 @@
-"""Where a chain lands at the top: its spec's `land_on`, else its repository's `default_branch`."""
+"""Where a chain lands at the top: its spec's `merge_on`, else its repository's `default_branch`."""
 
 from pathlib import Path
 
@@ -53,7 +53,7 @@ def estate(tmp_path: Path, default: str | None = None) -> Claims:
 
 
 @pytest.mark.parametrize(
-    ("land_on", "default", "top"),
+    ("merge_on", "default", "top"),
     [
         (None, None, "main"),
         ("release/2", None, "release/2"),
@@ -63,11 +63,11 @@ def estate(tmp_path: Path, default: str | None = None) -> Claims:
     ids=["neither", "land-on", "default-branch", "land-on-over-default-branch"],
 )
 def test_landing_branch_reads_the_spec_s_land_on_else_the_repository_s_default_branch(
-    tmp_path: Path, land_on: str | None, default: str | None, top: str
+    tmp_path: Path, merge_on: str | None, default: str | None, top: str
 ) -> None:
     claims = estate(tmp_path, default)
-    if land_on is not None:
-        claims.ops.update_node("S", frontmatter_set={"land_on": land_on})
+    if merge_on is not None:
+        claims.ops.update_node("S", frontmatter_set={"merge_on": merge_on})
     ops = claims.ops
 
     assert [ops.landing_branch(n) for n in ("S", "P", "T", "C")] == [top] * 4
@@ -100,7 +100,7 @@ def test_a_claim_cuts_from_and_names_the_default_branch_while_the_target_is_not_
     api = claims.root / "api"
     if default is not None:
         push_branch(api, default)
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
 
     result = claims.start("T", "agent-1", "s1")
 
@@ -114,7 +114,7 @@ def test_a_review_claimed_before_the_target_is_on_origin_names_the_default_branc
     tmp_path: Path,
 ) -> None:
     claims = estate(tmp_path)
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
     add(claims, "R", parent="P", status=Status.IMPLEMENTED)
     branch_at(claims.root / "api", "tm/R")
 
@@ -130,7 +130,7 @@ def test_a_claim_cuts_from_the_target_once_it_is_on_origin(
     claims = estate(tmp_path)
     api = claims.root / "api"
     release = push_branch(api, "release/2")
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
 
     result = claims.start(node, "agent-1", "s1")
 
@@ -145,11 +145,11 @@ def test_a_claim_cuts_from_the_target_once_it_is_on_origin(
 def test_task_update_refuses_land_on_anywhere_but_a_spec(tmp_path: Path, node: str) -> None:
     claims = estate(tmp_path)
 
-    code, output = tm(claims, "task", "update", node, "--set", "land_on=release/2")
+    code, output = tm(claims, "task", "update", node, "--set", "merge_on=release/2")
 
     assert code == 1
-    assert f"{node}: land_on is set on a spec only" in output
-    assert "land_on" not in stored(claims, node).frontmatter
+    assert f"{node}: merge_on is set on a spec only" in output
+    assert "merge_on" not in stored(claims, node).frontmatter
 
 
 @pytest.mark.parametrize("branch", ["a..b", "HEAD", "-x"])
@@ -158,29 +158,29 @@ def test_task_update_refuses_a_land_on_git_rejects_as_a_branch_name(
 ) -> None:
     claims = estate(tmp_path)
 
-    code, output = tm(claims, "task", "update", "S", "--set", f"land_on={branch}")
+    code, output = tm(claims, "task", "update", "S", "--set", f"merge_on={branch}")
 
     assert code == 1
-    assert f"S: land_on '{branch}' is not a branch name git accepts" in output
-    assert "land_on" not in stored(claims, "S").frontmatter
+    assert f"S: merge_on '{branch}' is not a branch name git accepts" in output
+    assert "merge_on" not in stored(claims, "S").frontmatter
 
 
 def test_task_update_refuses_a_land_on_tm_wave_cannot_quote(tmp_path: Path) -> None:
     claims = estate(tmp_path)
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=bad name")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=bad name")
 
     assert code == 1
-    assert "S: land_on 'bad name' holds a character tm-wave cannot quote" in output
-    assert "land_on" not in stored(claims, "S").frontmatter
+    assert "S: merge_on 'bad name' holds a character tm-wave cannot quote" in output
+    assert "merge_on" not in stored(claims, "S").frontmatter
 
 
 def test_task_update_takes_a_valid_land_on_on_a_spec(tmp_path: Path) -> None:
     claims = estate(tmp_path)
 
-    assert tm(claims, "task", "update", "S", "--set", "land_on=release/2")[0] == 0
+    assert tm(claims, "task", "update", "S", "--set", "merge_on=release/2")[0] == 0
 
-    assert stored(claims, "S").frontmatter["land_on"] == "release/2"
+    assert stored(claims, "S").frontmatter["merge_on"] == "release/2"
 
 
 def test_changing_land_on_under_a_cut_branch_is_refused_until_it_is_reopened_on_a_new_branch(
@@ -192,18 +192,18 @@ def test_changing_land_on_under_a_cut_branch_is_refused_until_it_is_reopened_on_
     push_main(api, "moved.txt", "main moved on")
     branch_at(api, "tm/T")
 
-    code, output = tm(claims, "task", "update", "S", "--set", "land_on=release/2")
+    code, output = tm(claims, "task", "update", "S", "--set", "merge_on=release/2")
 
     assert code == 1
     assert "T: its branch exists and was not cut from release/2" in output
     assert "reopen it with --new-branch before changing where it lands" in output
-    assert "land_on" not in stored(claims, "S").frontmatter
+    assert "merge_on" not in stored(claims, "S").frontmatter
 
     assert tm(claims, "task", "defer", "T", "--note", "retarget")[0] == 0
     assert tm(claims, "task", "reopen", "T", "--note", "retarget", "--new-branch")[0] == 0
-    assert tm(claims, "task", "update", "S", "--set", "land_on=release/2")[0] == 0
+    assert tm(claims, "task", "update", "S", "--set", "merge_on=release/2")[0] == 0
     assert stored(claims, "T").status == Status.READY
-    assert stored(claims, "S").frontmatter["land_on"] == "release/2"
+    assert stored(claims, "S").frontmatter["merge_on"] == "release/2"
 
 
 def test_changing_land_on_to_a_branch_not_on_origin_keeps_the_cut_and_is_accepted(
@@ -212,9 +212,9 @@ def test_changing_land_on_to_a_branch_not_on_origin_keeps_the_cut_and_is_accepte
     claims = estate(tmp_path)
     branch_at(claims.root / "api", "tm/T")
 
-    claims.ops.update_node("S", frontmatter_set={"land_on": "release/9"})
+    claims.ops.update_node("S", frontmatter_set={"merge_on": "release/9"})
 
-    assert stored(claims, "S").frontmatter["land_on"] == "release/9"
+    assert stored(claims, "S").frontmatter["merge_on"] == "release/9"
 
 
 def test_a_refused_land_on_change_raises_a_conflict(tmp_path: Path) -> None:
@@ -225,6 +225,6 @@ def test_a_refused_land_on_change_raises_a_conflict(tmp_path: Path) -> None:
     branch_at(api, "tm/T")
 
     with pytest.raises(OperationError) as exc:
-        claims.ops.update_node("S", frontmatter_set={"land_on": "release/2"})
+        claims.ops.update_node("S", frontmatter_set={"merge_on": "release/2"})
 
     assert exc.value.status_code == 409

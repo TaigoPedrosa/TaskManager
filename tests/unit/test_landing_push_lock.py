@@ -20,15 +20,15 @@ from taskmanager.core.status import JobKind, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
-from taskmanager.engine.landing import push as push_module
+from taskmanager.engine.merge import MergeJobs
+from taskmanager.engine.merge import push as push_module
 
 WAIT = 10
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
 
-def setup(tmp_path: Path) -> tuple[Claims, Landing, Path]:
+def setup(tmp_path: Path) -> tuple[Claims, MergeJobs, Path]:
     config = ProjectConfig(
         repos={
             "api": RepoConfig(gates={"main": Gate(failing_pattern=r"^(FAIL \S+)$", command="true")})
@@ -39,7 +39,7 @@ def setup(tmp_path: Path) -> tuple[Claims, Landing, Path]:
 
 
 def job() -> Job:
-    return Job(kind=JobKind.LAND, node_id="T1", repo="api", target="main", step="push")
+    return Job(kind=JobKind.MERGE, node_id="T1", repo="api", target="main", step="push")
 
 
 def feature(repo: Path, name: str, path: str) -> Path:
@@ -232,7 +232,7 @@ def test_a_refused_push_into_a_target_nobody_has_checked_out_restores_nothing(
 def test_a_waiter_gives_up_on_a_lock_a_hung_push_holds_and_reports_a_failed_push(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: FakeClock
 ) -> None:
-    clock.into("taskmanager.engine.landing.push")
+    clock.into("taskmanager.engine.merge.push")
     claims, landing, repo = setup(tmp_path)
     tree = feature(repo, "f1", "a.txt")
     monkeypatch.setattr(push_module, "PUSH_LOCK_WAIT_SECONDS", 0.3)
@@ -281,7 +281,7 @@ def landing_job(claims: Claims, tree: Path, step: str) -> Job:
     add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED)
     return claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -311,6 +311,6 @@ def test_a_landing_pushes_into_a_local_target_with_the_lock_held(
     if path == "_push":
         landing._push(job_)
     else:
-        landing._move_branch(job_, tree, "verify")
+        landing._move_branch(job_, tree, "pushed", "merge", "checks")
 
     assert held == [True]

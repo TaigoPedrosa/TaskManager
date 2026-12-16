@@ -1,0 +1,202 @@
+{
+  "now": "2026-01-01T12:11:40+00:00",
+  "landing": {
+    "id": "land-0123456789ab",
+    "node": "S-P-T",
+    "repo": "core",
+    "target": "main",
+    "state": "succeeded",
+    "started_at": "2026-01-01T12:00:00Z",
+    "ended_at": "2026-01-01T12:10:20Z",
+    "phases": [
+      {
+        "step": "merge-ref",
+        "started_at": "2026-01-01T12:00:00Z",
+        "ended_at": "2026-01-01T12:00:20Z",
+        "outcome": "gate",
+        "parts": [
+          {
+            "name": "lock_wait",
+            "started_at": "2026-01-01T12:00:01Z",
+            "seconds": 4.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": "branch"
+          }
+        ]
+      },
+      {
+        "step": "checks",
+        "started_at": "2026-01-01T12:00:20Z",
+        "ended_at": "2026-01-01T12:03:20Z",
+        "outcome": "needs_agent",
+        "parts": [
+          {
+            "name": "gate_tip",
+            "started_at": "2026-01-01T12:00:21Z",
+            "seconds": 120.0,
+            "ok": false,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          },
+          {
+            "name": "gate_base",
+            "started_at": "2026-01-01T12:02:21Z",
+            "seconds": 30.0,
+            "ok": true,
+            "timed_out": false,
+            "served": "ran",
+            "lock": null
+          }
+        ]
+      },
+      {
+        "step": "checks",
+        "started_at": "2026-01-01T12:08:20Z",
+        "ended_at": "2026-01-01T12:09:20Z",
+        "outcome": "verify",
+        "parts": [
+          {
+            "name": "gate_tip",
+            "started_at": "2026-01-01T12:08:21Z",
+            "seconds": 55.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          }
+        ]
+      },
+      {
+        "step": "merge",
+        "started_at": "2026-01-01T12:09:20Z",
+        "ended_at": "2026-01-01T12:10:20Z",
+        "outcome": "succeeded",
+        "parts": [
+          {
+            "name": "verify",
+            "started_at": "2026-01-01T12:09:21Z",
+            "seconds": 58.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          }
+        ]
+      }
+    ],
+    "rows": [
+      {
+        "node": "S-P-T",
+        "row_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "label": "test_command uv run pytest",
+        "started_at": "2026-01-01T12:09:21+00:00",
+        "seconds": 58.0,
+        "passed": true,
+        "timed_out": false
+      }
+    ]
+  },
+  "job": {
+    "id": "land-0123456789ab",
+    "kind": "merge",
+    "node_id": "S-P-T",
+    "repo": "core",
+    "target": "main",
+    "state": "succeeded",
+    "step": "merge",
+    "worktree": null,
+    "pid": null,
+    "heartbeat": "2026-01-01T12:10:20Z",
+    "result": {},
+    "started_at": "2026-01-01T12:00:00Z",
+    "ended_at": "2026-01-01T12:10:20Z",
+    "phases": [
+      {
+        "step": "merge-ref",
+        "started_at": "2026-01-01T12:00:00Z",
+        "ended_at": "2026-01-01T12:00:20Z",
+        "outcome": "gate",
+        "parts": [
+          {
+            "name": "lock_wait",
+            "started_at": "2026-01-01T12:00:01Z",
+            "seconds": 4.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": "branch"
+          }
+        ]
+      },
+      {
+        "step": "checks",
+        "started_at": "2026-01-01T12:00:20Z",
+        "ended_at": "2026-01-01T12:03:20Z",
+        "outcome": "needs_agent",
+        "parts": [
+          {
+            "name": "gate_tip",
+            "started_at": "2026-01-01T12:00:21Z",
+            "seconds": 120.0,
+            "ok": false,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          },
+          {
+            "name": "gate_base",
+            "started_at": "2026-01-01T12:02:21Z",
+            "seconds": 30.0,
+            "ok": true,
+            "timed_out": false,
+            "served": "ran",
+            "lock": null
+          }
+        ]
+      },
+      {
+        "step": "checks",
+        "started_at": "2026-01-01T12:08:20Z",
+        "ended_at": "2026-01-01T12:09:20Z",
+        "outcome": "verify",
+        "parts": [
+          {
+            "name": "gate_tip",
+            "started_at": "2026-01-01T12:08:21Z",
+            "seconds": 55.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          }
+        ]
+      },
+      {
+        "step": "merge",
+        "started_at": "2026-01-01T12:09:20Z",
+        "ended_at": "2026-01-01T12:10:20Z",
+        "outcome": "succeeded",
+        "parts": [
+          {
+            "name": "verify",
+            "started_at": "2026-01-01T12:09:21Z",
+            "seconds": 58.0,
+            "ok": true,
+            "timed_out": false,
+            "served": null,
+            "lock": null
+          }
+        ]
+      }
+    ]
+  },
+  "expect": {
+    "active": 320.0,
+    "parked": 300.0,
+    "gate": 205.0,
+    "lock": 4.0
+  }
+}

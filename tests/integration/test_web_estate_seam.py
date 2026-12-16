@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from dishka import make_container
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
@@ -22,7 +23,7 @@ from taskmanager.engine.archive import archive_due
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import app as web_app
-from taskmanager.web.archived import Stores, archive_stores
+from taskmanager.web.archived import Stores, archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 
@@ -65,7 +66,7 @@ class Built:
 
 
 def build(root: Path, now: datetime) -> dict[str, Any]:
-    container = make_container(TaskManagerProvider(root))
+    container = closed_with_test(make_container(TaskManagerProvider(root)))
     cache = container.get(CacheRepository)
     ttl = ConfigStore(root).project().condition_ttl
     assets = root / ".taskmanager" / "assets"
@@ -75,7 +76,11 @@ def build(root: Path, now: datetime) -> dict[str, Any]:
         view,
         BodyRepos(nodes, container.get(JobRepository), cache, ttl, assets),
     )
-    return build_estate(hot, archive_stores(root, cache, ttl, assets), now)
+    cold = archive_stores(root, cache, ttl, assets)
+    try:
+        return build_estate(hot, cold, now)
+    finally:
+        close_stores(cold)
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +125,7 @@ def built(seeded_copies: Callable[[str], Path], identity: None) -> Built:
         (f"{PLAN}-landed", "implement", "complete", "agent-a", "sonnet", "standard"),
         (f"{PLAN}-landed", "review", "reject", "reviewer", "sonnet", "standard"),
         (f"{PLAN}-merging", "review", "approve", "reviewer", "sonnet", "standard"),
-        (f"{PLAN}-landed", "merge", "landed", "merger", "sonnet", "standard"),
+        (f"{PLAN}-landed", "merge", "merged", "merger", "sonnet", "standard"),
         (f"{PLAN}-failing", "implement", "release", "agent-x", "sonnet", "standard"),
         (f"{PLAN}-held", "implement", "held", "agent-held", "sonnet", "standard"),
         (f"{PLAN}-reviewing", "review", "running", "reviewer", "opus", "strong"),
@@ -223,15 +228,15 @@ def test_a_task_held_by_an_open_decision_is_placed_past_the_last_simulated_wave(
     assert waiting["merge"] == waiting["implement"] + 1
 
 
-def test_a_container_lands_the_wave_after_its_last_child_merges(built: Built) -> None:
+def test_a_container_merges_the_wave_after_its_last_child_merges(built: Built) -> None:
     nodes = built.estate["nodes"]
     plan = nodes[PLAN]
     child_merges = [built.waves(c)["merge"] for c in plan["children"] if "merge" in built.waves(c)]
 
-    assert plan["land"] == max(child_merges) + 1
-    assert nodes["S1"]["land"] == built.waves(PLAN)["merge"] + 1
-    assert nodes["S1"]["land"] > plan["land"]
-    assert nodes["OLD"]["land"] is None
+    assert plan["merge"] == max(child_merges) + 1
+    assert nodes["S1"]["merge"] == built.waves(PLAN)["merge"] + 1
+    assert nodes["S1"]["merge"] > plan["merge"]
+    assert nodes["OLD"]["merge"] is None
 
 
 def test_the_total_reaches_the_last_scheduled_wave(built: Built) -> None:
@@ -261,9 +266,11 @@ def test_decisions_come_back_open_answered_and_withdrawn(built: Built) -> None:
 
 
 def test_a_declared_file_is_new_on_its_target_or_already_there(built: Built) -> None:
+    whole = [["", "exclusive"]]
     assert built.estate["nodes"][LATE]["files"] == [
-        ["existing.txt", False],
-        ["brand-new.txt", True],
+        ["existing.txt", False, whole],
+        ["brand-new.txt", True, whole],
+        [f"{LATE}.absent", True, whole],
     ]
 
 

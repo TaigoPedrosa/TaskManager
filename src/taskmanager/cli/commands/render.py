@@ -8,9 +8,17 @@ from rich.markup import escape
 from rich.table import Table
 
 from taskmanager.cli.app import app
-from taskmanager.cli.common import _archive_due, _emit, _get_container, _get_root, _stderr
+from taskmanager.cli.common import (
+    _archive_due,
+    _close_on_exit,
+    _emit,
+    _get_container,
+    _get_root,
+    _stderr,
+)
 from taskmanager.core.enums import RecommendationStrategy, RenderView
 from taskmanager.core.naming import QualifiedPath
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.heuristics import RecommendationEngine
 from taskmanager.renderers.markdown import MarkdownRenderer
@@ -56,6 +64,9 @@ def next_tasks(
                 "acceptable_models": t.acceptable_models,
                 "unblocking_count": t.unblocking_count,
                 "declared_files": t.declared_files,
+                "shared_files": t.shared_files,
+                "locks": [{"key": str(k.key), "mode": k.mode.value} for k in t.locks],
+                "lock_domain": t.lock_domain,
             }
             for t in ranked
         ]
@@ -105,9 +116,12 @@ def render(
     """Print nodes as markdown: full, summary, or the subagent brief."""
     root = _get_root(path)
     container = _get_container(root)
-    renderer = (
-        MarkdownRenderer(archived_repo(root)) if archived else container.get(MarkdownRenderer)
-    )
+    if archived:
+        stored = archived_repo(root)
+        _close_on_exit(stored.db.close)
+        renderer = MarkdownRenderer(stored, JobRepository(stored.db))
+    else:
+        renderer = container.get(MarkdownRenderer)
     outputs = []
     for qualified_id in qualified_ids:
         qp = QualifiedPath.parse(qualified_id)

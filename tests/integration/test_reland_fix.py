@@ -1,6 +1,6 @@
-"""A landed container's fix, claimed by the real `Claims` and landed by the real `Landing` on git
-repositories: the target gains one more commit, and `tm/<id>` stays a fast-forward of every tip
-already pushed to a bare remote."""
+"""The fix of a container whose merge failed after its squash reached the target, claimed by the
+real `Claims` and landed by the real `MergeJobs` on git repositories: the target gains one more
+commit, and `tm/<id>` stays a fast-forward of every tip already pushed to a bare remote."""
 
 import sys
 from pathlib import Path
@@ -8,10 +8,20 @@ from pathlib import Path
 import pytest
 
 from taskmanager.core.enums import NodeKind
-from taskmanager.core.status import Action, FindingState, JobState, Merge, Severity, Status
+from taskmanager.core.models import Finding
+from taskmanager.core.status import (
+    Action,
+    FindingSource,
+    FindingState,
+    JobState,
+    Merge,
+    Outcome,
+    Severity,
+    Status,
+)
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 # The estate helpers sit beside the unit tests, with no __init__.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "unit"))
@@ -36,7 +46,7 @@ SPEC_FILE = "f.py"
 pytestmark = pytest.mark.usefixtures("unsynced")
 
 
-def spec_estate(tmp_path: Path, push: bool, content: str = "f\n") -> tuple[Claims, Landing, Path]:
+def spec_estate(tmp_path: Path, push: bool, content: str = "f\n") -> tuple[Claims, MergeJobs, Path]:
     repos = {"api": RepoConfig(push=push, gates={"main": TRUE})}
     claims = make_estate(tmp_path, config=ProjectConfig(repos=repos))
     add(
@@ -45,15 +55,17 @@ def spec_estate(tmp_path: Path, push: bool, content: str = "f\n") -> tuple[Claim
         NodeKind.SPEC,
         review=True,
         fix=True,
-        status=Status.IMPLEMENTED,
+        status=Status.REVIEWED,
+        outcome=Outcome.APPROVE,
+        review_cycles=1,
     )
-    add(claims, "T", parent="S", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "T", parent="S", merge=Merge.PARENT, status=Status.DONE)
     api = claims.root / "api"
     on_branch(api, "tm/S", SPEC_FILE, content)
     return claims, attach_landing(claims), api
 
 
-def land(claims: Claims, landing: Landing, node_id: str) -> tuple[str, JobState]:
+def land(claims: Claims, landing: MergeJobs, node_id: str) -> tuple[str, JobState]:
     result = claims.start(node_id, "merger", "s1")
     assert result.action == Action.MERGE, result.reason
     assert result.job is not None
@@ -73,20 +85,29 @@ def templates(tmp_path_factory: pytest.TempPathFactory) -> Templates:
 
 def landed_spec(
     templates: Templates, tmp_path: Path, push: bool, content: str = "f\n"
-) -> tuple[Claims, Landing, Path]:
-    """S landed once on the target, its review still owed."""
+) -> tuple[Claims, MergeJobs, Path]:
+    """S, reviewed, merged once onto the target."""
     claims = templates.copy(
         (push, content), lambda root: build_landed(root, push, content), tmp_path / "copy"
     )
     return claims, attach_landing(claims), claims.root / "api"
 
 
-def reject(claims: Claims, node_id: str) -> None:
-    assert claims.start(node_id, "reviewer", "s1").action == Action.REVIEW
-    claims.add_finding(node_id, Severity.BLOCKING, SPEC_FILE, "breaks", token=tok(claims, node_id))
-    assert (
-        claims.review(node_id, approve=False, clean=False, token=tok(claims, node_id))
-        == Status.REVIEWED
+def merge_failed(claims: Claims, node_id: str) -> None:
+    """`node_id`'s merge failed in another repository after its squash reached the target."""
+    claims.nodes.save_node(
+        stored(claims, node_id).model_copy(
+            update={"status": Status.REVIEWED, "outcome": Outcome.MERGE_FAILED}
+        )
+    )
+    claims.nodes.add_finding(
+        Finding(
+            node_id=node_id,
+            source=FindingSource.MERGE,
+            severity=Severity.BLOCKING,
+            at="merge",
+            breaks="breaks",
+        )
     )
 
 
@@ -119,12 +140,12 @@ def assert_fast_forward_push(api: Path, remote: Path, branch: str, landed: str) 
 
 
 def reland_after_a_fix(
-    tmp_path: Path, claims: Claims, landing: Landing, api: Path, name: str = "fix.py"
+    tmp_path: Path, claims: Claims, landing: MergeJobs, api: Path, name: str = "fix.py"
 ) -> Path:
-    """Has the landed S's review reject and lands its fix; returns the bare remote that held the
+    """Fails S's merge past its squash and lands its fix; returns the bare remote that held the
     branch before the fix."""
     remote = remote_holding(tmp_path, api, "tm/S")
-    reject(claims, "S")
+    merge_failed(claims, "S")
     fixed = commit(claim_fix(claims, "S"), name, f"{name}\n", "fix")
     finish_fix(claims, "S", fixed)
     assert land(claims, landing, "S")[1] == JobState.SUCCEEDED
@@ -138,7 +159,7 @@ def test_a_fix_landing_with_push_on_adds_one_commit_on_the_earlier_squash_and_th
     first = git(api, "rev-parse", "origin/main")
     base = git(api, "rev-parse", f"{first}^")
     remote = remote_holding(tmp_path, api, "tm/S")
-    reject(claims, "S")
+    merge_failed(claims, "S")
     fixed = commit(claim_fix(claims, "S"), "fix.py", "fix\n", "fix")
     finish_fix(claims, "S", fixed)
 
@@ -159,7 +180,7 @@ def test_a_fix_landing_where_the_remote_holds_the_range_lands_on_top_and_the_bra
     base = git(api, "rev-parse", f"{first}^")
     git(api, "push", "-q", "origin", "refs/heads/*:refs/heads/*")
     remote = remote_holding(tmp_path, api, "tm/S")
-    reject(claims, "S")
+    merge_failed(claims, "S")
     fixed = commit(claim_fix(claims, "S"), "fix.py", "fix\n", "fix")
     finish_fix(claims, "S", fixed)
 
@@ -194,7 +215,7 @@ def test_a_continued_branch_lands_clean_after_the_target_edits_its_line_again(
 ) -> None:
     claims, landing, api = landed_spec(templates, tmp_path, push=True, content="a\nb\nc\nd\ne\n")
     push_main(api, SPEC_FILE, "a\nb1\nc\nd\ne\n")
-    reject(claims, "S")
+    merge_failed(claims, "S")
     worktree = claim_fix(claims, "S")
     push_main(api, SPEC_FILE, "a\nb2\nc\nd\ne\n")
     fixed = commit(worktree, SPEC_FILE, "a\nb1\nc\nd\nE\n", "fix")
@@ -210,7 +231,7 @@ def test_a_fix_that_commits_nothing_after_the_target_moved_lands_as_already_land
     templates: Templates, tmp_path: Path
 ) -> None:
     claims, landing, api = landed_spec(templates, tmp_path, push=True)
-    reject(claims, "S")
+    merge_failed(claims, "S")
     worktree = claim_fix(claims, "S")
     moved = push_main(api, "other.py", "other\n")
     finish_fix(claims, "S", git(worktree, "rev-parse", "HEAD"))
@@ -227,7 +248,7 @@ def test_a_fix_whose_change_the_target_already_holds_lands_as_already_landed(
     templates: Templates, tmp_path: Path
 ) -> None:
     claims, landing, api = landed_spec(templates, tmp_path, push=True)
-    reject(claims, "S")
+    merge_failed(claims, "S")
     worktree = claim_fix(claims, "S")
     fixed = commit(worktree, "fix.py", "fix\n", "fix")
     held = push_main(api, "fix.py", "fix\n")
@@ -253,9 +274,11 @@ def test_a_plans_fix_continues_its_branch_with_its_specs_branch_merged_in_and_la
         merge=Merge.PARENT,
         review=True,
         fix=True,
-        status=Status.IMPLEMENTED,
+        status=Status.REVIEWED,
+        outcome=Outcome.APPROVE,
+        review_cycles=1,
     )
-    add(claims, "S-P-T", parent="S-P", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "S-P-T", parent="S-P", merge=Merge.PARENT, status=Status.DONE)
     git(api, "branch", "-q", "--no-track", "tm/S-P", "tm/S")
     on_branch(api, "tm/S-P", "p.py", "p\n", base="tm/S")
     assert land(claims, landing, "S-P")[1] == JobState.SUCCEEDED
@@ -263,8 +286,8 @@ def test_a_plans_fix_continues_its_branch_with_its_specs_branch_merged_in_and_la
     on_branch(api, "tm/S", "other.py", "other\n")
     moved = git(api, "rev-parse", "tm/S")
     old_tip = git(api, "rev-parse", "tm/S-P")
-    assert stored(claims, "S-P").status == Status.LANDED
-    reject(claims, "S-P")
+    assert stored(claims, "S-P").status == Status.DONE
+    merge_failed(claims, "S-P")
 
     fixed = commit(claim_fix(claims, "S-P"), "fix.py", "fix\n", "fix")
     finish_fix(claims, "S-P", fixed)

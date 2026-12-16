@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
+from support.leases import take_lease
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Lease, Node, NodeRelation
@@ -23,7 +25,7 @@ from taskmanager.engine.verification import VerificationEngine
 
 class Kit:
     def __init__(self, root: Path) -> None:
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         self.nodes = NodeRepository(db)
         self.runtime = RuntimeRepository(db)
         self.jobs = JobRepository(db)
@@ -101,8 +103,8 @@ def test_a_decision_cannot_block_or_be_linked_to_another_decision(kit: Kit) -> N
 
 
 def _live_lease(kit: Kit) -> None:
-    kit.runtime.acquire_lease(
-        Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T"), []
+    take_lease(
+        kit.runtime, Lease(task_id="T", agent_id="a", session_id="s", branch_name="tm/T"), []
     )
 
 
@@ -204,7 +206,7 @@ def test_reopening_a_container_whose_children_all_landed_returns_it_to_implement
     kit: Kit,
 ) -> None:
     kit.add("P", NodeKind.PLAN, status=Status.FAILED)
-    kit.add("T1", parent="P", status=Status.COMPLETED)
+    kit.add("T1", parent="P", status=Status.DONE)
     kit.add("T2", parent="P", status=Status.ABANDONED)
     decision_id = open_failed_decision(kit.ops, "P", "review rejected 4 times", "")
     kit.ops.answer_decision(decision_id, option="reopen")
@@ -261,7 +263,7 @@ def test_only_dependents_with_work_ahead_are_stranded(kit: Kit) -> None:
         ("READY", Status.READY),
         ("REVIEWED", Status.REVIEWED),
         ("FAILED", Status.FAILED),
-        ("DONE", Status.COMPLETED),
+        ("DONE", Status.DONE),
         ("GONE", Status.ABANDONED),
         ("LATER", Status.DEFERRED),
     ]:
@@ -291,8 +293,8 @@ def test_abandoning_a_plans_last_task_abandons_the_plan_and_strands_its_dependen
 @pytest.mark.parametrize(
     ("effect", "status"),
     [
-        ("abandon", Status.COMPLETED),
-        ("defer", Status.COMPLETED),
+        ("abandon", Status.DONE),
+        ("defer", Status.DONE),
         ("reopen", Status.READY),
         ("abandon", Status.SUPERSEDED),
     ],

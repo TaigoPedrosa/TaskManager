@@ -12,8 +12,10 @@ from taskmanager.core.models.runtime import (
     GateCase,
     GateRun,
     Job,
+    JobPhase,
     Lease,
     LeaseAction,
+    PhasePart,
 )
 from taskmanager.core.models.verification import NodeVerification
 
@@ -24,6 +26,7 @@ __all__ = [
     "GateCase",
     "GateRun",
     "Job",
+    "JobPhase",
     "Lease",
     "LeaseAction",
     "LedgerEvent",
@@ -32,5 +35,6 @@ __all__ = [
     "NodeSection",
     "NodeVerification",
     "Note",
+    "PhasePart",
     "backup_of",
 ]

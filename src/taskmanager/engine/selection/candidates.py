@@ -4,6 +4,7 @@ from functools import partial
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.lifecycle import LifecycleError, claim, fix_round, next_action
+from taskmanager.core.lockscope import LockKey, lock_domain
 from taskmanager.core.models import Node
 from taskmanager.core.status import IN_STEP, Action, JobKind, JobState, Status
 from taskmanager.engine.config import ModelsConfig
@@ -15,7 +16,7 @@ from taskmanager.engine.selection.holds_after import (
     ungated_reason,
 )
 from taskmanager.engine.selection.holds_before import open_decisions, parked_job_decisions
-from taskmanager.engine.snapshot import apply_cycle, cycle_in
+from taskmanager.engine.snapshot import apply_cycle, cycle_in, with_cycle
 from taskmanager.engine.stepgraph import Snapshot
 
 OWNERS_FAILED = "FAILED, the owner's: tm task reopen or abandon"
@@ -114,6 +115,10 @@ def candidates(
     found: list[Candidate] = []
     held: list[str] = []
     data = snap.graph_data()
+
+    def hold(node_id: str, reason: str) -> None:
+        held.append(f"{node_id}: {with_cycle(snap, node_id, reason)}")
+
     for node in data.nodes.values():
         if node.kind == NodeKind.DECISION or not _in_scope(snap, node, specs):
             continue
@@ -123,10 +128,10 @@ def candidates(
         if waiting is not None:
             lease = data.leases.get(node.id)
             if lease is not None and lease.ttl_seconds is None:
-                job_action = Action.MERGE if waiting.kind == JobKind.LAND else Action.SYNC
+                job_action = Action.MERGE if waiting.kind == JobKind.MERGE else Action.SYNC
                 decisions = parked_job_decisions(snap, node.id, waiting)
                 if decisions:
-                    held.append(f"{node.id}: awaiting decision {', '.join(decisions)}")
+                    hold(node.id, f"awaiting decision {', '.join(decisions)}")
                     continue
                 found.append(Candidate(node, job_action, models.merge, waiting.id, [waiting.repo]))
             continue
@@ -136,24 +141,24 @@ def candidates(
             action, model = step(node, snap)
         except LifecycleError as exc:
             # One node the lifecycle cannot read must not stop the wave for every other node.
-            held.append(f"{node.id}: {exc}")
+            hold(node.id, str(exc))
             continue
         if action is None or model is None:
             if node.status == Status.FAILED and not _awaiting_decision(snap, node.id):
-                held.append(f"{node.id}: {OWNERS_FAILED}")
+                hold(node.id, OWNERS_FAILED)
             continue
         reason = blocked_reason(node, snap, action)
         if reason is not None:
-            held.append(f"{node.id}: {reason}")
+            hold(node.id, reason)
             continue
         repos = repos_of(snap, node.id, repo_order)
         ungated = None if gated is None else ungated_reason(repos, gated)
         if ungated is not None:
-            held.append(f"{node.id}: {ungated}")
+            hold(node.id, ungated)
             continue
         gate = None if unproved is None else unproved(node, snap)
         if gate is not None:
-            held.append(f"{node.id}: {gate}")
+            hold(node.id, gate)
             continue
         found.append(Candidate(node, action, model, None, repos))
     return sorted(found, key=lambda c: (_STAGE[c.action], -c.node.priority, c.node.id)), held
@@ -166,14 +171,14 @@ def _awaiting_decision(snap: Snapshot, node_id: str) -> bool:
 
 def _reserved(
     ids: Sequence[str], snap: Snapshot, *, only_claimable: bool = False
-) -> dict[str, str]:
-    """Each file the nodes' next claims lock, with the node that locks it. A node here is one a
+) -> dict[tuple[str, LockKey], str]:
+    """Each key the nodes' next claims lock in its domain, with the node that locks it. A node here is one a
     concurrent run of the same tick is about to claim, and that run may be scoped to another spec,
     so each is read from `snap` whether or not it is a candidate here. With `only_claimable`, a
     node that could not be claimed now (held on a dependency, a decision or a lock) locks
     nothing, since it will not run this wave."""
     nodes = snap.graph_data().nodes
-    taken: dict[str, str] = {}
+    taken: dict[tuple[str, LockKey], str] = {}
     for node_id in ids:
         node = nodes.get(node_id)
         if node is None:
@@ -185,6 +190,8 @@ def _reserved(
             continue
         if only_claimable and blocked_reason(node, snap, action) is not None:
             continue
-        for path in _locked_files(node.id, action, snap):
-            taken.setdefault(path, node.id)
+        keys = _locked_files(node.id, action, snap)
+        domain = lock_domain(snap, node.id, action) if keys and action else ""
+        for key in keys:
+            taken.setdefault((domain, key), node.id)
     return taken

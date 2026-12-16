@@ -6,7 +6,9 @@ from functools import cache
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import SET_ASIDE, Status
-from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.engine.chains import meeting
+from taskmanager.engine.chains import target as target_of
+from taskmanager.engine.snapshot import lock_index, lock_peers
 from taskmanager.engine.stepgraph import Snapshot, start_waits
 
 
@@ -49,16 +51,14 @@ def _open_tasks_under(s: Snapshot, node_id: str) -> list[str]:
     return [
         d
         for d in s.counted_descendants(node_id)
-        if s.nodes[d].kind == NodeKind.TASK and s.status(d) != Status.COMPLETED
+        if s.nodes[d].kind == NodeKind.TASK and s.status(d) != Status.DONE
     ]
 
 
 def _is_open_task(s: Snapshot, node_id: str) -> bool:
     node = s.nodes[node_id]
     return (
-        node.kind == NodeKind.TASK
-        and node.status != Status.COMPLETED
-        and node.status not in SET_ASIDE
+        node.kind == NodeKind.TASK and node.status != Status.DONE and node.status not in SET_ASIDE
     )
 
 
@@ -84,12 +84,10 @@ def _levels(s: Snapshot) -> dict[str, int]:
     def base(task: str) -> int:
         return 1 + max((base(w) for w in waits[task]), default=0)
 
-    holders: dict[str, str] = {}
+    placed: set[str] = set()
     for task in sorted(open_tasks, key=lambda t: (base(t), t)):
-        for key in SnapshotBuilder.lock_set(task, s):
-            if key in holders:
-                waits[task].add(holders[key])
-            holders[key] = task
+        waits[task] |= set(lock_peers(s, s.graph_data().nodes[task])) & placed
+        placed.add(task)
 
     @cache
     def level(task: str) -> int:
@@ -131,3 +129,50 @@ def cross_plan_edges(s: Snapshot, touched: list[str]) -> list[CrossPlanEdge]:
                 if dep_plan is not None and dep_plan != own and _open_tasks_under(s, dep_plan):
                     found.append(CrossPlanEdge(node_id, dep_plan, dep))
     return found
+
+
+def _container_of(s: Snapshot, task: str, other: str) -> str | None:
+    """The node, on `other`'s path up from its task, that sits directly under the lowest ancestor
+    the two share, or the other's spec when they share none; None when that ancestor is a plan, whose siblings order themselves."""
+    above = {task}
+    cursor = s.parent(task)
+    while cursor is not None:
+        above.add(cursor)
+        cursor = s.parent(cursor)
+    child, cursor = other, s.parent(other)
+    while cursor is not None and cursor not in above:
+        child, cursor = cursor, s.parent(cursor)
+    if cursor is not None and s.nodes[cursor].kind == NodeKind.PLAN:
+        return None
+    return child
+
+
+def file_overlaps(s: Snapshot, touched: list[str]) -> list[str]:
+    """One line per open task under a touched spec and per other container whose open tasks
+    declare one of its files on the same target: their edits meet where the later landing puts
+    the other's code on a branch the task builds on."""
+    specs = {sp for n in touched if n in s.nodes and (sp := _spec_of(s, n)) is not None}
+    sets, index = lock_index(s)
+    lines: list[str] = []
+    for task in sorted(t for t in s.nodes if _is_open_task(s, t) and _spec_of(s, t) in specs):
+        found: dict[str, tuple[set[str], set[str]]] = {}
+        for key in sorted(sets[task], key=lambda k: str(k.key)):
+            for other in index[key]:
+                if (
+                    other == task
+                    or not _is_open_task(s, other)
+                    or target_of(s, other) != target_of(s, task)
+                ):
+                    continue
+                container = _container_of(s, task, other)
+                if container is not None:
+                    tasks, files = found.setdefault(container, (set(), set()))
+                    tasks.add(other)
+                    files.add(str(key.key))
+        for container, (tasks, files) in sorted(found.items()):
+            meets = sorted({meeting(s, task, o) for o in tasks})
+            lines.append(
+                f"overlap: {task} with {container} ({', '.join(sorted(tasks))}; "
+                f"{', '.join(sorted(f.removeprefix(':') for f in files))}): their edits meet when {', '.join(meets)} lands"
+            )
+    return lines

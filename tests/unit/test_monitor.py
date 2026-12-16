@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from claims_estate import make_estate
 from lifecycle_estate import add
+from support.leases import take_lease
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Condition, Job, Lease, LedgerEvent, NodeRelation
@@ -318,7 +319,8 @@ def test_a_config_change_prints_in_every_scope(kit: Kit) -> None:
 
 
 def lease(claims: Claims, node_id: str, heartbeat: datetime, ttl: int | None = 600) -> None:
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(
             task_id=node_id,
             agent_id="a",
@@ -359,7 +361,7 @@ def park_red_target(claims: Claims, node_id: str, since: datetime) -> None:
     )
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=node_id,
             repo="api",
             target="main",

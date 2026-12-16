@@ -32,7 +32,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             "index",
             "init",
             "job",
-            "land",
+            "merge",
             "monitor",
             "next",
             "note",
@@ -93,7 +93,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
     ),
     "check": ("Retired: record a red-check deletion as one `tm note add` line.", True, (), ()),
     "export": (
-        "Write the whole database as importable JSON: one file per plan and one per spec.\n\nThe only timestamp is a COMPLETED node's `completed_at`, so two exports of the same state are\nbyte-identical: commit the directory and its history is a diff of what changed.\n`tm restore <dir>` rebuilds a database from it.",
+        "Write the whole database as importable JSON: one file per plan and one per spec.\n\nThe timestamps are a DONE node's `completed_at` and the times each ended landing\nrecorded, all stored, so two exports of the same state are byte-identical: commit the\ndirectory and its history is a diff of what changed.\n`tm restore <dir>` rebuilds a database from it.",
         False,
         (),
         (
@@ -191,7 +191,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":"Words to look for","hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"query","nargs":-1,"opts":["query"],"required":true,"secondary":[],"type":"str"}',
             '{"choices":["auto","fts","semantic","hybrid"],"default":"<SearchMode.AUTO: \'auto\'>","help":"auto, fts, semantic or hybrid","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"mode","nargs":1,"opts":["--mode"],"required":false,"secondary":[],"type":"choice"}',
             '{"choices":["spec","plan","task","decision"],"default":"None","help":"task, plan or spec","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"kind","nargs":1,"opts":["--kind"],"required":false,"secondary":[],"type":"choice"}',
-            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","LANDED","COMPLETED","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":"Only this plan and its tasks","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"plan","nargs":1,"opts":["--plan"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"10","help":"Most results to print","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"limit","nargs":1,"opts":["--limit"],"required":false,"secondary":[],"type":"int range"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
@@ -255,7 +255,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"0","help":"Display order","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"order","nargs":1,"opts":["--order","-o"],"required":false,"secondary":[],"type":"int"}',
             '{"default":"True","help":"A review step follows the children","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"review","nargs":1,"opts":["--review"],"required":false,"secondary":["--no-review"],"type":"boolean"}',
             '{"default":"True","help":"A rejection is fixed on this node","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"fix","nargs":1,"opts":["--fix"],"required":false,"secondary":["--no-fix"],"type":"boolean"}',
-            '{"default":"None","help":"The branch the spec lands on (default: repos.<repo>.default_branch)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"land_on","nargs":1,"opts":["--land-on"],"required":false,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"The branch the spec lands on (default: repos.<repo>.default_branch)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"merge_on","nargs":1,"opts":["--merge-on"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
@@ -264,8 +264,8 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         False,
         (),
         (
-            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","LANDED","COMPLETED","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
-            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","COMPLETED","LANDED","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"False","help":"List the archived specs instead","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"archived","nargs":1,"opts":["--archived"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as YAML (fewer tokens than JSON)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"yaml_output","nargs":1,"opts":["--yaml"],"required":false,"secondary":[],"type":"boolean"}',
@@ -335,8 +335,8 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         (),
         (
             '{"default":"None","help":"Filter by spec ID","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"spec","nargs":1,"opts":["--spec"],"required":false,"secondary":[],"type":"str"}',
-            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","LANDED","COMPLETED","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
-            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","COMPLETED","LANDED","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as YAML (fewer tokens than JSON)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"yaml_output","nargs":1,"opts":["--yaml"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
@@ -393,12 +393,13 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         ),
     ),
     "task declare": (
-        "Declare and lock more paths from the implement or fix step holding the node.",
+        "Declare and lock more keys from the implement or fix step holding the node.",
         False,
         (),
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"node_id","nargs":1,"opts":["node_id"],"required":true,"secondary":[],"type":"str"}',
-            '{"default":"None","help":"A path the step now edits, repeatable","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":true,"name":"add","nargs":1,"opts":["--add"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"A lock key the step now edits, repeatable","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":true,"name":"add","nargs":1,"opts":["--add"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"False","help":"Add the keys shared: new children only, no edit in place","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"shared","nargs":1,"opts":["--shared"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this agent\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"agent","nargs":1,"opts":["--agent"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this claim\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"token","nargs":1,"opts":["--token"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
@@ -464,7 +465,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":"A rejection is fixed by this node","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"fix","nargs":1,"opts":["--fix"],"required":false,"secondary":["--no-fix"],"type":"boolean"}',
             '{"default":"None","help":"Land on the parent\'s branch, or where the spec lands","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"merge","nargs":1,"opts":["--merge"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Comma-separated agent capabilities; \'\' clears them","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"requires","nargs":1,"opts":["--requires"],"required":false,"secondary":[],"type":"str"}',
-            '{"default":"None","help":"Comma-separated repositories, for a plan or a spec","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"land_order","nargs":1,"opts":["--land-order"],"required":false,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Comma-separated repositories, for a plan or a spec","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"merge_order","nargs":1,"opts":["--merge-order"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"False","help":"Set aside as <branch>@<n> each branch cut from a landing target this moves off, so the next claim cuts it from the new one","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"new_branch","nargs":1,"opts":["--new-branch"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this claim\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"token","nargs":1,"opts":["--token"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
@@ -500,8 +501,8 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         (
             '{"default":"None","help":"Filter by plan ID","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"plan","nargs":1,"opts":["--plan"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Filter by spec ID (\\"none\\" for tasks whose plan has no spec)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"spec","nargs":1,"opts":["--spec"],"required":false,"secondary":[],"type":"str"}',
-            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","LANDED","COMPLETED","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
-            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","COMPLETED","LANDED","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as YAML (fewer tokens than JSON)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"yaml_output","nargs":1,"opts":["--yaml"],"required":false,"secondary":[],"type":"boolean"}',
             '{"choices":["summary","subagent","full"],"default":"None","help":"Render every listed task in this view instead of a table","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"render_view","nargs":1,"opts":["--render"],"required":false,"secondary":[],"type":"choice"}',
@@ -534,14 +535,14 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"recommend","nargs":1,"opts":["--recommend"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"The state a --command condition checks","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"needs","nargs":1,"opts":["--needs"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Exits 0 once --needs holds","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"command","nargs":1,"opts":["--command"],"required":false,"secondary":[],"type":"str"}',
-            '{"choices":["claim","landing"],"default":"<ConditionStage.CLAIM: \'claim\'>","help":"claim or landing","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"stage","nargs":1,"opts":["--stage"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["claim","merge"],"default":"<ConditionStage.CLAIM: \'claim\'>","help":"claim or merge","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"stage","nargs":1,"opts":["--stage"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this agent\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"agent","nargs":1,"opts":["--agent"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Refused unless the node\'s live lease is this claim\'s","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"token","nargs":1,"opts":["--token"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
     "task reopen": (
-        "From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a COMPLETED\nspec or plan back to READY for new children, on its own branch, the target merged in.",
+        "From FAILED, DEFERRED or ABANDONED back into the cycle, keeping the branch; a DONE\nspec or plan back to READY for new children, on its own branch, the target merged in.",
         False,
         (),
         (
@@ -557,7 +558,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         (),
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"node_id","nargs":1,"opts":["node_id"],"required":true,"secondary":[],"type":"str"}',
-            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","LANDED","COMPLETED","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"READY, IMPLEMENTED, REVIEWED, FIXED, LANDED or COMPLETED","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"to","nargs":1,"opts":["--to"],"required":true,"secondary":[],"type":"choice"}',
+            '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"READY, IMPLEMENTED, REVIEWED, FIXED or DONE","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"to","nargs":1,"opts":["--to"],"required":true,"secondary":[],"type":"choice"}',
             '{"default":"None","help":"Why the stored state was wrong","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"note","nargs":1,"opts":["--note"],"required":true,"secondary":[],"type":"str"}',
             '{"choices":["approve","reject","merge_failed"],"default":"None","help":"For REVIEWED: approve, reject or merge_failed","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"outcome","nargs":1,"opts":["--outcome"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
@@ -634,7 +635,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"node_id","nargs":1,"opts":["node_id"],"required":true,"secondary":[],"type":"str"}',
             '{"default":"None","help":"The state outside the corpus","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"needs","nargs":1,"opts":["--needs"],"required":true,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Exits 0 once the state holds","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"command","nargs":1,"opts":["--command"],"required":true,"secondary":[],"type":"str"}',
-            '{"choices":["claim","landing"],"default":"<ConditionStage.CLAIM: \'claim\'>","help":"claim or landing","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"stage","nargs":1,"opts":["--stage"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["claim","merge"],"default":"<ConditionStage.CLAIM: \'claim\'>","help":"claim or merge","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"stage","nargs":1,"opts":["--stage"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
@@ -1022,7 +1023,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"False","help":null,"hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"no_custom","nargs":1,"opts":["--no-custom"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"raised_by","nargs":1,"opts":["--raised-by"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Comma-separated task ids","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"blocks","nargs":1,"opts":["--blocks"],"required":false,"secondary":[],"type":"str"}',
-            '{"default":"None","help":"Comma-separated ids whose landing alone it holds","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"blocks_landing","nargs":1,"opts":["--blocks-landing"],"required":false,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Comma-separated ids whose merge alone it holds","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"blocks_merge","nargs":1,"opts":["--blocks-merge"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Comma-separated <node>#<n>: what an option\'s ruling rules","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"findings","nargs":1,"opts":["--findings"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
@@ -1089,7 +1090,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"decision_id","nargs":1,"opts":["decision_id"],"required":true,"secondary":[],"type":"str"}',
             '{"default":"None","help":"Comma-separated task ids","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"tasks","nargs":1,"opts":["--tasks"],"required":true,"secondary":[],"type":"str"}',
-            '{"default":"False","help":"Hold only each task\'s own landing","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"landing","nargs":1,"opts":["--landing"],"required":false,"secondary":[],"type":"boolean"}',
+            '{"default":"False","help":"Hold only each task\'s own merge","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"merge","nargs":1,"opts":["--merge"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
@@ -1103,7 +1104,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
-    "job": ("Landing, sync and command jobs", False, ("list", "log", "resume", "status"), ()),
+    "job": ("Merge, sync and command jobs", False, ("list", "log", "resume", "status"), ()),
     "job status": (
         "Print a job; with --wait, once it leaves `running` or the time is up.",
         False,
@@ -1129,17 +1130,17 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
         ),
     ),
     "job log": (
-        "Print a job's log, or one gate run of a landing's, in full.",
+        "Print a job's log, or one gate or verify run of a landing's, in full.",
         False,
         (),
         (
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"job_id","nargs":1,"opts":["job_id"],"required":true,"secondary":[],"type":"str"}',
-            '{"choices":["tip","base"],"default":"None","help":"Only this gate run, headed with its commit","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"run","nargs":1,"opts":["--run"],"required":false,"secondary":[],"type":"choice"}',
+            '{"choices":["tip","base","verify"],"default":"None","help":"Only this gate or verify run, headed with its commit","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"run","nargs":1,"opts":["--run"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
     "job resume": (
-        "How an agent finishes a landing or sync job that stopped for it.",
+        "How an agent finishes a merge or sync job that stopped for it.",
         False,
         (),
         (
@@ -1153,7 +1154,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
-    "gate": ("A repository's main gate run outside a landing", False, ("run",), ()),
+    "gate": ("A repository's main gate run outside a merge", False, ("run",), ()),
     "gate run": (
         "Run a repository's main gate on a spec's target and keep the run as its baseline.",
         False,
@@ -1165,9 +1166,9 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
-    "land": ("Start a node's landing", False, ("start",), ()),
-    "land start": (
-        "Start the landing of a node a merge claim holds, as a detached job, and print its id.",
+    "merge": ("Start a node's merge", False, ("start",), ()),
+    "merge start": (
+        "Start the merge of a node a merge claim holds, as a detached job, and print its id.",
         False,
         (),
         (
@@ -1177,7 +1178,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
     ),
     "db": ("The estate's state.db schema", False, ("migrate",), ()),
     "db migrate": (
-        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<n>.bak with SQLite's backup\nAPI, then migrate it from schema <n> to the schema this tm reads; archive.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, raises verify_timeout to the largest timeout taken out of a\nstate.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken\nout. Every run lists each test_command row of an open node that breaks the row rule. Live\nleases are kept; a land or sync job still running refuses it with nothing written.",
+        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<mark>.bak with SQLite's backup\nAPI, <mark> being the schema a pre-registry estate is at or the last state step a registry\nestate holds. Then take a pre-registry estate through the schema chain to v0.3.30's and\napply every named state step it lacks, each in its own transaction, printing one line per\nstep; archive.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, raises verify_timeout to the largest timeout taken out of a\nstate.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken\nout. Every run lists each test_command row of an open node that breaks the row rule. Live\nleases are kept, save that of a node whose code is merged with a review or fix still owed,\nwhich moves to DONE with an `owed:` line on its :merge, and that of a plan or spec whose\nmerge was claimed before its first review and has not finished, which goes back to where\nthat merge was claimed from, its merge jobs ended, so its review runs before it merges; every\nrun then raises decision-owed-review-<node> for each `owed:` line that has no decision yet. A\nmerge or sync job still running refuses it with nothing written.",
         False,
         (),
         (

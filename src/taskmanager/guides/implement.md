@@ -1,6 +1,6 @@
 # Implementing a task
 
-For the agent holding a task's `implement` step, which is done when every acceptance line holds, every verification the task's landing runs passes at its branch's last commit, and `tm task complete` has moved the task to `IMPLEMENTED`.
+For the agent holding a task's `implement` step, which is done when every acceptance line holds, every verification the task's merge runs passes at its branch's last commit, and `tm task complete` has moved the task to `IMPLEMENTED`.
 
 ## 1. The claim
 
@@ -21,7 +21,7 @@ sparse: {}
 token: <token>
 ```
 
-All the work happens in `worktree`, on `branch`, which was cut from `base`, the branch the task lands on. `<name>` and `token` name this claim: every verb that renews, records under or ends the step takes `--agent <name> --token <token>`, and tm refuses the token of an earlier claim of the same task. A verb that ends the step, records under it or renews its lease refuses a call without both flags, and every command that passes that check also renews the lease. Until the step ends, the claim locks every path in the task's `declared_files`. `uncommitted:` appears only when the worktree handed over holds changes a dead run left, naming their paths, those of a tree it moved aside to `<path>@<n>` (named in `:merge`) by absolute path; read them before you commit. `action: blocked` exits 3 and claims nothing: report its `reason` and start nothing. Any other `action` is another role's step, with its own guide.
+All the work happens in `worktree`, on `branch`, which was cut from `base`, the branch the task merges onto. `<name>` and `token` name this claim: every verb that renews, records under or ends the step takes `--agent <name> --token <token>`, and tm refuses the token of an earlier claim of the same task. A verb that ends the step, records under it or renews its lease refuses a call without both flags, and every command that passes that check also renews the lease. Until the step ends, the claim locks every key in the task's `declared_files` (exclusive) and `shared_files` (shared, adding children only), in the task's domain: the branch its edits merge onto, so a hold lasts until the holder merges there. `uncommitted:` appears only when the worktree handed over holds changes a dead run left, naming their paths, those of a tree it moved aside to `<path>@<n>` (named in `:merge`) by absolute path; read them before you commit. `action: blocked` exits 3 and claims nothing: report its `reason` and start nothing. Any other `action` is another role's step, with its own guide.
 
 ## 2. Read the brief
 
@@ -29,7 +29,7 @@ All the work happens in `worktree`, on `branch`, which was cut from `base`, the 
 tm render <task-id> --view subagent
 ```
 
-The brief is the assignment: the task's frontmatter, sections and verifications, under its parent's `context` and `overview`. `tm task get <task-id> --yaml` adds the status, edges, `declared_files` and lease, and `tm section get <task-id>:<key>` prints one section.
+The brief is the assignment: the task's frontmatter, sections and verifications, under its parent's `context` and `overview`. `tm task get <task-id> --yaml` adds the status, edges, `declared_files` and lease, and `tm section get <task-id> <key>` prints one section.
 
 - No decision appears in the brief. Each one the task waited on is in its `depends_on`; read its answer with `tm decision get <decision-id> --yaml` and build to it as you would to the brief.
 - A task reopened to implement carries a `:reopen` note, its open findings (`tm finding list <task-id> --open`) and, on its branch, the earlier work: keep what still holds. tm refuses the close while a finding is open, so answer each as `tm guide fix` §3 does.
@@ -39,9 +39,9 @@ The brief is the assignment: the task's frontmatter, sections and verifications,
 
 Every read, edit, command and commit happens in the claim's worktree: the project's own checkout holds the same files, so check each path's prefix, not its basename. Leave `.taskmanager/` alone; the CLI is its only writer. Stage the paths you changed by name, so an edit listed in `uncommitted:` is never committed by accident; the codegraph index is excluded from git. You may rewrite the branch until its first review, never after.
 
-Change only the paths `declared_files` lists. Before you edit another, run `tm task declare <task-id> --add <path> --agent <name> --token <token>`, `--add` repeated for each path; it appends them to the list and locks them, and refuses a path another started, unlanded task declares, naming that task, and you release on it (§7). That list is the only part of the task you change: its sections, acceptance and verifications are the plan's.
+Change only what your keys allow. Before you edit anything else, run `tm task declare <task-id> --add <key> --agent <name> --token <token>`, `--add` repeated for each key, exclusive unless the change only adds children, which takes `--shared`; it appends the keys to the lists and locks them, and refuses a key that conflicts with a same-domain holder, naming that holder and its key, and you release on it (§7). That list is the only part of the task you change: its sections, acceptance and verifications are the plan's.
 
-Never push the branch or merge it into another: tm lands it. A claim of a task whose branch already exists merges the base into it first, so the work builds on what landed while it waited, and a conflict goes to a sync agent before your claim. Merge the base into it yourself only when the work needs what landed after your claim (`<remote>/<base>` where the claim's `remotes` names a remote).
+Never push the branch or merge it into another: tm merges it. A claim of a task whose branch already exists merges the base into it first, so the work builds on what merged while it waited, and a conflict goes to a sync agent before your claim. Merge the base into it yourself only when the work needs what merged after your claim (`<remote>/<base>` where the claim's `remotes` names a remote).
 
 A generated file (a built stylesheet, a lockfile, a schema dump) is rebuilt by its generator, never edited: change one of its inputs and rebuild it. A conflict made only of files that `repos.<repo>.generated` names, a glob to its rebuild command, tm rebuilds itself and never hands to you; after a merge you made, rebuild the rest on the merged tree.
 
@@ -55,9 +55,9 @@ Every behaviour the task adds or changes, each acceptance line first, is held by
 tm verify run <task-id> --ref tm/<task-id>
 ```
 
-It runs the task's verifications at the branch's last commit and never reads your worktree, so commit first, and stores each result with the commit it read. Exit 1 names each failed row; exit 2 says the task has none, which no claim of it starts with: a row was removed since, so the step is a release (§7). `tm task complete` runs no row: it refuses unless every row the landing runs has a passing stored result at the branch's last commit, so a result at an older commit counts for nothing and any commit after the run needs a new one. One you cannot turn green is a release (§7), on a decision when the row itself is wrong.
+It runs the task's verifications at the branch's last commit and never reads your worktree, so commit first, and stores each result with the commit it read. Exit 1 names each failed row; exit 2 says the task has none, which no claim of it starts with: a row was removed since, so the step is a release (§7). `tm task complete` runs no row: it refuses unless every row the merge runs has a passing stored result at the branch's last commit, so a result at an older commit counts for nothing and any commit after the run needs a new one. One you cannot turn green is a release (§7), on a decision when the row itself is wrong.
 
-Your branch is yours to prove: its verifications and the tests your change can break. The tree where work meets is tm's, which runs the gate and the verifications on the merged tip when it lands the task, so never run another node's verifications or the whole suite in its place.
+Your branch is yours to prove: its verifications and the tests your change can break. The tree where work meets is tm's, which runs the gate and the verifications on the merged tip when it merges the task, so never run another node's verifications or the whole suite in its place.
 
 ## 5. Keep the lease
 
@@ -80,13 +80,13 @@ tm note add <task-id> --agent <name> --token <token> "<one line>"
 tm task complete <task-id> --agent <name> --token <token>
 ```
 
-Close after the last commit, with every verification green at it. The close also refuses a branch with no commit its target lacks, naming the branch and its tip: the work is committed on `tm/<task-id>` inside the claim's worktree, never in the project's checkout. The task moves to `IMPLEMENTED` and tm chooses what follows, a review or the landing. Leave the worktree in place for a fix round.
+Close after the last commit, with every verification green at it. The close also refuses a branch with no commit its target lacks, naming the branch and its tip: the work is committed on `tm/<task-id>` inside the claim's worktree, never in the project's checkout. The task moves to `IMPLEMENTED` and tm chooses what follows, a review or the merge. Leave the worktree in place for a fix round.
 
 ## 7. When the step cannot close
 
 Commit what is done and note what the next claim must know, then release, naming what the task waits on. It returns to `READY` with its branch and worktree, claimable once that clears, and no failed step is counted:
 
-- Another node must land first, or holds a path you need: `tm task release <task-id> --agent <name> --token <token> --blocked --depends <other-id>`.
+- Another node must merge first, or holds a path you need: `tm task release <task-id> --agent <name> --token <token> --blocked --depends <other-id>`.
 - Only the owner can answer: `tm task release <task-id> --agent <name> --token <token> --blocked --decision "<question>" --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`, with every route you weighed as an option.
 - A long or quoted question is read from a file: `tm task release <task-id> --agent <name> --token <token> --blocked --decision-file <path> --option "a|<label>|<why>" --option "b|<label>|<why>" --recommend a`, the question read from that file.
 - A state outside tm must hold: `tm task release <task-id> --agent <name> --token <token> --blocked --needs "<what must hold>" --command "<exits 0 once it holds>"`.

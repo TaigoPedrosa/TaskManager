@@ -31,10 +31,10 @@ RAILS = "db/migrate/20240101000000_create_users.rb"
 
 
 class FakeLanding:
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         return f"job-{node_id}"
 
-    def start_sync(self, node_id: str, pairs: list[tuple[str, str, str]]) -> str:
+    def start_sync(self, node_id: str, units: list[tuple[str, str, str, bool]]) -> str:
         raise AssertionError("no sync is expected here")
 
 
@@ -45,7 +45,7 @@ def build(root: Path, repo: RepoConfig | None = None, **project: object) -> Clai
 
 
 def locks(claims: Claims, node_id: str) -> list[str]:
-    return SnapshotBuilder.lock_set(node_id, claims.snapshots.build())
+    return [str(k.key) for k in SnapshotBuilder.lock_set(node_id, claims.snapshots.build())]
 
 
 def test_lock_set_of_a_package_json_task_leaves_package_json_unlocked(estate: Path) -> None:
@@ -219,7 +219,7 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
 ) -> None:
     claims = build(estate)
     claims.nodes.save_node(
-        Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"land_on": "release"})
+        Node(id="S", kind=NodeKind.SPEC, title="S", frontmatter={"merge_on": "release"})
     )
     add(
         claims,
@@ -240,6 +240,38 @@ def test_complete_on_a_spec_target_not_on_origin_yet_reads_the_default_branch(
     claims.complete("T1", agent="fixer", token=tok(claims, "T1"))
 
     assert stored(claims, "T1").frontmatter["declared_files"] == ["a.rb", RAILS]
+
+
+def test_a_written_migration_joins_declared_files_and_leaves_every_other_key_as_written(
+    estate: Path,
+) -> None:
+    claims = build(estate)
+    add(
+        claims,
+        "T1",
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+        review_cycles=1,
+        files=["a.rb"],
+        checks=False,
+    )
+    node = stored(claims, "T1")
+    shared = {**node.frontmatter, "shared_files": ["notes.md#Log"]}
+    claims.nodes.save_node(node.model_copy(update={"frontmatter": shared}))
+    commit(claims.root / "api", "notes.md", "# Log\n", "notes")
+    on_branch(claims.root / "api", "tm/T1", "a.rb", "a = 1\n", base="main")
+    worktree = claims.start("T1", "fixer", "s1").worktree
+    assert worktree is not None
+    commit(Path(worktree), RAILS, "x = 1\n", "add a migration")
+
+    proved(claims, "T1")
+    claims.complete("T1", agent="fixer", token=tok(claims, "T1"))
+
+    frontmatter = stored(claims, "T1").frontmatter
+    assert (frontmatter["declared_files"], frontmatter["shared_files"]) == (
+        ["a.rb", RAILS],
+        ["notes.md#Log"],
+    )
 
 
 @pytest.mark.parametrize(

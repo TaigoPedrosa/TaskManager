@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,7 +16,9 @@ from rich import print
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from typer._click.globals import get_current_context
 
+from taskmanager.core.durations import duration
 from taskmanager.core.enums import LedgerCommand, NodeKind
 from taskmanager.core.models import Job, LedgerEvent, Node
 from taskmanager.core.status import DisplayStatus, Merge, Status
@@ -28,7 +30,7 @@ from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_due
 from taskmanager.engine.claims import Claims, UnknownHarness, require_harness
 from taskmanager.engine.config import ConfigError, ConfigStore
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.search import SearchError
 from taskmanager.engine.snapshot import DisplayView, display_view, phase_of, stored_status
@@ -70,12 +72,14 @@ def _emit(data: Any, as_yaml: bool = False) -> None:
 # A restore reads only exports carrying one of these markers; an export without one came from a
 # pre-lifecycle tm, whose statuses and gated edges this version does not store. Versions 1 and 2
 # store `merge: main`, which restore reads as `spec`. Versions 1 to 3 carry no `on_target`, so a
-# restored node is on its target only at the LANDED or COMPLETED it states. Versions 1 to 4 carry
-# no `completed_at`, so a restored COMPLETED node counts as completed at its restore. Versions 1 to
-# 5 predate tiers, so a Claude id in their model lists or `models.*` is read as its tier. Versions
-# 1 to 6 carry no `investigations` or `resume_at`, so a restored node has had no investigation
-# and has none due.
-EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 7}
+# restored node is on its target only at the DONE it states, a LANDED one moved to DONE included.
+# Versions 1 to 4 carry no `completed_at`, so a restored finished node counts as completed at its
+# restore. Versions 1 to 5 predate tiers, so a Claude id in their model lists or `models.*` is
+# read as its tier. Versions 1 to 6 carry no `investigations` or `resume_at`, so a restored node
+# has had no investigation and has none due. Versions 1 to 7 carry no `landings`, so a restored
+# node has no landing record. Versions 1 to 8 name the end state COMPLETED, which a restore reads
+# as DONE.
+EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 9}
 
 
 # Config keys whose value holds only on the machine that set it: an export leaves them out, and
@@ -159,16 +163,27 @@ _PRE_LIFECYCLE = (
 
 def _refuse_pre_lifecycle(root: Path) -> None:
     # Checked before any connection opens: opening one on an old estate raises mid-command.
-    if DatabaseManager(root / ".taskmanager").is_pre_lifecycle():
+    with DatabaseManager(root / ".taskmanager") as db:
+        held = db.is_pre_lifecycle()
+    if held:
         _stderr.print(f"[red]{escape(_PRE_LIFECYCLE)}[/red]")
         raise typer.Exit(code=1)
+
+
+def _close_on_exit(close: Callable[[], None]) -> None:
+    """Runs `close` when the command returns, in its own process or under `CliRunner`."""
+    ctx = get_current_context(silent=True)
+    if ctx is not None:
+        ctx.call_on_close(close)
 
 
 def _claims(root: Path, agent: str | None = None) -> Claims:
     """Claims wired to the landing engine, which a merge claim starts its job through; the
     ledger names `agent` as the actor of every event they record, `cli` without one."""
     _refuse_pre_lifecycle(root)
-    return Landing.open(root, actor=agent).claims
+    claims = MergeJobs.open(root, actor=agent).claims
+    _close_on_exit(claims.close)
+    return claims
 
 
 def _find_root(start: Path) -> Path | None:
@@ -230,9 +245,11 @@ def _get_container(path: Path | None) -> Container:
     _refuse_pre_lifecycle(root)
     # Opened once here so a state.db at any schema but this tm's refuses every command, even one
     # that only reads audit.db or cache.db.
-    with DatabaseManager(root / ".taskmanager").get_state_connection():
+    with DatabaseManager(root / ".taskmanager") as db, db.get_state_connection():
         pass
-    return make_container(TaskManagerProvider(root))
+    container = make_container(TaskManagerProvider(root))
+    _close_on_exit(container.close)
+    return container
 
 
 def _record_ledger(
@@ -392,8 +409,24 @@ def _pick_fields(doc: dict[str, Any], fields: str) -> dict[str, Any]:
 
 def _print_jobs(title: str, jobs: list[Job]) -> None:
     table = Table(title=title)
-    for column in ("Job ID", "Kind", "Node ID", "Repo", "Target", "State", "Step", "Heartbeat"):
+    columns = (
+        "Job ID",
+        "Kind",
+        "Node ID",
+        "Repo",
+        "Target",
+        "State",
+        "Step",
+        "Started",
+        "Active",
+        "Gate",
+        "Lock",
+        "Parked",
+        "Heartbeat",
+    )
+    for column in columns:
         table.add_column(column)
+    now = datetime.now(tz=UTC)
     for job in jobs:
         table.add_row(
             escape(job.id),
@@ -403,6 +436,11 @@ def _print_jobs(title: str, jobs: list[Job]) -> None:
             escape(job.target),
             job.state.value,
             escape(job.step or "-"),
+            job.started_at.isoformat() if job.started_at else "",
+            duration(job.active_seconds(now)),
+            duration(job.gate_seconds()),
+            duration(job.lock_seconds()),
+            duration(job.parked_seconds(now)),
             job.heartbeat.isoformat(),
         )
     print(table)
@@ -431,7 +469,6 @@ class _RefusingImporter:
         self,
         data: Any,
         *,
-        restoring: bool = False,
         move: bool = False,
         dry_run: bool = False,
         strict: bool = False,
@@ -439,9 +476,15 @@ class _RefusingImporter:
         if not isinstance(data, dict):
             _refuse_import(self._source, "the document is not a mapping")
         try:
-            return self._importer.import_dict(
-                data, restoring=restoring, move=move, dry_run=dry_run, strict=strict
-            )
+            return self._importer.import_dict(data, move=move, dry_run=dry_run, strict=strict)
+        except ValueError as exc:
+            _refuse_import(self._source, str(exc))
+        except (KeyError, TypeError, AttributeError) as exc:
+            _refuse_import(self._source, f"malformed document ({type(exc).__name__}: {exc})")
+
+    def restore(self, documents: Sequence[Any]) -> None:
+        try:
+            self._importer.restore(documents)
         except ValueError as exc:
             _refuse_import(self._source, str(exc))
         except (KeyError, TypeError, AttributeError) as exc:

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Condition, Node
@@ -39,7 +40,7 @@ def test_a_command_is_executable_only_when_a_shell_can_start_it(
 class Kit:
     def __init__(self, root: Path) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         self.nodes = NodeRepository(db)
         self.cache = CacheRepository(db)
         self.ledger = LedgerRepository(db)
@@ -64,11 +65,11 @@ def kit(estate: Path) -> Kit:
 def test_only_the_failing_conditions_of_the_asked_stage_are_unmet(kit: Kit) -> None:
     kit.condition("true")
     failing_claim = kit.condition("false")
-    failing_landing = kit.condition("exit 3", ConditionStage.LANDING)
-    kit.condition("true", ConditionStage.LANDING)
+    failing_landing = kit.condition("exit 3", ConditionStage.MERGE)
+    kit.condition("true", ConditionStage.MERGE)
     runner = kit.runner()
     assert runner.unmet("T1", ConditionStage.CLAIM) == [failing_claim]
-    assert runner.unmet("T1", ConditionStage.LANDING) == [failing_landing]
+    assert runner.unmet("T1", ConditionStage.MERGE) == [failing_landing]
 
 
 def test_a_node_with_no_conditions_has_none_unmet(kit: Kit) -> None:

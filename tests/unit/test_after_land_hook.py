@@ -13,10 +13,10 @@ GATE = Gate(command="true", failing_pattern=PATTERN, timeout=60)
 
 
 def hooked(estate: Path, hook: str) -> Claims:
-    return open_estate(estate, GATE, after_land=hook)
+    return open_estate(estate, GATE, after_merge=hook)
 
 
-def test_after_land_on_a_container_push_runs_with_its_placeholders_and_a_red_one_is_recorded(
+def test_after_merge_on_a_container_push_runs_with_its_placeholders_and_a_red_one_is_recorded(
     estate: Path, tmp_path: Path
 ) -> None:
     log = tmp_path / "hook.log"
@@ -35,7 +35,7 @@ def test_after_land_on_a_container_push_runs_with_its_placeholders_and_a_red_one
         outcome=Outcome.APPROVE,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", merge=Merge.PARENT, status=Status.DONE)
     branch_with(claims.root / "api", "tm/P", {"feature.py": "x = 1\n"})
     landing = attach_landing(claims)
     started = claims.start("P", "merger", "s1")
@@ -47,12 +47,12 @@ def test_after_land_on_a_container_push_runs_with_its_placeholders_and_a_red_one
     assert (target, branch, node, repo) == ("main", "tm/P", "P", "api")
     assert Path(cwd).parent == claims.root / claims.config.worktree_dir / "land"
     merge = section(claims, "P", "merge")
-    assert "api: after_land `printf" in merge
+    assert "api: after_merge `printf" in merge
     assert "exited 3\nno forge reachable" in merge
     assert "P: P" in git(claims.root / "api", "log", "--format=%s", "origin/main")
 
 
-def test_after_land_on_a_task_landing_on_its_spec_s_target_never_runs(
+def test_after_merge_on_a_task_landing_on_its_spec_s_target_never_runs(
     estate: Path, tmp_path: Path
 ) -> None:
     log = tmp_path / "hook.log"
@@ -62,12 +62,12 @@ def test_after_land_on_a_task_landing_on_its_spec_s_target_never_runs(
 
     assert state == JobState.SUCCEEDED
     assert not log.exists()
-    assert "after_land" not in section(claims, "T1", "merge")
+    assert "after_merge" not in section(claims, "T1", "merge")
 
 
-def test_config_set_after_land_stores_the_command_under_its_repository(tmp_path: Path) -> None:
+def test_config_set_after_merge_stores_the_command_under_its_repository(tmp_path: Path) -> None:
     store = ConfigStore(tmp_path)
 
-    store.set("repos.api.after_land", "<your forge's command> {branch} {target}")
+    store.set("repos.api.after_merge", "<your forge's command> {branch} {target}")
 
-    assert store.project().repos["api"].after_land == "<your forge's command> {branch} {target}"
+    assert store.project().repos["api"].after_merge == "<your forge's command> {branch} {target}"

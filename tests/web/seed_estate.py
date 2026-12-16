@@ -1,6 +1,6 @@
 """A seeded estate for the web client's tests and design reviews.
 
-    uv run python tests/web/seed_estate.py <empty|full|overflow> [--root DIR]
+    uv run python tests/web/seed_estate.py <empty|full|overflow|waitcycle|released> [--root DIR]
 
 Everything is written through the real CLI; the only other writers are `Seed._write_declared`,
 `Seed.prove` and `ConfigStore.set` (straight through the store, so the seeded history holds no
@@ -30,7 +30,7 @@ from unittest.mock import patch
 import typer.main
 import yaml
 from click.testing import CliRunner, Result
-from dishka import make_container
+from dishka import Container, make_container
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -48,18 +48,28 @@ from taskmanager.di.container import TaskManagerProvider
 from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.command import CommandJobs
 from taskmanager.engine.config import ConfigStore
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
 
-VARIANTS = ("empty", "full", "overflow")
+VARIANTS = ("empty", "full", "overflow", "waitcycle", "released")
 # The implement lease the held run's backdated heartbeat outlives; long enough that the one
 # still implementing outlasts any seed and read.
 LEASE_SECONDS = 600
 LANDED_OVERFLOW = 22
+
+
+@contextmanager
+def store(root: Path) -> Iterator[Container]:
+    container = make_container(TaskManagerProvider(root))
+    try:
+        yield container
+    finally:
+        container.close()
+
 
 runner = CliRunner()
 # Typer's own runner rebuilds the click command tree on every `invoke`.
@@ -86,7 +96,7 @@ def building() -> Iterator[None]:
         return copy.deepcopy(parsed[self.path][1])
 
     with (
-        patch.object(Landing, "_launch", lambda self, job: None),
+        patch.object(MergeJobs, "_launch", lambda self, job: None),
         patch.object(CommandJobs, "_launch", lambda self, job, token: None),
         patch.object(ConfigStore, "_load", cached),
     ):
@@ -121,12 +131,18 @@ class Seed:
     def prove(self, node: str) -> None:
         """Records the red that proves each of `node`'s rows, straight through the store, so
         the seeded history holds no event for it."""
-        checked(make_container(TaskManagerProvider(self.root)).get(NodeRepository), node)
+        with store(self.root) as container:
+            checked(container.get(NodeRepository), node)
 
     def _write_declared(self, node: str, files: list[str] | None) -> list[str] | None:
         """Sets `node`'s declared files straight through the store, with no ledger event, so the
         seeded history is the one the CLI wrote; returns what it held."""
-        nodes = make_container(TaskManagerProvider(self.root)).get(NodeRepository)
+        with store(self.root) as container:
+            return self._declare(container.get(NodeRepository), node, files)
+
+    def _declare(
+        self, nodes: NodeRepository, node: str, files: list[str] | None
+    ) -> list[str] | None:
         stored = nodes.get_node(node)
         assert stored is not None
         before = stored.frontmatter.get("declared_files")
@@ -186,7 +202,22 @@ class Seed:
 
     def archived(self, spec: str) -> None:
         """Moves `spec` to the archive now, with no clock; a move that fails stops the seed,
-        since a spec left in the hot store reads as not archived."""
+        since a spec left in the hot store reads as not archived. A running job refuses it: the
+        archive moves the nodes a job still reads."""
+        with (
+            make_container(TaskManagerProvider(self.root)) as container,
+            container.get(DatabaseManager).get_state_connection() as conn,
+        ):
+            running = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT id FROM jobs WHERE state = ?", (JobState.RUNNING.value,)
+                )
+            ]
+        if running:
+            raise RuntimeError(
+                f"the seed could not archive {spec}: jobs still running: {', '.join(running)}"
+            )
         try:
             archive_spec(self.root, spec)
         except Exception as exc:
@@ -195,8 +226,10 @@ class Seed:
     def detached(self, node: str, *argv: str) -> str:
         """`argv` run under `node`'s step as `tm task heartbeat --detach` runs it; its job id.
         The claim's flags go before `--`: after it, they would be the command's."""
-        db = make_container(TaskManagerProvider(self.root)).get(DatabaseManager)
-        with db.get_state_connection() as conn:
+        with (
+            store(self.root) as container,
+            container.get(DatabaseManager).get_state_connection() as conn,
+        ):
             agent, token = conn.execute(
                 "SELECT agent_id, token FROM leases WHERE task_id = ?", (node,)
             ).fetchone()
@@ -210,8 +243,13 @@ class Seed:
 
     def settled(self, job: str) -> None:
         """Runs the landing `job` to the state it stops in."""
-        Landing.open(self.root).run(job)
-        found = make_container(TaskManagerProvider(self.root)).get(JobRepository).get(job)
+        landing = MergeJobs.open(self.root)
+        try:
+            landing.run(job)
+        finally:
+            landing.claims.close()
+        with store(self.root) as container:
+            found = container.get(JobRepository).get(job)
         assert found is not None and found.state != JobState.RUNNING, job
 
 
@@ -292,8 +330,7 @@ def full(s: Seed) -> None:
     s.claim(held, "agent-held")
     s.claim(implementing, "agent-i")
 
-    # Both branches add `shared.txt`, so the second to land conflicts and its job parks.
-    s.implemented(merging, "agent-m", path="shared.txt")
+    s.implemented(merging, "agent-m")
     s.claim(merging, "reviewer")
     s.tm("task", "review", merging, "--approve", "--clean")
 
@@ -304,7 +341,12 @@ def full(s: Seed) -> None:
     s.implement(landed, "agent-b", path="shared.txt", closes=1)
     s.complete(landed)
     s.land(landed)
+    # A gate that fails on the merge and on the target alike parks the job with no failing test.
+    gate = ConfigStore(s.root)
+    gate.set("repos.core.gates.parent.command", "exit 1")
+    gate.set("repos.core.gates.parent.failing_pattern", r"^(FAIL \S+)$")
     s.land(merging)
+    gate.unset("repos.core.gates.parent")
 
     s.implemented(reviewing)
     s.claim(reviewing, "reviewer")
@@ -379,14 +421,14 @@ def full(s: Seed) -> None:
 
 
 def containers(s: Seed) -> None:
-    """A spec landed and under its own review, and a plan whose landing job is still running."""
+    """A spec under its own review before its merge, and a plan whose landing job is still
+    running."""
     s.tm("spec", "add", "Reviewed spec", "--slug", "S2", "--review", "--fix")
     s.tm("plan", "add", "Reviewed plan", "--spec", "S2", "--slug", "P", "--no-review", "--no-fix")
     task = s.add("S2-P", "t", "Lands with its spec", "--no-review", "--no-fix")
     s.implemented(task)
     s.land(task)
     s.land("S2-P")
-    s.land("S2")
     s.claim("S2", "reviewer")
 
     s.tm("plan", "add", "Landing", "--spec", "S1", "--slug", "P3", "--no-review", "--no-fix")
@@ -437,10 +479,65 @@ def overflow(s: Seed) -> None:
     )
 
 
+def waitcycle(s: Seed) -> None:
+    """Plan A-P holds one file in two tasks, A1 started, so A2 waits on it as an `overlap`
+    blocker; plan B-P declares the same file and holds nothing, since its edits land on another
+    branch. Plan C-P holds a wait cycle: C1 is implemented and depends on C2, which declares the
+    file C1 holds, and E1 depends on C2."""
+    base(s)
+    for spec in ("A", "B", "C"):
+        s.tm("spec", "add", f"Spec {spec}", "--slug", spec, "--no-review", "--no-fix")
+        s.tm(
+            "plan", "add", f"Plan {spec}", "--spec", spec, "--slug", "P", "--no-review", "--no-fix"
+        )
+    for plan, slug, file in (
+        ("A", "1", "f"),
+        ("A", "2", "f"),
+        ("B", "1", "f"),
+        ("B", "2", "g"),
+        ("C", "1", "p"),
+        ("C", "2", "p"),
+    ):
+        s.add(
+            f"{plan}-P",
+            slug,
+            f"{plan}{slug} edits {file}",
+            "--no-review",
+            "--no-fix",
+            "--set",
+            f'declared_files=["{file}"]',
+        )
+    s.claim("A-P-1")
+    s.implemented("C-P-1")
+    s.tm("task", "depends", "C-P-1", "--add", "C-P-2")
+    s.tm("spec", "add", "Spec E", "--slug", "E", "--no-review", "--no-fix")
+    s.tm("plan", "add", "Plan E", "--spec", "E", "--slug", "P", "--no-review", "--no-fix")
+    s.add("E-P", "1", "E1 follows C2", "--no-review", "--no-fix", "--depends-on", "C-P-2")
+
+
+def released(s: Seed) -> None:
+    """Two tasks of one plan declare report.py. The first is implemented and rejected, and its fix
+    is released blocked on the second, which the first's hold would keep waiting: discovery lets
+    the second start past that hold."""
+    base(s)
+    plan = "S1-P1"
+    first = s.add(plan, "first", "Edits the report", "--review", "--fix")
+    second = s.add(plan, "second", "Also edits the report")
+    for node in (first, second):
+        s.tm("task", "update", node, "--set", 'declared_files=["report.py"]')
+    s.implemented(first, path="report.py")
+    s.tm("task", "update", first, "--set", 'declared_files=["report.py"]')
+    s.rejected(first, "the totals are wrong")
+    s.claim(first, "fixer")
+    s.tm("task", "release", first, "--blocked", "--depends", second)
+
+
 BUILDERS: dict[str, Callable[[Seed], None]] = {
     "empty": empty,
     "full": full,
     "overflow": overflow,
+    "waitcycle": waitcycle,
+    "released": released,
 }
 
 
@@ -463,31 +560,46 @@ def seed(root: Path, variant: str) -> None:
 def lapse(root: Path, node: str, seconds: int) -> None:
     """Backdate a lease's heartbeat, so its run reads held however fast the seed ran. The age
     stays under the lease row's own TTL, so no sweep deletes it."""
-    db = make_container(TaskManagerProvider(root)).get(DatabaseManager)
     beat = to_db_timestamp(datetime.now(tz=UTC) - timedelta(seconds=seconds))
-    with db.get_state_connection() as conn:
-        conn.execute("UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (beat, node))
-        db.spec_commit(conn)
+    with store(root) as container:
+        db = container.get(DatabaseManager)
+        with db.get_state_connection() as conn:
+            conn.execute("UPDATE leases SET last_heartbeat = ? WHERE task_id = ?", (beat, node))
+            db.spec_commit(conn)
 
 
-def document(root: Path) -> dict[str, Any]:
-    """The estate, every event and the body of every node in both stores, as `STATIC_DATA`."""
-    container = make_container(TaskManagerProvider(root))
-    nodes = container.get(NodeRepository)
-    jobs = container.get(JobRepository)
-    cache = container.get(CacheRepository)
-    ttl = ConfigStore(root).project().condition_ttl
-    assets = root / ".taskmanager" / "assets"
-    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
-    hot: Stores = (view, BodyRepos(nodes, jobs, cache, ttl, assets))
-    cold = archive_stores(root, cache, ttl, assets)
-    estate = build_estate(hot, cold, datetime.now(tz=UTC))
-    ids = list(estate["nodes"])
-    return {
-        "estate": estate,
-        "events": events_in(Window(), hot, cold),
-        "bodies": bodies_with_archive(view, hot[1], ids, lambda: cold),
-    }
+@contextmanager
+def _releasing(released: bool) -> Iterator[None]:
+    if released:
+        yield
+        return
+    with patch("taskmanager.web.estate.released_waits", lambda _: {}):
+        yield
+
+
+def document(root: Path, *, released: bool = True) -> dict[str, Any]:
+    """The estate, every event and the body of every node in both stores, as `STATIC_DATA`.
+    With `released` false discovery lets go of no hold, so a wait cycle stays a knot: the CLI
+    writes none a hold can not break, and the schedule of one reads stuck."""
+    with store(root) as container, _releasing(released):
+        nodes = container.get(NodeRepository)
+        jobs = container.get(JobRepository)
+        cache = container.get(CacheRepository)
+        ttl = ConfigStore(root).project().condition_ttl
+        assets = root / ".taskmanager" / "assets"
+        view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+        hot: Stores = (view, BodyRepos(nodes, jobs, cache, ttl, assets))
+        cold = archive_stores(root, cache, ttl, assets)
+        try:
+            estate = build_estate(hot, cold, datetime.now(tz=UTC))
+            ids = list(estate["nodes"])
+            return {
+                "estate": estate,
+                "events": events_in(Window(), hot, cold),
+                "bodies": bodies_with_archive(view, hot[1], ids, lambda: cold),
+            }
+        finally:
+            close_stores(cold)
 
 
 def scratch() -> Path:
@@ -506,7 +618,7 @@ def main() -> None:
     root.mkdir(parents=True, exist_ok=True)
     try:
         seed(root, args.variant)
-        json.dump(document(root), sys.stdout)
+        json.dump(document(root, released=args.variant != "waitcycle"), sys.stdout)
     finally:
         if args.root is None:
             shutil.rmtree(root, ignore_errors=True)

@@ -54,7 +54,7 @@ test('a review prompt shows the findings the owner ruled and the decisions, and 
 })
 
 test('a landing prompt closes with the push form that carries both runs\' failing ids', async () => {
-  const stopped = json({ id: 'J1', kind: 'land', node_id: 'T1', repo: 'core', target: 'main', state: 'needs_agent', step: 'gate', worktree: '/est/.worktrees/land-T1', pid: 1, heartbeat: null, result: 'unattributed' })
+  const stopped = json({ id: 'J1', kind: 'merge', node_id: 'T1', repo: 'core', target: 'main', state: 'needs_agent', step: 'checks', worktree: '/est/.worktrees/land-T1', pid: 1, heartbeat: null, result: 'unattributed' })
   const tm = makeTm({
     chosen: [{ ...T1, action: 'merge' }],
     nodes: { T1: node('MERGING', 'merge', { outcome: 'approve' }) },
@@ -88,13 +88,13 @@ test('no prompt names tm check or a finding\'s rule', async () => {
   }
 })
 
-test('holdMerge is refused before any command runs, naming the decision that holds a landing', async () => {
+test('holdMerge is refused before any command runs, naming the decision that holds a merge', async () => {
   const tm = makeTm({ chosen: [T1], nodes: { T1: node('READY', 'implement') } })
   const asked = []
   const wrapped = { ...tm, reply: cmd => (asked.push(cmd), tm.reply(cmd)) }
   await assert.rejects(
     runWave({ args: { ...ARGS, holdMerge: ['T1'] }, tm: wrapped }),
-    e => e.message.startsWith('args.holdMerge is no longer read: ') && e.message.includes('tm decision block <decision-id> --landing --tasks <ids>'),
+    e => e.message.startsWith('args.holdMerge is no longer read: ') && e.message.includes('tm decision block <decision-id> --merge --tasks <ids>'),
   )
   assert.deepEqual(asked, [])
 })

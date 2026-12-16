@@ -1,10 +1,12 @@
 import json
 import sqlite3
+from contextlib import closing
 from importlib.resources import files
 from pathlib import Path
 
 import pytest
 from click.testing import Result
+from support.closing import closed_with_test
 from support.repos import copy_repo
 from typer.testing import CliRunner
 
@@ -315,7 +317,7 @@ def test_a_stored_breaking_row_holds_discovery_and_refuses_the_claim(tmp_path: P
         + ["--pattern", "uv run pytest tests/unit/test_a.py"],
     )
     assert added.exit_code == 0, added.output
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn as db:
         db.execute(
             "UPDATE node_verifications SET expected_pattern = ? WHERE target_path = 'lbl'",
             ("timeout 60 uv run pytest tests/unit/test_a.py",),
@@ -335,7 +337,7 @@ def test_a_stored_breaking_row_holds_discovery_and_refuses_the_claim(tmp_path: P
 
 
 def _store_row(root: Path, node_id: str, label: str, pattern: str | None) -> None:
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn as db:
         db.execute(
             "INSERT INTO node_verifications (node_id, verification_type, target_path,"
             " expected_pattern) VALUES (?, 'test_command', ?, ?)",
@@ -372,11 +374,11 @@ def test_refused_rows_lists_each_refused_row_of_an_open_node(tmp_path: Path) -> 
     _store_row(root, "S1-P1-t", "echo $(date)", None)
     _store_row(root, "S1-P1-done", "x", bad)
     _store_row(root, "S1-P1-gone", "y", bad)
-    with sqlite3.connect(root / ".taskmanager" / "state.db") as db:
-        db.execute("UPDATE nodes SET status = 'COMPLETED' WHERE id = 'S1-P1-done'")
+    with closing(sqlite3.connect(root / ".taskmanager" / "state.db")) as conn, conn as db:
+        db.execute("UPDATE nodes SET status = 'DONE' WHERE id = 'S1-P1-done'")
         db.execute("UPDATE nodes SET status = 'ABANDONED' WHERE id = 'S1-P1-gone'")
 
-    lines = refused_rows(read_graph(DatabaseManager(root / ".taskmanager")))
+    lines = refused_rows(read_graph(closed_with_test(DatabaseManager(root / ".taskmanager"))))
 
     assert lines == [
         "S1-P1-t: row rule: b-second: sets its own timeout: timeout 60",

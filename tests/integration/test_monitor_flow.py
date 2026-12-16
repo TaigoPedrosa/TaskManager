@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from click.testing import Result
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from integration.flow_estate import quick_tm  # noqa: F401
@@ -37,7 +38,7 @@ def complete_row(root: Path, node: str, clock: FakeClock) -> int:
         payload={},
         timestamp=clock.now(),
     )
-    _claims(root).ops.ledger_repo.append(event)
+    closed_with_test(_claims(root)).ops.ledger_repo.append(event)
     assert event.id is not None
     return event.id
 

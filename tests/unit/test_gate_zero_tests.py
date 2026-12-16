@@ -83,7 +83,7 @@ def test_a_landing_whose_gate_ran_no_tests_stops_for_the_owner_and_resumes_at_th
     assert attach_landing(claims).resume(job.id, token=tok(claims, "T1")) == JobState.SUCCEEDED
     assert git(claims.root / "api", "show", "origin/main:fixed.txt") == "x"
     node = claims.nodes.get_node("T1")
-    assert node is not None and node.status == Status.COMPLETED
+    assert node is not None and node.status == Status.DONE
 
 
 @pytest.mark.parametrize("pattern", ["passed", r"(\d+) of (\d+)", "(unclosed"])

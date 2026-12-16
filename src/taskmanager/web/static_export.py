@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dishka import Container
+
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
@@ -20,7 +22,7 @@ from taskmanager.engine.assets import ASSET_NAME_RE
 from taskmanager.engine.config import ConfigStore, project_name
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web.app import VENDOR_DIR
-from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive
+from taskmanager.web.archived import Stores, archive_stores, bodies_with_archive, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import build_estate
 from taskmanager.web.events import Window, events_in
@@ -90,8 +92,15 @@ def _embed_section_images(sections: list[dict[str, Any]], root: Path) -> None:
 
 
 def export_static_html(project_root: Path, output_file: Path) -> Path:
-    assets_dir = project_root / ".taskmanager" / "assets"
     container = create_container(project_root)
+    try:
+        return _export(project_root, output_file, container)
+    finally:
+        container.close()
+
+
+def _export(project_root: Path, output_file: Path, container: Container) -> Path:
+    assets_dir = project_root / ".taskmanager" / "assets"
     node_repo = container.get(NodeRepository)
     job_repo = container.get(JobRepository)
     cache = container.get(CacheRepository)
@@ -109,6 +118,14 @@ def export_static_html(project_root: Path, output_file: Path) -> Path:
     )
     hot: Stores = (view, repos)
     cold = archive_stores(project_root, cache, condition_ttl, assets_dir)
+    try:
+        return _render(project_root, output_file, hot, cold)
+    finally:
+        close_stores(cold)
+
+
+def _render(project_root: Path, output_file: Path, hot: Stores, cold: Stores) -> Path:
+    view, repos = hot
     estate = build_estate(hot, cold, datetime.now(tz=UTC))
     # Decisions are nodes of the graph too, so one id list reaches every body the page opens.
     ids = [*view.snapshot.graph_data().nodes, *cold[0].snapshot.graph_data().nodes]

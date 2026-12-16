@@ -32,7 +32,7 @@ TAIL_CHARS = 4000
 TIMEOUT_EXIT = 124
 # The version of the id a junit testcase is read as; a baseline stored under another form is
 # never read again, since its ids would never match.
-FAILING_ID_FORM = 2
+FAILING_ID_FORM = 3
 # More failing ids than this and a rerun would cost about what the full base run does.
 RERUN_MAX = 100
 FAILING_FILE = Path(".gate") / "failing.txt"
@@ -101,13 +101,16 @@ def _reports(cwd: Path, junit_glob: str | None) -> list[Path]:
 def case_id(cwd: Path, classname: str, name: str, file: str | None) -> str:
     """`<file>::<Class>::<name>`, the form a runner reruns, when the testcase names its file,
     the class parts being the classname's segments past the file's module path; otherwise
-    `<classname>::<name>`. A file named absolutely under `cwd` reads relative to it, so a tip and
+    `<classname>::<name>`. A file named absolutely under `cwd` reads relative to it, however either is spelled (`..`, a
+    symlink), so a tip and
     a base run in two worktrees name one test alike."""
     if not file:
         return f"{classname}::{name}"
     path = Path(file)
-    if path.is_absolute() and path.is_relative_to(cwd):
-        path = path.relative_to(cwd)
+    if path.is_absolute():
+        resolved = path.resolve()
+        if resolved.is_relative_to(root := cwd.resolve()):
+            path = resolved.relative_to(root)
     module = ".".join(path.with_suffix("").parts)
     # A classname that is not the module's own path (node names its suite) carries no class.
     past = classname.removeprefix(f"{module}.") if classname.startswith(f"{module}.") else ""
@@ -398,17 +401,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     # A condition stored by a tm that named neither flag read only `main`, on its remote.
     remote = args.remote or (not args.local and args.target == "main")
-    cache = CacheRepository(DatabaseManager(args.root / ".taskmanager"))
-    cleared = red_target_cleared(
-        cache,
-        args.root / args.repo,
-        args.repo,
-        args.sha,
-        args.template_hash,
-        args.target,
-        remote=remote,
-        remote_name=ConfigStore(args.root).branches().remote(args.repo),
-    )
+    with DatabaseManager(args.root / ".taskmanager") as db:
+        cleared = red_target_cleared(
+            CacheRepository(db),
+            args.root / args.repo,
+            args.repo,
+            args.sha,
+            args.template_hash,
+            args.target,
+            remote=remote,
+            remote_name=ConfigStore(args.root).branches().remote(args.repo),
+        )
     return 0 if cleared else 1
 
 

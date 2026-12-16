@@ -1,7 +1,7 @@
-"""A reviewed plan driven end to end on a scratch estate with real landings: it lands before its
-one review, which reads main; the fix of what that review found lands without a second; a
+"""A reviewed plan driven end to end on a scratch estate with real landings: its one review reads
+its branch before its one merge; the fix of what that review found merges without a second; a
 sensitive fix takes one review, and a rejection there fails it to its owner; and work that
-depends on the plan starts as soon as it lands."""
+depends on the plan starts as soon as it merges."""
 
 import copy
 import json
@@ -25,7 +25,7 @@ from taskmanager.core.status import (
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.claims.result import ClaimResult
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.renderers.importers import BulkImporter
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
@@ -85,7 +85,7 @@ DOCUMENT: dict[str, Any] = {
     ],
 }
 
-Estate = tuple[Claims, Landing]
+Estate = tuple[Claims, MergeJobs]
 
 
 pytestmark = pytest.mark.usefixtures("unsynced")
@@ -98,9 +98,9 @@ def build_fresh(root: Path) -> Claims:
     return claims
 
 
-def build_landed(root: Path) -> Claims:
+def build_reviewable(root: Path) -> Claims:
     claims = build_fresh(root)
-    landed_plan((claims, attach_landing(claims)))
+    children_landed((claims, attach_landing(claims)))
     return claims
 
 
@@ -117,8 +117,8 @@ def fresh(templates: Templates, tmp_path: Path) -> Estate:
 
 @pytest.fixture
 def estate(templates: Templates, tmp_path: Path) -> Estate:
-    """Both tasks landed on `tm/S-P`, the plan on main, its review owed."""
-    claims = templates.copy("landed", build_landed, tmp_path / "copy")
+    """Both tasks landed on `tm/S-P`, the plan's review next."""
+    claims = templates.copy("reviewable", build_reviewable, tmp_path / "copy")
     return claims, attach_landing(claims)
 
 
@@ -153,37 +153,38 @@ def review(claims: Claims, node_id: str, *blocking: str) -> tuple[ClaimResult, S
     )
 
 
-def landed_plan(estate: Estate) -> None:
-    """Both tasks implemented and landed on tm/S-P with no review of their own, then the plan
-    landed on main."""
+def children_landed(estate: Estate) -> None:
+    """Both tasks implemented and landed on tm/S-P with no review of their own."""
     claims, _landing = estate
     for task, path in (("S-P-A", "a.py"), ("S-P-B", "b.py")):
         assert (stored(claims, task).review, stored(claims, task).fix) == (False, False)
         implement(claims, task, path, f"{task}\n")
-        assert land(estate, task) == Status.COMPLETED
+        assert land(estate, task) == Status.DONE
     assert stored(claims, "S-P").status == Status.IMPLEMENTED
-    assert land(estate, "S-P") == Status.LANDED
 
 
 def next_step(claims: Claims, node_id: str) -> tuple[Action | None, str | None]:
     return claims.next_step(stored(claims, node_id), claims.snapshots.build())
 
 
-def test_a_reviewed_plan_lands_first_and_its_one_review_on_main_completes_it(
+def test_a_reviewed_plan_is_reviewed_on_its_branch_and_its_one_merge_completes_it(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
     api = claims.root / "api"
-    assert git(api, "show", "origin/main:a.py") == "S-P-A"
+    assert next_step(claims, "S-P")[0] == Action.REVIEW
 
     claim, status = review(claims, "S-P")
 
-    assert (claim.branch, claim.base, claim.repos) == ("origin/main", "main", ["api"])
-    assert status == Status.COMPLETED
+    assert (claim.branch, claim.base, claim.repos) == ("tm/S-P", "main", ["api"])
+    assert status == Status.REVIEWED
+    assert "a.py" not in git(api, "ls-tree", "--name-only", "origin/main").splitlines()
+    assert land(estate, "S-P") == Status.DONE
+    assert git(api, "show", "origin/main:a.py") == "S-P-A"
     assert stored(claims, "S-P").review_cycles == 1
 
 
-def test_a_rejected_landed_plan_is_fixed_on_its_branch_with_main_merged_in_and_completes_on_landing_with_no_second_review(
+def test_a_rejected_plan_is_fixed_on_its_branch_and_completes_on_its_merge_with_no_second_review(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
@@ -194,14 +195,13 @@ def test_a_rejected_landed_plan_is_fixed_on_its_branch_with_main_merged_in_and_c
     assert fix.action == Action.FIX
     worktree = Path(fix.worktrees["api"])
     assert git(worktree, "rev-parse", "--abbrev-ref", "HEAD") == "tm/S-P"
-    assert git(worktree, "rev-parse", "HEAD^{tree}") == git(api, "rev-parse", "origin/main^{tree}")
     git(api, "merge-base", "--is-ancestor", "origin/main", "tm/S-P")
     fixed = commit(worktree, "a.py", "fixed\n", "S-P: fix a.py")
     claims.answer_finding("S-P", 1, FindingState.CLOSED, fixed, token=tok(claims, "S-P"))
     proved(claims, "S-P")
     assert claims.complete("S-P", token=tok(claims, "S-P")) == Status.FIXED
 
-    assert land(estate, "S-P") == Status.COMPLETED
+    assert land(estate, "S-P") == Status.DONE
     assert git(api, "show", "origin/main:a.py") == "fixed"
     assert next_step(claims, "S-P") == (None, None)
     assert stored(claims, "S-P").review_cycles == 1
@@ -262,10 +262,15 @@ def test_work_depending_on_a_plan_waits_until_the_plan_lands(fresh: Estate) -> N
     assert (blocked.action, blocked.reason) == (Action.BLOCKED, "waits on S-P")
 
 
-def test_work_depending_on_a_plan_starts_once_the_plan_has_landed_with_its_review_owed(
+def test_work_depending_on_a_plan_waits_through_its_review_and_starts_once_it_merges(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
+    blocked = claims.start("S-NEXT", "implementer", "s1")
+    assert (blocked.action, blocked.reason) == (Action.BLOCKED, "waits on S-P")
+    assert review(claims, "S-P")[1] == Status.REVIEWED
+    assert land(estate, "S-P") == Status.DONE
+
     started = claims.start("S-NEXT", "implementer", "s1")
 
     assert started.action == Action.IMPLEMENT
@@ -273,7 +278,7 @@ def test_work_depending_on_a_plan_starts_once_the_plan_has_landed_with_its_revie
     assert (Path(started.worktree) / "a.py").read_text() == "S-P-A\n"
 
 
-def test_wave_discover_and_the_waves_view_agree_on_a_landed_plan_s_review_and_a_sensitive_fix(
+def test_wave_discover_and_the_waves_view_agree_on_a_plan_s_review_and_a_sensitive_fix(
     estate: Estate,
 ) -> None:
     claims, _landing = estate
@@ -294,5 +299,5 @@ def test_wave_discover_and_the_waves_view_agree_on_a_landed_plan_s_review_and_a_
     assert res.exit_code == 0, res.output
     chosen = [(c["id"], c["action"]) for c in json.loads(res.stdout.splitlines()[0])["chosen"]]
 
-    assert sorted(chosen) == [("S-MIG", "review"), ("S-NEXT", "implement"), ("S-P", "review")]
+    assert sorted(chosen) == [("S-MIG", "review"), ("S-P", "review")]
     assert planned_now(root) == sorted(chosen)

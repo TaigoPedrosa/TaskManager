@@ -18,8 +18,14 @@ from taskmanager.web.app import create_app
 from taskmanager.web.live import LiveHub
 
 
-def _seed_basic(root: Path) -> NodeRepository:
-    node_repo = NodeRepository(DatabaseManager(root / ".taskmanager"))
+def _seed(root: Path) -> None:
+    with DatabaseManager(root / ".taskmanager") as manager:
+        node_repo = NodeRepository(manager)
+        _seed_basic(node_repo)
+        _seed_decisions(node_repo)
+
+
+def _seed_basic(node_repo: NodeRepository) -> None:
     node_repo.save_node(Node(id="S1", kind=NodeKind.SPEC, title="Spec One"))
     node_repo.save_node(Node(id="S1-P1", kind=NodeKind.PLAN, title="Plan One"))
     node_repo.add_relation(
@@ -37,7 +43,6 @@ def _seed_basic(root: Path) -> NodeRepository:
     node_repo.add_relation(
         NodeRelation(source_id="S1-P1", target_id="S1-P1-T2", relation_type=RelationType.CONTAINS)
     )
-    return node_repo
 
 
 def _seed_decisions(node_repo: NodeRepository) -> None:
@@ -57,7 +62,7 @@ def _seed_decisions(node_repo: NodeRepository) -> None:
 def seeded(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("pages") / "estate"
     shutil.copytree(estate_template, root, symlinks=True)
-    _seed_decisions(_seed_basic(root))
+    _seed(root)
     return root
 
 
@@ -92,15 +97,15 @@ def test_decisions_page_newest_first_and_page_through_with_a_stable_cursor(
 
 
 def test_decisions_status_filter_keeps_only_that_tab(estate: Path) -> None:
-    _seed_decisions(_seed_basic(estate))
-    client = TestClient(create_app(estate))
-    client.post("/api/decisions/decision-b/answer", json={"text": "because"})
+    _seed(estate)
+    with TestClient(create_app(estate)) as client:
+        client.post("/api/decisions/decision-b/answer", json={"text": "because"})
 
-    open_page = client.get("/api/decisions", params={"status": "open"}).json()
-    assert [d["id"] for d in open_page["items"]] == ["decision-c", "decision-a"]
+        open_page = client.get("/api/decisions", params={"status": "open"}).json()
+        assert [d["id"] for d in open_page["items"]] == ["decision-c", "decision-a"]
 
-    answered_page = client.get("/api/decisions", params={"status": "answered"}).json()
-    assert [d["id"] for d in answered_page["items"]] == ["decision-b"]
+        answered_page = client.get("/api/decisions", params={"status": "answered"}).json()
+        assert [d["id"] for d in answered_page["items"]] == ["decision-b"]
 
 
 def test_decisions_cursor_from_a_different_status_filter_is_400(client: TestClient) -> None:

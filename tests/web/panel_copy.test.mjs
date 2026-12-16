@@ -13,7 +13,7 @@ function estate() {
     nodes: {
       [NODE]: {
         id: NODE, kind: 'task', title: 'A', status: 'READY', sched: [], deps: [], dependents: [], children: [],
-        target: 'S1', branch: BRANCH, files: [['src/a.py', true]],
+        target: 'S1', branch: BRANCH, files: [['src/a.py', true, [['', 'exclusive']]]],
       },
     },
     runs: [],

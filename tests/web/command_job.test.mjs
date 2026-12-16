@@ -31,7 +31,7 @@ test('a command its step runs detached is a running command job on the step, wit
   const [job] = jobs;
   assert.deepEqual([job.kind, job.state, job.step], ['command', 'running', 'implement']);
   assert.deepEqual(job.result.command, RUN);
-  assert.deepEqual(Object.keys(job.result).sort(), ['command', 'cwd']);
+  assert.deepEqual(Object.keys(job.result).sort(), ['command']);
 });
 
 test('Held by draws a running command next to the lease it runs under, its job id as the tip', async () => {
@@ -53,6 +53,6 @@ test('an ended command job holds nothing, and the Merge cell still reads the lan
     assert.equal(await page.eval(q('.facts')), null);
     await page.eval(`[...document.querySelectorAll('.strip .cell')].find((c) => c.textContent.includes('Merge')).dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
     const tip = await page.eval(`document.getElementById('tip').textContent`);
-    assert.match(tip, /^landing succeeded\nstep verify\n/);
+    assert.match(tip, /^merge succeeded\nstep merge\n/);
   });
 });

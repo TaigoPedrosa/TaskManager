@@ -76,9 +76,9 @@ def decision_add(
     no_custom: Annotated[bool, typer.Option("--no-custom")] = False,
     raised_by: Annotated[str | None, typer.Option("--raised-by")] = None,
     blocks: Annotated[str | None, typer.Option("--blocks", help="Comma-separated task ids")] = None,
-    blocks_landing: Annotated[
+    blocks_merge: Annotated[
         str | None,
-        typer.Option("--blocks-landing", help="Comma-separated ids whose landing alone it holds"),
+        typer.Option("--blocks-merge", help="Comma-separated ids whose merge alone it holds"),
     ] = None,
     findings: Annotated[
         str | None,
@@ -106,7 +106,7 @@ def decision_add(
             not no_custom,
             raised_by,
             _ids(blocks),
-            blocks_landing=_ids(blocks_landing),
+            blocks_merge=_ids(blocks_merge),
             findings=_ids(findings),
         )
     print(f"[green]Raised decision {decision_id}[/green]")
@@ -172,7 +172,7 @@ def decision_get(
         doc = _node_row(node)
         doc["decision"] = json.loads(data.model_dump_json())
         doc["blocked_tasks"] = node_repo.get_blocked_by(decision_id)
-        doc["landing_blocked"] = node_repo.landing_blocked(decision_id)
+        doc["merge_blocked"] = node_repo.landing_blocked(decision_id)
         _emit(doc, yaml_output)
         return
     print(f"[bold cyan]Decision:[/] {node.id}")
@@ -246,9 +246,7 @@ def decision_withdraw(
 def decision_block(
     decision_id: str,
     tasks: Annotated[str, typer.Option("--tasks", help="Comma-separated task ids")],
-    landing: Annotated[
-        bool, typer.Option("--landing", help="Hold only each task's own landing")
-    ] = False,
+    merge: Annotated[bool, typer.Option("--merge", help="Hold only each task's own merge")] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Make tasks wait on a decision; a task mid-step waits from the end of that step."""
@@ -256,10 +254,10 @@ def decision_block(
     container = _get_container(root)
     ops = container.get(Operations)
     ids = _ids(tasks)
-    stage = ConditionStage.LANDING if landing else ConditionStage.CLAIM
+    stage = ConditionStage.MERGE if merge else ConditionStage.CLAIM
     with _refusing():
         ops.link_decision(decision_id, add=ids, stage=stage)
-    held = "landing" if landing else "next step"
+    held = "merge" if merge else "next step"
     print(f"[green]{', '.join(ids)} now wait on {decision_id} for their {held}[/green]")
 
 

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from test_gate_attribution import ONE, land, open_estate, push_base, scripted, write_script
 
@@ -65,21 +66,44 @@ def test_the_template_hash_ignores_limits_and_the_rerun_but_not_the_failing_id_f
 
 
 @pytest.mark.parametrize(
-    ("classname", "file", "read_as"),
+    ("classname", "file", "read_as", "cwd_as"),
     [
-        ("tests.unit.test_x", "tests/unit/test_x.py", "tests/unit/test_x.py::test_a"),
-        ("tests.unit.test_x.TestY", "tests/unit/test_x.py", "tests/unit/test_x.py::TestY::test_a"),
-        ("test", "{cwd}/tests/web/x.test.mjs", "tests/web/x.test.mjs::test_a"),
-        ("tests.unit.test_xy", "tests/unit/test_x.py", "tests/unit/test_x.py::test_a"),
-        ("s", None, "s::test_a"),
+        ("tests.unit.test_x", "tests/unit/test_x.py", "tests/unit/test_x.py::test_a", "land"),
+        (
+            "tests.unit.test_x.TestY",
+            "tests/unit/test_x.py",
+            "tests/unit/test_x.py::TestY::test_a",
+            "land",
+        ),
+        ("test", "{land}/tests/web/x.test.mjs", "tests/web/x.test.mjs::test_a", "land"),
+        ("tests.unit.test_xy", "tests/unit/test_x.py", "tests/unit/test_x.py::test_a", "land"),
+        ("s", None, "s::test_a", "land"),
+        ("test", "{land}/tests/web/x.test.mjs", "tests/web/x.test.mjs::test_a", "estate/../land"),
+        ("test", "{land}/tests/web/x.test.mjs", "tests/web/x.test.mjs::test_a", "link"),
+        ("test", "{outside}/x.test.mjs", "{outside}/x.test.mjs::test_a", "land"),
     ],
-    ids=["module", "class", "absolute-node-file", "other-module", "no-file"],
+    ids=[
+        "module",
+        "class",
+        "absolute-node-file",
+        "other-module",
+        "no-file",
+        "dotdot-cwd",
+        "symlinked-cwd",
+        "outside-cwd",
+    ],
 )
 def test_a_testcase_naming_its_file_is_read_in_the_form_a_runner_reruns(
-    tmp_path: Path, classname: str, file: str | None, read_as: str
+    tmp_path: Path, classname: str, file: str | None, read_as: str, cwd_as: str
 ) -> None:
-    named = file.format(cwd=tmp_path) if file else None
-    assert gates.case_id(tmp_path, classname, "test_a", named) == read_as
+    land = tmp_path / "land"
+    land.mkdir()
+    (tmp_path / "estate").mkdir()
+    (tmp_path / "link").symlink_to(land)
+    outside = tmp_path / "outside"
+    paths = {"land": str(land), "outside": str(outside)}
+    named = file.format(**paths) if file else None
+    assert gates.case_id(tmp_path / cwd_as, classname, "test_a", named) == read_as.format(**paths)
 
 
 def test_a_red_gate_reads_its_failing_set_and_each_case_s_seconds_from_junit(
@@ -269,7 +293,7 @@ def red(estate: Path) -> tuple[CacheRepository, Path, str]:
     api = copy_repo(estate.parent / "origins" / "api.git", estate / "api")
     ConfigStore(estate).set("repos.api.push", "true")
     return (
-        CacheRepository(DatabaseManager(estate / ".taskmanager")),
+        CacheRepository(closed_with_test(DatabaseManager(estate / ".taskmanager"))),
         api,
         git(api, "rev-parse", "origin/main"),
     )

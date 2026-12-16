@@ -51,7 +51,7 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
                 409,
             )
         counted = [s for s in self._child_statuses(node_id) if s not in EXITS]
-        all_done = bool(counted) and all(s == Status.COMPLETED for s in counted)
+        all_done = bool(counted) and all(s == Status.DONE for s in counted)
         try:
             nxt = lifecycle.reopen(self.snapshots.cycle(node), all_done, new_branch)
         except LifecycleError as exc:
@@ -61,7 +61,7 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
         undo: Callable[[], None] = _nothing
         if new_branch:
             retired, undo = self._retire_branch(node_id)
-        elif stored_status(node) == Status.COMPLETED:
+        elif stored_status(node) == Status.DONE:
             # A completed container's branch is on its target already; its new children are cut
             # from it with the target's head merged in.
             lines, undo = self._continue_branch(node_id)
@@ -112,10 +112,10 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
     def reset(self, node_id: str, to: Status, note: str, outcome: Outcome | None = None) -> Status:
         node = self.node(node_id)
         self._idle(node_id)
-        if to in (Status.LANDED, Status.COMPLETED):
+        if to == Status.DONE:
             self._prove_landed(node_id)
-        # A reset says where the node is, and only LANDED or COMPLETED, proven above, says its
-        # code is on its target: a reset to REVIEWED or FIXED leaves it off.
+        # A reset says where the node is, and only DONE, proven above, says its code is on its
+        # target: a reset to REVIEWED or FIXED leaves it off.
         unlanded = node.model_copy(update={"on_target": False})
         try:
             nxt = lifecycle.reset(self.snapshots.cycle(unlanded), to, outcome)
@@ -214,9 +214,13 @@ class ClaimsRepair(ClaimsWorktrees, ClaimsVerify):
             elif not container:
                 raise OperationError(f"{branch} does not exist in {repo}", 409)
             # Each repository's checks read the target that repository's code landed on.
-            passed, report, _ = self.verify(node_id, ref, repo)
-            if not passed:
-                raise OperationError(f"verifications red on {target} in {repo}:\n{report}", 409)
+            verified = self.verify(node_id, ref, repo)
+            if not verified.passed:
+                raise OperationError(
+                    f"verifications red on {target} in {repo} (full output: tm verify run "
+                    f"{node_id} --ref {ref}):\n{verified.report}",
+                    409,
+                )
 
     def _retire_branch(self, node_id: str) -> tuple[list[str], Callable[[], None]]:
         """Keeps the old branch as `<branch>@<n>`, and its worktree beside the old path under the

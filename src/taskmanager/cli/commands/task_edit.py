@@ -51,7 +51,7 @@ _UPDATE_FIELD_OPTIONS: dict[str, str] = {
     "fix": "--fix/--no-fix",
     "merge": "--merge",
     "requires": "--requires",
-    "land_order": "--land-order",
+    "merge_order": "--merge-order",
 }
 
 
@@ -218,9 +218,9 @@ def task_update(
         str | None,
         typer.Option("--requires", help="Comma-separated agent capabilities; '' clears them"),
     ] = None,
-    land_order: Annotated[
+    merge_order: Annotated[
         str | None,
-        typer.Option("--land-order", help="Comma-separated repositories, for a plan or a spec"),
+        typer.Option("--merge-order", help="Comma-separated repositories, for a plan or a spec"),
     ] = None,
     new_branch: Annotated[
         bool,
@@ -254,7 +254,7 @@ def task_update(
             fix=fix,
             merge=merge,
             requires=_csv(requires) if requires is not None else None,
-            land_order=_csv(land_order) if land_order is not None else None,
+            merge_order=_csv(merge_order) if merge_order is not None else None,
             token=token,
         )
     print(f"[green]Updated {task_id}: {', '.join(changed)}[/green]")
@@ -281,7 +281,7 @@ def condition_add(
     needs: Annotated[str, typer.Option("--needs", help="The state outside the corpus")],
     command: Annotated[str, typer.Option("--command", help="Exits 0 once the state holds")],
     stage: Annotated[
-        ConditionStage, typer.Option("--stage", help="claim or landing")
+        ConditionStage, typer.Option("--stage", help="claim or merge")
     ] = ConditionStage.CLAIM,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:

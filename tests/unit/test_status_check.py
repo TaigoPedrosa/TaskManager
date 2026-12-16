@@ -35,7 +35,7 @@ def insert(db: DatabaseManager, kind: str, status: str) -> None:
         ("task", "OPEN"),
         ("decision", "READY"),
         ("decision", "NOT_STARTED"),
-        ("decision", "COMPLETED"),
+        ("decision", "DONE"),
     ],
 )
 def test_the_status_check_refuses_a_status_the_kind_cannot_hold(
@@ -50,7 +50,7 @@ def test_the_status_check_refuses_a_status_the_kind_cannot_hold(
     [
         ("task", "READY"),
         ("plan", "IMPLEMENTED"),
-        ("spec", "COMPLETED"),
+        ("spec", "DONE"),
         ("task", "SUPERSEDED"),
         ("decision", "OPEN"),
         ("decision", "WITHDRAWN"),

@@ -8,20 +8,39 @@ command exactly as the real claim would.
 """
 
 import json
+import logging
+import re
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Final
 
+from taskmanager.core.enums import CONTAINERS, NodeKind
 from taskmanager.core.lifecycle import LifecycleError
+from taskmanager.core.models import Node
+from taskmanager.core.status import DecisionEffect, DecisionStatus, Status
 from taskmanager.db.utils import lease_alive
 from taskmanager.engine import selection
 from taskmanager.engine.claims import Claims
+from taskmanager.engine.decisions import DecisionOption, read_decision
+from taskmanager.engine.operations import OperationError
 from taskmanager.engine.routing import resolve
 from taskmanager.engine.selection.select import tier_caps
+from taskmanager.engine.snapshot import (
+    cycle_text,
+    knot_cycle,
+    knot_hash,
+    released_waits,
+    wait_graph,
+    wait_knots,
+)
 from taskmanager.engine.stepgraph import Snapshot
+
+_log = logging.getLogger(__name__)
 
 # Long enough for a wave to claim what it chose; a run that dies frees its ids by this.
 RESERVATION_SECONDS: Final = 600
+
+_KNOT_ID: Final = re.compile(r"decision-wait-cycle-(?P<hash>[0-9a-f]{12})-\d+")
 
 
 def _model(claims: Claims, snap: Snapshot, node_id: str) -> str | None:
@@ -35,6 +54,112 @@ def _model(claims: Claims, snap: Snapshot, node_id: str) -> str | None:
         return claims.next_step(node, snap)[1]
     except LifecycleError:
         return None
+
+
+def _knot_decisions(claims: Claims, h: str) -> list[tuple[int, Node]]:
+    """The decisions raised for knot `h`, each with its number, oldest first."""
+    prefix = f"decision-wait-cycle-{h}-"
+    found = [
+        (int(d.id.removeprefix(prefix)), d)
+        for d in claims.ops.node_repo.list_nodes(NodeKind.DECISION)
+        if d.id.startswith(prefix) and d.id.removeprefix(prefix).isdigit()
+    ]
+    return sorted(found, key=lambda pair: pair[0])
+
+
+def _proposed(snap: Snapshot, knot: frozenset[str]) -> tuple[str, str] | None:
+    """The knot's READY task of lowest priority, then smallest id, that waits on a node inside
+    the knot, and that node; None when no such task is in it."""
+    nodes = snap.graph_data().nodes
+    waits = wait_graph(snap)
+    edges: list[tuple[int, str, str]] = []
+    for nid in knot:
+        node = nodes[nid]
+        met = min(waits[nid] & knot, default=None)
+        if node.status == Status.READY and node.kind not in CONTAINERS and met is not None:
+            edges.append((node.priority, nid, met))
+    if not edges:
+        return None
+    _, task, waits_for = min(edges)
+    return task, waits_for
+
+
+def _spec_of(snap: Snapshot, node_id: str) -> str:
+    nodes = snap.graph_data().nodes
+    current = node_id
+    while nodes[current].kind != NodeKind.SPEC and (parent := snap.parent(current)) is not None:
+        current = parent
+    return current
+
+
+def escalate_wait_knots(claims: Claims, snap: Snapshot) -> list[str]:
+    """One open decision per wait cycle that formed, withdrawn once its cycle is gone. A refusal
+    is logged and tried again by the next discovery, which must still answer."""
+    released = released_waits(snap)
+    knots = {knot_hash(k): k for k in wait_knots(snap)}
+    raised: list[str] = []
+    for h, knot in sorted(knots.items()):
+        if released.keys() & knot:
+            continue
+        try:
+            decisions = _knot_decisions(claims, h)
+            if any(d.status == DecisionStatus.OPEN for _, d in decisions):
+                continue
+            if decisions:
+                last = decisions[-1][1]
+                answer = read_decision(last).answer
+                if last.status == DecisionStatus.ANSWERED and not (
+                    answer and answer.option == "defer"
+                ):
+                    continue
+            proposal = _proposed(snap, knot)
+            if proposal is None:
+                continue
+            task, waits_for = proposal
+            cycle = knot_cycle(snap, task) or []
+            lines = [
+                f"{nid}; wait cycle {h}: {cycle_text(knot_cycle(snap, nid) or [])}"
+                for nid in sorted(knot)
+            ]
+            raised.append(
+                claims.ops.add_decision(
+                    f"{task} is held in a wait cycle: {cycle_text(cycle)}. Defer it?",
+                    slug=f"wait-cycle-{h}-{len(decisions) + 1}",
+                    context="\n".join(lines),
+                    options=[
+                        DecisionOption(
+                            key="defer",
+                            label=f"Defer {task}",
+                            description=(
+                                f"it leaves {_spec_of(snap, task)}'s count; reopen it once "
+                                f"{waits_for} lands"
+                            ),
+                            effect=DecisionEffect.DEFER,
+                        ),
+                        DecisionOption(
+                            key="wait",
+                            label="Keep waiting",
+                            description=(
+                                "nothing moves until an edge, a deferral or a landing breaks "
+                                "the cycle"
+                            ),
+                        ),
+                    ],
+                    raised_by=task,
+                    blocks=[task],
+                    subject=task,
+                )
+            )
+        except OperationError as exc:
+            _log.warning("wait cycle %s not escalated: %s", h, exc)
+    for decision in claims.ops.node_repo.list_nodes(NodeKind.DECISION):
+        match = _KNOT_ID.fullmatch(decision.id)
+        if match and decision.status == DecisionStatus.OPEN and match["hash"] not in knots:
+            try:
+                claims.ops.withdraw_decision(decision.id, "its wait cycle is gone")
+            except OperationError as exc:
+                _log.warning("wait cycle decision %s not withdrawn: %s", decision.id, exc)
+    return raised
 
 
 def djb2(payload: str) -> int:
@@ -63,6 +188,7 @@ def discover(
 ) -> tuple[str, int]:
     claims.sweep()
     snap = claims.snapshots.build()
+    escalate_wait_knots(claims, snap)
     # Before any transaction: the condition runner refuses to run inside one.
     found, held = selection.candidates(
         snap,
@@ -138,6 +264,7 @@ def discover(
     payload = json.dumps(
         {
             "chosen": chosen,
+            "cycles": {knot_hash(k): sorted(k) for k in wait_knots(snap)},
             "held": [*held, *result.held],
             "waiting_for_slot": result.waiting_for_slot,
             "mine": sum(lease.session_id == session for lease in running),

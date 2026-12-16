@@ -4,13 +4,14 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from support.schemas import migrated_through_every_step
 from test_state_migration import copy_of
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import _LEASE_COLUMNS, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import _LEASE_COLUMNS, STATE_MIGRATIONS
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
 runner = CliRunner()
@@ -61,7 +62,7 @@ def _schema_10(db_file: Path) -> None:
             ("REOPENED", "READY", None, 0),
             ("STILL-OPEN", "FAILED", None, 0),
             ("WITHDRAWN", "FAILED", None, 0),
-            ("OTHER", "DEFERRED", None, 0),
+            ("OTHER", "DEFERRED", None, 1),
             ("NONE", "IMPLEMENTED", None, 0),
             ("LANDED", "REVIEWING", "LANDED", 1),
         ]
@@ -116,6 +117,16 @@ def _schema_10(db_file: Path) -> None:
             "INSERT INTO file_locks (file_path, task_id, lock_type) VALUES ('.:a.py', 'LANDED', "
             "'write')"
         )
+        conn.execute(
+            "INSERT INTO leases (task_id, agent_id, session_id, account_id, worktree_path, "
+            "branch_name, acquired_at, last_heartbeat, ttl_seconds, action, review_hash, model, "
+            "token) VALUES ('NONE', 'a', 's', 'acc', '/wt', 'tm/NONE', "
+            "'2000-01-01 00:00:00', '2000-01-01 00:00:00', 1, 'implement', 'h', 'strong', 't')"
+        )
+        conn.execute(
+            "INSERT INTO file_locks (file_path, task_id, lock_type) VALUES ('.:b.py', 'NONE', "
+            "'write')"
+        )
         conn.execute("PRAGMA user_version = 10")
         conn.commit()
     finally:
@@ -147,7 +158,7 @@ def _migrate(root: Path) -> None:
     result = runner.invoke(app, ["db", "migrate", "--path", str(root)])
     assert result.exit_code == 0, result.output
     said = " ".join(result.output.split())
-    assert f"Migrated state.db from schema 10 to {STATE_SCHEMA_VERSION}" in said
+    assert "Migrated state.db from schema 10;" in said
 
 
 def _migrated_estate(tm_dir: Path) -> None:
@@ -173,12 +184,15 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
     estate: Path,
 ) -> None:
     state_db = estate / ".taskmanager" / "state.db"
+    # The merge words step moves the review claimed from LANDED to DONE and releases its lease,
+    # and `tm db migrate` raises decision-owed-review-LANDED on it.
     tables = {
-        "nodes": f"SELECT {_COLUMNS_V10} FROM nodes ORDER BY id",
-        "nodes_fts": "SELECT rowid, * FROM nodes_fts ORDER BY rowid",
-        "leases": f"SELECT {_LEASE_COLUMNS} FROM leases",
-        "file_locks": "SELECT * FROM file_locks",
-        "node_sections": "SELECT * FROM node_sections",
+        "nodes": f"SELECT {_COLUMNS_V10} FROM nodes WHERE id NOT LIKE '%LANDED' ORDER BY id",
+        "nodes_fts": "SELECT rowid, * FROM nodes_fts WHERE node_id NOT LIKE '%LANDED' "
+        "ORDER BY rowid",
+        "leases": f"SELECT {_LEASE_COLUMNS} FROM leases WHERE task_id <> 'LANDED'",
+        "file_locks": "SELECT file_path, task_id FROM file_locks WHERE task_id <> 'LANDED'",
+        "node_sections": "SELECT * FROM node_sections WHERE node_id <> 'LANDED'",
     }
     before = {name: _rows(state_db, query) for name, query in tables.items()}
     assert all(before.values())
@@ -186,8 +200,10 @@ def test_migration_11_keeps_every_column_of_every_node_lease_lock_and_section(
 
     _migrate(estate)
 
-    assert _rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
-    assert {name: _rows(state_db, query) for name, query in tables.items()} == before
+    assert migrated_through_every_step(state_db)
+    after = tables | {"nodes": tables["nodes"].replace("land_order", "merge_order")}
+    assert {name: _rows(state_db, query) for name, query in after.items()} == before
+    assert _rows(state_db, "SELECT status FROM nodes WHERE id = 'LANDED'") == [("DONE",)]
 
 
 def test_migration_11_counts_each_failure_of_a_node_the_owner_answered_as_an_investigation(
@@ -213,7 +229,8 @@ def test_migration_11_counts_each_failure_of_a_node_the_owner_answered_as_an_inv
         )
     }
     assert _rows(state_db, "SELECT DISTINCT resume_at FROM nodes") == [(None,)]
-    nodes = {n.id: n for n in NodeRepository(DatabaseManager(estate / ".taskmanager")).list_nodes()}
+    with DatabaseManager(estate / ".taskmanager") as db:
+        nodes = {n.id: n for n in NodeRepository(db).list_nodes()}
     assert {node_id: n.investigations for node_id, n in nodes.items() if n.investigations} == (
         INVESTIGATIONS
     )
@@ -253,7 +270,7 @@ def test_after_migration_11_a_failed_node_is_claimed_into_its_investigation(esta
         )
 
 
-@pytest.mark.parametrize("status", ["READY", "IMPLEMENTED", "REVIEWED", "FIXED", "LANDED"])
+@pytest.mark.parametrize("status", ["READY", "IMPLEMENTED", "REVIEWED", "FIXED"])
 def test_after_migration_11_resume_at_takes_a_stable_status(migrated: Path, status: str) -> None:
     state_db = migrated / ".taskmanager" / "state.db"
 
@@ -263,7 +280,8 @@ def test_after_migration_11_resume_at_takes_a_stable_status(migrated: Path, stat
 
 
 @pytest.mark.parametrize(
-    "status", ["IMPLEMENTING", "MERGING", "INVESTIGATING", "COMPLETED", "FAILED", "DEFERRED", ""]
+    "status",
+    ["IMPLEMENTING", "MERGING", "INVESTIGATING", "LANDED", "COMPLETED", "FAILED", "DEFERRED", ""],
 )
 def test_after_migration_11_resume_at_refuses_anything_else(migrated: Path, status: str) -> None:
     state_db = migrated / ".taskmanager" / "state.db"

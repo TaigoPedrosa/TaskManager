@@ -5,6 +5,82 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-16
+
+### Added
+
+- `tm import` and `tm import --dry-run` print an `overlap:` line for each open task under a touched
+  spec and each other container whose open tasks declare one of its files on the same target,
+  naming the tasks, the files and the node whose landing meets their edits. A planner sees a
+  declared-file wait before the work starts. The lines only report.
+- A task whose start would close a wait cycle is held (`starting it closes a wait cycle: <id> <-
+  ... <- <id>`), and `tm task start` refuses it with the same text, so a dispatcher never starts the
+  step that deadlocks two specs. A held node already in a cycle keeps its reason and gains `; wait
+  cycle <hash>: <id> <- ... <- <id>`; `tm wave discover --lines` carries only `; wait cycle <hash>`
+  and the JSON payload gains `cycles`.
+- `tm task get --json` and `--yaml` print `wait_cycle`, the cycle the node sits in or null, and the
+  text form a `wait cycle:` line. The web item panel lists the cycle's ids as links, the map draws
+  an avoidance blocker as kind `closes`, a node in a cycle has no wave and is drawn stuck, and the
+  timeline places a file waiter after the landing it waits on.
+- Discovery raises one decision per wait cycle, `wait-cycle-<hash>-<n>`, proposing the lowest
+  priority waiter in the cycle with the options `defer` (the task leaves its spec's count until the
+  node it waits on lands) and `wait`. It withdraws the decision once the cycle is gone, and raises
+  another only when the cycle forms again after a deferral.
+
+### Changed
+
+- tm says merge where it said land, and `DONE` is the one end state: `COMPLETED` and `LANDED`
+  are gone. The keys are `merge_on`, `merge_order` and `repos.<repo>.after_merge`, the flags
+  `--merge-on`, `--merge-order`, `tm decision add --blocks-merge` and `tm decision block
+  --merge`, the command `tm merge start`, the job kind `merge` with the steps `merge-ref`, `checks`
+  and `merge`, and the finding source and condition stage `merge`. `tm decision get --json` prints
+  `merge_blocked`, and the web estate lists `merges` and a decision's `merge`. An old spelling
+  given as input is refused like any unknown value.
+- A container is reviewed and fixed on its own branch `tm/<container-id>` before it merges. tm
+  syncs the target into that branch where the target moved on, the one review reads it, and the
+  container then merges once onto its target.
+- `tm db migrate` rewrites every stored status, key, job, finding source and condition stage to
+  the new names. A node that was merged with a review still owed becomes `DONE` with an `owed:`
+  line in its `:merge` section, and tm raises a `decision-owed-review-<node-id>` decision naming
+  the owed review; a rerun raises only the decisions that are missing.
+- tm's own state schema changes are named steps: `state.db` and `archive.db` record each step
+  they applied, so schema changes from separate branches land in any order. `tm db migrate`
+  brings an estate from 0.3.30 or earlier through its old migrations, records what its schema
+  held, then applies every step it lacks, each in its own transaction, and prints a line per
+  step. It still backs the database up first, keeps every lease and refuses while a job runs. An
+  estate lacking a step is refused with `run tm db migrate`; one holding a step this tm does not
+  know is refused as newer, naming the step. A pre-step tm refuses a migrated estate as newer.
+- `declared_files` and the new `shared_files` list lock keys, not bare paths. A key names a whole
+  file (`path`), a Python symbol (`path::Class.method`), a module's imports (`path::<imports>`),
+  the module-level lines no symbol owns (`path::<module>`), or a Markdown heading
+  (`path#Heading`, `path#<preamble>`). An exclusive key lets the step change the lines it names; a
+  shared key, in `shared_files`, lets it only add children. A string `declared_files` and a
+  `files` key are refused by the parser.
+- Two steps conflict only over keys in one lock domain: the branch their edits land on. A hold
+  lasts until its holder lands there, so a task waits on another spec's task only when both edit
+  the same key on the same branch.
+- Discovery releases a hold that would close a wait cycle and names the cycle, so the step that
+  would close it stays claimable.
+- A fix waits on the holders of its declared files as an implement does, and a claim freed from a
+  file wait syncs the holder's landed code into each base it builds on, so it never builds on a
+  tree that lacks the landing it waited for.
+- `tm task declare <node> --add <key>` adds a key the implement or fix step holding the node now
+  edits, and locks it; `--shared` adds it as a shared key. A key another started task holds in the
+  same domain is refused, naming the holder.
+- `tm task complete` of an implement or a fix refuses a change outside the node's exclusive keys,
+  naming the lines and the `tm task declare` that adds the key. A container's fix is checked
+  against its descendants' keys and the ones it declares.
+- `tm db migrate` rewrites a stored string `declared_files` and a `files` key into lists of keys,
+  and maps each lock row to an exclusive key over its whole file in its domain. A path is a whole-file
+  key as the filesystem spells it, brackets, spaces and a `#` outside a `.md` path included, and the
+  same migration writes `./a.py` as `a.py` in declared files and verification paths.
+
+### Fixed
+
+- `tm restore` rebuilds an export in which a spec holds a COMPLETED plan before its other plans:
+  it stores every document as one write judged against the estate before the restore, and every
+  node keeps its exported status. An export file whose JSON is not a mapping is refused.
+
 ## [0.3.30] - 2026-12-08
 
 ### Added
@@ -1167,7 +1243,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.31...HEAD
+[0.3.31]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...v0.3.31
 [0.3.30]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...v0.3.30
 [0.3.29]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.28...v0.3.29
 [0.3.28]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.27...v0.3.28

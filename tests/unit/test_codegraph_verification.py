@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
@@ -328,7 +329,7 @@ def test_a_codegraph_query_stored_without_a_pattern_never_blocks_a_later_write(
 ) -> None:
     root = estate
     assert _import(root, tmp_path, []) == ""
-    create_container(root).get(NodeRepository).add_verification(
+    closed_with_test(create_container(root)).get(NodeRepository).add_verification(
         NodeVerification(
             node_id="P-1", verification_type=VerificationType.CODEGRAPH_QUERY, target_path="x"
         )

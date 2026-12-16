@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
@@ -23,7 +24,7 @@ def counted(estate: Path, tmp_path: Path) -> Path:
     """A task whose one row appends a line to `counter` in the estate and passes, on the clone
     `core`."""
     copy_repo(tmp_path / "origins" / "core.git", estate / "core")
-    db = DatabaseManager(estate / ".taskmanager")
+    db = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     nodes = NodeRepository(db)
     nodes.save_node(Node(id="T", kind=NodeKind.TASK, title="T", target_repo="core"))
     nodes.add_verification(
@@ -48,7 +49,7 @@ def runs(estate: Path) -> int:
 
 
 def events(estate: Path) -> list[dict[str, Any]]:
-    ledger = LedgerRepository(DatabaseManager(estate / ".taskmanager"))
+    ledger = LedgerRepository(closed_with_test(DatabaseManager(estate / ".taskmanager")))
     return [event_view(Row("h", e), {}) for e in ledger.after(0) if e.command == "verification_run"]
 
 

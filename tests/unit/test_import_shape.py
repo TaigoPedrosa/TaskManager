@@ -1,6 +1,8 @@
 import json
+import subprocess
 from pathlib import Path
 
+import pytest
 from import_seed import seed_import
 from typer.testing import CliRunner
 
@@ -77,10 +79,70 @@ def test_completed_and_set_aside_tasks_are_left_out_and_an_empty_document_prints
     root = estate
     assert _shape(_import(root, {"spec": {"id": "S", "title": "S"}})) == []
 
-    done = {**_task("S-A"), "status": "COMPLETED"}
+    done = {**_task("S-A"), "status": "DONE"}
     dropped = {**_task("S-X"), "status": "ABANDONED"}
     seed_import(root, {"spec": {"id": "S", "title": "S"}, "plans": [_plan("S-P", done, dropped)]})
     plan = {"id": "S-P", "tasks": [_task("S-B", "S-A", "S-X"), _task("S-C", "S-B")]}
     out = _import(root, {"spec": {"id": "S"}, "plans": [plan]})
 
     assert _shape(out) == ["shape S: depth 2; ready per level: 1, 1"]
+
+
+def _keyed(task_id: str, **lists: list[str]) -> dict[str, object]:
+    return {**_task(task_id), "frontmatter": lists}
+
+
+def test_two_tasks_whose_keys_conflict_take_two_levels_and_two_sharing_one_take_one(
+    estate: Path,
+) -> None:
+    plan = _plan(
+        "S-P",
+        _keyed("S-A", declared_files=["f.py::Config"]),
+        _keyed("S-B", declared_files=["f.py::Config.load"]),
+        _keyed("S-C", shared_files=["g.py::Store"]),
+        _keyed("S-D", shared_files=["g.py::Store"]),
+    )
+
+    out = _import(estate, {"spec": {"id": "S", "title": "S"}, "plans": [plan]})
+
+    assert _shape(out) == ["shape S: depth 2; ready per level: 3, 1"]
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _committed(repo: Path, text: str) -> None:
+    (repo / "a.py").write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "a")
+
+
+@pytest.mark.parametrize(("branch", "names_the_spec"), [("tm/S-P", True), ("tm/S", False)])
+def test_import_locates_a_key_at_the_plan_branch_or_the_stored_spec_branch_above_it(
+    estate: Path, branch: str, names_the_spec: bool
+) -> None:
+    clone = estate / "core"
+    clone.mkdir()
+    _git(clone, "init", "-q", "-b", "main")
+    _committed(clone, "class Config:\n    def load(self):\n        return 1\n")
+    _import(estate, {"spec": {"id": "S", "title": "S"}, "plans": [_plan("S-P")]})
+    _git(clone, "checkout", "-q", "-b", branch)
+    _committed(clone, "class Config:\n    retries = 3\n\n    def load(self):\n        return 1\n")
+    _git(clone, "checkout", "-q", "main")
+    later = {
+        "id": "S-B",
+        "title": "S-B",
+        "target_repo": "core",
+        "frontmatter": {"declared_files": ["a.py::Config.retries"]},
+    }
+    document: dict[str, object] = {"plans": [{"id": "S-P", "tasks": [later]}]}
+    if names_the_spec:
+        document["spec"] = {"id": "S"}
+
+    _import(estate, document)

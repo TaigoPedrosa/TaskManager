@@ -1,3 +1,5 @@
+from contextlib import closing
+
 """Rows the real CLI and the real landing engine write, read back through `tm monitor`.
 
 A step that must print nothing is followed by a row that always prints (a `config set`), so the
@@ -14,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.proofs import prove_estate
 from typer.testing import CliRunner
 
@@ -24,7 +27,7 @@ from taskmanager.cli.main import app
 from taskmanager.core.status import JobState
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 # The estate helpers sit beside the unit tests, with no __init__.py: importable only once their
 # directory is on sys.path, which a run of this file alone does not otherwise do.
@@ -85,17 +88,19 @@ class Estate:
         (worktree / (name or f"{node}.txt")).write_text(node)
         git(worktree, "add", "-A")
         git(worktree, "commit", "-q", "-m", node)
-        declare(common._claims(self.root), node, name or f"{node}.txt")
+        declare(closed_with_test(common._claims(self.root)), node, name or f"{node}.txt")
         self.tm("verify", "run", node, "--ref", f"tm/{node}")
         self.tm("task", "complete", node, "--agent", "ag", "--token", claim["token"])
 
     def land(self, node: str) -> JobState:
         claim = self.start(node)
         assert claim["action"] == "merge", claim
-        return Landing.open(self.root).run(claim["job"])
+        landing = MergeJobs.open(self.root)
+        closed_with_test(landing.claims)
+        return landing.run(claim["job"])
 
     def newest(self) -> int:
-        events = common._claims(self.root).ops.ledger_repo.after(0)
+        events = closed_with_test(common._claims(self.root)).ops.ledger_repo.after(0)
         return events[-1].id or 0
 
     def monitor(self, *flags: str, after: int | None = None) -> tuple[list[str], int]:
@@ -145,7 +150,7 @@ def estate_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Estate:
     monkeypatch.setattr(monitor, "ledger_changes", lambda _claims: lambda: 0)
     # A merge claim spawns its own runner; the tests run each job in-process, and a second runner
     # on the same job would count a stop twice.
-    monkeypatch.setattr(Landing, "_launch", lambda _self, _job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda _self, _job: None)
     return found
 
 
@@ -215,12 +220,12 @@ def test_a_landing_that_lands_and_the_rollup_it_causes_print_one_line_each(estat
     estate.mark()
 
     assert estate.land("S1-P1-A") == JobState.SUCCEEDED
-    assert estate.printed() == ["job land S1-P1-A event=landed from=MERGING to=COMPLETED"]
+    assert estate.printed() == ["job merge S1-P1-A event=merged from=MERGING to=DONE"]
 
     assert estate.land("S1-P1-B") == JobState.SUCCEEDED
     assert estate.printed() == [
         "rollup S1-P1 from=READY to=IMPLEMENTED",
-        "job land S1-P1-B event=landed from=MERGING to=COMPLETED",
+        "job merge S1-P1-B event=merged from=MERGING to=DONE",
     ]
 
 
@@ -234,20 +239,20 @@ def test_a_landing_that_parks_and_one_that_stops_again_print_one_line_each(estat
     assert estate.land("S1-P1-A") == JobState.NEEDS_AGENT
     parked = estate.printed()
     assert len(parked) == 1
-    assert parked[0].startswith("job parked S1-P1-A job=land-")
+    assert parked[0].startswith("job parked S1-P1-A job=merge-")
     assert parked[0].endswith(' "unattributed"')
 
     claim = estate.start("S1-P1-A", agent="fx")
     assert estate.printed() == []
 
-    job = Claims.open(estate.root).jobs.get(claim["job"])
+    job = closed_with_test(Claims.open(estate.root)).jobs.get(claim["job"])
     assert job is not None and job.worktree is not None
     resolved = Path(job.worktree)
     (resolved / "a.txt").write_text("resolved")
     git(resolved, "add", "-A")
     git(resolved, "commit", "-q", "-m", "resolve")
     estate.mark()
-    landing = attach_landing(Claims.open(estate.root, actor="fx"))
+    landing = attach_landing(closed_with_test(Claims.open(estate.root, actor="fx")))
 
     assert landing.resume(claim["job"], agent="fx", token=claim["token"]) == JobState.NEEDS_AGENT
     assert estate.printed() == ["job stopped again S1-P1-A step_failures=1"]
@@ -259,7 +264,7 @@ def test_a_lease_sweep_prints_one_line_to_every_session_including_the_one_that_r
     estate.plan(A="--no-review --no-fix")
     estate.start("S1-P1-A")
     expired = datetime(2000, 1, 1, tzinfo=UTC)
-    with sqlite3.connect(estate.root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(estate.root / ".taskmanager" / "state.db")) as raw, raw as db:
         moved = db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'S1-P1-A'",
             (to_db_timestamp(expired),),
@@ -284,7 +289,7 @@ def test_an_overdue_lease_prints_once_in_a_batch_and_not_again_on_the_next_invoc
     estate.plan(A="--no-review --no-fix")
     estate.start("S1-P1-A")
     expired = datetime(2000, 1, 1, tzinfo=UTC)
-    with sqlite3.connect(estate.root / ".taskmanager" / "state.db") as db:
+    with closing(sqlite3.connect(estate.root / ".taskmanager" / "state.db")) as raw, raw as db:
         moved = db.execute(
             "UPDATE leases SET last_heartbeat = ? WHERE task_id = 'S1-P1-A'",
             (to_db_timestamp(expired),),
@@ -373,7 +378,7 @@ def test_after_a_spec_is_archived_and_restored_only_the_new_rows_print(estate: E
 
     estate.tm("spec", "archive", "S1")
     estate.tm("config", "set", "verify_timeout", "30")
-    with sqlite3.connect(estate.root / ".taskmanager" / "archive.db") as db:
+    with closing(sqlite3.connect(estate.root / ".taskmanager" / "archive.db")) as raw, raw as db:
         aged = db.execute(
             "UPDATE ledger_events SET timestamp = ?",
             (to_db_timestamp(datetime(2000, 1, 1, tzinfo=UTC)),),
@@ -418,7 +423,6 @@ def test_a_scoped_monitor_prints_another_specs_move_only_when_one_of_its_nodes_w
     done = "task complete {} event=complete from=IMPLEMENTING to=IMPLEMENTED"
     assert scoped(estate, before, "--spec", "S1") == [
         done.format("S2-P1-Y1"),
-        done.format("S2-P1-Y2"),
         done.format("S1-P1-X3"),
     ]
     assert scoped(estate, before, "--spec", "S2") == [
@@ -443,7 +447,7 @@ def test_a_decision_tied_to_no_node_prints_in_every_scope_and_one_tied_elsewhere
 
     estate.tm("decision", "add", "Loose?", "--slug", "loose", "--option", "a|A|x|none")
     estate.tm("decision", "add", "Raised?", "--slug", "raised", "--option", "a|A|x|none")
-    nodes = Claims.open(estate.root).nodes
+    nodes = closed_with_test(Claims.open(estate.root)).nodes
     decision = nodes.get_node("decision-raised")
     assert decision is not None
     data = {**decision.frontmatter["decision"], "raised_by": "wave-1"}

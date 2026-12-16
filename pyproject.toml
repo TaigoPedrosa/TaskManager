@@ -1,6 +1,6 @@
 [project]
 name = "taskmanager"
-version = "0.3.30"
+version = "0.3.31"
 description = "Local agentic task tracker system powered by SQLite and DAG heuristics"
 authors = [{ name = "Taígo Pedrosa" }]
 readme = "README.md"
@@ -22,7 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
 ]
 dependencies = [
-    "typer>=0.15.0",
+    "typer>=0.27.2",
     "pydantic>=2.10.0",
     "dishka>=1.4.0",
     "sqlite-vec>=0.1.6",
@@ -63,6 +63,10 @@ build-backend = "hatchling.build"
 [tool.ruff]
 line-length = 100
 target-version = "py314"
+
+# A state step is named by the number it applies at, as the step registry orders them.
+[tool.ruff.lint.per-file-ignores]
+"src/taskmanager/db/state_steps/[0-9]*.py" = ["N999"]
 
 [tool.mypy]
 python_version = "3.14"

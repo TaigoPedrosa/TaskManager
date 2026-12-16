@@ -1,4 +1,4 @@
-"""A spec that landed as one squashed commit, COMPLETED, its target moved on since: `tm task
+"""A spec that landed as one squashed commit, DONE, its target moved on since: `tm task
 reopen` continues `tm/S` with the target merged in, `--new-branch` still sets it aside, and a
 refused reopen leaves every branch, worktree and `:merge` line as it found them."""
 
@@ -41,12 +41,12 @@ def build_completed(root: Path, lands_in: tuple[str, ...], others: tuple[str, ..
     landing = attach_landing(claims)
     add(claims, "S", NodeKind.SPEC, review=False, fix=False, status=Status.IMPLEMENTED)
     for repo in lands_in:
-        add(claims, f"T-{repo}", parent="S", repo=repo, merge=Merge.PARENT, status=Status.COMPLETED)
+        add(claims, f"T-{repo}", parent="S", repo=repo, merge=Merge.PARENT, status=Status.DONE)
         on_branch(claims.root / repo, "tm/S", "f.py", f"{repo}\n")
     merge = claims.start("S", "merger", "s1")
     assert merge.action == Action.MERGE and merge.job is not None, merge
     assert landing.run(merge.job) == JobState.SUCCEEDED
-    assert stored(claims, "S").status == Status.COMPLETED
+    assert stored(claims, "S").status == Status.DONE
     for repo in lands_in:
         assert claims.recorded_squashes("S")[repo] == git(claims.root / repo, "rev-parse", TARGET)
         push_main(claims.root / repo, "later.py", "later\n")
@@ -117,7 +117,7 @@ def test_reopening_a_completed_spec_continues_its_branch_with_the_target_merged_
     assert code == 0, output
     code, output = tm(claims, "task", "get", "S", "--json")
     assert code == 0 and json.loads(output)["status"] == "READY", output
-    assert (status_of(claims, "S"), status_of(claims, "T-api")) == ("READY", "COMPLETED")
+    assert (status_of(claims, "S"), status_of(claims, "T-api")) == ("READY", "DONE")
     assert set_aside(claims, "api") == ""
     new = tip(claims, "api")
     assert gitops.is_ancestor(api, old, new) and gitops.is_ancestor(api, head, new)
@@ -167,7 +167,7 @@ def test_a_reopen_refused_in_a_later_repository_moves_the_earlier_ones_back(
 
     assert tip(claims, "api") == old
     assert merge_note(claims) == note
-    assert stored(claims, "S").status == Status.COMPLETED
+    assert stored(claims, "S").status == Status.DONE
 
 
 def test_a_refused_reopen_whose_branches_cannot_be_put_back_warns_and_raises_the_refusal(
@@ -274,7 +274,7 @@ def test_a_reset_to_completed_right_after_a_reopen_is_proven_landed(
     claims = completed_spec(templates, tmp_path, ("api",), "web")
     claims.reopen("S", "ring 1 lands under the dossier")
 
-    assert claims.reset("S", Status.COMPLETED, "nothing new") == Status.COMPLETED
+    assert claims.reset("S", Status.DONE, "nothing new") == Status.DONE
 
 
 def test_a_reopened_container_refuses_a_retarget_naming_reopen_with_new_branch(
@@ -288,12 +288,12 @@ def test_a_reopened_container_refuses_a_retarget_naming_reopen_with_new_branch(
     claims.reopen("S", "ring 1 lands under the dossier")
 
     with pytest.raises(OperationError) as refused:
-        claims.ops.update_node("S", frontmatter_set={"land_on": "release"})
+        claims.ops.update_node("S", frontmatter_set={"merge_on": "release"})
 
     said = " ".join(str(refused.value).split())
     assert "S: its branch exists and was not cut from release" in said
     assert "reopen it with --new-branch" in said
-    assert stored(claims, "S").frontmatter.get("land_on") is None
+    assert stored(claims, "S").frontmatter.get("merge_on") is None
 
 
 def test_a_reopen_of_a_spec_that_never_completed_keeps_its_branch_where_it_stands(

@@ -1,6 +1,7 @@
 import gc
 import shutil
 import sqlite3
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -8,6 +9,8 @@ from typing import Any
 
 import pytest
 from import_seed import seed_import
+from support.closing import closed_with_test
+from support.leases import take_lease
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -41,7 +44,7 @@ from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
 from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import (
     _BODY_PARTS,
     BodyRepos,
@@ -53,7 +56,7 @@ from taskmanager.web.bodies import (
 
 class Estate:
     def __init__(self, root: Path) -> None:
-        db = DatabaseManager(root / ".taskmanager")
+        db = self.db = DatabaseManager(root / ".taskmanager")
         db.init_all()
         self.node_repo = NodeRepository(db)
         self.runtime_repo = RuntimeRepository(db)
@@ -61,6 +64,9 @@ class Estate:
         self.cache = CacheRepository(db)
         self.builder = SnapshotBuilder(self.node_repo, self.runtime_repo, self.job_repo)
         self.assets_dir = root / ".taskmanager" / "assets"
+
+    def close(self) -> None:
+        self.db.close()
 
     def add(
         self,
@@ -102,7 +108,8 @@ class Estate:
 @pytest.fixture(scope="session")
 def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("schema")
-    DatabaseManager(root / ".taskmanager").init_all()
+    with DatabaseManager(root / ".taskmanager") as db:
+        db.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -116,8 +123,10 @@ def clone(template: Path, dest: Path) -> Path:
 
 
 @pytest.fixture
-def estate(schema_template: Path, tmp_path: Path) -> Estate:
-    return Estate(clone(schema_template, tmp_path))
+def estate(schema_template: Path, tmp_path: Path) -> Generator[Estate]:
+    built = Estate(clone(schema_template, tmp_path))
+    yield built
+    built.close()
 
 
 def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Estate) -> None:
@@ -127,8 +136,10 @@ def test_build_bodies_carries_lifecycle_relations_sections_and_lease(estate: Est
     estate.node_repo.save_section(
         NodeSection(node_id="T1", section_key="notes", ordinal=1, header="## Notes", content="hi")
     )
-    estate.runtime_repo.acquire_lease(
-        Lease(task_id="T1", agent_id="agent-a", session_id="s1", branch_name="tm/T1"), []
+    take_lease(
+        estate.runtime_repo,
+        Lease(task_id="T1", agent_id="agent-a", session_id="s1", branch_name="tm/T1"),
+        [],
     )
 
     body = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]
@@ -158,10 +169,10 @@ def test_build_bodies_carries_the_display_and_phase_for_a_node_awaiting_a_decisi
 
 def test_build_bodies_carries_a_finished_landing_jobs_heartbeat(estate: Estate) -> None:
     landed_at = datetime(2026, 10, 1, 8, 30, tzinfo=UTC)
-    estate.add("T1", status=Status.COMPLETED)
+    estate.add("T1", status=Status.DONE)
     estate.job_repo.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="core",
             target="main",
@@ -186,7 +197,7 @@ def test_refresh_relations_moves_a_stale_bodys_display_once_its_dependency_compl
 
     a = estate.node_repo.get_node("A")
     assert a is not None
-    estate.node_repo.save_node(a.model_copy(update={"status": Status.COMPLETED}))
+    estate.node_repo.save_node(a.model_copy(update={"status": Status.DONE}))
     view = estate.view()
 
     refreshed = refresh_relations(view, view.snapshot.graph_data(), stale)["B"]
@@ -208,7 +219,7 @@ def test_build_bodies_lists_a_dependent_the_dependency_finds(estate: Estate) -> 
 def test_build_bodies_reads_every_job_state_not_only_the_live_ones(estate: Estate) -> None:
     estate.add("T1")
     estate.job_repo.create(
-        Job(kind=JobKind.LAND, node_id="T1", repo="core", target="main", state=JobState.SUCCEEDED)
+        Job(kind=JobKind.MERGE, node_id="T1", repo="core", target="main", state=JobState.SUCCEEDED)
     )
 
     body = build_bodies(estate.view(), ["T1"], repos=estate.repos())["T1"]
@@ -411,6 +422,7 @@ def test_body_items_with_no_prior_body_reports_every_section_and_part() -> None:
         "steps",
         "jobs",
         "lease",
+        "wait_cycle",
     }
 
 
@@ -474,10 +486,8 @@ def test_build_bodies_carries_each_nodes_own_steps_from_the_ledger(estate: Estat
 def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
     estate: Estate, tmp_path: Path
 ) -> None:
-    estate.add(
-        "S", NodeKind.SPEC, status=Status.COMPLETED, created_at=datetime(2026, 1, 1, tzinfo=UTC)
-    )
-    estate.add("T1", parent="S", status=Status.COMPLETED)
+    estate.add("S", NodeKind.SPEC, status=Status.DONE, created_at=datetime(2026, 1, 1, tzinfo=UTC))
+    estate.add("T1", parent="S", status=Status.DONE)
     ledger = LedgerRepository(estate.node_repo.db)
     for command, payload in (
         ("task start", {"action": "implement", "agent": "i1", "from": "READY"}),
@@ -488,8 +498,11 @@ def test_a_body_over_the_archive_carries_a_prefixed_step_ids_and_a_hot_one_h(
     hot_start = ledger.events_of(["T1"])["T1"][0].id
 
     archive_spec(tmp_path, "S")
-    view, repos = archive_stores(tmp_path, estate.cache, 300, estate.assets_dir)
-    [cold] = build_bodies(view, ["T1"], repos=repos)["T1"]["steps"]
+    view, repos = stores = archive_stores(tmp_path, estate.cache, 300, estate.assets_dir)
+    try:
+        [cold] = build_bodies(view, ["T1"], repos=repos)["T1"]["steps"]
+    finally:
+        close_stores(stores)
 
     assert hot["start_id"] == f"h{hot_start}"
     assert cold["start_id"].startswith("a")
@@ -516,6 +529,8 @@ def test_each_verification_carries_its_rows_latest_result_or_none(estate: Estate
             timed_out=False,
             ran_at=datetime(2026, 12, 1, hour, tzinfo=UTC),
             ran_by="cli",
+            started_at=datetime(2026, 12, 1, hour, 0, 5, tzinfo=UTC),
+            seconds=4.2,
         )
 
     estate.node_repo.add_verification_results([result(False, 9), result(True, 10)])
@@ -529,6 +544,8 @@ def test_each_verification_carries_its_rows_latest_result_or_none(estate: Estate
         "timed_out": False,
         "ran_at": "2026-12-01T10:00:00Z",
         "ran_by": "cli",
+        "started_at": "2026-12-01T10:00:05Z",
+        "seconds": 4.2,
     }
     assert never["last"] is None
 
@@ -585,7 +602,7 @@ def test_build_bodies_carries_a_nodes_investigation_count_and_where_it_resumes(
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
     task = {"id": "S1-P1-T1", "status": "FAILED", "investigations": 2, "resume_at": "REVIEWED"}
     seed_import(tmp_path, {"plans": [{"id": "S1-P1", "tasks": [task]}]})
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
 
     body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
 
@@ -602,11 +619,11 @@ def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_wa
         ["plan", "add", "Plan", "--spec", "S1", "--slug", "P1"],
         ["task", "add", "Task", "--plan", "S1-P1", "--slug", "T1"],
         ["decision", "add", "Which plan?", "--option", "go|Go now|", "--blocks", "S1-P1"],
-        ["decision", "add", "Land now?", "--option", "go|Go now|", "--blocks-landing", "S1-P1-T1"],
+        ["decision", "add", "Land now?", "--option", "go|Go now|", "--blocks-merge", "S1-P1-T1"],
         ["decision", "add", "Still open?", "--blocks", "S1-P1-T1"],
     ):
         assert runner.invoke(app, [*args, "-C", str(tmp_path)]).exit_code == 0
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
     by_title = {n.title: n.id for n in estate.node_repo.list_nodes(kind=NodeKind.DECISION)}
     first, second = by_title["Which plan?"], by_title["Land now?"]
     for decision, note in ((first, "Cheaper."), (second, "Friday.")):
@@ -617,7 +634,7 @@ def test_build_bodies_carries_the_answered_decisions_a_node_and_its_ancestors_wa
 
     assert {d["id"]: (d["note"], d["stage"]) for d in body["S1-P1-T1"]["decisions"]} == {
         first: ("Cheaper.", "claim"),
-        second: ("Friday.", "landing"),
+        second: ("Friday.", "merge"),
     }
     assert body["S1"]["decisions"] == []
 
@@ -649,7 +666,7 @@ def test_build_bodies_carries_the_ruling_a_decision_answered_through_the_cli_gav
     )  # fmt: skip
     decision = raised.split("Raised decision ")[1].split()[0]
     tm("decision", "answer", decision, "--option", "drop")
-    estate = Estate(tmp_path)
+    estate = closed_with_test(Estate(tmp_path))
 
     body = build_bodies(estate.view(), ["S1-P1-T1"], repos=estate.repos())["S1-P1-T1"]
 

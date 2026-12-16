@@ -24,19 +24,19 @@ from taskmanager.core.status import Action, FindingState, JobState, Merge, Outco
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
 TRUE = Gate(failing_pattern=r"^(FAIL \S+)$", command="true", junit=None, timeout=60)
 
 
-def lagging_parent(tmp_path: Path, config: ProjectConfig | None = None) -> tuple[Claims, Landing]:
+def lagging_parent(tmp_path: Path, config: ProjectConfig | None = None) -> tuple[Claims, MergeJobs]:
     """X builds on tm/P and depends on Y, which landed on main after tm/P was cut."""
     claims = make_estate(tmp_path, config=config or gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     branch_at(api, "tm/P")
     landed(api, "Y", "y.py")
@@ -80,7 +80,7 @@ def test_a_sync_conflict_is_handed_to_an_agent_who_resolves_and_resumes(tmp_path
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     on_branch(api, "tm/P", "app.py", "parent\n")
     landed(api, "Y", "app.py", "main\n")
@@ -132,7 +132,7 @@ def test_a_sync_its_agent_abandons_counts_one_step_failure(
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     on_branch(api, "tm/P", "app.py", "parent\n")
     landed(api, "Y", "app.py", "main\n")
@@ -152,7 +152,7 @@ def test_a_sync_its_agent_abandons_counts_one_step_failure(
     assert claims.runtime.get_lease("X") is None
 
 
-def two_repo_container(tmp_path: Path, **columns: object) -> tuple[Claims, Landing]:
+def two_repo_container(tmp_path: Path, **columns: object) -> tuple[Claims, MergeJobs]:
     config = ProjectConfig(
         repo_order=["api", "web"],
         repos={
@@ -172,8 +172,8 @@ def two_repo_container(tmp_path: Path, **columns: object) -> tuple[Claims, Landi
         review_cycles=1,
         **columns,
     )
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "B", parent="P", repo="web", merge=Merge.PARENT, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "B", parent="P", repo="web", merge=Merge.PARENT, status=Status.DONE)
     return claims, attach_landing(claims)
 
 
@@ -215,7 +215,7 @@ def test_a_container_lands_each_repository_in_order_and_only_what_is_left_after_
     assert again.job is not None
     assert landing.run(again.job) == JobState.SUCCEEDED
 
-    assert stored(claims, "P").status == Status.COMPLETED
+    assert stored(claims, "P").status == Status.DONE
     git(api, "fetch", "-q", "origin")
     subjects = git(api, "log", "--first-parent", "--format=%s", "origin/main").splitlines()
     assert subjects.count("P: P") == 1
@@ -225,7 +225,7 @@ def test_a_container_lands_each_repository_in_order_and_only_what_is_left_after_
 
 
 def test_land_order_overrides_the_configured_repository_order(tmp_path: Path) -> None:
-    claims, _ = two_repo_container(tmp_path, land_order=["web", "api"])
+    claims, _ = two_repo_container(tmp_path, merge_order=["web", "api"])
 
     merge = claims.start("P", "merger", "s1")
 
@@ -286,7 +286,7 @@ def test_a_dependency_landed_in_one_repository_syncs_no_other(tmp_path: Path) ->
     claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
     api, web = claims.root / "api", claims.root / "web"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, repo="web", depends=("Y",))
     branch_at(web, "tm/P")
     branch_at(api, "tm/P")
@@ -295,28 +295,28 @@ def test_a_dependency_landed_in_one_repository_syncs_no_other(tmp_path: Path) ->
 
     units = claims.sync_units(claims._sync_pairs("X", claims.snapshots.build()))
 
-    assert units == [("origin/main", "tm/P", "api")]
+    assert units == [("origin/main", "tm/P", "api", True)]
 
 
 def test_two_dependencies_landed_on_main_ask_for_one_sync_of_the_parent_branch(
     tmp_path: Path,
 ) -> None:
     claims, _ = lagging_parent(tmp_path)
-    add(claims, "Y2", status=Status.COMPLETED)
+    add(claims, "Y2", status=Status.DONE)
     add(claims, "X3", parent="P", merge=Merge.PARENT, depends=("Y", "Y2"))
     landed(claims.root / "api", "Y2", "y2.py")
 
     pairs = claims._sync_pairs("X3", claims.snapshots.build())
     units = claims.sync_units(pairs)
 
-    assert units == [("origin/main", "tm/P", "api")]
+    assert units == [("origin/main", "tm/P", "api", True)]
 
 
 def test_two_dependencies_with_different_carriers_fetch_main_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, _ = lagging_parent(tmp_path)
-    add(claims, "Y2", status=Status.COMPLETED)
+    add(claims, "Y2", status=Status.DONE)
     fetched: list[object] = []
     monkeypatch.setattr(gitops, "fetch", lambda *args: fetched.append(args))
 
@@ -350,7 +350,7 @@ def test_a_dependency_landed_as_main_s_tree_but_not_its_history_is_synced_once(
     claims = make_estate(tmp_path, config=gated("api"))
     api = claims.root / "api"
     add(claims, "P", NodeKind.PLAN, review=True, fix=True)
-    add(claims, "Y", status=Status.COMPLETED)
+    add(claims, "Y", status=Status.DONE)
     add(claims, "X", parent="P", merge=Merge.PARENT, depends=("Y",))
     branch_at(api, "tm/P")
     # A landing whose diff against main was already empty leaves tm/Y off main's history.

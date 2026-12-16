@@ -110,25 +110,25 @@ def test_the_example_imports_the_documented_flags(fresh_estate: Path) -> None:
         return doc["review"], doc["fix"], doc["merge"]
 
     assert flags("NOTIFY") == (True, True, "spec")
-    # The spec's one review of its landing covers every plan and task under it.
+    # The spec's one review of its merge covers every plan and task under it.
     assert flags("NOTIFY-EMAIL") == (False, False, "parent")
     assert flags("NOTIFY-EMAIL-SENDER") == (False, False, "parent")
     assert flags("NOTIFY-EMAIL-TEMPLATES") == (False, False, "parent")
     assert flags("NOTIFY-EMAIL-API") == (False, False, "parent")
 
 
-def test_every_example_node_lands_on_the_spec_s_land_on(fresh_estate: Path) -> None:
-    land_on = yaml.safe_load(_example_document())["spec"]["frontmatter"]["land_on"]
+def test_every_example_node_merges_onto_the_spec_s_merge_on(fresh_estate: Path) -> None:
+    merge_on = yaml.safe_load(_example_document())["spec"]["frontmatter"]["merge_on"]
     guide = files("taskmanager").joinpath("guides/plan.md").read_text(encoding="utf-8")
-    assert f"the spec lands on its `land_on`, `{land_on}`, as one commit" in guide
+    assert f"the spec merges onto its `merge_on`, `{merge_on}`, as one commit" in guide
     root = _imported_root(fresh_estate)
 
-    lands_on = {
-        node_id: _yaml("task", "get", node_id, "--yaml", "-C", str(root))["lands_on"]
+    merges_on = {
+        node_id: _yaml("task", "get", node_id, "--yaml", "-C", str(root))["merges_on"]
         for node_id in ("NOTIFY", "NOTIFY-EMAIL", *sorted(EXPECTED_TASKS))
     }
 
-    assert lands_on == dict.fromkeys(lands_on, land_on)
+    assert merges_on == dict.fromkeys(merges_on, merge_on)
 
 
 def test_discovery_offers_the_tasks_the_guide_says_it_offers_first(fresh_estate: Path) -> None:

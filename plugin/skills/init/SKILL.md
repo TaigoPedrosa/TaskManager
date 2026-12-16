@@ -5,15 +5,15 @@ description: Use when starting a piece of work from a source, whether a tracker 
 
 # Starting a piece of work
 
-This turns a source into a starting position: a spec that holds the source and what it leaves open, the repos involved, the branch the work lands on, and the next step. `tm init` prepares a project for tm; this starts one piece of work in a project that is ready.
+This turns a source into a starting position: a spec that holds the source and what it leaves open, the repos involved, the branch the work merges into, and the next step. `tm init` prepares a project for tm; this starts one piece of work in a project that is ready.
 
-In tm the spec is the work's home. Its `source` and `context` sections hold what was asked, its decisions hold what only a person can answer, its `land_order` names the repos and its `land_on` the branch the work lands on. tm cuts its own worktree per claim, so nothing here checks a branch out.
+In tm the spec is the work's home. Its `source` and `context` sections hold what was asked, its decisions hold what only a person can answer, its `merge_order` names the repos and its `merge_on` the branch the work merges into. tm cuts its own worktree per claim, so nothing here checks a branch out.
 
 Record, do not design. Nothing in this skill picks an approach, a shape or a file to change; that is the next stage's.
 
 ## 1. Ready check
 
-Run `tm root` and `tm doctor`. When `tm root` finds no estate, run `tm init` with the user; from an agent shell it asks nothing and writes defaults, with no landing gate. When `tm doctor` exits non-zero, fix each piece it names, by hand where `tm init` cannot, before going on. `tm root` prints the project root every repo below is relative to.
+Run `tm root` and `tm doctor`. When `tm root` finds no estate, run `tm init` with the user; from an agent shell it asks nothing and writes defaults, with no merge gate. When `tm doctor` exits non-zero, fix each piece it names, by hand where `tm init` cannot, before going on. `tm root` prints the project root every repo below is relative to.
 
 ## 2. Source
 
@@ -57,15 +57,15 @@ tm config get repos.<repo>.remote                # the remote's name, `origin` u
 git -C <root>/<repo> remote get-url <remote>     # skipped when the remote is null
 ```
 
-`.` names the root itself when it is the repository. A repo with no remote (`null`) is valid: tm lands in its local branch. A repo with a remote still lands locally unless `repos.<repo>.push` is on; tm never pushes otherwise. A repo that fails a check it owes is reported to the user and left out. `land_order` lists the repos landed first, in that order; a repo a task names that it omits still lands, after the listed ones, so list every repo the work touches. tm refuses a `land_order` that names a directory that is not a git working tree. A repo with no `repos.<repo>.gates.main` (`tm config get repos.<repo>.gates.main`) stops every landing: set it with the user as `tm guide overview` describes. tm accepts a gate as set without running it. For a gate that names failures, tm claims nothing under the spec until `tm gate run <repo> --spec <spec-id>` has run it on the branch the spec lands on, so a gate that cannot pass there shows before any task is built: tell the user which command the gate runs and on which branch. Record the validated list as the spec's landing order and in `context`:
+`.` names the root itself when it is the repository. A repo with no remote (`null`) is valid: tm merges into its local branch. A repo with a remote still merges locally unless `repos.<repo>.push` is on; tm never pushes otherwise. A repo that fails a check it owes is reported to the user and left out. `merge_order` lists the repos merged first, in that order; a repo a task names that it omits still merges, after the listed ones, so list every repo the work touches. tm refuses a `merge_order` that names a directory that is not a git working tree. A repo with no `repos.<repo>.gates.main` (`tm config get repos.<repo>.gates.main`) stops every merge; set it with the user as `tm guide overview` describes. tm accepts a gate as set without running it. For a gate that names failures, tm claims nothing under the spec until `tm gate run <repo> --spec <spec-id>` has run it on the branch the spec merges into, so a gate that cannot pass there shows before any task is built: tell the user which command the gate runs and on which branch. Record the validated list as the spec's merge order and in `context`:
 
 ```
-tm task update <spec-id> --land-order <repo>,<repo>
+tm task update <spec-id> --merge-order <repo>,<repo>
 ```
 
-## 5. Landing branch
+## 5. Target branch
 
-The branch is costly to change once tasks are claimed on it. Before proposing it, record the routes open (a new work branch, an existing branch, the default branch), what each commits and forecloses, which other work lands there, and the evidence for the one you recommend. Propose the spec's `land_on`: a work branch named from the source's id or title, such as `feature/<id>-<short-title>` or `fix/<id>-<short-title>` from letters, digits, `.`, `_`, `/` and `-`; tm refuses any other character. Its base is each repo's default branch, freshly fetched:
+The branch is costly to change once tasks are claimed on it. Before proposing it, record the routes open (a new work branch, an existing branch, the default branch), what each commits and forecloses, which other work merges there, and the evidence for the one you recommend. Propose the spec's `merge_on`: a work branch named from the source's id or title, such as `feature/<id>-<short-title>` or `fix/<id>-<short-title>` from letters, digits, `.`, `_`, `/` and `-`; tm refuses any other character. Its base is each repo's default branch, freshly fetched:
 
 ```
 tm config get repos.<repo>.default_branch
@@ -76,10 +76,10 @@ git -C <root>/<repo> branch --list <branch>
 
 `<remote>` is `repos.<repo>.remote`. A repo whose remote is null runs neither `fetch` nor `ls-remote` and is read from its local branches only.
 
-When the branch exists already, locally or on its remote, in any repo, it holds someone's work: show the user, and either land on it as it is or pick another name. Never move or delete an existing branch, and never check anything out over a dirty tree. Set it on the spec once the user agrees:
+When the branch exists already, locally or on its remote, in any repo, it holds someone's work: show the user, and either merge into it as it is or pick another name. Never move or delete an existing branch, and never check anything out over a dirty tree. Set it on the spec once the user agrees:
 
 ```
-tm task update <spec-id> --set land_on=<branch>
+tm task update <spec-id> --set merge_on=<branch>
 ```
 
 tm cuts a branch that does not exist yet at the spec's first claim, from the remote's copy of the target when it has one, else from the default branch; nothing here creates it.
@@ -90,7 +90,7 @@ Report, in this order:
 
 - the spec id;
 - the validated repos;
-- the landing branch, and whether it exists already;
+- the target branch, and whether it exists already;
 - every open question verbatim with its decision id, from `tm decision list --status open`, and the ones the code answered with their `file:line`;
 - the next stage: `/taskmanager:design <spec-id>`, which stops while any of those decisions is open and resumes once the owner has answered them, then writes the design into the spec.
 
@@ -98,6 +98,6 @@ Report, in this order:
 
 Re-running on an existing spec adds and never clobbers. Read what is there first with `tm section get <spec-id>`.
 
-- **A missed repo.** Validate it as in step 4, then write the whole list back with `tm task update <spec-id> --land-order <old>,<new>` and add it to `context`.
+- **A missed repo.** Validate it as in step 4, then write the whole list back with `tm task update <spec-id> --merge-order <old>,<new>` and add it to `context`.
 - **A changed source.** Re-read it as in step 2. Keep the earlier `source` and add the new reading below it, dated, saying which one governs; re-capture an attached file with `tm attach <spec-id> <file> --source <uri> --replace <asset>`. Update only the `context` lines the change touches, and raise a decision for each new open question. When a design is already approved, the approval was given against the earlier source: raise a decision blocking the spec that asks whether the design stands under the new reading or is revised, naming each `context` line that changed, and report it.
-- **The landing branch.** Change `land_on` only when the user asks. Never move or delete an existing branch.
+- **The target branch.** Change `merge_on` only when the user asks. Never move or delete an existing branch.

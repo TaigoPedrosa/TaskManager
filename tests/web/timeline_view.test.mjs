@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
 import { seeded } from './seeded.mjs';
+import { landingEstate } from './landing_estate.mjs';
 
 async function open(data, { width = 1440, item } = {}) {
   const html = servedPage();
@@ -370,6 +371,43 @@ test('the left column, tiles, rules and bars are laid out as drawn', async () =>
     assert.deepEqual([m.bar, m.agg, m.lane, m.erow], [14, 4, 28, 32]);
     assert.equal(m.run, '2px');
     assert.ok(m.mono);
+  } finally {
+    await page.close();
+  }
+});
+
+test('the Agent time tile leaves out the landing phases inside a merge run', async () => {
+  const data = landingEstate('default');
+  const now = nowOf(data);
+  const phases = data.estate.merges.flatMap((l) => l.phases.map((p) => ({ node: l.node, s: Date.parse(p.started_at), e: p.ended_at ? Date.parse(p.ended_at) : Date.parse(p.started_at) })));
+  const runs = data.estate.runs.map((r) => ({ node: r.node, s: Date.parse(r.start), e: r.end ? Date.parse(r.end) : now }));
+  const inside = (r) => phases.filter((p) => p.node === r.node).reduce((a, p) => a + Math.max(0, Math.min(r.e, p.e) - Math.max(r.s, p.s)), 0);
+  const want = runs.filter((r) => r.e >= now - 864e5).reduce((a, r) => a + (Math.min(r.e, now) - Math.max(r.s, now - 864e5)) - inside({ ...r, s: Math.max(r.s, now - 864e5) }), 0);
+  const page = await open(data);
+  try {
+    assert.equal((await tiles(page))[0], await page.eval(`pnDur(${want})`));
+    assert.ok(phases.length > 0 && want < runs.reduce((a, r) => a + (r.e - r.s), 0));
+  } finally {
+    await page.close();
+  }
+});
+
+test('a merge bar draws one band segment per phase and parked stretch of its landing and its tip adds active, gate and parked time', async () => {
+  const data = landingEstate('default');
+  const landing = data.estate.merges.find((l) => l.node === 'S1-P3-t');
+  const page = await open(data);
+  try {
+    const bar = '.sp[aria-label="S1-P3-t Merge"]';
+    await wait(page, `!!${q(bar)}`, 'the merge bar');
+    const gaps = landing.phases.filter((p) => p.outcome === 'needs_agent').length;
+    assert.ok(gaps > 0);
+    assert.equal(await count(page, `${bar} .band`), landing.phases.length + gaps);
+    const want = await page.eval(`(() => { const l = mdlLanding(${JSON.stringify(landing)}, store.now()); return [${JSON.stringify(landing.id)}, 'Active ' + stDurS(l.active), 'Gate ' + stDurS(l.gate), 'Parked ' + stDurS(l.parked)]; })()`);
+    const tip = await page.eval(`${q(bar)}.dataset.tip`);
+    assert.ok(tip.includes(want[0]) && tip.includes(want[1]) && tip.includes(want[2]), tip);
+    const colours = await page.eval(`${qa(`${bar} .band`)}.map((b) => b.getAttribute('style'))`);
+    assert.equal(colours.filter((c) => c.includes('var(--p-parked)')).length, gaps);
+    assert.equal(await count(page, '.sp[aria-label="S1-P3-t Implement"] .band'), 0);
   } finally {
     await page.close();
   }

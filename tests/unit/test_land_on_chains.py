@@ -26,9 +26,9 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.chains import (
     base_chain,
-    landing_chain,
     landing_target,
     meeting,
+    merge_chain,
     satisfied,
     sync_pairs,
     target,
@@ -53,7 +53,7 @@ def three_targets() -> Snapshot:
     nodes: list[SnapNode] = []
     for spec, top in (("R", "release/1"), ("D", "develop"), ("M", "main")):
         nodes += [
-            SnapNode(spec, SPEC, top=top, land_on=top),
+            SnapNode(spec, SPEC, top=top, merge_on=top),
             SnapNode(f"{spec}P", PLAN, parent=spec, merge=PARENT, top=top),
             SnapNode(f"{spec}a", TASK, parent=f"{spec}P", merge=PARENT, top=top),
             SnapNode(f"{spec}b", TASK, parent=f"{spec}P", merge=ON_SPEC, top=top),
@@ -70,7 +70,7 @@ def test_each_chain_ends_at_its_own_target() -> None:
 
     assert base_chain(s, "RQa") == ["RQ", "RP", "R", "TOP:release/1"]
     assert base_chain(s, "Db") == ["TOP:develop"]
-    assert landing_chain(s, "Ma") == ["Ma", "MP", "M"]
+    assert merge_chain(s, "Ma") == ["Ma", "MP", "M"]
     assert {n: target(s, n) for n in ("RQa", "Rb", "DP", "Ma")} == {
         "RQa": "release/1",
         "Rb": "release/1",
@@ -84,20 +84,18 @@ def test_meeting_never_raises_and_meets_within_one_target_for_every_pair() -> No
 
     for x, y in product(s.nodes, repeat=2):
         z = meeting(s, x, y)
-        assert z in landing_chain(s, y)
+        assert z in merge_chain(s, y)
         if target(s, x) == target(s, y):
             assert landing_target(s, z) in base_chain(s, x)
         else:
-            assert z == landing_chain(s, y)[-1]
+            assert z == merge_chain(s, y)[-1]
             assert sync_pairs(s, x, y) == []
             assert satisfied(s, x, y) is False
 
 
 def test_a_dependency_on_another_target_is_satisfied_once_it_lands_on_its_own() -> None:
     s = three_targets()
-    landed = Snapshot(
-        {**s.nodes, "M": SnapNode("M", SPEC, top="main", status=Status.COMPLETED)}, []
-    )
+    landed = Snapshot({**s.nodes, "M": SnapNode("M", SPEC, top="main", status=Status.DONE)}, [])
 
     assert satisfied(s, "Ra", "Ma") is False
     assert satisfied(landed, "Ra", "Ma") is True
@@ -126,7 +124,7 @@ def two_specs(tmp_path: Path) -> Claims:
         add(claims, f"{spec}P", PLAN, parent=spec)
         add(claims, f"{spec}1", parent=f"{spec}P", merge=PARENT)
         add(claims, f"{spec}2", parent=f"{spec}P", merge=PARENT, depends=(f"{spec}1",))
-    claims.ops.update_node("A", frontmatter_set={"land_on": "release/x"})
+    claims.ops.update_node("A", frontmatter_set={"merge_on": "release/x"})
     return claims
 
 
@@ -144,7 +142,7 @@ def test_two_specs_on_different_targets_with_no_edges_discover_and_order_indepen
     assert [entry["id"] for entry in data["chosen"]] == ["A1", "B1"]
     assert {"A2: waits on A1", "B2: waits on B1"} <= set(data["held"])
 
-    claims.nodes.save_node(stored(claims, "A1").model_copy(update={"status": Status.COMPLETED}))
+    claims.nodes.save_node(stored(claims, "A1").model_copy(update={"status": Status.DONE}))
     data = batch(claims)
     assert [entry["id"] for entry in data["chosen"]] == ["A2", "B1"]
     assert "B2: waits on B1" in data["held"]
@@ -161,9 +159,7 @@ def test_a_cross_target_edge_already_stored_holds_its_dependent_and_blocks_no_ot
     assert stored(claims, "B2").priority == 10
 
     for node_id in ("A1", "AP"):
-        claims.nodes.save_node(
-            stored(claims, node_id).model_copy(update={"status": Status.COMPLETED})
-        )
+        claims.nodes.save_node(stored(claims, node_id).model_copy(update={"status": Status.DONE}))
     assert "B3" in [entry["id"] for entry in batch(claims)["chosen"]]
 
 
@@ -172,22 +168,23 @@ def tm(root: Path, *args: str, stdin: str | None = None) -> tuple[int, str]:
     return result.exit_code, " ".join(result.output.split())
 
 
-def doc(spec: str, land_on: str | None = None, **task: Any) -> str:
+def doc(spec: str, merge_on: str | None = None, **task: Any) -> str:
     head: dict[str, Any] = {"id": spec, "title": spec}
-    if land_on is not None:
-        head["frontmatter"] = {"land_on": land_on}
+    if merge_on is not None:
+        head["frontmatter"] = {"merge_on": merge_on}
     plan = {"id": f"{spec}-P", "title": "P", "tasks": [{"id": f"{spec}-P-a", "title": "a", **task}]}
     return json.dumps({"spec": head, "plans": [plan]})
 
 
 def dependencies(root: Path, node_id: str) -> list[str]:
-    return NodeRepository(DatabaseManager(root / ".taskmanager")).get_dependencies(node_id)
+    with DatabaseManager(root / ".taskmanager") as db:
+        return NodeRepository(db).get_dependencies(node_id)
 
 
 @pytest.fixture
 def root(estate: Path) -> Path:
-    for spec, land_on in (("A", "release/x"), ("B", None)):
-        code, output = tm(estate, "import", stdin=doc(spec, land_on))
+    for spec, merge_on in (("A", "release/x"), ("B", None)):
+        code, output = tm(estate, "import", stdin=doc(spec, merge_on))
         assert code == 0, output
     return estate
 
@@ -205,7 +202,8 @@ def test_import_refuses_an_edge_to_a_node_on_another_target_and_writes_nothing(
 
     assert code == 1
     assert "C-P-a: depends on A-P-a, which lands on release/x, but C-P-a lands on main" in output
-    assert NodeRepository(DatabaseManager(root / ".taskmanager")).get_node("C") is None
+    with DatabaseManager(root / ".taskmanager") as db:
+        assert NodeRepository(db).get_node("C") is None
 
 
 def test_import_takes_an_edge_to_a_node_on_the_same_target(root: Path) -> None:
@@ -224,9 +222,8 @@ def test_task_depends_refuses_an_edge_to_a_node_on_another_target(root: Path) ->
 
 
 def test_web_dependency_route_refuses_an_edge_to_a_node_on_another_target(root: Path) -> None:
-    client = TestClient(create_app(root))
-
-    response = client.post("/api/nodes/B-P-a/dependencies", json={"add": [{"id": "A-P-a"}]})
+    with TestClient(create_app(root)) as client:
+        response = client.post("/api/nodes/B-P-a/dependencies", json={"add": [{"id": "A-P-a"}]})
 
     assert response.status_code == 409
     assert CROSSED in response.json()["detail"]

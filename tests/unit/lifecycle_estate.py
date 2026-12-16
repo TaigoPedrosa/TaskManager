@@ -3,21 +3,19 @@
 Nothing here touches the network: every `origin` is a bare repository under the test's tmp_path.
 """
 
-import atexit
 import gc
 import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from collections.abc import Callable
-from functools import cache
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from support.closing import closed_with_test
 from support.owned import proved, worked  # noqa: F401
 from support.proofs import checked, prove  # noqa: F401
 from support.repos import copy_repo
@@ -30,7 +28,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.web.app import create_app
 
 
@@ -138,18 +136,26 @@ class Templates:
             self._built[key] = (root, claims.config)
         root, config = self._built[key]
         moved = relocate(root, dest, str(root))
-        return Claims.open(moved / "estate", config)
+        return closed_with_test(Claims.open(moved / "estate", config))
 
 
-@cache
-def _databases() -> Path:
-    """`.taskmanager` with its schemas applied, built once per process: running them takes over a
-    second, and a test only needs a copy."""
-    root = Path(tempfile.mkdtemp(prefix="tm-databases-template-"))
-    atexit.register(shutil.rmtree, root, ignore_errors=True)
+_TEMPLATE: dict[str, Path] = {}
+
+
+def _databases(base: Path) -> Path:
+    """`.taskmanager` with its schemas applied, built once per process under `base`, the run's
+    base temp directory: running them takes over a second, and a test only needs a copy."""
+    if "databases" not in _TEMPLATE:
+        _TEMPLATE["databases"] = _build_databases(base / "databases-template")
+    return _TEMPLATE["databases"]
+
+
+def _build_databases(root: Path) -> Path:
+    root.mkdir()
     tm_dir = root / ".taskmanager"
     tm_dir.mkdir()
-    DatabaseManager(tm_dir).init_all()
+    with DatabaseManager(tm_dir) as manager:
+        manager.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -166,11 +172,11 @@ def make_estate(
         make_repo(root, name)
     cfg = config or gated(*repos)
     tm_dir = root / ".taskmanager"
-    shutil.copytree(_databases(), tm_dir)
+    shutil.copytree(_databases(tmp_path.parent), tm_dir)
     (tm_dir / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(root, cfg)
+    return closed_with_test(Claims.open(root, cfg))
 
 
 def gated(*repos: str) -> ProjectConfig:
@@ -287,16 +293,17 @@ def gate_runs(tmp_path: Path) -> list[str]:
     return log.read_text().split() if log.exists() else []
 
 
-def attach_landing(claims: Claims, detach: bool = False) -> Landing:
+def attach_landing(claims: Claims, detach: bool = False) -> MergeJobs:
     """detach=False records jobs without spawning, so a test runs each one in-process."""
-    return Landing(
+    return MergeJobs(
         claims.root, claims.config, claims, CacheRepository(claims.nodes.db), claims.jobs, detach
     )
 
 
 def planned_now(root: Path) -> list[tuple[str, str]]:
     """The (node, step) pairs the estate document plans in its current wave, sorted."""
-    doc = TestClient(create_app(root)).get("/api/estate").json()
+    with TestClient(create_app(root)) as client:
+        doc = client.get("/api/estate").json()
     wave = doc["meta"]["wave"]
     return sorted(
         (node_id, step)

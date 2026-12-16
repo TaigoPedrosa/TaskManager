@@ -4,7 +4,7 @@ For the agent that finds out why a node reached `FAILED` and changes what made i
 
 ## 1. The claim
 
-A dispatcher's workflow claims the step for you and says so in the prompt: never run `tm task start` yourself. The step runs in the estate root with no worktree, and its lease lasts {{lease_ttl.investigate}} seconds (the `investigate` entry of the `lease_ttl` key); `tm task heartbeat <node-id> --agent <name> --token <token>` renews it. A long command runs as `tm task heartbeat <node-id> --agent <name> --token <token> --detach -- <command>`, a job read with `tm job status <job> --wait <seconds>`.
+A dispatcher's workflow claims the step for you and says so in the prompt: never run `tm task start` yourself. The step runs in the estate root with no worktree, and its lease lasts {{lease_ttl.investigate}} seconds; `tm task heartbeat <node-id> --agent <name> --token <token>` renews it. A long command runs as `tm task heartbeat <node-id> --agent <name> --token <token> --detach -- <command>`, a job read with `tm job status <job> --wait <seconds>`.
 
 ## 2. Read
 
@@ -16,13 +16,13 @@ tm audit list --target <node-id>
 tm render <node-id> --view subagent
 ```
 
-`tm task get` names the status, outcome and caps spent; `tm finding list` and `tm note list` carry what earlier steps recorded; `tm audit list --target <node-id>` is the ledger, which says why it failed; `tm render` is the brief the failed steps worked from. Read the failed code from the node's branch with `git -C <repo> show tm/<node-id>:<path>` and its diff with `git -C <repo> diff <base>...tm/<node-id>`, and read what a verification runs from `tm verify list <node-id>`. Run no check that writes to the estate.
+`tm task get` names the status, outcome and caps spent; `tm finding list` and `tm note list` carry what earlier steps recorded; `tm audit list --target <node-id>` is the ledger, which says why it failed; `tm render` is the brief the failed steps worked from. Read the failed code from the node's branch with `git -C <repo> show tm/<node-id>:<path>` and its diff with `git -C <repo> diff <base>...tm/<node-id>`, and read what a verification runs from `tm verify list <node-id>`. Run no check that writes to the estate. A node is `DONE` only once its merge job (`merge-ref`, `checks`, `merge`) moved the target.
 
 ## 3. Change what made it fail
 
-The node resumes where its cap stopped it, and this is its only investigation. A close that does not split the node is refused until its sections, verifications, models, edges, conditions or siblings changed since the claim. Weigh a change's cost (a stronger model, a split, a longer brief) against the failure it removes. Only these four changes are yours:
+The node resumes where its cap stopped it, and this is its only investigation. A close that does not split the node is refused until its sections, verifications, models, edges, conditions or siblings changed since the claim. Only these four changes are yours:
 
-- Correct the brief or the acceptance: `tm section set <node-id>:<key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes.
+- Correct the brief or the acceptance: `tm section set <node-id> <key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes.
 - Add a task under the node's parent, as `tm guide plan` §7 describes.
 - Widen the models: `tm task update <node-id> --models <tiers>`. The first tier implements and the last fixes a rejected review, so put the tier the resumed step needs in that place.
 - Split the node: `tm task complete <node-id> --agent <name> --token <token> --superseded-by <ids>` closes the step and supersedes the node in one write. The ids must exist before it, and every dependent moves to the first id only, so add an edge from each dependent to the others with `tm task depends`.

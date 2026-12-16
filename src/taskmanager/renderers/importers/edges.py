@@ -47,17 +47,17 @@ class EdgeRules:
 
     @staticmethod
     def _parse_dep(dep: Any) -> tuple[str, ConditionStage]:
-        """A dependency's id and stage: a bare id holds every step, `{id, stage: landing}` only
-        the node's own landing."""
+        """A dependency's id and stage: a bare id holds every step, `{id, stage: merge}` only
+        the node's own merge."""
         # ValueError, not TypeError: every refusal in this module is caught as one and reported
         # as "nothing written" by the CLI and by callers that catch ValueError.
         if not isinstance(dep, dict):
             return str(dep), ConditionStage.CLAIM
-        if set(dep) == {"id", "stage"} and dep["stage"] == ConditionStage.LANDING:
-            return str(dep["id"]), ConditionStage.LANDING
+        if set(dep) == {"id", "stage"} and dep["stage"] == ConditionStage.MERGE:
+            return str(dep["id"]), ConditionStage.MERGE
         raise ValueError(
-            f"{REFUSED}a dependency is a bare id, or {{id, stage: landing}} for one that holds "
-            f"only the landing, not {dep!r}: an edge carries no gate, it waits for the "
+            f"{REFUSED}a dependency is a bare id, or {{id, stage: merge}} for one that holds "
+            f"only the merge, not {dep!r}: an edge carries no gate, it waits for the "
             "dependency's code to land where this node builds"
         )
 
@@ -66,7 +66,7 @@ class EdgeRules:
         landing needs."""
         kinds = {n.id: n.kind for n in nodes}
         for r in relations:
-            if r.stage != ConditionStage.LANDING:
+            if r.stage != ConditionStage.MERGE:
                 continue
             stored = self.node_repo.get_node(r.target_id)
             kind = kinds.get(r.target_id, stored.kind if stored else None)

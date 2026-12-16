@@ -8,10 +8,11 @@ from collections.abc import Collection, Sequence
 from typing import Final, NamedTuple
 
 from taskmanager.core.enums import VerificationType
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.shell import quoted_heredoc_bodies
 from taskmanager.core.status import EXITS, Status
 from taskmanager.db.graph_reader import GraphData
-from taskmanager.db.node_repo import declared_files_of
+from taskmanager.db.node_repo import node_keys
 
 _MKTEMP: Final = "$(mktemp -d)"
 _SUBSTITUTION: Final = re.compile(r"\$\([^)]*\)?")
@@ -65,10 +66,10 @@ def refused_rows(data: GraphData) -> list[str]:
     lines: list[str] = []
     for node_id in sorted(data.nodes):
         node = data.nodes[node_id]
-        if node.status == Status.COMPLETED or node.status in EXITS:
+        if node.status == Status.DONE or node.status in EXITS:
             continue
         verifications = data.verifications.get(node_id, [])
-        declared = declared_files_of(node, verifications)
+        declared = declared_paths(node_keys(node, verifications))
         rows = sorted(
             (v for v in verifications if v.verification_type == VerificationType.TEST_COMMAND),
             key=lambda v: v.id or 0,

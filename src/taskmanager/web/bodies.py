@@ -11,7 +11,7 @@ from typing import Any
 
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Condition, Job, Lease, Node, NodeSection
-from taskmanager.core.status import ConditionStage, DecisionStatus
+from taskmanager.core.status import ConditionStage, DecisionStatus, JobKind
 from taskmanager.db.cache_repo import CacheRepository, _command_hash
 from taskmanager.db.graph_reader import GraphData
 from taskmanager.db.job_repo import _COLUMNS as _JOB_COLUMNS
@@ -19,11 +19,12 @@ from taskmanager.db.job_repo import JobRepository, _row_to_job
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.assets import ASSET_NAME_RE
-from taskmanager.engine.chains import base_chain, landing_chain, satisfied
+from taskmanager.engine.chains import base_chain, merge_chain, satisfied
 from taskmanager.engine.decisions.model import answered_decisions
 from taskmanager.engine.snapshot import (
     DisplayView,
     chain_holder,
+    knot_cycle,
     phase_of,
     stored_status,
     waits_on,
@@ -46,6 +47,7 @@ _BODY_PARTS = (
     "steps",
     "jobs",
     "lease",
+    "wait_cycle",
 )
 
 
@@ -80,15 +82,17 @@ def lifecycle_fields(n: Node, view: DisplayView) -> dict[str, Any]:
         "fix_for": n.fix_for.value if n.fix_for else None,
         "claimed_from": n.claimed_from.value if n.claimed_from else None,
         "review_cycles": n.review_cycles,
+        "review_counted": n.review_counted,
         "merge_attempts": n.merge_attempts,
         "step_failures": n.step_failures,
         "investigations": n.investigations,
         "resume_at": n.resume_at.value if n.resume_at else None,
         "fix_disputed": n.fix_disputed,
+        "resync": n.resync,
         "branch": n.branch or f"tm/{n.id}",
         "requires": n.requires,
-        "land_order": n.land_order,
-        "landing_chain": landing_chain(view.snapshot, n.id),
+        "merge_order": n.merge_order,
+        "merge_chain": merge_chain(view.snapshot, n.id),
         # The chain's last entry names the branch it lands on at the top, not the sentinel.
         "base_chain": [*base_chain(view.snapshot, n.id)[:-1], view.snapshot.nodes[n.id].top],
         "superseded_by": view.superseded_by(n.id),
@@ -165,7 +169,7 @@ def dependent_details(
 
 def _stage(view: DisplayView, source_id: str, target_id: str) -> str:
     landing = view.snapshot.landing_edge(source_id, target_id)
-    return (ConditionStage.LANDING if landing else ConditionStage.CLAIM).value
+    return (ConditionStage.MERGE if landing else ConditionStage.CLAIM).value
 
 
 def lease_dict(lease: Lease | None) -> dict[str, Any] | None:
@@ -240,6 +244,15 @@ def bulk_steps(
     return {node_id: steps_of(found, store) for node_id, found in events.items()}
 
 
+def job_body(job: Job) -> dict[str, Any]:
+    # The panel reads only a command job's `result.command`; the rest of a result is a verify
+    # report or a stop's detail that no reader draws.
+    body = job.model_dump(mode="json", exclude={"node_id", "worktree", "pid", "result"})
+    if job.kind is JobKind.COMMAND:
+        body["result"] = {"command": job.result["command"]}
+    return body
+
+
 def bulk_jobs(job_repo: JobRepository, ids: Sequence[str]) -> dict[str, list[Job]]:
     # `GraphData.jobs` keeps only the live ones (what discovery needs); a body shows every job a
     # node ever ran, so this reads the table itself rather than the snapshot's bulk read.
@@ -302,7 +315,7 @@ def refresh_relations(
     view: DisplayView, data: GraphData, bodies: Mapping[str, dict[str, Any]]
 ) -> dict[str, dict[str, Any]]:
     """`dependency_details`, `dependent_details`, `decisions`, and `node` with every one of its own
-    `lifecycle_fields` (display, phase, landing_chain, base_chain, ...) and the top-level display
+    `lifecycle_fields` (display, phase, merge_chain, base_chain, ...) and the top-level display
     and phase, recomputed for a watched body whose `rev` did not move. All of it reads the view
     already built for this rebuild, at no query cost, and a neighbour landing or a chain's holder
     or merge target changing can move any of these fields with this node's own row untouched.
@@ -404,8 +417,9 @@ def build_bodies(
             "notes": [n.text for n in data.notes.get(node_id, [])],
             "decisions": decisions_of(node_id),
             "steps": steps.get(node_id, []),
-            "jobs": [j.model_dump(mode="json") for j in jobs.get(node_id, [])],
+            "jobs": [job_body(j) for j in jobs.get(node_id, [])],
             "lease": lease_dict(data.leases.get(node_id)),
+            "wait_cycle": knot_cycle(view.snapshot, node_id),
         }
     return bodies
 

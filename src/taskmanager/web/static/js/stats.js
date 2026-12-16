@@ -3,7 +3,7 @@ const STATS_STEPS = ['implement', 'review', 'fix', 'merge'];
 
 // The view's own state outlives a redraw: `win` is a preset key or a custom range, `f` maps a
 // filter key (`sp:`, `h:`, `k:` plus a value) to true.
-const ST = { win: { p: '7d' }, f: {} };
+const ST = { win: { p: '7d' }, f: {}, leadKind: 'task' };
 
 const stOn = (pre) => Object.keys(ST.f).filter((k) => ST.f[k] && k.startsWith(pre)).map((k) => k.slice(pre.length));
 const stFilters = () => ({ sp: stOn('sp:'), h: stOn('h:'), k: stOn('k:') });
@@ -37,23 +37,56 @@ function stToolbar(E) {
   return `<div class="toolbar">${win}<button class="iconbtn bd${chips ? ' on' : ''}" data-st="filter" aria-label="Filter" aria-haspopup="dialog" aria-expanded="false">${I('funnel')}</button><div class="stchips">${chips}</div></div>`;
 }
 
-const stTile = (icon, label, value, graph = '') =>
-  `<div class="tile"><div class="tl">${I(icon, 's14')}${label}</div><div class="tv">${value}</div><div class="tg">${graph}</div></div>`;
+const stTile = (icon, label, value, graph = '', second = '') =>
+  `<div class="tile"><div class="tl">${I(icon, 's14')}${label}</div><div class="tv">${value}</div>${second ? `<div class="t2">${second}</div>` : ''}<div class="tg">${graph}</div></div>`;
+
+// Merge times are ms and read to the second, since a merge runs minutes where a step runs hours.
+function stDurS(ms) {
+  if (ms === null) return '';
+  const x = Math.round(ms / 1000);
+  if (x < 60) return `${x}s`;
+  if (x < 3600) return `${Math.floor(x / 60)}m ${String(x % 60).padStart(2, '0')}s`;
+  return `${Math.floor(x / 3600)}h ${String(Math.floor((x % 3600) / 60)).padStart(2, '0')}m`;
+}
+const stDurA = (ms) => (ms < 60000 ? stDurS(ms) : pnDur(ms));
+const stSegLab = (k) => (k === 'wait' ? 'Waiting' : lkSeg(k)[0]);
+const stTicks = (vs, mid, max, colour) => `<span style="position:relative;flex:1;height:100%;border-bottom:1px solid var(--rule)">${vs.map((v) => `<i style="position:absolute;left:${(v / max) * 98}%;bottom:0;width:2px;height:${v === mid ? 14 : 8}px;background:${colour}"></i>`).join('')}</span>`;
+const stLandIcon = (state, cls = '') => `<span class="ic st-${lkState(state)[0]}" data-tip="${esc(lkState(state)[2])}">${I(lkState(state)[1], cls)}</span>`;
+const stPhaseStack = (l, width) => `<span class="stack" style="width:${width}%">${l.phases.map((p) => {
+  const e = p.e ?? (l.state === 'running' ? store.now() : p.s);
+  return e > p.s ? `<i style="flex:${e - p.s} 0 0;background:${lkStep(p.k)[1]}"></i>` : '';
+}).join('')}</span>`;
+function stLandTip(l) {
+  const now = store.now();
+  const phases = l.phases.map((p) => `${lkStep(p.k)[0]} ${stDurS((p.e ?? (l.state === 'running' ? now : p.s)) - p.s)}`);
+  const times = [['active', l.active], ['gate', l.gate], ['lock', l.lock], ['parked', l.parked]].filter(([, v]) => v).map(([k, v]) => `${LANDK.lab[k]} ${stDurS(v)}`);
+  return [l.id, `${l.node}  ${lkState(l.state)[2]}`, ...phases, times.join('  ')].join('\n');
+}
 
 const stColour = (k) => `var(--s-${k})`;
 const stStack = (by, total) => `<span class="stack" style="width:100%">${STATS_STEPS.filter((k) => by[k]).map((k) => `<i style="width:${(by[k][0] / total) * 100}%;background:${stColour(k)}"></i>`).join('')}</span>`;
 const stSegbar = (f, n = 16) => `<span class="segs bar">${Array.from({ length: n }, (_, i) => `<i${i < Math.round(f * n) ? ' class="g"' : ''}></i>`).join('')}</span>`;
-const stLegend = (ks) => `<span class="lg">${ks.map((k) => `<span><i style="background:${stColour(k)}"></i>${k === 'wait' ? 'Waiting' : STEP_LABEL[k]}</span>`).join('')}</span>`;
+const stLegend = (ks) => `<span class="lg">${ks.map((k) => `<span><i style="background:${stColour(k)}"></i>${stSegLab(k)}</span>`).join('')}</span>`;
 const stDayLabel = (d) => { const [, m, dd] = d.split('-'); return `${PN_MON[+m - 1]} ${+dd}`; };
 const stOpen = (id) => `data-act="open" data-id="${esc(id)}" role="button" tabindex="0"`;
 
 function stTiles(F, days) {
   const maxLand = Math.max(1, ...days.map((d) => F.landDay[d] || 0));
-  const maxL = Math.max(1, ...F.lead.map((x) => x.v));
+  const kept = F.lead.filter((x) => x.kind === ST.leadKind).map((x) => x.v);
+  const med = F.medOf(ST.leadKind);
   const dots = Array.from({ length: Math.min(F.fp[1], 12) }, (_, i) => `<i style="width:10px;height:10px;border-radius:2px;${i < F.fp[0] ? 'background:var(--done)' : 'border:1.5px solid var(--grey)'}"></i>`).join('');
+  const kinds = `<span class="seg xs" role="radiogroup" aria-label="${LANDK.lab.lead}">${Object.entries(LANDK.kinds).map(([k, [, l]]) => `<button class="${ST.leadKind === k ? 'on' : ''}" role="radio" aria-checked="${ST.leadKind === k}" data-st="leadkind" data-k="${k}">${l}</button>`).join('')}</span>`;
+  const ended = F.landEnded;
+  const order = Object.keys(LANDK.states);
+  const succeeded = ended.filter((l) => l.state === 'succeeded');
+  const times = succeeded.filter((l) => l.active !== null).map((l) => l.active);
+  const outcomes = [...ended].sort((x, y) => order.indexOf(x.state) - order.indexOf(y.state)).map((l) => `<i style="flex:1 1 0;max-width:8px;min-width:0;height:8px;${ended.length > 40 ? 'box-shadow:inset -1px 0 #fff' : 'border-radius:2px'};background:${lkState(l.state)[3]}" data-tip="${esc(l.node)}\n${esc(lkState(l.state)[2])}"></i>`).join('');
+  const parked = F.landParked.length ? `<span class="ic st-${lkState('needs_agent')[0]}" data-tip="${lkState('needs_agent')[2]}" style="gap:4px;align-items:center">${I(lkState('needs_agent')[1], 's12')}${F.landParked.length}</span>` : '';
   return [
-    stTile('plane-landing', 'Landed', F.lands.length, days.map((d) => `<i style="flex:1;height:${((F.landDay[d] || 0) / maxLand) * 100}%;min-height:1px;background:${F.landDay[d] ? 'var(--done)' : 'var(--rule)'}"></i>`).join('')),
-    stTile('clock', 'Lead time', F.med ? pnDur(F.med) : '—', `<span style="position:relative;flex:1;height:100%;border-bottom:1px solid var(--rule)">${F.lead.map((x) => `<i style="position:absolute;left:${(x.v / maxL) * 98}%;bottom:0;width:2px;height:${x.v === F.med ? 14 : 8}px;background:var(--blue)"></i>`).join('')}</span>`),
+    stTile('plane-landing', LANDK.lab.merged, F.lands.length, days.map((d) => `<i style="flex:1;height:${((F.landDay[d] || 0) / maxLand) * 100}%;min-height:1px;background:${F.landDay[d] ? 'var(--done)' : 'var(--rule)'}"></i>`).join('')),
+    stTile('clock', LANDK.lab.lead + kinds, med !== null ? pnDur(med) : '—', stTicks(kept, med, Math.max(1, ...kept), 'var(--blue)')),
+    stTile('timer', LANDK.lab.time, F.landMed !== null ? stDurS(F.landMed) : '—', stTicks(times, F.landMed, Math.max(1, ...times), 'var(--s-merge-job)'), F.gateMed !== null ? `${LANDK.lab.gate.toLowerCase()} ${stDurS(F.gateMed)}` : ''),
+    stTile('git-merge', LANDK.lab.count, ended.length ? `${succeeded.length} of ${ended.length}` : '—', `<span style="display:flex;width:100%;gap:${ended.length > 40 ? 0 : 2}px">${outcomes}</span>`, parked),
     stTile('play', 'Agent time', pnDur(F.agent), stStack(F.byStep, F.agent || 1)),
     stTile('git-fork', 'Parallelism', F.par ? `${F.par.toFixed(1)}×` : '—', `<span class="stack" style="width:100%;background:var(--rule);border-radius:4px"><i style="width:${Math.min(1, F.par / 4) * 100}%;background:var(--sec)"></i></span>`),
     stTile('circle-check', 'First-pass review', F.fp[1] ? `${F.fp[0]} of ${F.fp[1]}` : '—', dots),
@@ -62,18 +95,34 @@ function stTiles(F, days) {
 }
 
 function stDayChart(F, days, steps) {
-  const maxDay = Math.max(1, ...days.map((d) => Object.values(F.byDayStep[d] || {}).reduce((a, b) => a + b, 0)));
+  const maxDay = Math.max(1, ...days.map((d) => Object.values(F.byDayStep[d] || {}).reduce((a, b) => a + b, 0)), ...days.map((d) => F.landingMsDay[d] || 0));
   const cols = days.map((d) => {
     const v = F.byDayStep[d] || {};
-    return `<div class="c" data-tip="${stDayLabel(d)}\n${steps.map((k) => `${STEP_LABEL[k]} ${pnDur(v[k] || 0)}`).join('\n')}">${steps.filter((k) => v[k]).map((k) => `<i style="height:${(v[k] / maxDay) * 150}px;background:${stColour(k)}"></i>`).join('')}</div>`;
+    const ld = F.landingMsDay[d] || 0;
+    return `<div class="c" data-tip="${stDayLabel(d)}\n${steps.map((k) => `${STEP_LABEL[k]} ${pnDur(v[k] || 0)}`).join('\n')}\n${stSegLab('merge-job')} ${stDurA(ld)}"><span>${steps.filter((k) => v[k]).map((k) => `<i style="height:${(v[k] / maxDay) * 150}px;background:${stColour(k)}"></i>`).join('')}</span>${ld ? `<i class="ld" style="height:${Math.max(2, (ld / maxDay) * 150)}px"></i>` : ''}</div>`;
   }).join('');
-  return `<div class="chart"><h3>Agent time per day${stLegend(steps)}</h3><div class="vb">${cols}</div><div class="vx">${days.map((d) => `<span>${stDayLabel(d)}</span>`).join('')}</div></div>`;
+  return `<div class="chart"><h3>Agent time per day${stLegend([...steps, 'merge-job'])}</h3><div class="vb pair">${cols}</div><div class="vx">${days.map((d) => `<span>${stDayLabel(d)}</span>`).join('')}</div></div>`;
 }
 
 function stLeadChart(F, steps) {
   const maxL = Math.max(1, ...F.lead.map((x) => x.v));
-  const rows = F.lead.map((x) => `<div class="hb" style="grid-template-columns:minmax(0,220px) minmax(0,1fr) 64px" ${stOpen(x.id)} data-tip="${esc(x.id)}\n${x.segs.map(([k, v]) => `${k === 'wait' ? 'Waiting' : STEP_LABEL[k]} ${pnDur(v)}`).join('\n')}"><span class="mono trunc">${esc(x.id)}</span><span class="stack" style="width:${(x.v / maxL) * 100}%">${x.segs.map(([k, v]) => `<i style="flex:${v} 0 0;background:${stColour(k)}"></i>`).join('')}</span><span class="v">${pnDur(x.v)}</span></div>`).join('');
-  return `<div class="chart"><h3>Lead time per task${stLegend([...steps, 'wait'])}</h3><div class="cbody">${rows}</div></div>`;
+  const keys = [...steps, ...['tasks', 'merge-job', 'wait'].filter((k) => F.lead.some((x) => x.segs.some((g) => g[0] === k)))];
+  const rows = F.lead.map((x) => `<div class="hb" style="grid-template-columns:16px minmax(0,220px) minmax(0,1fr) 64px" ${stOpen(x.id)} data-tip="${esc(x.id)}\n${x.segs.map(([k, v]) => `${stSegLab(k)} ${stDurA(v)}`).join('\n')}"><span class="ic sec" data-tip="${LANDK.kinds[x.kind][1]}">${I(LANDK.kinds[x.kind][0], 's14')}</span><span class="mono trunc">${esc(x.id)}</span><span class="stack" style="width:${(x.v / maxL) * 100}%">${x.segs.map(([k, v]) => `<i style="flex:${v} 0 0;background:${stColour(k)}"></i>`).join('')}</span><span class="v">${pnDur(x.v)}</span></div>`).join('');
+  return `<div class="chart"><h3>${LANDK.lab.lead}${stLegend(keys)}</h3><div class="cbody">${rows || '<span class="sec">—</span>'}</div></div>`;
+}
+
+function stSlowLandings(F) {
+  const maxSl = Math.max(1, ...F.slowLand.map((l) => l.active || 0));
+  const used = [...new Set(F.slowLand.flatMap((l) => l.phases.map((p) => p.k)))];
+  const legend = used.length ? `<span class="lg">${used.map((k) => `<span><i style="background:${lkStep(k)[1]}"></i>${lkStep(k)[0]}</span>`).join('')}</span>` : '';
+  const rows = F.slowLand.map((l) => `<div class="hb" style="grid-template-columns:16px minmax(0,220px) minmax(0,1fr) 72px" ${stOpen(l.node)} data-tip="${esc(stLandTip(l))}">${stLandIcon(l.state, 's14')}<span class="mono trunc">${esc(l.node)}</span>${stPhaseStack(l, ((l.active || 0) / maxSl) * 100)}<span class="v">${stDurS(l.active)}</span></div>`).join('');
+  return `<div class="chart"><h3>${LANDK.lab.slow}${legend}</h3><div class="cbody">${rows || '<span class="sec">—</span>'}</div></div>`;
+}
+
+function stSlowRows(F) {
+  const rows = F.slowRows.map((g) => `<tr class="click" ${stOpen(g.node)}><td data-tip="${esc(g.label)}">${esc(g.label)}</td><td data-tip="${esc(g.node)}">${esc(g.node)}</td><td class="r">${g.max === null ? '' : stDurS(g.max * 1000)}</td><td class="r">${g.n}</td><td class="r">${g.fails ? `<span class="ic st-failed" style="gap:3px;align-items:center">${I('octagon-x', 's12')}${g.fails}</span>` : '<span class="sec">0</span>'}</td></tr>`).join('');
+  const table = `<table class="tbl"><colgroup><col><col style="width:30%"><col style="width:76px"><col style="width:56px"><col style="width:56px"></colgroup><tr><th class="sticky">Check</th><th class="sticky">Node</th><th class="sticky r">Max</th><th class="sticky r">Runs</th><th class="sticky r">Fails</th></tr>${rows}</table>`;
+  return `<div class="chart"><h3>${LANDK.lab.rows}</h3><div class="cbody">${F.slowRows.length ? table : '<span class="sec">—</span>'}</div></div>`;
 }
 
 function stSpecTable(E, F) {
@@ -82,11 +131,11 @@ function stSpecTable(E, F) {
     const n = E.nodes[s];
     const [d, t] = progress(n, E);
     const at = F.rs.filter((x) => specOf(x.r.node, E) === s).reduce((a, x) => a + x.e - x.s, 0);
-    const ll = F.lead.filter((x) => specOf(x.id, E) === s).map((x) => x.v).sort((a, b) => a - b);
-    const [w0, w1] = span(n, E);
-    return `<tr class="click" ${stOpen(s)}><td><span class="spname">${SI(nodeState(n, E), 's14')}<span class="trunc">${esc(s)}</span></span></td><td>${stSegbar(t ? d / t : 0)}</td><td>${d} / ${t}</td><td>${at ? pnDur(at) : '—'}</td><td>${ll.length ? pnDur(ll[Math.floor((ll.length - 1) / 2)]) : '—'}</td><td>${w0 === w1 ? w0 : `${w0}–${w1}`}</td></tr>`;
+    const ll = mdlMedian(F.lead.filter((x) => x.kind === 'task' && specOf(x.id, E) === s).map((x) => x.v));
+    const sp = span(n, E);
+    return `<tr class="click" ${stOpen(s)}><td><span class="spname">${SI(nodeState(n, E), 's14')}<span class="trunc">${esc(s)}</span></span></td><td>${stSegbar(t ? d / t : 0)}</td><td>${d} / ${t}</td><td>${at ? pnDur(at) : '—'}</td><td>${ll !== null ? pnDur(ll) : '—'}</td><td>${sp ? (sp[0] === sp[1] ? sp[0] : `${sp[0]}–${sp[1]}`) : '—'}</td></tr>`;
   }).join('');
-  return `<div class="chart"><h3>By spec</h3><table class="tbl"><colgroup><col style="width:30%"><col style="width:100px"><col><col><col><col></colgroup><tr><th></th><th></th><th>Landed</th><th>Agent time</th><th>Lead time</th><th>Waves</th></tr>${rows}</table></div>`;
+  return `<div class="chart"><h3>By spec</h3><table class="tbl"><colgroup><col style="width:30%"><col style="width:100px"><col><col><col><col></colgroup><tr><th></th><th></th><th>${LANDK.lab.merged}</th><th>Agent time</th><th>Lead time</th><th>Waves</th></tr>${rows}</table></div>`;
 }
 
 function stHarnessTable(F) {
@@ -103,9 +152,9 @@ function stSideCharts(F, days, steps) {
   const maxT = Math.max(1, ...tiers.map((t) => F.byTier[t][0]));
   const maxW = Math.max(1, ...F.waits.map((w) => w.v));
   const decIcon = (d) => (d.state === 'open' ? 'waiting' : d.state === 'withdrawn' ? 'withdrawn' : 'done');
-  const landed = days.map((d) => `<div class="c" data-tip="${stDayLabel(d)}\n${F.landDay[d] || 0} landed">${F.landDay[d] ? `<i style="height:${(F.landDay[d] / maxLand) * 140}px;background:var(--done)"></i><b>${F.landDay[d]}</b>` : ''}</div>`).join('');
+  const landed = days.map((d) => `<div class="c" data-tip="${stDayLabel(d)}\n${F.landDay[d] || 0} merged">${F.landDay[d] ? `<i style="height:${(F.landDay[d] / maxLand) * 140}px;background:var(--done)"></i><b>${F.landDay[d]}</b>` : ''}</div>`).join('');
   return `<div class="chart"><h3>Where agent time goes</h3>${steps.map((k) => `<div class="hb" data-tip="${STEP_LABEL[k]}\n${pnDur(F.byStep[k][0])} over ${F.byStep[k][1]} steps"><span class="hlab">${SI(k, 's14', '')}${STEP_LABEL[k]}</span><span class="stack"><i style="width:${(F.byStep[k][0] / maxS) * 100}%;background:${stColour(k)}"></i></span><span class="v">${pnDur(F.byStep[k][0])}</span><span class="c">${F.byStep[k][1]}</span></div>`).join('')}</div>
-   <div class="chart"><h3>Landed per day</h3><div class="vb">${landed}</div><div class="vx">${days.map((d) => `<span>${+d.slice(8)}</span>`).join('')}</div></div>
+   <div class="chart"><h3>${LANDK.lab.merged} per day</h3><div class="vb">${landed}</div><div class="vx">${days.map((d) => `<span>${+d.slice(8)}</span>`).join('')}</div></div>
    <div class="chart"><h3>Longest waits</h3><div class="cbody">${F.waits.map((w) => `<div class="hb" style="grid-template-columns:16px minmax(0,1fr) minmax(0,1fr) 64px" ${stOpen(w.d.id)} data-tip="${esc(w.d.question)}">${SI(decIcon(w.d), 's14', '')}<span class="mono trunc">${esc(w.d.slug)}</span><span class="stack"><i style="width:${(w.v / maxW) * 100}%;background:${w.d.state === 'open' ? 'var(--needs)' : 'var(--grey)'}"></i></span><span class="v">${pnDur(w.v)}</span></div>`).join('') || '<span class="sec">—</span>'}</div></div>
    <div class="chart"><h3>By tier</h3>${tiers.map((t) => `<div class="hb"><span class="hlab">${I(TIER_ICON[t], 's14')}${t}</span><span class="stack"><i style="width:${(F.byTier[t][0] / maxT) * 100}%;background:var(--sec)"></i></span><span class="v">${pnDur(F.byTier[t][0])}</span><span class="c">${F.byTier[t][1]}</span></div>`).join('') || '<span class="sec">—</span>'}</div>`;
 }
@@ -115,7 +164,7 @@ function renderStats(root) {
   const [from, to] = stRange(E);
   const F = figures({ from, to }, stFilters(), E);
   const bar = stToolbar(E);
-  root.innerHTML = `<div class="page statspage" data-stats>${bar}${F.rs.length || F.lands.length ? stBody(E, F) : `<div class="stempty">${I('calendar', 's20')}<span>No steps from ${stDT(F.a)} to ${stDT(F.end)}</span></div>`}</div>`;
+  root.innerHTML = `<div class="page statspage" data-stats>${bar}${F.rs.length || F.lands.length || F.slowLand.length ? stBody(E, F) : `<div class="stempty">${I('calendar', 's20')}<span>No steps from ${stDT(F.a)} to ${stDT(F.end)}</span></div>`}</div>`;
   const row = root.querySelector('.stchips');
   fitChips(row);
   root.querySelector('.page').addEventListener('click', stAct);
@@ -127,7 +176,7 @@ function renderStats(root) {
 function stBody(E, F) {
   const days = F.days.slice(-14);
   const steps = STATS_STEPS.filter((k) => F.byStep[k]);
-  return `<div class="grid12">${stTiles(F, days)}</div><div class="cols2"><div>${stDayChart(F, days, steps)}${stLeadChart(F, steps)}${stSpecTable(E, F)}${stHarnessTable(F)}</div><div>${stSideCharts(F, days, steps)}</div></div>`;
+  return `<div class="grid12">${stTiles(F, days)}</div><div class="cols2"><div>${stDayChart(F, days, steps)}${stLeadChart(F, steps)}${stSlowLandings(F)}${stSlowRows(F)}${stSpecTable(E, F)}${stHarnessTable(F)}</div><div>${stSideCharts(F, days, steps)}</div></div>`;
 }
 
 // A redraw replaces the trigger a popover is anchored to.
@@ -143,7 +192,10 @@ function stAct(e) {
   if (e.type === 'keydown') e.preventDefault();
   if (el.getAttribute('data-act') === 'open') return go({ item: el.getAttribute('data-id') });
   const what = el.getAttribute('data-st');
-  if (what === 'unset') {
+  if (what === 'leadkind') {
+    ST.leadKind = el.getAttribute('data-k');
+    draw();
+  } else if (what === 'unset') {
     delete ST.f[el.getAttribute('data-k')];
     draw();
   } else if (what === 'filter') {
@@ -193,9 +245,10 @@ const STATS_CSS = `
 .statspage .stchips{flex:1;min-width:0;display:flex;gap:6px;align-items:center;overflow:hidden}
 .stempty{padding:48px 0;text-align:center;color:var(--sec);display:flex;flex-direction:column;align-items:center;gap:12px}
 .grid12{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px}
-.tile{grid-column:span 2;height:112px;border:1px solid var(--border);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.statspage .tile{grid-column:span 3;height:124px;border:1px solid var(--border);border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:6px;min-width:0}
 .tile .tl{color:var(--sec);font-weight:500;display:flex;align-items:center;gap:6px;font-size:12px}
 .tile .tv{font:500 22px/1.1 JBM,monospace;letter-spacing:-.02em;white-space:nowrap}
+.tile .t2{font:12px JBM,monospace;color:var(--sec);display:flex;align-items:center;gap:4px;height:16px}
 .tile .tg{margin-top:auto;height:14px;display:flex;align-items:flex-end;gap:2px;min-width:0}
 .chart{border:1px solid var(--border);border-radius:8px;padding:16px;min-width:0;display:flex;flex-direction:column}
 .chart h3{margin:0 0 14px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:12px}
@@ -225,9 +278,16 @@ const STATS_CSS = `
 .tbl tr.click{cursor:pointer}.tbl tr.click:hover td{background:var(--alt)}
 .spname{display:flex;gap:8px;align-items:center;min-width:0}
 .hbar{display:flex;gap:8px;align-items:center}.hbar .stack{flex:1}
+.seg.xs{margin-left:auto;padding:1px}.seg.xs button{height:20px;padding:0 6px;font-size:11px}
+.vb.pair .c{flex-direction:row;align-items:flex-end;justify-content:center;gap:3px}
+.vb.pair .c>span{display:flex;flex-direction:column-reverse;gap:2px;width:min(26px,60%)}
+.vb.pair .c>span i{width:100%}.vb.pair .c>span i:last-of-type{border-radius:4px 4px 0 0}
+.vb.pair .c>i.ld{width:min(10px,22%);border-radius:3px 3px 0 0;background:var(--s-merge-job)}
+.tbl th.sticky{position:sticky;top:0;background:#fff;z-index:1}
+.tbl td.r,.tbl th.r{text-align:right}
 .segs.bar i{width:4px;height:10px}.segs i.g{background:var(--done)}
-@media (max-width:1100px){.tile{grid-column:span 4}.cols2>div:first-child,.cols2>div:last-child{grid-column:span 12}}
-@media (max-width:700px){.tile{grid-column:span 6}.page.statspage{padding:16px}}
+@media (max-width:1100px){.statspage .tile{grid-column:span 4}.cols2>div:first-child,.cols2>div:last-child{grid-column:span 12}}
+@media (max-width:700px){.statspage .tile{grid-column:span 6}.page.statspage{padding:16px}}
 `;
 if (document.head) {
   const style = document.createElement('style');

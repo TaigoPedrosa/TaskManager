@@ -143,12 +143,13 @@ class LedgerRepository:
         return {r[0]: parse_db_datetime(r[1]) for r in rows}
 
     def completed_at(
-        self, target_ids: Iterable[str], statuses: Collection[str] = ("COMPLETED",)
+        self, target_ids: Iterable[str], statuses: Collection[str] = ("DONE",)
     ) -> dict[str, datetime]:
         """When the ledger last recorded each of `target_ids` moving to one of `statuses`."""
         ids = list(target_ids)
         if not ids:
             return {}
+        statuses = list(statuses)
         placeholders = ",".join("?" for _ in ids)
         moved_to = ",".join("?" for _ in statuses)
         with self.db.get_ledger_connection() as conn:

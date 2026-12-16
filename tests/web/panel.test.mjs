@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { openPage, waitFor } from './browser.mjs';
 import { servedPage } from './dom.mjs';
 import { seeded } from './seeded.mjs';
+import fs from 'node:fs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const q = (sel) => `document.querySelector(${JSON.stringify(sel)})`;
@@ -43,7 +43,7 @@ function filled() {
   b.dependency_details = [{ id: 'S1-P1-blocked', title: 'x', kind: 'task', status: 'READY', finished: false, inherited_from: 'S1-P1' }];
   b.dependent_details = [{ id: 'S1-P1-ready', title: 'x', kind: 'task', status: 'READY', finished: false }, { id: 'S1-P1-reviewing', title: 'y', kind: 'task', status: 'REVIEWING', finished: false }];
   b.node.frontmatter = { attachments: [{ asset: 'a.txt', name: 'figures.txt', caption: 'Figures', mime: 'text/plain', source: { uri: 'f', state: 'fresh' }, size_bytes: 1 }] };
-  d.estate.nodes[id].files = [['src/pkg/new.py', true], ['README.md', false]];
+  d.estate.nodes[id].files = [['src/pkg/new.py', true, [['', 'exclusive']]], ['README.md', false, [['', 'shared']]]];
   for (const c of ['S1', 'S1-P1']) {
     d.bodies[c].sections = [{ key: 'objective', header: '## Objective', content: `${c} objective.`, ordinal: 1 }, { key: 'extra', header: '## Extra', content: `${c} extra.`, ordinal: 2 }];
     d.bodies[c].conditions = [{ idx: 1, needs: `${c} waits`, command: 'false', stage: 'claim', last_result: null }];
@@ -61,9 +61,10 @@ const route = (page) => page.eval('JSON.stringify(route)').then(JSON.parse);
 
 test('the panel and its backdrop cover Now and Specs, and the backdrop, Escape and the close button each close it', async () => {
   for (const view of ['now', 'specs']) {
-    for (const how of ['backdrop', 'escape', 'close']) {
-      const page = await open('full', 'S1-P1-ready', { view });
-      try {
+    const page = await open('full', 'S1-P1-ready', { view });
+    try {
+      for (const how of ['backdrop', 'escape', 'close']) {
+        if (how !== 'backdrop') await page.eval("go({ item: 'S1-P1-ready' })");
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'block', `${view} backdrop`);
         assert.notEqual(await page.eval(`getComputedStyle(${q('#scrim')}).backgroundColor`), 'rgba(0, 0, 0, 0)');
         assert.equal(await page.eval(`getComputedStyle(${q('#panel')}).display`), 'flex');
@@ -73,9 +74,9 @@ test('the panel and its backdrop cover Now and Specs, and the backdrop, Escape a
         assert.equal((await route(page)).item, undefined, `${view} ${how}`);
         assert.equal(await page.eval(`getComputedStyle(${q('#scrim')}).display`), 'none');
         assert.equal(await page.eval(`getComputedStyle(${q('#panel')}).display`), 'none');
-      } finally {
-        await page.close();
       }
+    } finally {
+      await page.close();
     }
   }
 });
@@ -123,7 +124,7 @@ test('breadcrumbs are buttons that open each ancestor, and the panel has no full
     await page.click('#phead .crumbs button[data-id="S1-P1"]');
     assert.deepEqual(await route(page), { view: 'now', item: 'S1-P1' });
     assert.match(await text(page, '#pbody .ptitle'), /\S/);
-    assert.equal(await page.eval(`document.querySelectorAll('.tabs button').length`), 3);
+    assert.equal(await page.eval(`document.querySelectorAll('.tabs button').length`), 4);
   } finally {
     await page.close();
   }
@@ -155,7 +156,7 @@ test('dragging the edge resizes the panel between 420 px and 80 % of the viewpor
 test('a task strip shows only the steps it has, with the wave label in the top row and no step name truncated at 640 px', async () => {
   const page = await open('full', 'S1-P1-fixing');
   try {
-    assert.deepEqual(await texts(page, '.strip .cell .c1 .nm'), ['Implement', 'Review', 'Fix', 'Merge', 'Land']);
+    assert.deepEqual(await texts(page, '.strip .cell .c1 .nm'), ['Implement', 'Review', 'Fix', 'Merge', 'Merge']);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.strip .cell')].map((c) => !!c.querySelector('.c1 > .wv'))`), [true, true, true, true, true]);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('.strip .cell')].map((c) => c.querySelector('.c2 .wv'))`), [null, null, null, null, null]);
     const widths = await page.eval(`[...document.querySelectorAll('.strip .c1 .nm')].map((n) => [n.scrollWidth, n.clientWidth])`);
@@ -172,7 +173,7 @@ test('a task strip shows only the steps it has, with the wave label in the top r
   }
 });
 
-test('the lease shows on the current cell and the latest landing job on the Merge cell, on hover and on focus', async () => {
+test('the lease shows on the current cell, on hover and on focus', async () => {
   const page = await open('full', 'S1-P1-fixing');
   try {
     const tip = () => page.eval(`(() => { const t = document.getElementById('tip'); return t && t.style.display === 'block' ? t.textContent : null; })()`);
@@ -183,15 +184,39 @@ test('the lease shows on the current cell and the latest landing job on the Merg
     assert.equal(await page.eval(`${q('.strip .cell.cur')}.tabIndex`), 0, 'the cell takes keyboard focus');
     await page.eval(`${q('.strip .cell.cur')}.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
     assert.match(await tip(), /^held by agent-f/);
-    await page.eval(`go({ item: 'S1-P1-landed' })`);
-    await page.eval(`[...document.querySelectorAll('.strip .cell')].find((c) => c.textContent.includes('Merge')).dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
-    const job = seeded('full').bodies['S1-P1-landed'].jobs.at(-1);
-    const at = new Date(job.heartbeat);
-    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()];
-    const hhmm = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-    assert.equal(await tip(), `landing succeeded\nstep verify\n${mon} ${at.getDate()} ${hhmm}`);
   } finally {
     await page.close();
+  }
+});
+
+test('the Merge cell draws the record the landing runner wrote: its start, end, times and phases', async () => {
+  const d = structuredClone(seeded('full'));
+  const job = d.bodies['S1-P1-landed'].jobs.at(-1);
+  const stamp = (iso) => {
+    const at = new Date(iso);
+    const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()];
+    return `${mon} ${at.getDate()} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+  };
+  const tip = (page) => page.eval(`(() => { const t = document.getElementById('tip'); return t && t.style.display === 'block' ? t.textContent : null; })()`);
+  const focus = (page) => page.eval(`[...document.querySelectorAll('.strip .cell')].find((c) => c.textContent.includes('Merge')).dispatchEvent(new FocusEvent('focusin', { bubbles: true }))`);
+  assert.ok(job.phases.length > 0 && job.started_at && job.ended_at, 'the seeded landing holds the runner\'s record');
+  const page = await openData(d, 'S1-P1-landed');
+  try {
+    await focus(page);
+    const phases = job.phases.map((p) => `\n${p.step} 0s ${p.outcome.replace(/_/g, ' ')}`).join('');
+    assert.equal(await tip(page), `merge succeeded\nstep merge\nstarted ${stamp(job.started_at)}\nended ${stamp(job.ended_at)}\nactive 0s\nparked 0s\nlock 0s${phases}`);
+  } finally {
+    await page.close();
+  }
+
+  const times = { ...job, phases: [], started_at: null, ended_at: null };
+  d.bodies['S1-P1-landed'].jobs[d.bodies['S1-P1-landed'].jobs.length - 1] = times;
+  const bare = await openData(d, 'S1-P1-landed');
+  try {
+    await focus(bare);
+    assert.equal(await tip(bare), 'merge succeeded\nstep merge');
+  } finally {
+    await bare.close();
   }
 });
 
@@ -244,7 +269,7 @@ test('a task with every tab filled draws Overview, Relations, Files, Checks, Fin
   const data = filled();
   const page = await openData(data, 'S1-P1-landed');
   try {
-    assert.deepEqual(await texts(page, '.tabs button'), ['Overview', 'Relations3', 'Files3', 'Checks2', 'Findings1', 'Events13']);
+    assert.deepEqual(await texts(page, '.tabs button'), ['Overview', 'Relations3', 'Files3', 'Checks2', 'Findings1', 'Jobs1', 'Events13']);
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Objective', 'Acceptance', 'Context', 'Merge', 'Zeta', 'Decisions1', 'Notes1']);
     assert.deepEqual(await texts(page, '#pbody .mdx'), ['Objective text.', 'Acceptance text.', 'Context text.', data.bodies['S1-P1-landed'].sections[0].content, 'Zeta text.', 'Ship it after the freeze.', 'Totals sum the rows the sources report.']);
     assert.deepEqual(await texts(page, '#pbody .crow .mono'), ['decision-D1', '1']);
@@ -255,7 +280,7 @@ test('a task with every tab filled draws Overview, Relations, Files, Checks, Fin
 
     await page.click('[data-k="files"]');
     assert.deepEqual(await texts(page, '#pbody .frow .mono'), ['core', 'tm/S1-P1-landed', '1', '1', 'src/pkg/', 'new.py', './', 'README.md']);
-    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .frow.file .ic')].map((e) => e.dataset.tip)`), ['new', 'changed']);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .frow.file .ic')].map((e) => e.dataset.tip)`), ['new', 'exclusive', 'changed', 'shared']);
     assert.deepEqual(await texts(page, '#pbody .sect h3'), ['Attachments1']);
 
     await page.click('[data-k="checks"]');
@@ -390,8 +415,9 @@ test('the open item is watched and its Events tab reads the item window for that
 });
 
 test('every body part the server sends is drawn in the panel', async () => {
-  const parts = JSON.parse(execFileSync('uv', ['run', '--project', ROOT, '--quiet', 'python', '-c',
-    'import json; from taskmanager.web.bodies import _BODY_PARTS; print(json.dumps(_BODY_PARTS))'], { encoding: 'utf8' }));
+  const source = fs.readFileSync(`${ROOT}src/taskmanager/web/bodies.py`, 'utf8');
+  const parts = [...source.match(/_BODY_PARTS = \(([^)]*)\)/)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(parts, Object.keys(seeded('full').bodies['S1-P1-landed']).filter((k) => k !== 'sections'));
   const page = await openData(filled(), 'S1-P1-landed');
   // Each probe is true only when the panel draws the part's data from the filled task.
   const probes = {
@@ -404,8 +430,16 @@ test('every body part the server sends is drawn in the panel', async () => {
     notes: async () => { await tab('overview'); return texts(page, '#pbody .mdx').then((t) => t.includes('Totals sum the rows the sources report.')); },
     decisions: async () => { await tab('overview'); return texts(page, '#pbody .crow').then((t) => t.some((x) => x.includes('Ship the wave?') && x.includes('Go now') && x.includes('Ship it after the freeze.'))); },
     steps: async () => { await tab('findings'); return text(page, '#pbody .sect h3').then((t) => t.startsWith('Review round 1')); },
-    jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('landing succeeded'))`),
+    jobs: async () => page.eval(`[...document.querySelectorAll('.strip .cell')].some((c) => (c.dataset.tip || '').startsWith('merge succeeded'))`),
     lease: async () => text(page, '.facts .v .chip').then((t) => t.includes('agent-lease')),
+    wait_cycle: async () => {
+      const knot = await open('waitcycle', 'C-P-2');
+      try {
+        return await knot.eval(`(() => { const ids = [...document.querySelectorAll('[data-part="wait_cycle"] .rrow')].map((r) => r.dataset.id); return ids.length > 2 && ids[0] === ids.at(-1) && ids[0] === 'C-P-2' && document.querySelector('[data-part="wait_cycle"] h3').textContent.startsWith('Wait cycle'); })()`);
+      } finally {
+        await knot.close();
+      }
+    },
     // The strip and the header read a node's state from the estate document.
     display: null,
     phase: null,
@@ -416,6 +450,156 @@ test('every body part the server sends is drawn in the panel', async () => {
     for (const part of parts.filter((p) => probes[p])) assert.ok(await probes[part](), `${part} is drawn`);
   } finally {
     await page.close();
+  }
+});
+
+test('a wait cycle link opens its node on Enter and a node outside a cycle has no section', async () => {
+  const page = await open('waitcycle', 'C-P-2');
+  try {
+    const ids = await page.eval(`[...document.querySelectorAll('[data-part="wait_cycle"] .rrow')].map((r) => r.dataset.id)`);
+    await page.eval(`document.querySelectorAll('[data-part="wait_cycle"] .rrow')[1].focus()`);
+    assert.equal(await page.eval(`getComputedStyle(document.activeElement).outlineStyle`), 'solid');
+    await page.key('Enter');
+    await waitFor(() => page.eval(`location.hash.includes('item=${ids[1]}')`), 'the link opens its node');
+    await page.eval(`go({ item: 'A-P-1', tab: null })`);
+    assert.equal(await page.eval(`document.querySelector('[data-part="wait_cycle"]')`), null);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a node that starts past a released hold lists the holder as a released blocker naming the cycle', async () => {
+  const page = await open('released', 'S1-P1-second');
+  try {
+    const chips = await page.eval(`[...document.querySelectorAll('.facts .chip[data-blocker]')].map((c) => [c.dataset.id, c.dataset.blocker, c.dataset.tip])`);
+    assert.deepEqual(chips, [['S1-P1-first', 'released', 'hold on S1-P1-first (core:report.py) released: wait cycle S1-P1-second -> S1-P1-first -> S1-P1-second']]);
+  } finally {
+    await page.close();
+  }
+});
+
+const landFixture = JSON.parse(fs.readFileSync(new URL('./fixtures/landing.json', import.meta.url), 'utf8'));
+
+// The fixture's job in a body: `shape` edits a copy of it, and the estate's clock is the fixture's.
+function withJob(id, shape = () => {}) {
+  const d = structuredClone(seeded('full'));
+  d.estate.meta.now = landFixture.now;
+  const job = structuredClone(landFixture.job);
+  shape(job);
+  d.bodies[id].jobs = [job];
+  return d;
+}
+
+const jobFigures = (page) => page.eval(`[...document.querySelectorAll('#pbody .job .jf > span')].map((s) => [s.children[0].textContent, s.children[1].textContent])`);
+const jobBar = (page) => page.eval(`[...document.querySelectorAll('#pbody .job .pbar i')].map((i) => [i.dataset.tip, i.style.background])`);
+const jobParts = (page) => page.eval(`[...document.querySelectorAll('#pbody .job .jpt')].map((r) => [r.children[1].textContent, r.children[2].textContent, r.children[3].textContent, r.children[0].className])`);
+
+test('a landed task\'s Jobs tab draws the job header, its figures, its phase bar and every part', async () => {
+  const page = await openData(withJob('S1-P1-landed'), 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.equal(await text(page, '[data-k="jobs"] .n'), '1');
+    const at = new Date(landFixture.job.started_at);
+    const stamp = `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][at.getMonth()]} ${at.getDate()} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+    assert.deepEqual(await texts(page, '#pbody .job .jh > .mono'), ['land-0123456789ab', 'core → main', stamp]);
+    assert.deepEqual(await jobFigures(page), [['Active', '5m 20s'], ['Gate', '3m 25s'], ['Lock', '4s'], ['Parked', '5m 00s']]);
+    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Checks 3m 00s', 'Parked 5m 00s', 'Checks 1m 00s', 'Merge 1m 00s']);
+    assert.deepEqual((await jobBar(page)).map(([, bg]) => bg), ['var(--p-start)', 'var(--p-gate)', 'var(--p-parked)', 'var(--p-gate)', 'var(--p-push)']);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#pbody .job .jph')].map((r) => [r.children[1].textContent, r.children[3].textContent])`), [['Merge tree', '20s'], ['Checks', '3m 00s'], ['Checks', '1m 00s'], ['Merge', '1m 00s']]);
+    assert.deepEqual(await jobParts(page), [
+      ['Lock wait', 'branch', '4s', 'ic st-done'],
+      ['Gate tip', '', '2m 00s', 'ic st-failed'],
+      ['Gate base', 'ran', '30s', 'ic st-done'],
+      ['Gate tip', '', '55s', 'ic st-done'],
+      ['Checks', '', '58s', 'ic st-done'],
+    ]);
+    assert.equal(await page.eval(`document.querySelector('#pbody .job .jh .ic').dataset.tip`), 'succeeded');
+    assert.deepEqual(page.errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a parked job counts the stretch since its gate stopped for an agent, up to now', async () => {
+  const page = await openData(withJob('S1-P1-landed', (j) => {
+    j.state = 'needs_agent';
+    j.ended_at = null;
+    j.phases = j.phases.slice(0, 2);
+  }), 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.deepEqual(await jobFigures(page), [['Active', '3m 20s'], ['Gate', '2m 30s'], ['Lock', '4s'], ['Parked', '8m 20s']]);
+    assert.deepEqual((await jobBar(page)).map(([tip]) => tip), ['Merge tree 20s', 'Checks 3m 00s', 'Parked 8m 20s']);
+    assert.equal(await page.eval(`document.querySelector('#pbody .job .jh .ic').dataset.tip`), 'parked');
+    assert.equal(await page.eval(`document.querySelectorAll('#pbody .job .jph .ic')[0].dataset.tip`), 'parked');
+  } finally {
+    await page.close();
+  }
+});
+
+test('an expired job shows the part the sweep closed, with no time for its still-open phase', async () => {
+  const page = await openData(withJob('S1-P1-landed', (j) => {
+    j.state = 'expired';
+    j.phases = j.phases.slice(0, 3);
+    const last = j.phases[2];
+    last.ended_at = null;
+    last.outcome = null;
+    last.parts[0].seconds = 12;
+    last.parts[0].ok = false;
+    j.ended_at = '2026-01-01T12:08:40Z';
+  }), 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.equal(await page.eval(`document.querySelector('#pbody .job .jh .ic').dataset.tip`), 'expired');
+    assert.deepEqual((await jobParts(page)).at(-1), ['Gate tip', '', '12s', 'ic st-failed']);
+    assert.equal(await page.eval(`[...document.querySelectorAll('#pbody .job .jph')].at(-1).children[3].textContent`), '');
+    assert.equal(await page.eval(`document.querySelectorAll('#pbody .job .pbar i').length`), 3);
+  } finally {
+    await page.close();
+  }
+});
+
+test('a job with no record shows empty figures, and a timed-out part shows its icon', async () => {
+  const page = await openData(withJob('S1-P1-landed', (j) => {
+    j.phases = [];
+    j.started_at = null;
+    j.ended_at = null;
+  }), 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.deepEqual(await jobFigures(page), [['Active', ''], ['Gate', ''], ['Lock', ''], ['Parked', '']]);
+    assert.equal(await page.eval(`document.querySelectorAll('#pbody .job .pbar, #pbody .job .jph').length`), 0);
+  } finally {
+    await page.close();
+  }
+  const timed = await openData(withJob('S1-P1-landed', (j) => { j.phases[1].parts[0].timed_out = true; }), 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.equal((await jobParts(timed))[1][3], 'ic st-failed');
+    assert.equal(await timed.eval(`document.querySelectorAll('#pbody .job .jpt')[1].querySelector('.ic').dataset.tip`), 'timed out');
+  } finally {
+    await timed.close();
+  }
+});
+
+test('a plan with a landing draws the same Jobs tab, and a task with no job shows a dash', async () => {
+  const page = await openData(withJob('S1-P1'), 'S1-P1', { tab: 'jobs' });
+  try {
+    assert.equal(await text(page, '[data-k="jobs"] .n'), '1');
+    assert.deepEqual(await jobFigures(page), [['Active', '5m 20s'], ['Gate', '3m 25s'], ['Lock', '4s'], ['Parked', '5m 00s']]);
+  } finally {
+    await page.close();
+  }
+  const two = withJob('S1-P1-landed');
+  two.bodies['S1-P1-landed'].jobs.push({ ...structuredClone(landFixture.job), id: 'land-newest', kind: 'command', phases: [] });
+  const ordered = await openData(two, 'S1-P1-landed', { tab: 'jobs' });
+  try {
+    assert.deepEqual(await texts(ordered, '#pbody .job .jh > .mono:nth-child(2)'), ['land-newest', 'land-0123456789ab']);
+    assert.deepEqual(await texts(ordered, '#pbody .job .jh .tag'), ['command']);
+  } finally {
+    await ordered.close();
+  }
+  const none = await openData(withJob('S1-P1-landed', () => {}), 'S1-P1-ready', { tab: 'jobs' });
+  try {
+    assert.equal(await text(none, '#pbody .tabs ~ .sec'), '—');
+    assert.equal(await none.eval(`document.querySelector('[data-k="jobs"] .n')`), null);
+  } finally {
+    await none.close();
   }
 });
 
@@ -554,7 +738,7 @@ test('the edge handle resizes with the arrow keys', async () => {
   }
 });
 
-test('step names stay whole at the narrowest panel, and rounds and the Land target show', async () => {
+test('step names stay whole at the narrowest panel, and rounds and the Merge target show', async () => {
   const page = await open('full', 'S1-P1-fixing');
   try {
     await page.eval(`document.documentElement.style.setProperty('--pw', '420px')`);

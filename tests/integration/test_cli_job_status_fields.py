@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -17,10 +18,10 @@ pytest_plugins = ["integration.cli_graph"]
 
 def _make_job(root: Path, **overrides: object) -> str:
     node_id = "SPEC-PLAN-A"
-    container = create_container(root)
+    container = closed_with_test(create_container(root))
     job_repo = container.get(JobRepository)
     kwargs: dict[str, object] = {
-        "kind": JobKind.LAND,
+        "kind": JobKind.MERGE,
         "node_id": node_id,
         "repo": ".",
         "target": "main",

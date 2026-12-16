@@ -2,11 +2,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from support.leases import take_lease
 
 from taskmanager.core import lifecycle
 from taskmanager.core.display import Facts
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
 from taskmanager.core.lifecycle import Cycle
+from taskmanager.core.lockscope import LockKey, lock_domain
 from taskmanager.core.models import (
     FileLock,
     Finding,
@@ -17,6 +19,7 @@ from taskmanager.core.models import (
     NodeVerification,
 )
 from taskmanager.core.status import (
+    Action,
     DecisionStatus,
     FindingState,
     JobKind,
@@ -73,7 +76,9 @@ class Estate:
     def lease(
         self, node_id: str, age: timedelta = timedelta(0), files: tuple[str, ...] = ()
     ) -> None:
-        self.runtime.acquire_lease(
+        domain = lock_domain(self.builder.build(), node_id, Action.IMPLEMENT)
+        assert not take_lease(
+            self.runtime,
             Lease(
                 task_id=node_id,
                 agent_id="a",
@@ -82,7 +87,7 @@ class Estate:
                 ttl_seconds=60,
                 last_heartbeat=datetime.now(tz=UTC) - age,
             ),
-            [FileLock(file_path=f, task_id=node_id) for f in files],
+            [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files],
         )
 
     def job(self, node_id: str, kind: JobKind, state: JobState) -> None:
@@ -213,9 +218,9 @@ def test_a_test_command_naming_origin_main_is_flagged(
         (lambda e: None, False),
         (lambda e: e.lease("T"), True),
         (lambda e: e.lease("T", age=timedelta(hours=1)), False),
-        (lambda e: e.job("T", JobKind.LAND, JobState.RUNNING), True),
-        (lambda e: e.job("T", JobKind.LAND, JobState.NEEDS_AGENT), True),
-        (lambda e: e.job("T", JobKind.LAND, JobState.SUCCEEDED), False),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.RUNNING), True),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.NEEDS_AGENT), True),
+        (lambda e: e.job("T", JobKind.MERGE, JobState.SUCCEEDED), False),
         (lambda e: e.job("T", JobKind.SYNC, JobState.OWN_DEFECT), False),
     ],
     ids=[
@@ -328,7 +333,7 @@ def test_applying_a_cycle_round_trips_through_storage(world: Estate) -> None:
             claimed_from=Status.FAILED,
             outcome=Outcome.MERGE_FAILED,
             investigations=2,
-            resume_at=Status.LANDED,
+            resume_at=Status.FIXED,
         ),
         Cycle(status=Status.FAILED, investigations=3),
     ],
@@ -455,7 +460,7 @@ def test_facts_tell_a_live_lease_from_an_expired_one(
 
 def test_facts_see_a_landing_job_waiting_for_an_agent(world: Estate) -> None:
     world.add("T", status=Status.MERGING, claimed_from=Status.REVIEWED)
-    world.job("T", JobKind.LAND, JobState.NEEDS_AGENT)
+    world.job("T", JobKind.MERGE, JobState.NEEDS_AGENT)
     assert world.facts("T").job_needs_agent is True
 
 
@@ -484,7 +489,7 @@ def test_facts_see_an_open_decision_on_the_node_or_any_ancestor(
         (Status.READY, True),
         (Status.MERGING, True),
         (Status.FAILED, True),
-        (Status.COMPLETED, False),
+        (Status.DONE, False),
         (Status.SUPERSEDED, False),
     ],
 )
@@ -540,14 +545,18 @@ def test_facts_see_a_declared_file_locked_only_when_the_next_action_locks_files(
     assert world.facts("T").files_locked is locked
 
 
+def keys(locked: list[LockKey]) -> list[str]:
+    return [str(k.key) for k in locked]
+
+
 def test_a_container_declaring_no_files_locks_its_descendants_files(world: Estate) -> None:
     world.add("P", NodeKind.PLAN, status=Status.READY)
     world.add("T1", parent="P", target_repo="api", frontmatter={"declared_files": ["a.py", "b.py"]})
     world.add("T2", parent="P", target_repo="api", frontmatter={"declared_files": ["b.py", "c.py"]})
     snap = world.builder.build()
-    assert world.builder.lock_set("P", snap) == ["api:a.py", "api:b.py", "api:c.py"]
+    assert keys(world.builder.lock_set("P", snap)) == ["api:a.py", "api:b.py", "api:c.py"]
     world.add("Q", NodeKind.PLAN, status=Status.READY, frontmatter={"declared_files": ["q.py"]})
-    assert world.builder.lock_set("Q", world.builder.build()) == [":q.py"]
+    assert keys(world.builder.lock_set("Q", world.builder.build())) == [":q.py"]
 
 
 def test_a_container_locks_each_descendants_files_under_its_own_repository(
@@ -565,7 +574,7 @@ def test_a_container_locks_each_descendants_files_under_its_own_repository(
         frontmatter={"declared_files": ["src/app.py"]},
     )
     snap = world.builder.build()
-    assert world.builder.lock_set("P", snap) == [
+    assert keys(world.builder.lock_set("P", snap)) == [
         "workers:src/app.py",
         "scheduler:src/app.py",
     ]
@@ -583,7 +592,7 @@ def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(world: Es
     )
     world.add("Q", NodeKind.PLAN, parent="P", status=Status.DEFERRED)
     world.add("T3", parent="Q", target_repo="api", frontmatter={"declared_files": ["c.py"]})
-    assert world.builder.lock_set("P", world.builder.build()) == ["api:a.py"]
+    assert keys(world.builder.lock_set("P", world.builder.build())) == ["api:a.py"]
 
 
 @pytest.mark.parametrize(
@@ -592,7 +601,7 @@ def test_a_container_locks_no_file_of_a_descendant_it_no_longer_counts(world: Es
         ([Status.READY, Status.READY], False),
         ([Status.READY, Status.ABANDONED], False),
         ([Status.READY, Status.IMPLEMENTING], True),
-        ([Status.COMPLETED, Status.READY], True),
+        ([Status.DONE, Status.READY], True),
     ],
 )
 def test_facts_see_a_container_whose_descendant_has_started(

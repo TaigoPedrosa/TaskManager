@@ -160,16 +160,16 @@ def test_sibling_writers_take_the_chain_in_dependency_order() -> None:
 
 def test_a_writer_whose_code_is_on_main_no_longer_holds_the_chain() -> None:
     s = snap(
-        SnapNode("A", TASK, repo="core", writes_migration=True, status=Status.COMPLETED),
+        SnapNode("A", TASK, repo="core", writes_migration=True, status=Status.DONE),
         SnapNode("B", TASK, repo="core", writes_migration=True),
         SnapNode("W", TASK, repo="web", writes_migration=True),
     )
     assert migration_order(s, "core") == ["B"]
 
 
-def test_a_writer_whose_plan_landed_with_its_review_owed_no_longer_holds_the_chain() -> None:
+def test_a_writer_whose_plan_is_done_no_longer_holds_the_chain() -> None:
     s = snap(
-        SnapNode("P", PLAN, repo="core", status=Status.LANDED),
+        SnapNode("P", PLAN, repo="core", status=Status.DONE),
         SnapNode(
             "A",
             TASK,
@@ -177,7 +177,7 @@ def test_a_writer_whose_plan_landed_with_its_review_owed_no_longer_holds_the_cha
             merge=PARENT,
             repo="core",
             writes_migration=True,
-            status=Status.COMPLETED,
+            status=Status.DONE,
         ),
         SnapNode("B", TASK, repo="core", writes_migration=True),
     )
@@ -195,7 +195,7 @@ def _random_snapshot(rng: random.Random) -> Snapshot:
         merge = PARENT if parent is not None and rng.random() < 0.6 else Merge.SPEC
         status: Status | DecisionStatus = rng.choice(
             [Status.READY] * 4
-            + [Status.COMPLETED, Status.IMPLEMENTING, Status.SUPERSEDED, Status.DEFERRED]
+            + [Status.DONE, Status.IMPLEMENTING, Status.SUPERSEDED, Status.DEFERRED]
         )
         if kind == DECISION:
             status = DecisionStatus.OPEN
@@ -323,7 +323,7 @@ def test_a_writer_whose_landing_chain_has_left_the_estate_holds_no_migration_cha
             merge=PARENT,
             repo="core",
             writes_migration=True,
-            status=Status.COMPLETED,
+            status=Status.DONE,
         ),
         SnapNode("B", TASK, repo="core", writes_migration=True),
     )

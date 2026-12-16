@@ -19,6 +19,7 @@ from lifecycle_estate import (
     worked,
 )
 from support.clock import FakeClock
+from support.leases import take_lease
 from support.owned import tok
 
 from taskmanager.core.enums import NodeKind, RelationType, VerificationType
@@ -44,6 +45,7 @@ from taskmanager.core.status import (
 )
 from taskmanager.engine.claims import Blocker, Claims
 from taskmanager.engine.claims.result import ClaimResult
+from taskmanager.engine.claims.verify import Verified
 from taskmanager.engine.config import Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.snapshot import DisplayView
@@ -55,11 +57,11 @@ class FakeLanding:
     def __init__(self) -> None:
         self.started: list[str] = []
 
-    def start_land(self, node_id: str) -> str:
+    def start_merge(self, node_id: str) -> str:
         self.started.append(node_id)
         return "job-1"
 
-    def start_sync(self, node_id: str, pairs: list[tuple[str, str, str]]) -> str:
+    def start_sync(self, node_id: str, units: list[tuple[str, str, str, bool]]) -> str:
         raise AssertionError("no sync is expected here")
 
 
@@ -84,7 +86,7 @@ def test_a_containers_locked_files_are_the_same_set_the_display_builds_from_its_
 
     locked = claims._locked_files(node, Action.FIX, snap)
 
-    assert locked == ["api:api/a.py"]
+    assert [str(k.key) for k in locked] == ["api:api/a.py"]
     assert locked == claims.snapshots.lock_set("P1", snap)
 
 
@@ -115,7 +117,7 @@ def test_an_implement_claim_cuts_the_branch_from_origin_main_and_locks_declared_
         claims.ttl_for(Action.IMPLEMENT),
         "claude-sonnet-4",
     )
-    assert claims.runtime.get_conflicting_tasks(["api:api/app.py"])
+    assert "api:api/app.py" in [k.file_path for k in claims.runtime.list_locks()]
 
 
 def test_a_claim_cuts_its_worktree_under_the_directory_the_caller_names(tmp_path: Path) -> None:
@@ -275,7 +277,7 @@ def test_a_refused_claim_answers_blocked_and_writes_nothing(
         "T1",
         files=["api/app.py"],
         repo=None if setup == "no_repo" else "api",
-        status=Status.COMPLETED if setup == "completed" else Status.READY,
+        status=Status.DONE if setup == "completed" else Status.READY,
     )
     if setup == "edge":
         add(claims, "D")
@@ -313,7 +315,7 @@ def test_a_completed_node_with_an_unmet_condition_reports_the_condition_not_no_n
     """The condition check runs ahead of "has no next action", same as every other rule here:
     a node with nothing left to do but an unmet condition still surfaces the condition."""
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
-    add(claims, "T1", files=["api/app.py"], status=Status.COMPLETED)
+    add(claims, "T1", files=["api/app.py"], status=Status.DONE)
     claims.nodes.add_condition(
         Condition(
             node_id="T1",
@@ -711,14 +713,14 @@ def test_an_approve_with_minor_findings_lands_then_fixes_them_and_completes(
     proved(claims, "T1")
     assert claims.complete("T1", token=tok(claims, "T1")) == Status.FIXED
     assert claims.start("T1", "lander", "s1").action == Action.MERGE
-    assert claims.landed("T1", "landed", "c0ffee") == Status.COMPLETED
+    assert claims.landed("T1", "landed", "c0ffee") == Status.DONE
 
 
-def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing(
+def test_a_plan_approved_with_minor_findings_fixes_them_before_its_merge(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
-    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.LANDED)
+    add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.IMPLEMENTED)
     claims.start("P", "reviewer", "s1")
     claims.add_finding(
         "P", Severity.MINOR, "a.py:2", "the name hides the unit", token=tok(claims, "P")
@@ -728,7 +730,7 @@ def test_a_landed_plan_approved_with_minor_findings_fixes_them_before_completing
     assert claims.start("P", "fixer", "s1").action == Action.FIX
 
 
-def test_a_failed_landing_records_a_blocking_landing_finding(tmp_path: Path) -> None:
+def test_a_failed_merge_records_a_blocking_merge_finding(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     claims.landing = FakeLanding()
@@ -737,9 +739,9 @@ def test_a_failed_landing_records_a_blocking_landing_finding(tmp_path: Path) -> 
     assert claims.landing_failed("T1", "the gate fails on a.py") == Status.REVIEWED
     [finding] = claims.nodes.get_findings("T1")
     assert (finding.source, finding.severity, finding.at, finding.breaks, finding.state) == (
-        FindingSource.LANDING,
+        FindingSource.MERGE,
         Severity.BLOCKING,
-        "landing",
+        "merge",
         "the gate fails on a.py",
         FindingState.OPEN,
     )
@@ -753,7 +755,7 @@ def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_revi
     claims.landing = FakeLanding()
     claims.start("T1", "lander", "s1")
     for source, severity in [
-        (FindingSource.LANDING, Severity.BLOCKING),
+        (FindingSource.MERGE, Severity.BLOCKING),
         (FindingSource.REVIEW, Severity.MINOR),
     ]:
         claims.nodes.add_finding(
@@ -763,7 +765,7 @@ def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_revi
     claims.landed("T1", "api: landed on main", "c0ffee")
 
     assert [(f.source, f.state, f.answer) for f in claims.nodes.get_findings("T1")] == [
-        (FindingSource.LANDING, FindingState.CLOSED, "c0ffee"),
+        (FindingSource.MERGE, FindingState.CLOSED, "c0ffee"),
         (FindingSource.REVIEW, FindingState.OPEN, None),
     ]
     events = claims.ops.ledger_repo.list_events("T1")
@@ -771,19 +773,25 @@ def test_a_landing_that_succeeds_closes_its_landing_findings_and_leaves_the_revi
     assert closed.payload == {"number": 1, "answer": "c0ffee"}
 
 
-def test_a_review_of_a_landed_plan_reads_the_target_it_landed_on_in_every_repository(
+def test_a_review_of_a_plan_reads_its_own_branch_against_its_target_in_every_repository(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
     branch_at(claims.root / "api", "tm/S")
 
-    for merge, branch, base in [
-        (Merge.SPEC, "origin/main", "main"),
-        (Merge.PARENT, "tm/S", "tm/S"),
-    ]:
+    for merge, base in [(Merge.SPEC, "main"), (Merge.PARENT, "tm/S")]:
         plan = f"P-{merge}"
-        add(claims, plan, NodeKind.PLAN, parent="S", merge=merge, review=True, status=Status.LANDED)
+        branch = f"tm/{plan}"
+        add(
+            claims,
+            plan,
+            NodeKind.PLAN,
+            parent="S",
+            merge=merge,
+            review=True,
+            status=Status.IMPLEMENTED,
+        )
         for repo in ("api", "web"):
             add(
                 claims,
@@ -792,7 +800,7 @@ def test_a_review_of_a_landed_plan_reads_the_target_it_landed_on_in_every_reposi
                 repo=repo,
                 review=False,
                 fix=False,
-                status=Status.COMPLETED,
+                status=Status.DONE,
             )
 
         result = claims.start(plan, "reviewer", "s1")
@@ -801,38 +809,6 @@ def test_a_review_of_a_landed_plan_reads_the_target_it_landed_on_in_every_reposi
         assert (result.repos, result.worktree) == (["api", "web"], None)
         lease = claims.runtime.get_lease(plan)
         assert lease is not None and lease.branch_name == branch
-
-
-def test_a_landed_plans_fix_continues_its_branch_in_every_repository_its_code_landed_in(
-    tmp_path: Path,
-) -> None:
-    claims = make_estate(tmp_path, repos=("api", "web"), config=gated("api", "web"))
-    api = claims.root / "api"
-    add(
-        claims,
-        "P",
-        NodeKind.PLAN,
-        review=True,
-        fix=True,
-        status=Status.REVIEWED,
-        outcome=Outcome.REJECT,
-        review_cycles=1,
-    )
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", status=Status.COMPLETED)
-    landed = on_branch(api, "tm/P", "p.py", "p = 1\n")
-    git(api, "push", "-q", "origin", "tm/P:main")
-    later = push_main(api, "q.py", "q = 1\n")
-
-    result = claims.start("P", "fixer", "s1")
-
-    assert result.action == Action.FIX
-    assert sorted(result.worktrees) == ["api", "web"]
-    assert git(Path(result.worktrees["api"]), "rev-parse", "--abbrev-ref", "HEAD") == "tm/P"
-    assert git(Path(result.worktrees["web"]), "rev-parse", "--abbrev-ref", "HEAD") == "tm/P"
-    git(api, "merge-base", "--is-ancestor", landed, "tm/P")
-    git(api, "merge-base", "--is-ancestor", later, "tm/P")
-    assert git(api, "branch", "--list", "tm/P@*") == ""
 
 
 def test_a_fix_whose_branch_carries_nothing_of_its_own_is_cut_from_its_target(
@@ -900,13 +876,13 @@ def test_a_fix_lands_as_it_is_unless_the_node_is_sensitive_and_owes_its_fix_one_
         assert claims.start(name, "agent", "s1").action == action
 
 
-def test_a_landed_plan_rejected_with_fix_off_fails_and_opens_a_decision(tmp_path: Path) -> None:
+def test_a_plan_rejected_with_fix_off_fails_and_opens_a_decision(tmp_path: Path) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
-    add(claims, "P", NodeKind.PLAN, review=True, fix=False, status=Status.LANDED)
+    add(claims, "P", NodeKind.PLAN, review=True, fix=False, status=Status.IMPLEMENTED)
 
     assert claims.start("P", "reviewer", "s1").action == Action.REVIEW
     claims.add_finding(
-        "P", Severity.BLOCKING, "gate", "the landed target breaks the gate", token=tok(claims, "P")
+        "P", Severity.BLOCKING, "gate", "the branch breaks the gate", token=tok(claims, "P")
     )
 
     assert claims.review("P", approve=False, token=tok(claims, "P")) == Status.FAILED
@@ -1040,7 +1016,7 @@ def test_a_landing_waiting_for_an_agent_is_handed_to_the_next_claimant(tmp_path:
     claims.start("T1", "merger", "s1")
     job = claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -1083,8 +1059,8 @@ def test_a_container_whose_children_completed_with_nothing_on_its_branch_complet
     add(claims, "T1", parent="P", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     branch_at(claims.root / "api", "tm/T1")
 
-    assert claims.reset("T1", Status.COMPLETED, "landed by hand") == Status.COMPLETED
-    assert stored(claims, "P").status == Status.COMPLETED
+    assert claims.reset("T1", Status.DONE, "landed by hand") == Status.DONE
+    assert stored(claims, "P").status == Status.DONE
     assert "landed by hand" in section(claims, "T1", "reset")
 
 
@@ -1103,22 +1079,21 @@ def test_a_container_with_code_on_its_branch_stops_at_implemented(tmp_path: Path
     branch_at(api, "tm/T1")
     on_branch(api, "tm/P", "p.py", "p = 1\n")
 
-    claims.reset("T1", Status.COMPLETED, "landed by hand")
+    claims.reset("T1", Status.DONE, "landed by hand")
 
     assert stored(claims, "P").status == Status.IMPLEMENTED
 
 
-def test_a_reset_to_landed_code_is_refused_while_the_branch_is_not_on_its_target(
+def test_a_reset_to_done_is_refused_while_the_branch_is_not_on_its_target(
     tmp_path: Path,
 ) -> None:
     claims = make_estate(tmp_path, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     on_branch(claims.root / "api", "tm/T1", "a.py", "a = 1\n")
 
-    for to in (Status.LANDED, Status.COMPLETED):
-        with pytest.raises(OperationError, match="is not on main"):
-            claims.reset("T1", to, "landed by hand")
-        assert stored(claims, "T1").status == Status.REVIEWED
+    with pytest.raises(OperationError, match="is not on main"):
+        claims.reset("T1", Status.DONE, "landed by hand")
+    assert stored(claims, "T1").status == Status.REVIEWED
 
 
 def test_deferring_a_node_others_depend_on_opens_one_decision_for_the_dependents(
@@ -1193,7 +1168,8 @@ def test_a_node_the_lifecycle_refuses_to_expire_does_not_stop_the_sweep_for_its_
     clock.into("taskmanager.db.runtime_repo")
     stale = clock.now() - timedelta(hours=1)
     for node_id in ("BAD", "OK"):
-        claims.runtime.acquire_lease(
+        take_lease(
+            claims.runtime,
             Lease(
                 task_id=node_id,
                 agent_id="gone",
@@ -1204,7 +1180,7 @@ def test_a_node_the_lifecycle_refuses_to_expire_does_not_stop_the_sweep_for_its_
             ),
             [],
         )
-    claims.jobs.create(Job(kind=JobKind.LAND, node_id="BAD", repo="api", target="main"))
+    claims.jobs.create(Job(kind=JobKind.MERGE, node_id="BAD", repo="api", target="main"))
 
     assert sorted(claims.sweep()) == ["BAD", "OK"]
 
@@ -1238,7 +1214,7 @@ def test_a_container_claimed_just_before_a_reopen_commits_refuses_the_reopen(
 ) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "P", NodeKind.PLAN, review=True, fix=True, status=Status.IMPLEMENTED)
-    add(claims, "U", parent="P", status=Status.COMPLETED)
+    add(claims, "U", parent="P", status=Status.DONE)
     add(claims, "T", parent="P", status=Status.DEFERRED)
     real = claims.nodes.transaction
 
@@ -1279,7 +1255,7 @@ def test_a_container_lands_locks_and_verifies_only_the_descendants_it_still_coun
         "T1",
         parent="P",
         merge=Merge.PARENT,
-        status=Status.COMPLETED,
+        status=Status.DONE,
         files=["api/a.py"],
         checks=False,
     )
@@ -1304,8 +1280,8 @@ def test_a_container_lands_locks_and_verifies_only_the_descendants_it_still_coun
     claims.landing = FakeLanding()
 
     assert claims.repos_of("P") == ["api"]
-    passed, report, _ = claims.verify("P", "origin/main")
-    assert passed, report
+    verified = claims.verify("P", "origin/main")
+    assert verified.passed, verified.report
     assert claims.start("P", "fixer", "s1").action == Action.FIX
     assert {lock.file_path for lock in claims.runtime.list_locks()} == {
         "api:api/README.md",
@@ -1347,7 +1323,7 @@ def test_a_handed_over_job_gets_a_new_token_and_the_parked_one_closes_nothing(
     merged = claims.start("T1", "merger", "s1")
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -1457,7 +1433,7 @@ def test_a_reopen_answer_ends_a_parked_landing_s_red_target_wait(tmp_path: Path)
             idx=0,
             needs="red-target: api main at abc fails the 1 test(s) this landing fails",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
     decision = open_failed_decision(claims.ops, "T1", "its step failed", "")
@@ -1497,7 +1473,7 @@ def test_main_and_a_container_branch_red_at_one_sha_each_get_their_own_decision(
                 idx=0,
                 needs=f"red-target: api {target} at {sha[:12]} fails the 1 test(s)",
                 command="true",
-                stage=ConditionStage.LANDING,
+                stage=ConditionStage.MERGE,
             )
         )
         mark = {
@@ -1509,7 +1485,7 @@ def test_main_and_a_container_branch_red_at_one_sha_each_get_their_own_decision(
         }
         claims.jobs.create(
             Job(
-                kind=JobKind.LAND,
+                kind=JobKind.MERGE,
                 node_id=node_id,
                 repo="api",
                 target=target,
@@ -1538,7 +1514,7 @@ def test_a_red_target_decision_id_holds_no_slash_from_its_repository_or_target(
             idx=0,
             needs=f"red-target: worktrees/api tm/P at {sha[:12]} fails the 1 test(s)",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
     mark = {
@@ -1550,7 +1526,7 @@ def test_a_red_target_decision_id_holds_no_slash_from_its_repository_or_target(
     }
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="tm/P",
@@ -1585,7 +1561,7 @@ def test_an_open_red_target_decision_stored_with_its_repository_s_slash_is_reuse
             idx=0,
             needs=f"red-target: worktrees/api main at {sha[:12]} fails the 1 test(s)",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
     mark = {
@@ -1597,7 +1573,7 @@ def test_an_open_red_target_decision_stored_with_its_repository_s_slash_is_reuse
     }
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="T1",
             repo="api",
             target="main",
@@ -1614,10 +1590,10 @@ def test_a_node_without_verifications_passes_and_says_the_set_is_empty(tmp_path:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
     add(claims, "T1", checks=False)
 
-    passed, report, timed_out = claims.verify("T1", "tm/T1")
+    verified = claims.verify("T1", "tm/T1")
 
-    assert (passed, timed_out) == (True, False)
-    assert report == "no verifications to run at tm/T1: an empty set passes"
+    empty = "no verifications to run at tm/T1: an empty set passes"
+    assert verified == Verified(True, empty, empty)
 
 
 def test_a_red_target_wait_whose_landing_job_holds_no_mark_opens_no_decision(
@@ -1631,7 +1607,7 @@ def test_a_red_target_wait_whose_landing_job_holds_no_mark_opens_no_decision(
             idx=0,
             needs="red-target: api main at abc fails the 1 test(s)",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
 

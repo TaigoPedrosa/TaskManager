@@ -91,7 +91,7 @@ def test_a_container_spanning_two_repositories_locks_each_descendants_files_unde
     snap = claims.snapshots.build()
     locked = claims.snapshots.lock_set("PLAN", snap)
 
-    assert set(locked) == {
+    assert {str(k.key) for k in locked} == {
         "workers:src/app.py",
         "workers:src/db.py",
         "scheduler:src/app.py",
@@ -140,4 +140,7 @@ def test_a_container_never_locks_a_manifest_or_lockfile_its_descendants_declare(
 
     snap = claims.snapshots.build()
 
-    assert claims.snapshots.lock_set("PLAN", snap) == ["workers:src/a.py", "workers:src/b.py"]
+    assert [str(k.key) for k in claims.snapshots.lock_set("PLAN", snap)] == [
+        "workers:src/a.py",
+        "workers:src/b.py",
+    ]

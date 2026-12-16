@@ -8,4 +8,8 @@ from taskmanager.renderers.importers import BulkImporter, Imported
 
 
 def seed_import(root: Path, document: dict[str, Any]) -> Imported:
-    return create_container(root).get(BulkImporter).import_dict(document, strict=False)
+    container = create_container(root)
+    try:
+        return container.get(BulkImporter).import_dict(document, strict=False)
+    finally:
+        container.close()

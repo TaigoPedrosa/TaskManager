@@ -9,13 +9,14 @@ from typing import Any
 import pytest
 import yaml
 from click.testing import Result
+from support.closing import closed_with_test
 from support.owned import owned_args
 from support.proofs import prove_estate
 from typer.testing import CliRunner
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 runner = CliRunner()
 SPEC = "S1"
@@ -48,7 +49,7 @@ def build(root: Path) -> None:
 @pytest.fixture(name="root")
 def root_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # A merge claim spawns its own runner process; `land` runs the job in this one.
-    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda self, job: None)
     return copied("investigate-flow", build, tmp_path / "estate")
 
 
@@ -120,7 +121,9 @@ def work(root: Path, node: str, action: str) -> None:
 def land(root: Path, node: str) -> None:
     step = start(root, node)
     assert step["action"] == "merge"
-    Landing.open(root).run(step["job"])
+    landing = MergeJobs.open(root)
+    closed_with_test(landing.claims)
+    landing.run(step["job"])
     res = ok(root, "job", "status", step["job"])
     assert json.loads(res.stdout)["state"] != "running"
 
@@ -284,7 +287,7 @@ def test_an_investigation_handed_back_with_a_decision_leaves_only_its_own_questi
     assert offered(root, node) is None
 
 
-def test_a_reviewed_fix_off_container_failing_its_landed_review_reaches_the_owner_directly(
+def test_a_reviewed_fix_off_container_rejected_below_a_reviewed_parent_merges_asking_no_one(
     root: Path,
 ) -> None:
     ok(root, "spec", "add", "R", "--slug", "R1", "--review", "--fix")
@@ -295,14 +298,14 @@ def test_a_reviewed_fix_off_container_failing_its_landed_review_reaches_the_owne
     prove_estate(root, child)
     implement(root, child)
     land(root, child)
-    assert task(root, "R1-Q1")["status"] == "LANDED"
+    assert task(root, "R1-Q1")["status"] == "IMPLEMENTED"
 
     reject(root, "R1-Q1")
 
     doc = task(root, "R1-Q1")
-    assert (doc["status"], doc["resume_at"], doc["investigations"]) == ("FAILED", None, 0)
-    assert len(failed_decisions(root, "R1-Q1")) == 1
-    assert offered(root, "R1-Q1") is None
+    assert (doc["status"], doc["resume_at"], doc["investigations"]) == ("REVIEWED", None, 0)
+    assert doc["next_action"] == "merge"
+    assert failed_decisions(root, "R1-Q1") == []
 
 
 def test_a_fix_off_nodes_failed_landing_is_investigated_and_resumes_at_the_fix(

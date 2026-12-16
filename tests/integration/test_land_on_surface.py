@@ -1,7 +1,8 @@
-"""A spec's `land_on` is set and shown through the CLI and the web, each route refused at the
-write's own check: a name git rejects, and `land_on` anywhere but on a spec."""
+"""A spec's `merge_on` is set and shown through the CLI and the web, each route refused at the
+write's own check: a name git rejects, and `merge_on` anywhere but on a spec."""
 
 import shutil
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -42,21 +43,21 @@ def task_get(root: Path, node_id: str) -> dict[str, object]:
 def test_spec_add_land_on_is_the_branch_task_get_names_for_every_node_under_it(
     estate: Path,
 ) -> None:
-    chain(estate, ["--land-on", "release/0.4"])
-    assert task_get(estate, "S")["frontmatter"] == {"land_on": "release/0.4"}
+    chain(estate, ["--merge-on", "release/0.4"])
+    assert task_get(estate, "S")["frontmatter"] == {"merge_on": "release/0.4"}
     for node_id in ("S", "S-P", "S-P-T"):
-        assert task_get(estate, node_id)["lands_on"] == "release/0.4"
-    assert task_get(estate, "S-P-T")["landing_chain"] == ["S-P-T", "S-P", "S"]
+        assert task_get(estate, node_id)["merges_on"] == "release/0.4"
+    assert task_get(estate, "S-P-T")["merge_chain"] == ["S-P-T", "S-P", "S"]
 
 
 def test_without_land_on_task_get_names_the_default_branch(chained: Path) -> None:
-    assert task_get(chained, "S-P-T")["lands_on"] == "main"
+    assert task_get(chained, "S-P-T")["merges_on"] == "main"
 
 
 def test_spec_add_refuses_a_branch_name_git_rejects_and_writes_nothing(estate: Path) -> None:
-    code, out = tm(estate, "spec", "add", "Spec", "--slug", "S", "--land-on", "release..0.4")
+    code, out = tm(estate, "spec", "add", "Spec", "--slug", "S", "--merge-on", "release..0.4")
     assert code == 1
-    assert "land_on 'release..0.4' is not a branch name git accepts" in out
+    assert "merge_on 'release..0.4' is not a branch name git accepts" in out
     assert tm(estate, "task", "get", "S")[0] == 1
 
 
@@ -77,10 +78,11 @@ def chained(estate_template: Path, tmp_path_factory: pytest.TempPathFactory) -> 
 
 
 @pytest.fixture
-def web(chained: Path, tmp_path: Path) -> TestClient:
+def web(chained: Path, tmp_path: Path) -> Generator[TestClient]:
     copy = tmp_path / "estate"
     shutil.copytree(chained, copy, symlinks=True)
-    return TestClient(create_app(copy))
+    with TestClient(create_app(copy)) as client:
+        yield client
 
 
 def detail(client: TestClient, node_id: str) -> dict[str, object]:
@@ -93,50 +95,50 @@ def detail(client: TestClient, node_id: str) -> dict[str, object]:
 def test_post_spec_writes_land_on_and_its_nodes_name_the_branch(web: TestClient) -> None:
     res = web.post(
         "/api/specs",
-        json={"title": "R", "slug": "R", "review": False, "fix": False, "land_on": "release/0.4"},
+        json={"title": "R", "slug": "R", "review": False, "fix": False, "merge_on": "release/0.4"},
     )
     assert res.status_code == 201, res.text
     assert web.post("/api/plans", json={"title": "Q", "spec": "R", "slug": "Q"}).status_code == 201
-    assert detail(web, "R")["frontmatter"] == {"land_on": "release/0.4"}
+    assert detail(web, "R")["frontmatter"] == {"merge_on": "release/0.4"}
     assert detail(web, "R-Q")["base_chain"] == ["R", "release/0.4"]
 
 
 def test_post_spec_refuses_a_branch_name_git_rejects(web: TestClient) -> None:
-    res = web.post("/api/specs", json={"title": "R", "slug": "R", "land_on": "release..0.4"})
+    res = web.post("/api/specs", json={"title": "R", "slug": "R", "merge_on": "release..0.4"})
     assert res.status_code == 400
-    assert "land_on 'release..0.4' is not a branch name git accepts" in res.json()["detail"]
+    assert "merge_on 'release..0.4' is not a branch name git accepts" in res.json()["detail"]
     assert web.get("/api/nodes/R").status_code == 404
 
 
-def test_post_plan_refuses_land_on(web: TestClient) -> None:
-    res = web.post("/api/plans", json={"title": "Q", "spec": "S", "slug": "Q", "land_on": "x"})
+def test_post_plan_refuses_merge_on(web: TestClient) -> None:
+    res = web.post("/api/plans", json={"title": "Q", "spec": "S", "slug": "Q", "merge_on": "x"})
     assert res.status_code == 400
-    assert "land_on is set on a spec only" in res.json()["detail"]
+    assert "merge_on is set on a spec only" in res.json()["detail"]
     assert web.get("/api/nodes/S-Q").status_code == 404
 
 
 def test_patch_spec_land_on_moves_every_lands_line_under_it(web: TestClient) -> None:
     assert detail(web, "S-P-T")["base_chain"] == ["S-P", "S", "main"]
-    res = web.patch("/api/nodes/S", json={"land_on": "release/0.4"})
+    res = web.patch("/api/nodes/S", json={"merge_on": "release/0.4"})
     assert res.status_code == 200, res.text
-    assert res.json() == {"frontmatter.land_on": "release/0.4"}
+    assert res.json() == {"frontmatter.merge_on": "release/0.4"}
     assert detail(web, "S")["base_chain"] == ["release/0.4"]
     assert detail(web, "S-P-T")["base_chain"] == ["S-P", "S", "release/0.4"]
-    unset = web.patch("/api/nodes/S", json={"frontmatter_unset": ["land_on"]})
+    unset = web.patch("/api/nodes/S", json={"frontmatter_unset": ["merge_on"]})
     assert unset.status_code == 200, unset.text
     assert detail(web, "S-P-T")["base_chain"] == ["S-P", "S", "main"]
 
 
 def test_patch_spec_refuses_a_branch_name_git_rejects(web: TestClient) -> None:
-    res = web.patch("/api/nodes/S", json={"land_on": "release..0.4"})
+    res = web.patch("/api/nodes/S", json={"merge_on": "release..0.4"})
     assert res.status_code == 400
-    assert "land_on 'release..0.4' is not a branch name git accepts" in res.json()["detail"]
+    assert "merge_on 'release..0.4' is not a branch name git accepts" in res.json()["detail"]
     assert detail(web, "S")["frontmatter"] == {}
 
 
 def test_patch_refuses_land_on_on_a_node_that_lands_on_its_parent(web: TestClient) -> None:
     assert detail(web, "S-P-T")["merge"] == "parent"
-    res = web.patch("/api/nodes/S-P-T", json={"land_on": "release/0.4"})
+    res = web.patch("/api/nodes/S-P-T", json={"merge_on": "release/0.4"})
     assert res.status_code == 400
-    assert "land_on is set on a spec only" in res.json()["detail"]
+    assert "merge_on is set on a spec only" in res.json()["detail"]
     assert detail(web, "S-P-T")["frontmatter"] == {}

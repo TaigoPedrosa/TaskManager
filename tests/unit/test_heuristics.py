@@ -7,6 +7,7 @@ from taskmanager.core.enums import (
     RelationType,
     VerificationType,
 )
+from taskmanager.core.lockscope import lock_domain
 from taskmanager.core.models import (
     Condition,
     FileLock,
@@ -53,7 +54,9 @@ def _claim(
         last_heartbeat=datetime.now(tz=UTC),
         ttl_seconds=300,
     )
-    locks = [FileLock(file_path=f, task_id=node_id) for f in files]
+    snapshot = SnapshotBuilder(node_repo, runtime_repo, JobRepository(node_repo.db)).build()
+    domain = lock_domain(snapshot, node_id, Action.IMPLEMENT)
+    locks = [FileLock(domain=domain, file_path=f, task_id=node_id) for f in files]
     assert runtime_repo.claim(lease, locks, node)
 
 
@@ -234,7 +237,7 @@ def test_strategy_overrides(
         kind=NodeKind.TASK,
         title="Completed Subtask",
         priority=50,
-        status=Status.COMPLETED,
+        status=Status.DONE,
     )
     task_finish = Node(id="TASK-FINISH", kind=NodeKind.TASK, title="Closing Task", priority=50)
     node_repo.save_node(task_c_done)

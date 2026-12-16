@@ -26,7 +26,7 @@ def root(estate: Path) -> Path:
 
 
 def test_land_order_names_the_repositories_it_accepts(root: Path) -> None:
-    code, out = tm(root, "task", "update", "S-P", "--land-order", "api,.")
+    code, out = tm(root, "task", "update", "S-P", "--merge-order", "api,.")
     assert code == 0, out
 
 
@@ -34,47 +34,47 @@ def test_land_order_names_the_repositories_it_accepts(root: Path) -> None:
 def test_land_order_refuses_a_name_that_is_no_working_tree_and_names_the_ones_that_are(
     root: Path, name: str
 ) -> None:
-    code, out = tm(root, "task", "update", "S-P", "--land-order", f"api,{name}")
+    code, out = tm(root, "task", "update", "S-P", "--merge-order", f"api,{name}")
     assert code == 1
-    assert f"land_order names '{name}', not a git working tree" in out
+    assert f"merge_order names '{name}', not a git working tree" in out
     assert "(repositories there: ., api)" in out
     code, out = tm(root, "task", "get", "S-P", "--yaml")
-    assert "land_order: []" in out or "land_order" not in out
+    assert "merge_order: []" in out or "merge_order" not in out
 
 
 def test_land_order_keeps_a_name_already_stored(root: Path) -> None:
-    assert tm(root, "task", "update", "S-P", "--land-order", "api")[0] == 0
+    assert tm(root, "task", "update", "S-P", "--merge-order", "api")[0] == 0
     (root / "api" / ".git").rename(root / "api" / ".gone")
-    code, out = tm(root, "task", "update", "S-P", "--land-order", "api", "--priority", "40")
+    code, out = tm(root, "task", "update", "S-P", "--merge-order", "api", "--priority", "40")
     assert code == 0, out
 
 
 @pytest.mark.parametrize("branch", ["release/0.4", "fix/login_timeout-2", "v1.2"])
 def test_spec_add_takes_a_land_on_of_allowed_characters(root: Path, branch: str) -> None:
-    code, out = tm(root, "spec", "add", "T", "--slug", "T", "--land-on", branch)
+    code, out = tm(root, "spec", "add", "T", "--slug", "T", "--merge-on", branch)
     assert code == 0, out
 
 
 @pytest.mark.parametrize("branch", ["a b", "a$b", "a;b", "a'b", "a&b", "a#b", "a(b", ""])
 def test_spec_add_refuses_a_land_on_outside_the_allowed_characters(root: Path, branch: str) -> None:
-    code, out = tm(root, "spec", "add", "T", "--slug", "T", "--land-on", branch)
+    code, out = tm(root, "spec", "add", "T", "--slug", "T", "--merge-on", branch)
     assert code == 1
     assert "letters, digits, `.`, `_`, `/` and `-`" in out
     assert tm(root, "task", "get", "T")[0] == 1
 
 
 def test_task_update_set_land_on_refuses_a_character_tm_wave_cannot_quote(root: Path) -> None:
-    code, out = tm(root, "task", "update", "S", "--set", "land_on=release$x")
+    code, out = tm(root, "task", "update", "S", "--set", "merge_on=release$x")
     assert code == 1
     assert "letters, digits, `.`, `_`, `/` and `-`" in out
-    code, out = tm(root, "task", "update", "S", "--set", "land_on=release/0.5")
+    code, out = tm(root, "task", "update", "S", "--set", "merge_on=release/0.5")
     assert code == 0, out
 
 
 def test_import_refuses_a_land_on_outside_the_allowed_characters(root: Path) -> None:
     doc = root.parent / "doc.json"
     doc.write_text(
-        json.dumps({"spec": {"id": "Q", "title": "Q", "frontmatter": {"land_on": "a;b"}}})
+        json.dumps({"spec": {"id": "Q", "title": "Q", "frontmatter": {"merge_on": "a;b"}}})
     )
     code, out = tm(root, "import", "-f", str(doc))
     assert code == 1
@@ -84,7 +84,7 @@ def test_import_refuses_a_land_on_outside_the_allowed_characters(root: Path) -> 
 def test_restore_keeps_a_land_order_naming_a_repository_the_estate_lacks(
     root: Path, tmp_path: Path
 ) -> None:
-    assert tm(root, "task", "update", "S-P", "--land-order", "api")[0] == 0
+    assert tm(root, "task", "update", "S-P", "--merge-order", "api")[0] == 0
     out = tmp_path / "export"
     assert tm(root, "export", str(out))[0] == 0
     fresh = tmp_path / "fresh"
@@ -92,7 +92,7 @@ def test_restore_keeps_a_land_order_naming_a_repository_the_estate_lacks(
     assert tm(fresh, "init")[0] == 0
     code, text = tm(fresh, "restore", str(out))
     assert code == 0, text
-    assert "land_order: - api" in tm(fresh, "task", "get", "S-P", "--yaml")[1]
+    assert "merge_order: - api" in tm(fresh, "task", "get", "S-P", "--yaml")[1]
 
 
 @pytest.mark.parametrize(("order", "code"), [(["api"], 0), (["web"], 1)])
@@ -104,7 +104,7 @@ def test_import_checks_the_land_order_of_a_new_plan(
         json.dumps(
             {
                 "spec": {"id": "Q", "title": "Q"},
-                "plans": [{"id": "QP", "title": "QP", "land_order": order}],
+                "plans": [{"id": "QP", "title": "QP", "merge_order": order}],
             }
         )
     )

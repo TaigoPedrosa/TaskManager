@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from typer.testing import CliRunner, Result
 
@@ -108,7 +109,7 @@ def test_task_list_and_next_take_a_spec_filter(graph: Path) -> None:
 def test_spec_filter_walks_a_plan_nested_under_another_plan(graph: Path) -> None:
     """A plan nested under another plan is data an older store can hold, so the walk to the spec
     still has to cross it."""
-    nodes = create_container(graph).get(NodeRepository)
+    nodes = closed_with_test(create_container(graph)).get(NodeRepository)
     nodes.save_node(Node(id="SPEC-PLAN-INNER", kind=NodeKind.PLAN, title="Inner"))
     nodes.add_relation(
         NodeRelation(
@@ -234,7 +235,7 @@ def test_set_refuses_a_key_that_names_a_node_field(graph: Path) -> None:
 
     for key, named, absent in [
         ("title=x", "TITLE argument", "--title"),
-        ("land_order=a", "this command has no option for it", "--land-order"),
+        ("merge_order=a", "this command has no option for it", "--merge-order"),
     ]:
         res = tm(graph, "task", "add", "V", "--plan", "SPEC-PLAN", "--slug", "t3", "--set", key)
         assert res.exit_code != 0
@@ -350,12 +351,12 @@ def test_section_get_piped_into_set_from_stdin_leaves_a_custom_header_and_conten
 def test_spec_and_plan_list_and_get_show_the_display_beside_the_stored_status(
     graph: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    nodes = create_container(graph).get(NodeRepository)
+    nodes = closed_with_test(create_container(graph)).get(NodeRepository)
     task = nodes.get_node("SPEC2-PLAN3-D")
     assert task is not None
-    task.status = Status.COMPLETED
+    task.status = Status.DONE
     nodes.save_node(task)
-    ops = create_container(graph).get(Operations)
+    ops = closed_with_test(create_container(graph)).get(Operations)
     # No repository here for the git check to read: the plan's code counts as still to land.
     monkeypatch.setattr(ops, "nothing_to_land", lambda _container: False)
     roll_up_ancestors(ops, "SPEC2-PLAN3-D")
@@ -371,7 +372,7 @@ def test_spec_and_plan_list_and_get_show_the_display_beside_the_stored_status(
 
 
 def test_plan_list_filters_by_stored_parent_not_id_prefix(graph: Path) -> None:
-    nodes = create_container(graph).get(NodeRepository)
+    nodes = closed_with_test(create_container(graph)).get(NodeRepository)
     # SPEC-PLAN2 shares SPEC's id prefix but SPEC no longer contains it.
     nodes.remove_relation("SPEC", "SPEC-PLAN2", RelationType.CONTAINS)
     # SPEC2-PLAN3 is a real child of SPEC despite an id prefixed for SPEC2.
@@ -385,7 +386,7 @@ def test_plan_list_filters_by_stored_parent_not_id_prefix(graph: Path) -> None:
 
 
 def test_task_list_filters_by_stored_parent_not_id_prefix(graph: Path) -> None:
-    nodes = create_container(graph).get(NodeRepository)
+    nodes = closed_with_test(create_container(graph)).get(NodeRepository)
     # SPEC-PLAN-B shares SPEC-PLAN's id prefix but SPEC-PLAN no longer contains it.
     nodes.remove_relation("SPEC-PLAN", "SPEC-PLAN-B", RelationType.CONTAINS)
     # SPEC-PLAN2-C is a real child of SPEC-PLAN despite an id prefixed for SPEC-PLAN2.

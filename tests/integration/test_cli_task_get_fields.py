@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import yaml
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 from unit.import_seed import seed_import
 
@@ -65,7 +66,7 @@ def test_task_get_fields_transcript_stays_small_next_to_a_pytest_studded_job_log
     graph: Path,
 ) -> None:
     task_id = "SPEC-PLAN-A"
-    container = create_container(graph)
+    container = closed_with_test(create_container(graph))
     job_repo = container.get(JobRepository)
     pytest_log = "\n".join(
         f"FAILED tests/test_x.py::test_{i} - see docs.pytest.org/en/stable/how-to/capture"
@@ -73,7 +74,7 @@ def test_task_get_fields_transcript_stays_small_next_to_a_pytest_studded_job_log
     )
     job_repo.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=task_id,
             repo=".",
             target="main",

@@ -390,6 +390,7 @@ test('after an answer the decision changes when the ops arrive: the title takes 
   const page = await openData(ledger(), { item: 'decision-open-b' });
   try {
     await stub(page, ['answer']);
+    await page.eval(`globalThis.fades = []; const real = window.setTimeout; window.setTimeout = (fn, ms, ...rest) => { if (ms === DC_HL_MS) { fades.push(fn); return { unref() {} }; } return real(fn, ms, ...rest); };`);
     await page.click('#pbody [data-o="y"]');
     await page.click('#pbody [data-dc="answer"]');
     await page.eval('Promise.resolve()');
@@ -400,7 +401,10 @@ test('after an answer the decision changes when the ops arrive: the title takes 
     assert.equal(await page.eval(`${section('Answered')}.querySelector('.drow.hl').dataset.id`), 'decision-open-b');
     assert.equal(await page.eval(`getComputedStyle(${q('.drow.hl')}).backgroundColor`), 'rgb(255, 248, 219)');
     assert.equal(await text(page, '#pbody .dtitle'), 'Question open-b?');
-    await waitFor(() => page.eval(`document.querySelectorAll('.drow.hl').length === 0`), 'the highlight to fade');
+    assert.equal(await page.eval('fades.length'), 1, 'one fade is scheduled');
+    assert.equal(await page.eval('DC_HL_MS'), 1800);
+    await page.eval('fades[0]()');
+    assert.equal(await page.eval(`document.querySelectorAll('.drow.hl').length`), 0, 'the highlight fades');
     await page.eval('draw()');
     assert.equal(await page.eval(`document.querySelectorAll('.drow.hl').length`), 0, 'a later redraw does not bring it back');
   } finally {

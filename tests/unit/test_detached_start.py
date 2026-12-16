@@ -24,7 +24,9 @@ from lifecycle_estate import (
     on_branch,
     unsynced,  # noqa: F401
 )
+from support.closing import closed_with_test
 from support.owned import owned_args
+from support.polls import short_polls
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands import task_start
@@ -156,7 +158,9 @@ def calling(root: Path, *args: str) -> Iterator[subprocess.Popen[str]]:
 
 
 def finished(root: Path, path: Path) -> Result:
-    return tm(root, "task", "start-result", str(path), "--wait", str(BOUND_S))
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        return tm(root, "task", "start-result", str(path), "--wait", str(BOUND_S))
 
 
 def test_a_detached_start_survives_its_callers_process_group(root: Path, tmp_path: Path) -> None:
@@ -374,7 +378,7 @@ def test_a_process_that_is_gone_does_not_run() -> None:
 
 
 def claim_ready(root: Path, node: str) -> object:
-    lease = create_container(root).get(RuntimeRepository).get_lease(node)
+    lease = closed_with_test(create_container(root)).get(RuntimeRepository).get_lease(node)
     assert lease is not None, node
     return lease.claim_ready_at
 
@@ -392,8 +396,8 @@ def test_a_lease_shows_its_claim_ready_only_once_every_worktree_is_cut(tmp_path:
         outcome=Outcome.REJECT,
         review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", merge=Merge.PARENT, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", status=Status.DONE)
     on_branch(claims.root / "api", "tm/P", "p.py", "p = 1\n")
     git(claims.root / "api", "push", "-q", "origin", "tm/P:main")
     claims.nodes.db.close()

@@ -11,8 +11,9 @@ from typing import Final, Protocol
 
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.lifecycle import REOPENABLE
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.status import EXITS, IN_STEP, ON_TARGET, Merge, Status
-from taskmanager.db.node_repo import NodeRepository, declared_files_of
+from taskmanager.db.node_repo import NodeRepository, node_keys
 from taskmanager.engine.chains import TOP, landing_target, target
 from taskmanager.engine.config import ProjectConfig
 from taskmanager.engine.git import tracking, valid_branch
@@ -34,7 +35,7 @@ from taskmanager.engine.verification import (
 
 _SET_ASIDE_OR_FAILED = EXITS | {Status.FAILED}
 # Work whose code never lands again, so nothing reads where it would.
-_LANDS_NO_MORE: Final = frozenset({Status.COMPLETED, Status.SUPERSEDED})
+_LANDS_NO_MORE: Final = frozenset({Status.DONE, Status.SUPERSEDED})
 
 
 @dataclass(frozen=True)
@@ -61,8 +62,15 @@ def retired_section_refusal(section_key: str) -> str | None:
     return None
 
 
+# Keys whose name changed: the state migration and a restore of an older export rewrite a stored
+# one, and a write that names one is refused as any unknown key is.
+RENAMED_KEYS: Final = frozenset({"land_on"})
+
+
 def retired_key_refusal(key: str) -> str | None:
     """Why a frontmatter key is no longer kept, or None when it is."""
+    if key in RENAMED_KEYS:
+        return f"`{key}` is not a key tm keeps. Nothing was written."
     if key in RETIRED_KEYS:
         return f"`{key}` is not a key tm keeps: use {RETIRED_KEYS[key]}. Nothing was written."
     return None
@@ -73,8 +81,8 @@ class BranchFacts(Protocol):
     def base_matches(self, node_id: str, new_target: str, new_top: str) -> bool: ...
 
 
-# A land_on reaches shell commands and prompts unquoted.
-_LAND_ON_CHARACTERS = re.compile(r"[A-Za-z0-9._/-]+")
+# A merge_on reaches shell commands and prompts unquoted.
+_MERGE_ON_CHARACTERS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def _flags(after: Snapshot, n: SnapNode) -> list[Refusal]:
@@ -96,25 +104,6 @@ def _flags(after: Snapshot, n: SnapNode) -> list[Refusal]:
                     "turn fix on",
                 )
             )
-    if n.status == Status.LANDED and not n.review:
-        refusals.append(
-            Refusal(
-                n.id,
-                11,
-                f"{n.id}: review is off at LANDED, so nothing reviews or completes it; reset it "
-                "to COMPLETED first, or turn review on",
-            )
-        )
-    if n.claimed_from == Status.LANDED and not n.review:
-        refusals.append(
-            Refusal(
-                n.id,
-                11,
-                f"{n.id}: review is off while its review after landing is in step, and a release "
-                "or a sweep returns it to LANDED, where nothing reviews or completes it; let that "
-                "review end, or release it and reset it to COMPLETED first",
-            )
-        )
     if n.merge == Merge.PARENT and (n.kind == NodeKind.SPEC or n.parent is None):
         refusals.append(
             Refusal(
@@ -136,27 +125,27 @@ def _flags(after: Snapshot, n: SnapNode) -> list[Refusal]:
             )
         )
     refusals += _origin_main(n, after.config)
-    if n.land_on is not None and n.kind != NodeKind.SPEC:
+    if n.merge_on is not None and n.kind != NodeKind.SPEC:
         refusals.append(
             Refusal(
                 n.id,
                 12,
-                f"{n.id}: land_on is set on a spec only, and {n.id} is a {n.kind}; unset it, "
+                f"{n.id}: merge_on is set on a spec only, and {n.id} is a {n.kind}; unset it, "
                 "or set it on its spec",
             )
         )
-    elif n.land_on is not None and not _LAND_ON_CHARACTERS.fullmatch(n.land_on):
+    elif n.merge_on is not None and not _MERGE_ON_CHARACTERS.fullmatch(n.merge_on):
         refusals.append(
             Refusal(
                 n.id,
                 12,
-                f"{n.id}: land_on '{n.land_on}' holds a character tm-wave cannot quote; use "
+                f"{n.id}: merge_on '{n.merge_on}' holds a character tm-wave cannot quote; use "
                 "letters, digits, `.`, `_`, `/` and `-`",
             )
         )
-    elif n.land_on is not None and not valid_branch(n.land_on):
+    elif n.merge_on is not None and not valid_branch(n.merge_on):
         refusals.append(
-            Refusal(n.id, 12, f"{n.id}: land_on '{n.land_on}' is not a branch name git accepts")
+            Refusal(n.id, 12, f"{n.id}: merge_on '{n.merge_on}' is not a branch name git accepts")
         )
     return refusals
 
@@ -310,7 +299,7 @@ def _placement(before: Snapshot, after: Snapshot, n: SnapNode) -> list[Refusal]:
             continue
         if holder.status in ON_TARGET:
             # Its own code is on its target already, so nothing would carry a new child's on.
-            reopen = f"reopen {ancestor} first, or " if holder.status == Status.COMPLETED else ""
+            reopen = f"reopen {ancestor} first, or " if holder.status == Status.DONE else ""
             refusals.append(
                 Refusal(
                     n.id,
@@ -388,8 +377,10 @@ def _new_verifications(
             refusal = row_refusal(
                 v.target_path,
                 v.expected_pattern or v.target_path,
-                declared_files_of(
-                    after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
+                declared_paths(
+                    node_keys(
+                        after.data.nodes.get(node_id), after.data.verifications.get(node_id, [])
+                    )
                 ),
             )
             if refusal is not None:
@@ -434,10 +425,10 @@ def _target_repo(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
     ]
 
 
-def _land_order(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
+def _merge_order(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
     old = before.nodes.get(n.id)
     # Only a name this write adds is refused, as for a target_repo.
-    added = [r for r in n.land_order if old is None or r not in old.land_order]
+    added = [r for r in n.merge_order if old is None or r not in old.merge_order]
     missing = [r for r in added if not is_repository(root, r)]
     if not missing:
         return []
@@ -446,7 +437,7 @@ def _land_order(before: Snapshot, n: SnapNode, root: Path) -> list[Refusal]:
         Refusal(
             n.id,
             15,
-            f"{n.id}: land_order names {', '.join(map(repr, missing))}, not a git working tree "
+            f"{n.id}: merge_order names {', '.join(map(repr, missing))}, not a git working tree "
             f"under {root}; name ones relative to it, `.` for the root itself (repositories "
             f"there: {found})",
         )
@@ -507,7 +498,7 @@ def validate(
     """`root`, when given, is where each newly stored `target_repo` must be a git working tree."""
     present = {node_id for node_id in touched if node_id in after.nodes}
     # A write to a container can break a rule its children keep only through it, and a spec's
-    # `land_on` moves every node below it that lands at the top.
+    # `merge_on` moves every node below it that lands at the top.
     retopped = {
         node_id
         for node_id, n in after.nodes.items()
@@ -530,7 +521,7 @@ def validate(
         if root is not None:
             refusals += _target_repo(before, n, root)
             if not restoring:
-                refusals += _land_order(before, n, root)
+                refusals += _merge_order(before, n, root)
     # Only the write that draws a wait across targets is refused, never one around it.
     crossed = _crossings(after)
     refusals += [crossed[k] for k in sorted(crossed.keys() - _crossings(before).keys())]

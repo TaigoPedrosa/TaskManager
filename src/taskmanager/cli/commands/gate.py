@@ -5,8 +5,14 @@ from typing import Annotated
 import typer
 
 from taskmanager.cli.app import gate_app
-from taskmanager.cli.common import _get_root, _refuse_pre_lifecycle, _refusing, _stderr
-from taskmanager.engine.landing import Landing
+from taskmanager.cli.common import (
+    _close_on_exit,
+    _get_root,
+    _refuse_pre_lifecycle,
+    _refusing,
+    _stderr,
+)
+from taskmanager.engine.merge import MergeJobs
 
 
 @gate_app.command("run")
@@ -22,7 +28,8 @@ def gate_run(
     """Run a repository's main gate on a spec's target and keep the run as its baseline."""
     root = _get_root(path)
     _refuse_pre_lifecycle(root)
-    landing = Landing.open(root)
+    landing = MergeJobs.open(root)
+    _close_on_exit(landing.claims.close)
     with _refusing():
         run, sha = landing.prove(spec, repo, ref)
     ran = "unknown" if run.tests_ran is None else str(run.tests_ran)

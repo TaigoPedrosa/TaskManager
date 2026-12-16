@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 import yaml
 from lifecycle_estate import add, gated, stored
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Job, Lease
@@ -21,7 +22,7 @@ def open_estate(root: Path, config: ProjectConfig) -> Claims:
     (root / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(config.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(root, config)
+    return closed_with_test(Claims.open(root, config))
 
 
 def batch(claims: Claims, **args: Any) -> dict[str, Any]:
@@ -66,7 +67,7 @@ def waiting_job(claims: Claims, node_id: str, kind: JobKind) -> str:
             kind=kind,
             node_id=node_id,
             repo="api",
-            target="main" if kind == JobKind.LAND else "tm/P",
+            target="main" if kind == JobKind.MERGE else "tm/P",
             state=JobState.NEEDS_AGENT,
             step="gate",
             worktree=f"/tmp/waiting-{node_id}",
@@ -87,8 +88,8 @@ def test_every_kind_of_node_is_offered_with_its_next_step_model_and_requirements
 ) -> None:
     claims = open_estate(estate, config=gated("api"))
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P1", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.LANDED)
-    add(claims, "C1", parent="P1", status=Status.COMPLETED)
+    add(claims, "P1", NodeKind.PLAN, parent="S", review=True, fix=True, status=Status.IMPLEMENTED)
+    add(claims, "C1", parent="P1", status=Status.DONE)
     add(claims, "P2", NodeKind.PLAN, parent="S")
     add(claims, "T1", parent="P2", models=["claude-haiku-4"], requires=["figma"])
     add(claims, "T2", parent="P2", status=Status.REVIEWED, outcome=Outcome.APPROVE)
@@ -116,7 +117,7 @@ def test_a_landing_or_a_sync_waiting_for_an_agent_is_offered_with_its_job(estate
     claims = open_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "other", Status.MERGING, Action.MERGE)
-    land = waiting_job(claims, "T1", JobKind.LAND)
+    land = waiting_job(claims, "T1", JobKind.MERGE)
     add(claims, "X")
     assert claims.hold_for_sync("X")
     sync = waiting_job(claims, "X", JobKind.SYNC)
@@ -132,7 +133,7 @@ def test_the_batch_names_the_configured_model_ids(estate: Path) -> None:
     claims = open_estate(estate, config=gated("api").model_copy(update={"models": models}))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "other", Status.MERGING, Action.MERGE)
-    waiting_job(claims, "T1", JobKind.LAND)
+    waiting_job(claims, "T1", JobKind.MERGE)
     add(claims, "T2")
 
     data = batch(claims)
@@ -264,7 +265,7 @@ def test_a_sibling_building_on_a_landed_migration_proceeds_while_others_wait(
 ) -> None:
     claims = open_estate(estate, config=gated("api"))
     add(claims, "P", NodeKind.PLAN)
-    add(claims, "A", parent="P", merge=Merge.PARENT, files=MIGRATION, status=Status.COMPLETED)
+    add(claims, "A", parent="P", merge=Merge.PARENT, files=MIGRATION, status=Status.DONE)
     add(claims, "B", parent="P", merge=Merge.PARENT, files=["api/migrations/versions/002_b.py"])
     add(claims, "C", files=["api/migrations/versions/003_c.py"])
 
@@ -334,7 +335,7 @@ def test_a_held_merge_is_skipped_while_the_same_nodes_other_steps_are_offered(
     add(claims, "T3")
     add(claims, "T4", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T4", "other", Status.MERGING, Action.MERGE)
-    waiting_job(claims, "T4", JobKind.LAND)
+    waiting_job(claims, "T4", JobKind.MERGE)
 
     data = batch(claims, hold_merge=["T1", "T2", "T3", "T4"])
 
@@ -347,7 +348,7 @@ def test_a_job_parked_for_an_agent_takes_no_slot_of_its_session(estate: Path) ->
     claims = open_estate(estate, config=gated("api"))
     add(claims, "T0", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T0", "s1", Status.MERGING, Action.MERGE)
-    waiting_job(claims, "T0", JobKind.LAND)
+    waiting_job(claims, "T0", JobKind.MERGE)
     add(claims, "T1")
 
     data = batch(claims, slots=1)

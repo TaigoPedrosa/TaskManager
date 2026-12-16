@@ -1,5 +1,5 @@
 """The landing runner is a package that keeps every name the module it replaced defined or
-imported, and still starts as `python -m taskmanager.engine.landing`."""
+imported, and still starts as `python -m taskmanager.engine.merge`."""
 
 import importlib
 import json
@@ -9,6 +9,7 @@ import pytest
 import yaml
 from integration.flow_estate import based
 from support.owned import owned_args
+from support.polls import short_polls
 from support.proofs import prove_estate
 from support.reexports import imported_through, reexports
 from support.repos import git
@@ -21,11 +22,11 @@ STEPS = ["jobs", "resume", "build", "gate", "push", "verify", "stops", "sync"]
 
 @pytest.mark.parametrize("step", STEPS)
 def test_each_step_has_its_own_module(step: str) -> None:
-    importlib.import_module(f"taskmanager.engine.landing.{step}")
+    importlib.import_module(f"taskmanager.engine.merge.{step}")
 
 
 def test_the_package_re_exports_only_what_src_imports_from_it() -> None:
-    extra = reexports("taskmanager.engine.landing") - imported_through("taskmanager.engine.landing")
+    extra = reexports("taskmanager.engine.merge") - imported_through("taskmanager.engine.merge")
     assert not extra, sorted(extra)
 
 
@@ -72,6 +73,8 @@ def test_a_job_started_through_land_start_runs_as_a_detached_package_to_its_end(
     )
     assert merge["action"] == "merge"
 
-    job = json.loads(tm(root, "job", "status", merge["job"], "--wait", "120"))
+    with pytest.MonkeyPatch.context() as polls:
+        short_polls(polls)
+        job = json.loads(tm(root, "job", "status", merge["job"], "--wait", "120"))
 
     assert job["state"] == "succeeded", job

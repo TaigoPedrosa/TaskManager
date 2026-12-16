@@ -3,6 +3,8 @@
 
 import json
 import re
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -23,7 +25,7 @@ from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import app as web_app
 from taskmanager.web import events as events_module
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.events import Window, events_in
 from taskmanager.web.static_export import export_static_html
@@ -45,17 +47,22 @@ def estate(archived_template: Path, tmp_path: Path) -> Path:
     return copy_estate(archived_template, tmp_path)
 
 
+@contextmanager
+def _nodes(root: Path) -> Iterator[NodeRepository]:
+    with DatabaseManager(root / ".taskmanager") as db_mgr:
+        yield NodeRepository(db_mgr)
+
+
 def _seed(root: Path) -> None:
-    db_mgr = DatabaseManager(root / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
-    node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
     asset_name, mime = store_asset(root / ".taskmanager" / "assets", _write_source(root))
-    node = node_repo.get_node("SPEC")
-    assert node is not None
-    node.frontmatter["attachments"] = [
-        {"asset": asset_name, "name": "shot.png", "caption": "", "mime": mime, "source": {}}
-    ]
-    node_repo.save_node(node)
+    with _nodes(root) as node_repo:
+        node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
+        node = node_repo.get_node("SPEC")
+        assert node is not None
+        node.frontmatter["attachments"] = [
+            {"asset": asset_name, "name": "shot.png", "caption": "", "mime": mime, "source": {}}
+        ]
+        node_repo.save_node(node)
 
 
 def _write_source(root: Path) -> Path:
@@ -72,21 +79,21 @@ def test_small_image_attachment_embeds_as_data_uri(estate: Path) -> None:
 
 
 def test_a_decisions_image_attachment_embeds_in_the_estate_document(estate: Path) -> None:
-    db_mgr = DatabaseManager(estate / ".taskmanager")
     asset_name, mime = store_asset(estate / ".taskmanager" / "assets", _write_source(estate))
-    NodeRepository(db_mgr).save_node(
-        Node(
-            id="decision-pic",
-            kind=NodeKind.DECISION,
-            title="pic",
-            status=DecisionStatus.OPEN,
-            frontmatter={
-                "attachments": [
-                    {"asset": asset_name, "name": "shot.png", "mime": mime, "source": {}}
-                ]
-            },
+    with _nodes(estate) as node_repo:
+        node_repo.save_node(
+            Node(
+                id="decision-pic",
+                kind=NodeKind.DECISION,
+                title="pic",
+                status=DecisionStatus.OPEN,
+                frontmatter={
+                    "attachments": [
+                        {"asset": asset_name, "name": "shot.png", "mime": mime, "source": {}}
+                    ]
+                },
+            )
         )
-    )
 
     out = export_static_html(estate, estate / "export.html")
     data = _static_data(out.read_text(encoding="utf-8"))
@@ -117,14 +124,13 @@ def test_export_holds_every_decision_past_the_http_pages_default_limit(
     estate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(web_app, "_DEFAULT_DECISIONS_LIMIT", 2)
-    db_mgr = DatabaseManager(estate / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
     # The export lists every decision, unpaginated, where the HTTP page cuts off at its limit.
     ids = [f"decision-{i}" for i in range(3)]
-    for node_id in ids:
-        node_repo.save_node(
-            Node(id=node_id, kind=NodeKind.DECISION, title=node_id, status=DecisionStatus.OPEN)
-        )
+    with _nodes(estate) as node_repo:
+        for node_id in ids:
+            node_repo.save_node(
+                Node(id=node_id, kind=NodeKind.DECISION, title=node_id, status=DecisionStatus.OPEN)
+            )
 
     out = export_static_html(estate, estate / "export.html")
     data = _static_data(out.read_text(encoding="utf-8"))
@@ -134,15 +140,18 @@ def test_export_holds_every_decision_past_the_http_pages_default_limit(
 
 
 def test_a_section_holding_script_markup_stays_text_in_the_export(estate: Path) -> None:
-    db_mgr = DatabaseManager(estate / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
-    node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
     content = "</script><b>x</b> <!--<script>window.x=1</script>"
-    node_repo.save_section(
-        NodeSection(
-            node_id="SPEC", section_key="context", ordinal=1, header="## Context", content=content
+    with _nodes(estate) as node_repo:
+        node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
+        node_repo.save_section(
+            NodeSection(
+                node_id="SPEC",
+                section_key="context",
+                ordinal=1,
+                header="## Context",
+                content=content,
+            )
         )
-    )
 
     html = export_static_html(estate, estate / "export.html").read_text(encoding="utf-8")
 
@@ -163,38 +172,41 @@ def test_the_exports_events_are_the_live_windows_events_over_the_same_stores(
 
     html = export_static_html(estate, estate / "export.html").read_text(encoding="utf-8")
 
-    container = create_container(estate)
     ttl = ConfigStore(estate).project().condition_ttl
-    cache = container.get(CacheRepository)
     assets = estate / ".taskmanager" / "assets"
-    view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
-    repos = BodyRepos(
-        node_repo=container.get(NodeRepository),
-        job_repo=container.get(JobRepository),
-        cache=cache,
-        condition_ttl=ttl,
-        assets_dir=assets,
-    )
-    expected = events_in(Window(), (view, repos), archive_stores(estate, cache, ttl, assets))
+    with closing(create_container(estate)) as container:
+        cache = container.get(CacheRepository)
+        view = DisplayView(container.get(SnapshotBuilder), cache, ttl)
+        repos = BodyRepos(
+            node_repo=container.get(NodeRepository),
+            job_repo=container.get(JobRepository),
+            cache=cache,
+            condition_ttl=ttl,
+            assets_dir=assets,
+        )
+        cold = archive_stores(estate, cache, ttl, assets)
+        try:
+            expected = events_in(Window(), (view, repos), cold)
+        finally:
+            close_stores(cold)
 
     assert expected["events"]
     assert _static_data(html)["events"] == expected
 
 
 def test_a_sections_own_markdown_image_embeds_as_a_data_uri(estate: Path) -> None:
-    db_mgr = DatabaseManager(estate / ".taskmanager")
-    node_repo = NodeRepository(db_mgr)
-    node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
     (estate / "shot.png").write_bytes(_PNG_1PX)
-    node_repo.save_section(
-        NodeSection(
-            node_id="SPEC",
-            section_key="context",
-            ordinal=1,
-            header="## Context",
-            content="![capture](shot.png)",
+    with _nodes(estate) as node_repo:
+        node_repo.save_node(Node(id="SPEC", kind=NodeKind.SPEC, title="Spec"))
+        node_repo.save_section(
+            NodeSection(
+                node_id="SPEC",
+                section_key="context",
+                ordinal=1,
+                header="## Context",
+                content="![capture](shot.png)",
+            )
         )
-    )
 
     html = export_static_html(estate, estate / "export.html").read_text(encoding="utf-8")
 
@@ -215,7 +227,10 @@ def test_the_export_holds_every_event_past_the_live_windows_cap(
     _seed(estate)
     monkeypatch.setattr(events_module, "MAX_EVENTS", 2)
     count = events_module.MAX_EVENTS + 3
-    with DatabaseManager(estate / ".taskmanager").get_ledger_connection() as conn:
+    with (
+        DatabaseManager(estate / ".taskmanager") as db_mgr,
+        db_mgr.get_ledger_connection() as conn,
+    ):
         conn.executemany(
             "INSERT INTO ledger_events (timestamp, actor_id, command, target_id, payload_json, "
             "diff_json) VALUES (?, 'a1', 'task update', 'SPEC', '{}', '{}')",

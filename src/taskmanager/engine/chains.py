@@ -36,7 +36,7 @@ def base_chain(t: Tree, node_id: str) -> list[str]:
     return chain
 
 
-def landing_chain(t: Tree, node_id: str) -> list[str]:
+def merge_chain(t: Tree, node_id: str) -> list[str]:
     """`node_id`, then each node whose branch carries its code on, up to the first that lands
     on its target."""
     chain = [node_id]
@@ -59,7 +59,7 @@ def meet(t: Tree, bases: list[str], landings: list[str]) -> str:
 
 def meeting(t: Tree, x: str, y: str) -> str:
     """The node whose landing puts `y`'s code on a branch `x` builds on."""
-    return meet(t, base_chain(t, x), landing_chain(t, y))
+    return meet(t, base_chain(t, x), merge_chain(t, y))
 
 
 def satisfied(t: Tree, x: str, y: str) -> bool:

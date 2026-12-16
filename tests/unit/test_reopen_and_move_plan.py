@@ -1,4 +1,4 @@
-"""A COMPLETED spec or plan reopens to take new work, a plan moves with its tasks to another spec
+"""A DONE spec or plan reopens to take new work, a plan moves with its tasks to another spec
 that lands on the same branch, and an import never leaves a stored node under two parents."""
 
 import shutil
@@ -29,12 +29,12 @@ pytestmark = pytest.mark.usefixtures("unsynced")
 
 
 def completed_spec(tmp_path: Path, *, branch: bool = False) -> Claims:
-    """Spec S, COMPLETED, over plan P1, COMPLETED, over task T1, with S's own branch on api when
+    """Spec S, DONE, over plan P1, DONE, over task T1, with S's own branch on api when
     `branch`; spec B, READY, over plan P2 holding task T2."""
     claims = make_estate(tmp_path)
-    add(claims, "S", NodeKind.SPEC, status=Status.COMPLETED)
-    add(claims, "P1", NodeKind.PLAN, parent="S", status=Status.COMPLETED)
-    add(claims, "T1", parent="P1", status=Status.COMPLETED)
+    add(claims, "S", NodeKind.SPEC, status=Status.DONE)
+    add(claims, "P1", NodeKind.PLAN, parent="S", status=Status.DONE)
+    add(claims, "T1", parent="P1", status=Status.DONE)
     add(claims, "B", NodeKind.SPEC)
     add(claims, "P2", NodeKind.PLAN, parent="B")
     add(claims, "T2", parent="P2", merge=Merge.PARENT)
@@ -60,16 +60,14 @@ def commands(claims: Claims, node_id: str) -> list[str]:
 
 
 def test_a_completed_container_reopens_to_ready_even_with_every_child_completed() -> None:
-    reopened = lifecycle.reopen(
-        Cycle(Status.COMPLETED, container=True), children_all_completed=True
-    )
+    reopened = lifecycle.reopen(Cycle(Status.DONE, container=True), children_all_completed=True)
 
     assert reopened.status == Status.READY
 
 
 def test_a_completed_task_does_not_reopen() -> None:
-    with pytest.raises(LifecycleError, match="this node is COMPLETED"):
-        lifecycle.reopen(Cycle(Status.COMPLETED), children_all_completed=False)
+    with pytest.raises(LifecycleError, match="this node is DONE"):
+        lifecycle.reopen(Cycle(Status.DONE), children_all_completed=False)
 
 
 def test_a_failed_container_with_every_child_completed_still_reopens_to_implemented() -> None:
@@ -87,8 +85,8 @@ def test_reopening_a_completed_spec_whose_branch_never_landed_sets_it_aside(
 
     assert [stored(claims, i).status for i in ("S", "P1", "T1")] == [
         Status.READY,
-        Status.COMPLETED,
-        Status.COMPLETED,
+        Status.DONE,
+        Status.DONE,
     ]
     assert stored(claims, "S").on_target is False
     assert {"tm/S", "tm/S@1"} & heads(claims) == {"tm/S@1"}
@@ -104,7 +102,7 @@ def test_a_plan_imported_under_a_completed_spec_is_refused_naming_the_reopen(
     claims = completed_spec(tmp_path)
     doc = {"spec": {"id": "S"}, "plans": [{"id": "P3", "title": "P3"}]}
 
-    with pytest.raises(ValueError, match="S is COMPLETED; reopen S first, or file a new plan"):
+    with pytest.raises(ValueError, match="S is DONE; reopen S first, or file a new plan"):
         BulkImporter(claims.nodes).import_dict(doc)
     assert claims.nodes.get_node("P3") is None
 
@@ -120,7 +118,7 @@ def test_a_plan_imported_under_a_reopened_spec_lands_under_it(tmp_path: Path) ->
     assert parents(claims, "P3") == ["S"]
     assert (stored(claims, "S").status, stored(claims, "P1").status) == (
         Status.READY,
-        Status.COMPLETED,
+        Status.DONE,
     )
 
 
@@ -142,7 +140,7 @@ def test_a_plan_moves_to_a_reopened_spec_with_its_tasks_and_rolls_its_old_spec_u
     tmp_path: Path,
 ) -> None:
     claims = completed_spec(tmp_path)
-    add(claims, "P4", NodeKind.PLAN, parent="B", status=Status.COMPLETED)
+    add(claims, "P4", NodeKind.PLAN, parent="B", status=Status.DONE)
     claims.reopen("S", "ring 1 lands under the dossier")
 
     claims.ops.move_plan("P2", "S")
@@ -158,7 +156,7 @@ def test_a_plan_moves_to_a_reopened_spec_with_its_tasks_and_rolls_its_old_spec_u
 def test_a_plan_moved_under_a_completed_spec_is_refused(tmp_path: Path) -> None:
     claims = completed_spec(tmp_path)
 
-    with pytest.raises(OperationError, match="S is COMPLETED; reopen S first"):
+    with pytest.raises(OperationError, match="S is DONE; reopen S first"):
         claims.ops.move_plan("P2", "S")
     assert parents(claims, "P2") == ["B"]
 
@@ -169,7 +167,7 @@ def test_a_plan_moved_to_a_spec_landing_elsewhere_is_refused_and_nothing_moves(
     claims = completed_spec(tmp_path)
     add(claims, "R", NodeKind.SPEC)
     claims.nodes.save_node(
-        stored(claims, "R").model_copy(update={"frontmatter": {"land_on": "release"}})
+        stored(claims, "R").model_copy(update={"frontmatter": {"merge_on": "release"}})
     )
 
     with pytest.raises(OperationError, match="P2 lands on main and R on release"):

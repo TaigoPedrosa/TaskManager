@@ -22,13 +22,13 @@ from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, JobState, Merge, Outcome, Status
 from taskmanager.engine import git as gitops
 from taskmanager.engine.claims import Claims
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.operations import OperationError
 
 pytestmark = pytest.mark.usefixtures("unsynced")
 
 
-def waited(tmp_path: Path) -> tuple[Claims, Landing, Path]:
+def waited(tmp_path: Path) -> tuple[Claims, MergeJobs, Path]:
     """X, under plan P, was claimed and released; tm/P then moved on by y.py."""
     claims = make_estate(tmp_path)
     api = claims.root / "api"
@@ -42,8 +42,10 @@ def waited(tmp_path: Path) -> tuple[Claims, Landing, Path]:
     return claims, attach_landing(claims), Path(first.worktree)
 
 
-def synced(claims: Claims, landing: Landing) -> None:
-    job = landing.start_sync("X", [])
+def synced(claims: Claims, landing: MergeJobs) -> None:
+    own = claims.own_sync_unit("X")
+    assert own is not None
+    job = landing.start_sync("X", [own])
     assert landing.run(job) == JobState.SUCCEEDED
 
 
@@ -51,7 +53,7 @@ def test_a_reused_task_branch_lacking_its_base_head_is_synced_with_it(tmp_path: 
     claims, landing, _worktree = waited(tmp_path)
     api = claims.root / "api"
 
-    assert claims.own_sync_unit("X") == ("tm/P", "tm/X", "api")
+    assert claims.own_sync_unit("X") == ("tm/P", "tm/X", "api", True)
     synced(claims, landing)
 
     git(api, "merge-base", "--is-ancestor", "tm/P", "tm/X")
@@ -162,9 +164,9 @@ def test_a_task_landing_at_the_top_takes_in_its_fetched_target(tmp_path: Path) -
     push_main(api, "z.py", "moved\n")
     git(api, "update-ref", "refs/remotes/origin/main", fetched)
 
-    assert claims.own_sync_unit("T") == ("origin/main", "tm/T", "api")
+    assert claims.own_sync_unit("T") == ("origin/main", "tm/T", "api", True)
     landing = attach_landing(claims)
-    job = landing.start_sync("T", [])
+    job = landing.start_sync("T", [("origin/main", "tm/T", "api", True)])
     assert landing.run(job) == JobState.SUCCEEDED
     git(api, "merge-base", "--is-ancestor", "origin/main", "tm/T")
 
@@ -176,7 +178,7 @@ def test_a_merge_fix_takes_in_the_base_its_branch_lacks(tmp_path: Path) -> None:
     on_branch(api, "tm/T", "t.py", "own\n")
     push_main(api, "z.py", "moved\n")
 
-    assert claims.own_sync_unit("T") == ("origin/main", "tm/T", "api")
+    assert claims.own_sync_unit("T") == ("origin/main", "tm/T", "api", True)
 
 
 def test_a_fix_whose_branch_holds_nothing_past_its_base_is_cut_afresh_not_synced(

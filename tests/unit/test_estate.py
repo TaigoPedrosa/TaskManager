@@ -1,18 +1,15 @@
 """`build_estate` over a throwaway estate: its nodes, runs and decisions read from the hot and
 archive stores and the repository's git, and every step placed on one wave numbering."""
 
-import atexit
 import gc
 import logging
 import shutil
 import sqlite3
 import subprocess
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from lifecycle_estate import commit, gated, git, make_repo, push_main
+from support.closing import closed_with_test
 from support.durations import shared
 from support.proofs import checked
 from support.repos import template
@@ -71,7 +69,7 @@ from taskmanager.engine.decisions import DecisionAnswer, DecisionData, DecisionO
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
 from taskmanager.web import estate
 from taskmanager.web.app import create_app
-from taskmanager.web.archived import archive_stores
+from taskmanager.web.archived import archive_stores, close_stores
 from taskmanager.web.bodies import BodyRepos
 from taskmanager.web.estate import EstateError, build_estate
 
@@ -98,15 +96,25 @@ def unsynced() -> Generator[None]:
         patch.undo()
 
 
-@cache
-def stores() -> Path:
-    """The databases `init_all` writes and the archive's, built once per process."""
+_BUILT: dict[str, Path] = {}
+
+
+def stores(factory: pytest.TempPathFactory | None = None) -> Path:
+    """The databases `init_all` writes and the archive's, built once per process under the run's
+    base temp directory; the first call hands the factory."""
+    if "stores" not in _BUILT:
+        assert factory is not None, "fast_templates builds the stores first"
+        _BUILT["stores"] = _build_stores(factory)
+    return _BUILT["stores"]
+
+
+def _build_stores(factory: pytest.TempPathFactory) -> Path:
     with shared():
-        root = Path(tempfile.mkdtemp(prefix="tm-stores-"))
-        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        root = factory.mktemp("stores")
         tm_dir = root / ".taskmanager"
         tm_dir.mkdir()
-        DatabaseManager(tm_dir).init_all()
+        with DatabaseManager(tm_dir) as manager:
+            manager.init_all()
         _ensure_archive(root)
         # A connection left open would checkpoint into the template when it is collected.
         gc.collect()
@@ -122,11 +130,11 @@ def copy_stores(tm_dir: Path, *, archive: bool = False) -> None:
 
 
 @pytest.fixture(autouse=True, scope="module")
-def fast_templates() -> Generator[None]:
+def fast_templates(tmp_path_factory: pytest.TempPathFactory) -> Generator[None]:
     """Builds the estate and repository templates under the module's own cost, not the first
     test's, and runs the module without waiting on the disk."""
     with unsynced():
-        stores()
+        stores(tmp_path_factory)
         template()
         yield
 
@@ -147,7 +155,7 @@ def make_estate(
     (root / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(root, cfg)
+    return closed_with_test(Claims.open(root, cfg))
 
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -155,7 +163,7 @@ NOW = T0 + timedelta(days=30)
 
 NODE_FIELDS = {
     "id", "kind", "title", "status", "state", "blocked_by", "rev", "created", "archived", "parent", "children", "deps",
-    "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "land", "sched", "files",
+    "dependents", "review", "fix", "investigations", "resume_at", "repo", "target", "branch", "merge", "sched", "files",
     "findings_open", "verify_failing",
 }  # fmt: skip
 RUN_FIELDS = {
@@ -167,7 +175,7 @@ END_OF = {
     "implement": ("task complete", "complete", "IMPLEMENTED"),
     "fix": ("task complete", "complete", "FIXED"),
     "review": ("task review", "approve", "REVIEWED"),
-    "merge": ("job land", "landed", "COMPLETED"),
+    "merge": ("job merge", "merged", "DONE"),
 }
 
 
@@ -195,7 +203,7 @@ class Estate:
         *,
         parent: str | None = None,
         deps: tuple[str, ...] = (),
-        status: Status | DecisionStatus = Status.COMPLETED,
+        status: Status | DecisionStatus = Status.DONE,
         **fields: Any,
     ) -> None:
         defaults: dict[str, Any] = {
@@ -295,7 +303,11 @@ class Estate:
             DisplayView(builder, cache, 300),
             BodyRepos(self.claims.nodes, jobs, cache, 300, assets),
         )
-        return build_estate(hot, archive_stores(self.root, cache, 300, assets), now)
+        cold = archive_stores(self.root, cache, 300, assets)
+        try:
+            return build_estate(hot, cold, now)
+        finally:
+            close_stores(cold)
 
 
 def sched(doc: dict[str, Any], node_id: str) -> list[list[Any]]:
@@ -321,7 +333,7 @@ def test_nodes_come_from_both_stores_and_only_the_archive_marks_them_archived(
     e.node("OLD", NodeKind.SPEC)
     e.node("OLD-P", NodeKind.PLAN, parent="OLD")
     e.node("OLD-T", parent="OLD-P")
-    e.node("S", NodeKind.SPEC, status=Status.READY, frontmatter={"land_on": "release/9"})
+    e.node("S", NodeKind.SPEC, status=Status.READY, frontmatter={"merge_on": "release/9"})
     e.node("P", NodeKind.PLAN, parent="S", status=Status.READY)
     e.node("T", parent="P", status=Status.READY, deps=("OLD-T",), branch="feature/t", review=True)
     e.node("U", parent="P", status=Status.READY, deps=("T",))
@@ -634,16 +646,16 @@ def test_released_expired_superseded_and_failed_runs_stay_in_the_instance_they_r
     e.start("R", "implement")
     e.end("R", "task complete", "complete", "IMPLEMENTED")
     e.start("R", "merge")
-    e.end("R", "job land", "own_defect", "REVIEWED")
+    e.end("R", "job merge", "own_defect", "REVIEWED")
     e.start("R", "fix")
     e.end("R", "task complete", "complete", "FIXED")
     e.start("R", "merge")
-    e.end("R", "job land", "landed", "COMPLETED")
+    e.end("R", "job merge", "merged", "DONE")
 
     doc = e.build()
 
     assert [r["outcome"] for r in runs_of(doc, "R")] == [
-        "release", "expired", "superseded", "complete", "own_defect", "complete", "landed",
+        "release", "expired", "superseded", "complete", "own_defect", "complete", "merged",
     ]  # fmt: skip
     assert sched(doc, "R") == [[1, "implement", "done"], [2, "fix", "done"], [3, "merge", "done"]]
     assert [r["wave"] for r in runs_of(doc, "R")] == [1, 1, 1, 1, 3, 2, 3]
@@ -715,9 +727,9 @@ def test_a_containers_own_steps_follow_its_childrens_merges_and_land_after_them(
     # P's review ended before S's merge began, so S's merge runs past it; S still lands after
     # its child's merge, not the review after it.
     assert sched(doc, "S") == [[7, "merge", "done"], [8, "review", "done"]]
-    assert doc["nodes"]["P"]["land"] == 5
-    assert doc["nodes"]["S"]["land"] == 6
-    assert doc["nodes"]["C1"]["land"] is None
+    assert doc["nodes"]["P"]["merge"] == 5
+    assert doc["nodes"]["S"]["merge"] == 6
+    assert doc["nodes"]["C1"]["merge"] is None
     assert doc["meta"]["total"] == 9
 
 
@@ -864,7 +876,7 @@ def test_a_landing_handed_to_an_agent_runs_now_once(make: Callable[..., Estate])
     e.start("T", "merge")
     # A job an agent takes over holds a lease with no TTL.
     e.lease("T", NOW, ttl=None, status=Status.MERGING, action=Action.MERGE)
-    _waiting_job(e, "T", JobKind.LAND)
+    _waiting_job(e, "T", JobKind.MERGE)
 
     assert sched(e.build(), "T") == [[1, "merge", "running"]]
 
@@ -920,7 +932,7 @@ def test_simulated_wave_k_is_one_past_the_last_finished_wave_plus_k_minus_one(
     make: Callable[..., Estate],
 ) -> None:
     e = make(config(dispatch=DispatchConfig(slots=1)))
-    e.node("OLD", status=Status.COMPLETED)
+    e.node("OLD", status=Status.DONE)
     e.done("OLD", "implement", "merge")
     tasks = _ready_tasks(e, 2)
 
@@ -950,7 +962,7 @@ def test_a_wave_holds_as_many_steps_as_dispatch_slots(make: Callable[..., Estate
         [[3, "implement", "planned"], [4, "merge", "planned"]],
     ]
     assert sched(doc, "P") == [[5, "merge", "planned"]]
-    assert doc["nodes"]["P"]["land"] == 5
+    assert doc["nodes"]["P"]["merge"] == 5
 
 
 def test_no_wave_holds_more_steps_with_lease_holders_than_dispatch_slots(
@@ -978,7 +990,7 @@ def test_a_landing_parked_for_an_agent_fills_no_slot_of_wave_one(
     e.node("M", parent="P", status=Status.IMPLEMENTED)
     e.start("M", "merge")
     e.lease("M", NOW, ttl=None, status=Status.MERGING, action=Action.MERGE)
-    _waiting_job(e, "M", JobKind.LAND)
+    _waiting_job(e, "M", JobKind.MERGE)
 
     doc = e.build()
 
@@ -1114,6 +1126,13 @@ def test_a_step_held_by_an_open_decision_is_placed_past_the_last_simulated_wave(
 
 # -- files ------------------------------------------------------------------------------------
 
+# A whole-file exclusive key's scopes, as each row lists them.
+WHOLE = [["", "exclusive"]]
+
+
+def row(path: str, fresh: bool) -> list[Any]:
+    return [path, fresh, WHOLE]
+
 
 @pytest.mark.parametrize("push", [True, False])
 def test_before_its_code_is_on_its_target_a_file_is_new_when_the_target_tip_lacks_it(
@@ -1131,10 +1150,14 @@ def test_before_its_code_is_on_its_target_a_file_is_new_when_the_target_tip_lack
 
     doc = e.build()
 
-    assert doc["nodes"]["T"]["files"] == [["landed.txt", False], ["fresh.txt", True]]
+    assert doc["nodes"]["T"]["files"] == [
+        row("landed.txt", False),
+        row("fresh.txt", True),
+        row("T.absent", True),
+    ]
     assert doc["nodes"]["C"]["files"] == []
-    assert doc["nodes"]["C"]["land"] is None
-    assert doc["nodes"]["NO-REPO"]["files"] == [["a", False]]
+    assert doc["nodes"]["C"]["merge"] is None
+    assert doc["nodes"]["NO-REPO"]["files"] == [row("a", False), row("NO-REPO.absent", False)]
 
 
 def test_once_landed_a_file_is_new_when_the_nearest_squash_line_added_it(
@@ -1159,21 +1182,24 @@ def test_once_landed_a_file_is_new_when_the_nearest_squash_line_added_it(
     doc = e.build()
 
     assert doc["nodes"]["ON-P1"]["files"] == [
-        ["x.txt", True],
-        ["y.txt", False],
-        ["README.md", False],
+        row("x.txt", True),
+        row("y.txt", False),
+        row("README.md", False),
+        row("ON-P1.absent", False),
     ]
     # Its plan's line names another repository, so its spec's is the nearest for this one.
     assert doc["nodes"]["ON-P2"]["files"] == [
-        ["x.txt", False],
-        ["y.txt", True],
-        ["README.md", False],
+        row("x.txt", False),
+        row("y.txt", True),
+        row("README.md", False),
+        row("ON-P2.absent", False),
     ]
     # No squash line on its chain: nothing tells what its landing added.
     assert doc["nodes"]["ON-BARE"]["files"] == [
-        ["x.txt", False],
-        ["y.txt", False],
-        ["README.md", False],
+        row("x.txt", False),
+        row("y.txt", False),
+        row("README.md", False),
+        row("ON-BARE.absent", False),
     ]
 
 
@@ -1185,7 +1211,7 @@ def test_a_task_landed_on_its_plan_alone_reads_its_files_at_the_target_tip(
     e.node("P", NodeKind.PLAN, parent="S", status=Status.READY)
     e.node("T", parent="P", merge=Merge.PARENT, frontmatter={"declared_files": ["fresh.txt"]})
 
-    assert e.build()["nodes"]["T"]["files"] == [["fresh.txt", True]]
+    assert e.build()["nodes"]["T"]["files"] == [row("fresh.txt", True), row("T.absent", True)]
 
 
 def _counting(monkeypatch: pytest.MonkeyPatch, fail: bool = False) -> list[dict[str, Any]]:
@@ -1221,8 +1247,10 @@ def test_a_second_build_at_the_same_head_runs_no_git_command(
     assert ran == 2
     assert all(call["timeout"] == estate.GIT_TIMEOUT == 10 for call in calls)
     assert len(calls) == ran
-    assert first["nodes"]["ON"]["files"] == second["nodes"]["ON"]["files"] == [["x.txt", True]]
-    assert first["nodes"]["OFF"]["files"] == second["nodes"]["OFF"]["files"] == [["y.txt", True]]
+    assert first["nodes"]["ON"]["files"] == second["nodes"]["ON"]["files"]
+    assert first["nodes"]["ON"]["files"] == [row("x.txt", True), row("ON.absent", False)]
+    assert first["nodes"]["OFF"]["files"] == second["nodes"]["OFF"]["files"]
+    assert first["nodes"]["OFF"]["files"] == [row("y.txt", True), row("OFF.absent", True)]
 
 
 def test_a_failed_git_read_marks_the_files_changed_stops_that_build_and_is_tried_again_next_build(
@@ -1243,7 +1271,13 @@ def test_a_failed_git_read_marks_the_files_changed_stops_that_build_and_is_tried
         calls = _counting(monkeypatch)
         again = e.build()
 
-    assert files == [["a.txt", False], ["b.txt", False], ["c.txt", False]]
+    assert files == [
+        row("a.txt", False),
+        row("b.txt", False),
+        row("T.absent", False),
+        row("c.txt", False),
+        row("ON.absent", False),
+    ]
     assert ran == 1
     assert len(calls) >= 1
     assert again["nodes"]["T"]["files"][0][0] == "a.txt"
@@ -1257,10 +1291,10 @@ def test_a_node_declaring_no_files_reads_no_git(
     make: Callable[..., Estate], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = make()
-    e.node("T", status=Status.READY)
+    e.node("P", NodeKind.PLAN, status=Status.READY)
     calls = _counting(monkeypatch)
 
-    assert e.build()["nodes"]["T"]["files"] == []
+    assert e.build()["nodes"]["P"]["files"] == []
     assert calls == []
 
 
@@ -1275,7 +1309,7 @@ def test_a_tip_its_files_do_not_hold_is_read_by_git_on_every_build(
 
     files = [e.build()["nodes"]["T"]["files"] for _ in range(2)]
 
-    assert files == [[["README.md", False], ["new.txt", True]]] * 2
+    assert files == [[row("README.md", False), row("new.txt", True), row("T.absent", True)]] * 2
     assert len(calls) == 2
 
 
@@ -1307,7 +1341,7 @@ def test_a_repository_checked_out_as_a_worktree_is_read_from_its_common_director
     calls = _counting(monkeypatch)
     e.build()
 
-    assert first == second == [["README.md", False], ["n", True]]
+    assert first == second == [row("README.md", False), row("n", True), row("T.absent", True)]
     assert (ran, again) == (1, 1)
     # Its own HEAD moved, so what it read before is read again.
     assert len(calls) == 1
@@ -1324,7 +1358,11 @@ def test_a_ref_file_it_cannot_read_leaves_the_tip_to_git(
 
     monkeypatch.setattr(estate, "_ref_value", replaced)
 
-    assert e.build()["nodes"]["T"]["files"] == [["README.md", False], ["new.txt", True]]
+    assert e.build()["nodes"]["T"]["files"] == [
+        row("README.md", False),
+        row("new.txt", True),
+        row("T.absent", True),
+    ]
 
 
 # -- decisions --------------------------------------------------------------------------------
@@ -1403,7 +1441,7 @@ def test_decisions_come_from_both_stores_with_their_holds_and_spec(
         "withdrawn_reason": "",
         "attachments": [{"asset": "a.png", "caption": "shot"}],
         "holds": ["TX", "TX2"],
-        "landing": [],
+        "merge": [],
         "subject": "TY",
         "spec": "SY",
         "previous": None,

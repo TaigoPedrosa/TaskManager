@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 from lifecycle_estate import gated, make_repo
+from support.closing import closed_with_test
 
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ProjectConfig
@@ -20,4 +21,4 @@ def claims_on(
     cfg = config or gated(*repos)
     path = estate / ".taskmanager" / "config.yaml"
     path.write_text(yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True)))
-    return Claims.open(estate, cfg)
+    return closed_with_test(Claims.open(estate, cfg))

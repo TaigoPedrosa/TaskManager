@@ -9,12 +9,13 @@ from typing import Any
 
 import pytest
 import yaml
+from support.closing import closed_with_test
 from support.owned import owned_args
 from typer.testing import CliRunner, Result
 
 from integration.flow_estate import copied, quick_tm  # noqa: F401
 from taskmanager.cli.main import app
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 
 runner = CliRunner()
 NODE = "S1-T"
@@ -67,7 +68,7 @@ def build(root: Path) -> None:
 @pytest.fixture(name="root")
 def root_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # A merge claim spawns its own runner process; the test runs the job in this one.
-    monkeypatch.setattr(Landing, "_launch", lambda self, job: None)
+    monkeypatch.setattr(MergeJobs, "_launch", lambda self, job: None)
     return copied("flow-proof", build, tmp_path / "estate", prove=False)
 
 
@@ -110,9 +111,11 @@ def test_a_task_lands_only_after_its_row_was_seen_red_and_passes_at_the_tip(root
     before = git(root / "core", "rev-parse", step["base"])
     landing = start(root)[1]
     assert landing["action"] == "merge"
-    Landing.open(root).run(landing["job"])
+    lander = MergeJobs.open(root)
+    closed_with_test(lander.claims)
+    lander.run(landing["job"])
     doc = json.loads(ok(root, "task", "get", NODE, "--json").stdout)
-    assert doc["status"] == "COMPLETED"
+    assert doc["status"] == "DONE"
     assert (root / LOG).read_text().splitlines()[-1] == before
     assert git(root / "core", "rev-parse", step["base"]) != before
 

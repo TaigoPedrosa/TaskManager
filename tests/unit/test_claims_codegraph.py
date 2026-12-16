@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -11,15 +12,16 @@ from typing import Any, NamedTuple
 import pytest
 import yaml
 from click.testing import Result
-from lifecycle_estate import add, gated, git, make_repo, on_branch, push_main
+from lifecycle_estate import add, gated, make_repo, on_branch, push_main
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.commands.task_read import _lease_doc
 from taskmanager.cli.main import app as cli_app
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Lease, NodeSection
-from taskmanager.core.status import Action, Outcome, Status
+from taskmanager.core.status import Action, Merge, Outcome, Status
 from taskmanager.engine import verification as verification_module
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.claims import codegraph as codegraph_helpers
@@ -126,7 +128,7 @@ def make_estate(
     (estate / ".taskmanager" / "config.yaml").write_text(
         yaml.safe_dump(cfg.model_dump(mode="json", exclude_defaults=True))
     )
-    return Claims.open(estate, cfg)
+    return closed_with_test(Claims.open(estate, cfg))
 
 
 def indexed(checkout: Path, source: str = "checkout") -> Path:
@@ -160,7 +162,7 @@ def tree(tmp_path: Path) -> Tree:
 
 
 def lines_of(
-    tree: Tree, declared: tuple[str, ...] = (), held: dict[str, str] | None = None
+    tree: Tree, declared: tuple[str, ...] = (), held: dict[str, dict[str, str]] | None = None
 ) -> list[str]:
     return codegraph_lines(tree.checkout, tree.worktree, list(declared), held or {}, tree.lock)
 
@@ -202,13 +204,15 @@ def test_each_declared_symbol_whose_dependents_sit_in_a_held_file_names_that_fil
         },
     }
 
-    lines = lines_of(tree, ("src/a.py", "src/lone.py", "src/new.py"), {"src/b.py": "T2"})
+    lines = lines_of(
+        tree, ("src/a.py", "src/lone.py", "src/new.py"), {"src/b.py": {"T2": "src/b.py"}}
+    )
 
     assert lines == [
         f"ready {tree.worktree}",
-        "run reaches src/b.py held by T2",
-        "helper reaches src/b.py held by T2",
-        "Box.open reaches src/b.py held by T2",
+        "run reaches src/b.py held by T2 (src/b.py)",
+        "helper reaches src/b.py held by T2 (src/b.py)",
+        "Box.open reaches src/b.py held by T2 (src/b.py)",
     ]
     assert not [c for c in codegraph.calls if c.startswith("impact alone")]
 
@@ -219,7 +223,9 @@ def test_a_declared_file_no_other_indexed_file_depends_on_is_never_asked_about(
     indexed(tree.checkout)
     codegraph.answers = {"symbols": {"src/a.py": [["run", "function"]]}}
 
-    assert lines_of(tree, ("src/a.py",), {"src/b.py": "T2"}) == [f"ready {tree.worktree}"]
+    assert lines_of(tree, ("src/a.py",), {"src/b.py": {"T2": "src/b.py"}}) == [
+        f"ready {tree.worktree}"
+    ]
     assert not [c for c in codegraph.calls if c.startswith("impact")]
 
 
@@ -240,9 +246,9 @@ def test_a_listing_naming_only_some_dependents_sends_each_symbol_to_impact(
         "impact": {"run": ["src/b.py"]},
     }
 
-    lines = lines_of(tree, ("src/a.py",), {"src/b.py": "T2"})
+    lines = lines_of(tree, ("src/a.py",), {"src/b.py": {"T2": "src/b.py"}})
 
-    assert lines == [f"ready {tree.worktree}", "run reaches src/b.py held by T2"]
+    assert lines == [f"ready {tree.worktree}", "run reaches src/b.py held by T2 (src/b.py)"]
 
 
 def test_an_impact_answer_that_names_no_affected_files_adds_one_unavailable_line(
@@ -255,7 +261,7 @@ def test_an_impact_answer_that_names_no_affected_files_adds_one_unavailable_line
         "impact": {"run": {"symbol": "run"}},
     }
 
-    lines = lines_of(tree, ("src/a.py",), {"src/b.py": "T2"})
+    lines = lines_of(tree, ("src/a.py",), {"src/b.py": {"T2": "src/b.py"}})
 
     assert lines == [
         f"ready {tree.worktree}",
@@ -293,7 +299,9 @@ def test_a_symbol_codegraph_has_not_indexed_reaches_no_file(
         "users": {"src/a.py": ["src/b.py"]},
     }
 
-    assert lines_of(tree, ("src/a.py",), {"src/b.py": "T2"}) == [f"ready {tree.worktree}"]
+    assert lines_of(tree, ("src/a.py",), {"src/b.py": {"T2": "src/b.py"}}) == [
+        f"ready {tree.worktree}"
+    ]
     assert "impact run --depth 1 --json -p " + str(tree.worktree) in codegraph.calls
 
 
@@ -329,20 +337,20 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
 ) -> None:
     release, first_in_init, second_waiting = (threading.Event() for _ in range(3))
     codegraph.answers["init_gate"] = release
-    real_call, real_index = codegraph_helpers._codegraph, codegraph_helpers.codegraph_index
+    real_call, real_sleep = codegraph_helpers._codegraph, time.sleep
 
     def call(*args: str, **kwargs: Any) -> str:
         if args[0] == "init":
             first_in_init.set()
         return real_call(*args, **kwargs)
 
-    def index(repo: Path) -> Path:
+    def sleep(seconds: float) -> None:
         if threading.current_thread().name == "second":
             second_waiting.set()
-        return real_index(repo)
+        real_sleep(seconds)
 
     monkeypatch.setattr(codegraph_helpers, "_codegraph", call)
-    monkeypatch.setattr(codegraph_helpers, "codegraph_index", index)
+    monkeypatch.setattr(codegraph_helpers.time, "sleep", sleep)
     worktrees = {name: tmp_path / name for name in ("first", "second")}
     seen: dict[str, list[str]] = {}
 
@@ -354,7 +362,7 @@ def test_two_claims_racing_on_a_checkout_with_no_index_run_init_once_and_both_se
     threads[0].start()
     assert first_in_init.wait(30), "the first claim never reached init"
     threads[1].start()
-    assert second_waiting.wait(30), "the second claim never looked for the index"
+    assert second_waiting.wait(30), "the second claim never waited on the init lock"
     release.set()
     for thread in threads:
         thread.join(30)
@@ -475,8 +483,35 @@ def test_a_claim_hands_the_lines_of_its_worktree_with_the_files_other_leases_hol
 
     lines, worktree = claim(claims, "T1")
 
-    assert lines == [f"ready {worktree}", "run reaches src/b.py held by T2"]
+    assert lines == [f"ready {worktree}", "run reaches src/b.py held by T2 (src/b.py)"]
     assert f"node -f src/a.py --symbols-only -p {worktree}" in codegraph.calls
+
+
+def test_a_claim_asks_codegraph_once_per_file_its_scoped_keys_name_and_reads_held_scopes_by_file(
+    codegraph: FakeCodegraph, estate: Path
+) -> None:
+    claims = make_estate(estate, config=gated("api"))
+    indexed(claims.root / "api")
+    push_main(claims.root / "api", "src/b.py", "class Store:\n    pass\n")
+    push_main(
+        claims.root / "api", "src/a.py", "def run() -> None:\n    return None\n\n\nOther = 1\n"
+    )
+    add(claims, "T2", files=["src/b.py::Store"])
+    add(claims, "T1", files=["src/a.py::run", "src/a.py::Other"])
+    claim(claims, "T2")
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": ["src/b.py"]},
+        "impact": {"run": ["src/b.py"]},
+    }
+
+    lines, worktree = claim(claims, "T1")
+
+    assert lines == [f"ready {worktree}", "run reaches src/b.py held by T2 (src/b.py::Store)"]
+    assert [c for c in codegraph.calls if c.startswith("node") and c.endswith(str(worktree))] == [
+        f"node -f src/a.py --symbols-only -p {worktree}",
+        f"node -f T1.absent --symbols-only -p {worktree}",
+    ]
 
 
 def test_a_container_claim_reads_each_repositorys_declared_files_in_that_repositorys_worktree(
@@ -500,7 +535,7 @@ def test_a_container_claim_reads_each_repositorys_declared_files_in_that_reposit
         "A",
         parent="P",
         repo="api",
-        status=Status.COMPLETED,
+        status=Status.DONE,
         files=["src/a.py"],
         checks=False,
     )
@@ -509,10 +544,12 @@ def test_a_container_claim_reads_each_repositorys_declared_files_in_that_reposit
         "W",
         parent="P",
         repo="web",
-        status=Status.COMPLETED,
+        status=Status.DONE,
         files=["src/w.py"],
         checks=False,
     )
+    for repo in ("api", "web"):
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n")
 
     result = claims.start("P", "fixer", "s1")
 
@@ -671,12 +708,13 @@ def test_a_container_review_claim_prints_one_ready_line_per_repository(
     codegraph: FakeCodegraph, estate: Path
 ) -> None:
     claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
-    push_main(claims.root / "web", "web.txt", "web\n")
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
-    shas = [git(claims.root / repo, "rev-parse", "origin/main") for repo in ("api", "web")]
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
+    shas = [
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n") for repo in ("api", "web")
+    ]
 
     lines, _ = review_claim(claims, "P")
 
@@ -691,14 +729,14 @@ def lease_of(claims: Claims, node_id: str) -> dict[str, Any]:
     return json.loads(got.output)["lease"]
 
 
-def test_a_lease_names_the_squashes_a_container_review_reads(
+def test_a_container_reviews_lease_names_its_repositories_and_no_squash(
     codegraph: FakeCodegraph, estate: Path
 ) -> None:
     claims = make_estate(estate, repos=("api", "web"), config=gated("api", "web"))
     add(claims, "S", NodeKind.SPEC)
-    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.LANDED)
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "P", NodeKind.PLAN, parent="S", review=True, status=Status.IMPLEMENTED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
     claims.nodes.save_section(
         NodeSection(
             node_id="P",
@@ -712,8 +750,7 @@ def test_a_lease_names_the_squashes_a_container_review_reads(
     started = claims.start("P", "reviewer", "s1")
 
     lease = lease_of(claims, "P")
-    assert started.squashes == {"api": "aaaa111", "web": "bbbb222"}
-    assert lease["squashes"] == started.squashes
+    assert "squashes" not in lease
     assert lease["repos"] == started.repos == ["api", "web"]
 
 
@@ -730,9 +767,12 @@ def test_a_lease_names_the_agent_action_bases_remotes_and_worktrees_of_a_contain
         review=True,
         status=Status.REVIEWED,
         outcome=Outcome.REJECT,
+        review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
+    for repo in ("api", "web"):
+        on_branch(claims.root / repo, "tm/P", f"{repo}.txt", f"{repo}\n")
 
     started = claims.start("P", "fixer", "s1", worktree_dir=claims.root / ".wt")
 
@@ -761,9 +801,10 @@ def test_a_lease_lists_only_the_repositories_a_container_claim_cut(
         review=True,
         status=Status.REVIEWED,
         outcome=Outcome.MERGE_FAILED,
+        review_cycles=1,
     )
-    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.COMPLETED)
-    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.COMPLETED)
+    add(claims, "A", parent="P", repo="api", review=False, fix=False, status=Status.DONE)
+    add(claims, "W", parent="P", repo="web", review=False, fix=False, status=Status.DONE)
     on_branch(claims.root / "api", claims.branch_of("P"), "a.txt", "a\n")
 
     started = claims.start("P", "dev", "s1", worktree_dir=claims.root / ".wt")
@@ -779,3 +820,24 @@ def test_a_lease_without_an_action_prints_as_the_bare_lease() -> None:
     doc = _lease_doc("T-1", lease, None)
     assert doc["branch_name"] == "tm/T-1"
     assert "repos" not in doc
+
+
+def test_a_claim_names_no_holder_whose_edits_land_on_another_branch(
+    codegraph: FakeCodegraph, estate: Path
+) -> None:
+    claims = make_estate(estate, config=gated("api"))
+    indexed(claims.root / "api")
+    add(claims, "P1", NodeKind.PLAN)
+    add(claims, "P2", NodeKind.PLAN)
+    add(claims, "T2", parent="P2", merge=Merge.PARENT, files=["src/b.py"])
+    add(claims, "T1", parent="P1", merge=Merge.PARENT, files=["src/a.py"])
+    claim(claims, "T2")
+    codegraph.answers = {
+        "symbols": {"src/a.py": [["run", "function"]]},
+        "users": {"src/a.py": ["src/b.py"]},
+        "impact": {"run": ["src/b.py"]},
+    }
+
+    lines, worktree = claim(claims, "T1")
+
+    assert lines == [f"ready {worktree}"]

@@ -67,10 +67,14 @@ JSON = {"Content-Type": "application/json"}
 
 
 def ledger_commands(root: Path, target: str) -> list[str]:
-    with sqlite3.connect(DatabaseManager(root / ".taskmanager").ledger_db) as conn:
-        rows = conn.execute(
-            "SELECT command FROM ledger_events WHERE target_id = ? ORDER BY id", (target,)
-        ).fetchall()
+    with DatabaseManager(root / ".taskmanager") as manager:
+        conn = sqlite3.connect(manager.ledger_db)
+        try:
+            rows = conn.execute(
+                "SELECT command FROM ledger_events WHERE target_id = ? ORDER BY id", (target,)
+            ).fetchall()
+        finally:
+            conn.close()
     return [r[0] for r in rows]
 
 

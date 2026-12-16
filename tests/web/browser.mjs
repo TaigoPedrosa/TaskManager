@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { after } from 'node:test';
-import { accessSync, constants, existsSync, readFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, mkdtempSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -77,8 +77,14 @@ const KEYS = { Enter: [13, '\r'], Tab: [9], Escape: [27], ArrowDown: [40], Arrow
 
 const CHROME_FLAGS = (dir) => ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`,
   '--no-first-run', '--no-sandbox', '--disable-gpu', 'about:blank'];
-// Chrome blocks up to 25 s on a session bus that is absent or unreachable before it opens a page.
-const CHROME_ENV = { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:' };
+// Chrome makes a com.google.Chrome.* directory in TMPDIR per launch and removes it only on a clean exit, so TMPDIR lives inside the profile directory that is removed however Chrome ends.
+// The unix socket Chrome binds there is limited to 107 bytes of path, so the names stay short.
+const chromeEnv = (dir) => {
+  const tmp = path.join(dir, 't');
+  mkdirSync(tmp);
+  // Chrome blocks up to 25 s on a session bus that is absent or unreachable before it opens a page.
+  return { ...process.env, DBUS_SESSION_BUS_ADDRESS: 'disabled:', TMPDIR: tmp };
+};
 
 // A SIGKILLed or SIGTERMed test process runs no exit handler and its signal never reaches Chrome's own process group,
 // so a detached sentinel outlives it, ends the group, then removes the profile.
@@ -103,7 +109,7 @@ let shared = null;
 function sharedChrome(binary) {
   shared ??= (async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-'));
-    const child = spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV });
+    const child = spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: chromeEnv(dir) });
     const guard = sentinel(child.pid, dir);
     const stop = () => {
       try { process.kill(guard.pid, 'SIGKILL'); } catch {}
@@ -172,7 +178,7 @@ export async function openPage({ variant, html, path: route = '/#/now', width = 
   const body = html ?? pageWithData(variant);
   const server = await serve(body);
   const dir = own ? mkdtempSync(path.join(os.tmpdir(), 'tm-chrome-')) : null;
-  const child = own ? spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: CHROME_ENV }) : null;
+  const child = own ? spawn(binary, CHROME_FLAGS(dir), { stdio: 'ignore', detached: true, env: chromeEnv(dir) }) : null;
   const guard = own ? sentinel(child.pid, dir) : null;
   const exited = own ? new Promise((resolve) => child.once('exit', resolve)) : null;
   let ws;

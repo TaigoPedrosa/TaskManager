@@ -12,9 +12,10 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import VerificationType
+from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.models.verification import command_options
-from taskmanager.db.node_repo import declared_files_of
+from taskmanager.db.node_repo import node_keys
 from taskmanager.engine.verification import (
     VerificationEngine,
     content_regex,
@@ -192,7 +193,7 @@ def test_file_contains_without_a_repository_reads_the_working_tree(estate: Path)
 
 
 def test_a_file_contains_path_counts_as_declared() -> None:
-    assert declared_files_of(None, [containing("x", "api/notes.txt")]) == ["api/notes.txt"]
+    assert declared_paths(node_keys(None, [containing("x", "api/notes.txt")])) == ["api/notes.txt"]
 
 
 def parse(**fields: Any) -> NodeVerification:

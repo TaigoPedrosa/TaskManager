@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from integration.flow_estate import initialised, quick_tm  # noqa: F401
@@ -28,7 +29,7 @@ def tm(*args: str) -> None:
 
 
 def repo(root: Path) -> NodeRepository:
-    return create_container(root).get(NodeRepository)
+    return closed_with_test(create_container(root)).get(NodeRepository)
 
 
 def in_step(root: Path, node_id: str, claimed_from: Status) -> None:
@@ -51,7 +52,7 @@ def in_step(root: Path, node_id: str, claimed_from: Status) -> None:
 
 def seeded(root: Path) -> None:
     initialised(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S", order=3)
     first = ops.add_plan("first", spec, slug="P1", order=2)
     second = ops.add_plan("second", spec, slug="P2", order=5)
@@ -130,7 +131,7 @@ def test_restore_keeps_the_restoring_roots_worktree_dir_over_a_version_1_exports
     source.mkdir()
     target.mkdir()
     initialised(source)
-    create_container(source).get(Operations).add_spec("S", slug="S")
+    closed_with_test(create_container(source)).get(Operations).add_spec("S", slug="S")
     export = tmp_path / "e"
     tm("export", str(export), "-C", str(source))
     (export / "_format.json").write_text(
@@ -159,7 +160,7 @@ def test_restore_of_an_export_holding_only_machine_local_config_clears_the_targe
     source.mkdir()
     target.mkdir()
     initialised(source)
-    create_container(source).get(Operations).add_spec("S", slug="S")
+    closed_with_test(create_container(source)).get(Operations).add_spec("S", slug="S")
     tm("config", "set", "worktree_dir", str(source / "worktrees"), "-C", str(source))
     export = tmp_path / "e"
     tm("export", str(export), "-C", str(source))
@@ -177,12 +178,12 @@ def landed_and_rejected(root: Path) -> None:
     """Plan P landed on its target and its review rejected it: on its target at REVIEWED, which
     its status alone cannot tell."""
     initialised(root)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     plan = ops.add_plan("P", ops.add_spec("S", slug="S"), slug="P", review=True, fix=True)
     child = ops.add_task("C", plan, slug="C", merge="parent")
     node_repo = repo(root)
     for node_id, update in (
-        (child, {"status": Status.COMPLETED}),
+        (child, {"status": Status.DONE}),
         (plan, {"status": Status.REVIEWED, "outcome": Outcome.REJECT, "on_target": True}),
     ):
         node = node_repo.get_node(node_id)
@@ -241,7 +242,7 @@ def test_export_and_restore_carry_the_archive(tmp_path: Path) -> None:
     source.mkdir()
     fresh.mkdir()
     initialised(source)
-    ops = create_container(source).get(Operations)
+    ops = closed_with_test(create_container(source)).get(Operations)
     spec = ops.add_spec("Finished", slug="DONE")
     plan = ops.add_plan("p", spec, slug="P", review=False, fix=False)
     task = ops.add_task("t", plan, slug="T")

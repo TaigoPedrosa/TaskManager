@@ -1,6 +1,7 @@
 """`owed` names work a node leaves open; tm refuses to keep it as a section and points at
 registering it as its own node with `depends_on` on the node that owed it."""
 
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -69,10 +70,12 @@ def test_append_section_also_refuses_owed(
 
 
 @pytest.fixture
-def api(estate: Path) -> tuple[TestClient, NodeRepository]:
-    node_repo = NodeRepository(DatabaseManager(estate / ".taskmanager"))
-    node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task", status=Status.READY))
-    return TestClient(create_app(estate)), node_repo
+def api(estate: Path) -> Generator[tuple[TestClient, NodeRepository]]:
+    with DatabaseManager(estate / ".taskmanager") as db:
+        node_repo = NodeRepository(db)
+        node_repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="Task", status=Status.READY))
+        with TestClient(create_app(estate)) as client:
+            yield client, node_repo
 
 
 def test_put_section_owed_answers_400_and_writes_nothing(

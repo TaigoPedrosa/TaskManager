@@ -40,7 +40,7 @@ def task_release(
         str | None, typer.Option("--command", help="Exits 0 once --needs holds")
     ] = None,
     stage: Annotated[
-        ConditionStage, typer.Option("--stage", help="claim or landing")
+        ConditionStage, typer.Option("--stage", help="claim or merge")
     ] = ConditionStage.CLAIM,
     agent: Annotated[
         str | None,

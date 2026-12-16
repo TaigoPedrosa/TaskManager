@@ -27,8 +27,7 @@ EVERY_BLOCKER = Facts(
         (S.FIXING, Phase.DISPATCHED),
         (S.FIXED, Phase.DISPATCHED),
         (S.MERGING, Phase.DISPATCHED),
-        (S.LANDED, Phase.DISPATCHED),
-        (S.COMPLETED, Phase.COMPLETED),
+        (S.DONE, Phase.DONE),
         (S.FAILED, Phase.FAILED),
         (S.DEFERRED, Phase.DEFERRED),
         (S.ABANDONED, Phase.ABANDONED),
@@ -43,7 +42,7 @@ ROWS = [
     ("exit shows itself", Cycle(S.DEFERRED), EVERY_BLOCKER, D.DEFERRED),
     ("abandoned shows itself", Cycle(S.ABANDONED), Facts(), D.ABANDONED),
     ("superseded shows itself", Cycle(S.SUPERSEDED), Facts(), D.SUPERSEDED),
-    ("completed shows itself", Cycle(S.COMPLETED), EVERY_BLOCKER, D.COMPLETED),
+    ("completed shows itself", Cycle(S.DONE), EVERY_BLOCKER, D.DONE),
     ("failed shows itself", Cycle(S.FAILED), Facts(open_decision=True), D.FAILED),
     (
         "stopped landing waits for an agent",
@@ -120,10 +119,10 @@ ROWS = [
     ("ready", Cycle(S.READY), Facts(), D.READY),
     ("implemented with review", Cycle(S.IMPLEMENTED), Facts(), D.WAITING_REVIEW),
     (
-        "a reviewed container lands first",
+        "a reviewed container waits for its review before its merge",
         Cycle(S.IMPLEMENTED, container=True),
         Facts(),
-        D.WAITING_MERGE,
+        D.WAITING_REVIEW,
     ),
     (
         "implemented without review",
@@ -162,8 +161,6 @@ ROWS = [
         Facts(),
         D.WAITING_REVIEW,
     ),
-    ("landed with its review owed", Cycle(S.LANDED), Facts(), D.LANDED),
-    ("a blocker outranks landed", Cycle(S.LANDED), Facts(open_decision=True), D.AWAITING_DECISION),
 ]
 
 

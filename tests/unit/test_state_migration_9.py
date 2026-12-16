@@ -10,17 +10,15 @@ from taskmanager.cli.main import app
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import (
     Condition,
-    Job,
     NodeSection,
     NodeVerification,
     Note,
 )
-from taskmanager.core.status import JobKind, JobState
-from taskmanager.db import connection
+from taskmanager.db import state_registry
 from taskmanager.db.connection import DatabaseManager, StateSchemaTooOld
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import LEDGER_SCHEMA_SQL, STATE_MIGRATIONS
 from taskmanager.engine.archive import ARCHIVE_FILE, archived_repo
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "state_v1.sql"
@@ -81,9 +79,14 @@ def _seed(db: DatabaseManager) -> None:
         conn.commit()
     nodes.add_note(Note(node_id="T1", text="n"))
     jobs = JobRepository(db)
-    jobs.create(
-        Job(kind=JobKind.LAND, node_id="T2", repo="api", target="main", state=JobState.SUCCEEDED)
-    )
+    # Schema 8's jobs has none of the time and phase columns the repository's insert names.
+    with db.get_state_connection() as conn:
+        conn.execute(
+            "INSERT INTO jobs (id, kind, node_id, repo, target, state, heartbeat, result_json)"
+            " VALUES ('land-1', 'land', 'T2', 'api', 'main', 'succeeded', ?, '{}')",
+            (_LONG_AGO.isoformat(),),
+        )
+        conn.commit()
     assert jobs.acquire_branch("api", "main", "J")
     # Lapsed, since a live lease refuses the migration. Written as schema 8 stores it: the
     # repository's insert names the columns later schemas added.
@@ -125,7 +128,8 @@ def _write_schema_8(tm_dir: Path, *, archive: bool) -> None:
     if archive:
         _schema_8(tm_dir / ARCHIVE_FILE, LEDGER_SCHEMA_SQL)
     with pytest.MonkeyPatch.context() as at_8:
-        at_8.setattr(connection, "STATE_SCHEMA_VERSION", 8)
+        # As a tm at schema 8 opens it: as its own schema, with nothing to check.
+        at_8.setattr(DatabaseManager, "_migrate_state", lambda *_, **__: None)
         live = DatabaseManager(tm_dir)
         _seed(live)
         live.close()
@@ -139,7 +143,7 @@ def _write_schema_8(tm_dir: Path, *, archive: bool) -> None:
 
 
 def test_migration_9_adds_reservations_as_tm_init_creates_them_and_leaves_every_row_unchanged(
-    tmp_path: Path, estate: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, estate: Path
 ) -> None:
     _schema_8_estate(tmp_path)
     state_db = tmp_path / ".taskmanager" / "state.db"
@@ -147,19 +151,18 @@ def test_migration_9_adds_reservations_as_tm_init_creates_them_and_leaves_every_
     assert any(line.startswith('INSERT INTO "file_locks"') for line in before)
     assert _reservations_sql(state_db) is None
 
-    monkeypatch.setattr(connection, "STATE_SCHEMA_VERSION", 9)
-    db = DatabaseManager(tmp_path / ".taskmanager")
-    assert db.migrate_state() == 8
-    db.close()
+    conn = sqlite3.connect(state_db)
+    try:
+        migration_9 = STATE_MIGRATIONS[9]
+        assert isinstance(migration_9, str)
+        state_registry.run_script(conn, migration_9)
+        conn.commit()
+    finally:
+        conn.close()
 
     created = _reservations_sql(state_db)
     assert created is not None
     assert _dump(state_db) == sorted([*before, f"{created};"])
-    conn = sqlite3.connect(state_db)
-    try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
-    finally:
-        conn.close()
     assert created == _reservations_sql(estate / ".taskmanager" / "state.db")
 
 
@@ -176,14 +179,11 @@ def test_tm_db_migrate_brings_a_schema_8_archive_to_schema_9_so_it_still_reads(
     assert result.exit_code == 0, result.output
     backup = tmp_path / ".taskmanager" / "archive.db.schema8.bak"
     said = " ".join(result.output.split())
-    assert (
-        f"Migrated archive.db from schema 8 to {STATE_SCHEMA_VERSION}; the schema-8 copy is {backup}"
-        in said
-    )
+    assert f"Migrated archive.db from schema 8; the copy from before is {backup}" in said
     assert _dump(tmp_path / ".taskmanager" / "state.db.schema8.bak") == state_before
-    assert [n.id for n in archived_repo(tmp_path).list_nodes()] == ["OLD"]
+    archived = archived_repo(tmp_path)
+    with archived.db:
+        assert [n.id for n in archived.list_nodes()] == ["OLD"]
     again = runner.invoke(app, ["db", "migrate", "--path", str(tmp_path)])
     assert again.exit_code == 0, again.output
-    assert " ".join(again.output.split()) == (
-        f"state.db is current at schema {STATE_SCHEMA_VERSION}: nothing to migrate"
-    )
+    assert " ".join(again.output.split()) == "state.db holds every state step: nothing to migrate"

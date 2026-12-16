@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from claims_estate import archive_template, copy_estate, make_estate
 from lifecycle_estate import add, gated, stored
+from support.closing import closed_with_test
 from test_discovery import hold, waiting_job
 from typer.testing import CliRunner
 
@@ -60,6 +61,17 @@ def reservations(claims: Claims) -> dict[str, tuple[str, datetime]]:
 
 def ahead(seconds: int = 300) -> datetime:
     return datetime.now(tz=UTC) + timedelta(seconds=seconds)
+
+
+def test_a_reserve_limit_caps_the_width_below_the_free_slots(estate: Path) -> None:
+    claims = make_estate(estate)
+    add(claims, "T1", priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, slots=2, reserve="r1", reserve_limit=1)
+
+    assert chosen(data) == ["T1"]
+    assert sorted(reservations(claims)) == ["T1"]
 
 
 def test_a_reserving_discover_holds_each_chosen_id_for_its_session_600_seconds_ahead(
@@ -126,7 +138,7 @@ def test_a_discover_racing_one_that_has_selected_cannot_read_until_it_has_reserv
     first = make_estate(estate)
     add(first, "T1", priority=90)
     add(first, "T2", priority=80)
-    second = Claims.open(first.root, first.config)
+    second = closed_with_test(Claims.open(first.root, first.config))
     # Refused at once rather than after the busy timeout, so the race is decided in this thread.
     with second.runtime.db.get_state_connection() as conn:
         conn.execute("PRAGMA busy_timeout = 0")
@@ -205,8 +217,8 @@ def test_a_reservation_on_a_node_archived_since_still_fills_its_sessions_slot(
     archived_template: Path, tmp_path: Path
 ) -> None:
     claims = make_estate(copy_estate(archived_template, tmp_path))
-    add(claims, "S", NodeKind.SPEC, status=Status.COMPLETED)
-    add(claims, "S-T", parent="S", status=Status.COMPLETED)
+    add(claims, "S", NodeKind.SPEC, status=Status.DONE)
+    add(claims, "S-T", parent="S", status=Status.DONE)
     claims.runtime.reserve(["S-T"], "s1", "r1", ahead())
     archive_spec(claims.root, "S")
     add(claims, "T1", priority=90)
@@ -371,7 +383,7 @@ def test_tm_wave_discover_records_its_sweep_red_target_decision_and_condition_fl
             idx=0,
             needs=f"red-target: api main at {sha[:12]} fails the 1 test(s)",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
     mark = {
@@ -383,7 +395,7 @@ def test_tm_wave_discover_records_its_sweep_red_target_decision_and_condition_fl
     }
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id="TR",
             repo="api",
             target="main",
@@ -455,7 +467,7 @@ def test_a_claim_another_session_commits_after_candidates_keeps_its_node_out_of_
     claims = make_estate(estate)
     add(claims, "T1", priority=90)
     add(claims, "T2", priority=80)
-    other = Claims.open(claims.root, claims.config)
+    other = closed_with_test(Claims.open(claims.root, claims.config))
 
     def claim_t1() -> None:
         assert other.start("T1", "agent-2", "s2").action == Action.IMPLEMENT
@@ -488,7 +500,7 @@ def test_a_stopped_landing_whose_parked_lease_is_untouched_is_still_offered_for_
     claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "s2", Status.MERGING, Action.MERGE)
-    job = waiting_job(claims, "T1", JobKind.LAND)
+    job = waiting_job(claims, "T1", JobKind.MERGE)
 
     data = batch(claims)
 
@@ -501,7 +513,7 @@ def test_a_stopped_landing_another_session_takes_over_after_candidates_is_not_of
     claims = make_estate(estate, config=gated("api"))
     add(claims, "T1", status=Status.REVIEWED, outcome=Outcome.APPROVE)
     hold(claims, "T1", "s2", Status.MERGING, Action.MERGE)
-    waiting_job(claims, "T1", JobKind.LAND)
+    waiting_job(claims, "T1", JobKind.MERGE)
 
     def take_over() -> None:
         assert claims.runtime.take_over("T1", "agent-2", "s2", 3600, STRONG, "k2")

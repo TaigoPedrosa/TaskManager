@@ -7,6 +7,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
+from support.leases import take_lease
+from support.schemas import without_step
 from support.seeds import checkpoint
 from typer.testing import CliRunner
 
@@ -18,6 +21,7 @@ from taskmanager.core.models import (
     Condition,
     Finding,
     Job,
+    JobPhase,
     Lease,
     LedgerEvent,
     Node,
@@ -25,6 +29,7 @@ from taskmanager.core.models import (
     NodeSection,
     NodeVerification,
     Note,
+    PhasePart,
 )
 from taskmanager.core.status import DecisionStatus, JobKind, JobState, Severity, Status
 from taskmanager.db.connection import DatabaseManager
@@ -48,7 +53,7 @@ NOW = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
 class Estate:
     def __init__(self, root: Path) -> None:
         self.root = root
-        db = DatabaseManager(root / ".taskmanager")
+        db = closed_with_test(DatabaseManager(root / ".taskmanager"))
         db.init_all()
         self.nodes = NodeRepository(db)
         self.ledger = LedgerRepository(db)
@@ -67,7 +72,7 @@ class Estate:
                 )
             )
 
-    def spec(self, spec_id: str, status: Status = Status.COMPLETED) -> None:
+    def spec(self, spec_id: str, status: Status = Status.DONE) -> None:
         self.add(spec_id, NodeKind.SPEC, status=status)
         self.add(f"{spec_id}-plan", NodeKind.PLAN, parent=spec_id, status=status)
         self.add(f"{spec_id}-task", NodeKind.TASK, parent=f"{spec_id}-plan", status=status)
@@ -96,7 +101,8 @@ class Estate:
 @pytest.fixture(scope="session")
 def schema_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("schema")
-    DatabaseManager(root / ".taskmanager").init_all()
+    with DatabaseManager(root / ".taskmanager") as db:
+        db.init_all()
     gc.collect()
     checkpoint(root)
     for log in root.rglob("*.db-*"):
@@ -118,9 +124,9 @@ def test_archived_specs_completed_past_the_window_archives_and_within_it_does_no
     estate: Estate,
 ) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=4)
+    estate.moved("OLD", Status.DONE, days_ago=4)
     estate.spec("NEW")
-    estate.moved("NEW", Status.COMPLETED, days_ago=2)
+    estate.moved("NEW", Status.DONE, days_ago=2)
 
     archive = estate.archive()
 
@@ -132,7 +138,7 @@ def test_archived_specs_later_event_on_a_completed_spec_keeps_its_completion_tim
     estate: Estate,
 ) -> None:
     estate.spec("S")
-    estate.moved("S", Status.COMPLETED, days_ago=4)
+    estate.moved("S", Status.DONE, days_ago=4)
     estate.ledger.append(
         LedgerEvent(
             timestamp=NOW - timedelta(days=1),
@@ -148,14 +154,14 @@ def test_archived_specs_later_event_on_a_completed_spec_keeps_its_completion_tim
 
 def test_archived_specs_with_zero_hours_archives_nothing(estate: Estate) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    estate.moved("OLD", Status.DONE, days_ago=40)
 
     assert estate.archive(hours=0) == ArchiveSchedule([], None)
 
 
 def test_archived_specs_reopened_spec_leaves_the_archive(estate: Estate) -> None:
     estate.spec("S", status=Status.READY)
-    estate.moved("S", Status.COMPLETED, days_ago=5)
+    estate.moved("S", Status.DONE, days_ago=5)
     estate.moved("S", Status.READY, days_ago=1)
 
     archive = estate.archive()
@@ -166,9 +172,9 @@ def test_archived_specs_reopened_spec_leaves_the_archive(estate: Estate) -> None
 
 def test_archived_specs_completed_again_counts_from_the_last_completion(estate: Estate) -> None:
     estate.spec("S")
-    estate.moved("S", Status.COMPLETED, days_ago=5)
+    estate.moved("S", Status.DONE, days_ago=5)
     estate.moved("S", Status.READY, days_ago=4)
-    estate.moved("S", Status.COMPLETED, days_ago=1)
+    estate.moved("S", Status.DONE, days_ago=1)
 
     archive = estate.archive()
 
@@ -192,7 +198,7 @@ def test_archived_specs_completed_spec_with_no_ledger_completion_counts_from_its
 
 def test_archived_specs_ledger_completion_wins_over_a_later_update(estate: Estate) -> None:
     estate.spec("S")
-    estate.moved("S", Status.COMPLETED, days_ago=4)
+    estate.moved("S", Status.DONE, days_ago=4)
     estate.updated("S", days_ago=1)
 
     assert estate.archive().due == ["S"]
@@ -225,12 +231,10 @@ def tm(root: Path, *args: str):  # type: ignore[no-untyped-def]
 def rich_spec(estate: Estate, spec_id: str = "S") -> list[str]:
     """A completed spec holding one of every kind of record a subtree carries, and the ids of
     its nodes."""
-    estate.add(spec_id, NodeKind.SPEC, status=Status.COMPLETED)
-    estate.add(f"{spec_id}-P", NodeKind.PLAN, parent=spec_id, status=Status.COMPLETED)
+    estate.add(spec_id, NodeKind.SPEC, status=Status.DONE)
+    estate.add(f"{spec_id}-P", NodeKind.PLAN, parent=spec_id, status=Status.DONE)
     for task in ("T1", "T2"):
-        estate.add(
-            f"{spec_id}-{task}", NodeKind.TASK, parent=f"{spec_id}-P", status=Status.COMPLETED
-        )
+        estate.add(f"{spec_id}-{task}", NodeKind.TASK, parent=f"{spec_id}-P", status=Status.DONE)
     t1, t2 = f"{spec_id}-T1", f"{spec_id}-T2"
     estate.nodes.save_section(
         NodeSection(node_id=t1, section_key="brief", ordinal=1, header="## Brief", content="body")
@@ -252,7 +256,31 @@ def rich_spec(estate: Estate, spec_id: str = "S") -> list[str]:
         NodeRelation(source_id=t2, target_id=f"{spec_id}-D", relation_type=RelationType.DEPENDS_ON)
     )
     estate.jobs.create(
-        Job(kind=JobKind.LAND, node_id=t1, repo="r", target="main", state=JobState.SUCCEEDED)
+        Job(
+            kind=JobKind.MERGE,
+            node_id=t1,
+            repo="r",
+            target="main",
+            state=JobState.SUCCEEDED,
+            started_at=NOW - timedelta(hours=101),
+            ended_at=NOW - timedelta(hours=100),
+            phases=[
+                JobPhase(
+                    step="gate",
+                    started_at=NOW - timedelta(hours=101),
+                    ended_at=NOW - timedelta(hours=100),
+                    outcome="succeeded",
+                    parts=[
+                        PhasePart(
+                            name="gate_tip",
+                            started_at=NOW - timedelta(hours=101),
+                            seconds=12.5,
+                            ok=True,
+                        )
+                    ],
+                )
+            ],
+        )
     )
     ids = [spec_id, f"{spec_id}-P", t1, t2, f"{spec_id}-D"]
     for node_id in ids:
@@ -263,7 +291,7 @@ def rich_spec(estate: Estate, spec_id: str = "S") -> list[str]:
                     actor_id="tm",
                     command=command,
                     target_id=node_id,
-                    payload={"to": "COMPLETED"} if command == "two" else {},
+                    payload={"to": "DONE"} if command == "two" else {},
                 )
             )
     return ids
@@ -354,7 +382,8 @@ def blocked_by_unfinished_child(estate: Estate) -> str:
 
 def blocked_by_a_live_lease(estate: Estate) -> str:
     estate.spec("S")
-    estate.runtime.acquire_lease(
+    take_lease(
+        estate.runtime,
         Lease(task_id="S-task", agent_id="a", session_id="s", branch_name="tm/S-task", token="t"),
         [],
     )
@@ -364,7 +393,7 @@ def blocked_by_a_live_lease(estate: Estate) -> str:
 def blocked_by_a_running_job(estate: Estate) -> str:
     estate.spec("S")
     estate.jobs.create(
-        Job(kind=JobKind.LAND, node_id="S-task", repo="r", target="main", state=JobState.RUNNING)
+        Job(kind=JobKind.MERGE, node_id="S-task", repo="r", target="main", state=JobState.RUNNING)
     )
     return "S-task has a running job"
 
@@ -436,8 +465,8 @@ def test_archive_allows_a_hot_edge_onto_a_completed_node(estate: Estate) -> None
 
 def test_archive_due_honours_the_hours(estate: Estate) -> None:
     for spec_id, status, hours in (
-        ("OLD", Status.COMPLETED, 73),
-        ("NEW", Status.COMPLETED, 71),
+        ("OLD", Status.DONE, 73),
+        ("NEW", Status.DONE, 71),
         ("GONE", Status.ABANDONED, 80),
     ):
         estate.spec(spec_id, status=status)
@@ -453,19 +482,21 @@ def test_archive_due_honours_the_hours(estate: Estate) -> None:
 
 def test_archive_due_skips_a_spec_with_a_blocker_and_archives_the_rest(estate: Estate) -> None:
     estate.spec("HELD")
-    estate.moved("HELD", Status.COMPLETED, days_ago=5)
-    estate.runtime.acquire_lease(
-        Lease(task_id="HELD-task", agent_id="a", session_id="s", branch_name="b", token="t"), []
+    estate.moved("HELD", Status.DONE, days_ago=5)
+    take_lease(
+        estate.runtime,
+        Lease(task_id="HELD-task", agent_id="a", session_id="s", branch_name="b", token="t"),
+        [],
     )
     estate.spec("FREE")
-    estate.moved("FREE", Status.COMPLETED, days_ago=5)
+    estate.moved("FREE", Status.DONE, days_ago=5)
 
     assert archive_due(estate.root, NOW) == ["FREE"]
 
 
 def test_archive_due_with_zero_hours_archives_nothing(estate: Estate) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    estate.moved("OLD", Status.DONE, days_ago=40)
     assert tm(estate.root, "config", "set", "archive.automatically_after_hours", "0").exit_code == 0
 
     assert archive_due(estate.root, NOW) == []
@@ -493,7 +524,7 @@ def test_archiving_over_a_different_spec_with_the_same_id_is_refused(estate: Est
     assert tm(estate.root, "spec", "archive", "S").exit_code == 0
     estate.spec("S")
     estate.nodes.save_node(
-        Node(id="S", kind=NodeKind.SPEC, title="new", status=Status.COMPLETED, created_at=NOW)
+        Node(id="S", kind=NodeKind.SPEC, title="new", status=Status.DONE, created_at=NOW)
     )
 
     res = tm(estate.root, "spec", "archive", "S")
@@ -566,7 +597,7 @@ def test_next_archives_due_specs_first(estate: Estate) -> None:
                 actor_id="tm",
                 command="rollup",
                 target_id=spec_id,
-                payload={"from": "READY", "to": "COMPLETED"},
+                payload={"from": "READY", "to": "DONE"},
             )
         )
 
@@ -578,7 +609,7 @@ def test_next_archives_due_specs_first(estate: Estate) -> None:
 
 def test_sweep_archives_due_specs_first(estate: Estate) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=30)
+    estate.moved("OLD", Status.DONE, days_ago=30)
 
     assert tm(estate.root, "run", "sweep").exit_code == 0
 
@@ -591,9 +622,9 @@ def clashing_spec(estate: Estate, spec_id: str) -> None:
     assert tm(estate.root, "spec", "archive", spec_id).exit_code == 0
     estate.spec(spec_id)
     estate.nodes.save_node(
-        Node(id=spec_id, kind=NodeKind.SPEC, title="new", status=Status.COMPLETED, created_at=NOW)
+        Node(id=spec_id, kind=NodeKind.SPEC, title="new", status=Status.DONE, created_at=NOW)
     )
-    estate.moved(spec_id, Status.COMPLETED, days_ago=30)
+    estate.moved(spec_id, Status.DONE, days_ago=30)
 
 
 @pytest.mark.parametrize("command", [("next",), ("run", "sweep")])
@@ -602,7 +633,7 @@ def test_a_spec_that_cannot_be_archived_warns_once_and_never_stops_the_command(
 ) -> None:
     clashing_spec(estate, "BAD")
     estate.spec("GOOD")
-    estate.moved("GOOD", Status.COMPLETED, days_ago=30)
+    estate.moved("GOOD", Status.DONE, days_ago=30)
 
     res = tm(estate.root, *command)
 
@@ -618,7 +649,7 @@ def test_a_spec_that_cannot_be_archived_warns_once_and_never_stops_the_command(
 def test_archive_due_hands_each_failure_to_the_caller_and_carries_on(estate: Estate) -> None:
     clashing_spec(estate, "BAD")
     estate.spec("GOOD")
-    estate.moved("GOOD", Status.COMPLETED, days_ago=30)
+    estate.moved("GOOD", Status.DONE, days_ago=30)
     failed: list[tuple[str, str]] = []
 
     archived = archive_due(
@@ -709,6 +740,76 @@ def test_restore_merges_the_exported_archive_into_the_destination_archive(
     assert len([e for e in events(dest, "archive.db") if e[3] == "FROM"]) == 2
 
 
+def test_an_archive_from_before_the_job_times_restores_with_them_empty(
+    schema_template: Path, tmp_path: Path
+) -> None:
+    source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
+    for directory in (source, dest):
+        clone(schema_template, directory)
+    rich_spec(Estate(source))
+    assert tm(source, "spec", "archive", "S").exit_code == 0
+    assert tm(source, "export", str(export)).exit_code == 0
+    with closing(sqlite3.connect(export / "archive.db")) as conn:
+        for column in ("phases_json", "ended_at", "started_at"):
+            conn.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
+        for column in ("seconds", "started_at"):
+            conn.execute(f"ALTER TABLE verification_results DROP COLUMN {column}")
+        conn.commit()
+
+    assert tm(dest, "restore", str(export)).exit_code == 0
+    assert tm(dest, "spec", "unarchive", "S").exit_code == 0
+
+    (job,) = JobRepository(closed_with_test(DatabaseManager(dest / ".taskmanager"))).for_node(
+        "S-T1"
+    )
+    assert (job.started_at, job.ended_at, job.phases) == (None, None, [])
+
+
+def test_a_restored_land_job_reads_merge_with_its_phases_and_ledger_rows(
+    schema_template: Path, tmp_path: Path
+) -> None:
+    source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
+    for directory in (source, dest):
+        clone(schema_template, directory)
+    rich_spec(Estate(source))
+    assert tm(source, "spec", "archive", "S").exit_code == 0
+    assert tm(source, "export", str(export)).exit_code == 0
+    phases = [
+        {"step": "start", "started_at": "2026-12-01T10:00:00+00:00", "ended_at": None,
+         "outcome": "gate", "parts": []},
+        {"step": "push", "started_at": "2026-12-01T10:00:05+00:00", "ended_at": None,
+         "outcome": None, "parts": [{"name": "after_merge", "started_at": "2026-12-01T10:00:06+00:00"}]},
+    ]  # fmt: skip
+    with closing(sqlite3.connect(export / "archive.db")) as conn:
+        without_step(conn, "0005_merge_words")
+        conn.execute(
+            "UPDATE jobs SET kind = 'land', step = 'push', phases_json = ? WHERE node_id = 'S-T1'",
+            (json.dumps(phases),),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events (timestamp, actor_id, command, target_id, payload_json, "
+            "diff_json) VALUES ('2026-01-01 00:00:00', 'a', 'job land', 'S-T1', "
+            "'{\"event\": \"landed\"}', '{}')"
+        )
+        conn.commit()
+
+    assert tm(dest, "restore", str(export)).exit_code == 0
+
+    with closing(sqlite3.connect(dest / ".taskmanager" / "archive.db")) as conn:
+        kind, step, raw = conn.execute(
+            "SELECT kind, step, phases_json FROM jobs WHERE node_id = 'S-T1'"
+        ).fetchone()
+        (ledger,) = conn.execute(
+            "SELECT command, payload_json FROM ledger_events WHERE command LIKE 'job %'"
+        ).fetchall()
+    assert (kind, step) == ("merge", "merge")
+    assert [(p["step"], [q["name"] for q in p["parts"]]) for p in json.loads(raw)] == [
+        ("merge-ref", []),
+        ("merge", ["after_merge"]),
+    ]
+    assert (ledger[0], json.loads(ledger[1])) == ("job merge", {"event": "merged"})
+
+
 def test_restore_refuses_an_archived_node_that_names_a_different_node_of_another_spec(
     schema_template: Path,
     tmp_path: Path,
@@ -763,7 +864,7 @@ def test_an_unarchived_spec_is_not_due_until_a_full_window_has_passed_since(
     estate: Estate,
 ) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    estate.moved("OLD", Status.DONE, days_ago=40)
     assert tm(estate.root, "spec", "archive", "OLD").exit_code == 0
     assert tm(estate.root, "spec", "unarchive", "OLD").exit_code == 0
     unarchived = datetime.now(tz=UTC)
@@ -799,7 +900,7 @@ def test_a_later_ledger_row_that_is_not_an_unarchive_leaves_the_window_alone(
     estate: Estate,
 ) -> None:
     estate.spec("OLD")
-    estate.moved("OLD", Status.COMPLETED, days_ago=40)
+    estate.moved("OLD", Status.DONE, days_ago=40)
     estate.ledger.append(
         LedgerEvent(timestamp=NOW, actor_id="tm", command="task update", target_id="OLD")
     )

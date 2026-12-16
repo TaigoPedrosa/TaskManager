@@ -14,6 +14,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -23,6 +24,7 @@ from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.engine import git as gitops
 from taskmanager.engine.config import DEFAULT_BRANCH, VERIFY_TIMEOUT, ConfigStore
 from taskmanager.engine.doctor import CODEGRAPH_INSTALL, codegraph_index
+from taskmanager.engine.gates import TAIL_CHARS
 from taskmanager.engine.row_venv import prepare, row_env
 
 
@@ -35,7 +37,10 @@ class VerificationResult:
     message: str
     # Ran out of time, which says nothing about the code under test.
     timed_out: bool = False
+    # The row's own wall seconds and start, which only a row that ran holds: a row the budget
+    # never started has neither, and a cached pass has the earlier run's seconds and no start.
     seconds: float | None = None
+    started_at: datetime | None = None
     # The pass on this commit was recorded by an earlier run, which took `seconds`.
     cached: bool = False
     # The commit the row read, None when its ref resolves to none.
@@ -51,6 +56,31 @@ def result_line(r: VerificationResult) -> str:
     return f"{status} {r.verification_type} {r.target_path}{timing}: {r.message}"
 
 
+def _header(r: VerificationResult) -> str:
+    return result_line(replace(r, message="")).removesuffix(": ")
+
+
+def brief_line(r: VerificationResult) -> str:
+    """A passed row is its header alone; a failed row keeps its message, cut to its last
+    `TAIL_CHARS` characters from a line start when it is longer."""
+    if r.passed:
+        return _header(r)
+    if len(r.message) <= TAIL_CHARS:
+        return result_line(r)
+    tail = r.message[-TAIL_CHARS:]
+    if (cut := tail.find("\n")) != -1 and r.message[-TAIL_CHARS - 1] != "\n":
+        tail = tail[cut + 1 :]
+    return f"{_header(r)}: [output cut to its last {len(tail)} characters]\n{tail}"
+
+
+def brief_report(results: list[VerificationResult]) -> str:
+    return "\n".join(brief_line(r) for r in results)
+
+
+def full_report(results: list[VerificationResult]) -> str:
+    return "\n".join(result_line(r) for r in results)
+
+
 _ROW_START = re.compile(r"^(?:PASS|FAIL) \S+ ", re.MULTILINE)
 
 
@@ -63,7 +93,17 @@ def failed_rows(report: str) -> list[str]:
 
 
 class Clock(Protocol):
+    def now(self) -> datetime: ...
+
     def monotonic(self) -> float: ...
+
+
+class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(tz=UTC)
+
+    def monotonic(self) -> float:
+        return time.monotonic()
 
 
 # Seconds the pool waits for a row to end before it reads the clock again.
@@ -348,12 +388,12 @@ class VerificationEngine:
         self,
         target_root: Path,
         cache: CacheRepository | None = None,
-        clock: Clock = time,
+        clock: Clock | None = None,
     ) -> None:
         self.root = Path(target_root)
         # With none, every row runs.
         self.cache = cache
-        self.clock = clock
+        self.clock: Clock = clock or SystemClock()
 
     def verify_assertion(
         self,
@@ -724,8 +764,7 @@ class VerificationEngine:
             return result(False, short)
         return result(
             passed,
-            stdout.strip()
-            or stderr.strip()
+            "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
             or (
                 "Test command passed"
                 if passed
@@ -767,10 +806,11 @@ class VerificationEngine:
             repo, branch = repos.get(v.node_id), branches.get(v.node_id)
             at = refs.get(v.node_id, ref)
             if v.verification_type != VerificationType.TEST_COMMAND:
-                began = clock.monotonic()
+                row_start, began = clock.now(), clock.monotonic()
                 done = self.verify_assertion(v, repo, at, branch, timeout)
+                took = round(clock.monotonic() - began, 1)
                 sha = self._commit(repo, resolved(repo, branch, at))
-                results[i] = replace(done, seconds=clock.monotonic() - began, commit_sha=sha)
+                results[i] = replace(done, seconds=took, started_at=row_start, commit_sha=sha)
                 continue
             at = resolved(repo, branch, at)
             sha = self._commit(repo, at)
@@ -829,12 +869,12 @@ class VerificationEngine:
             _, v, at, sha = work[n]
             repo = repos.get(v.node_id)
             venv = (venvs or {}).get((repo, sha)) if sha is not None else None
-            began = clock.monotonic()
+            row_start, began = clock.now(), clock.monotonic()
             try:
                 row = self._run_test_command(
                     v, at, timeout, pool, repo, row_env(venv) if venv else None
                 )
-                seconds = clock.monotonic() - began
+                seconds = round(clock.monotonic() - began, 1)
             except Exception as exc:  # noqa: BLE001 -- re-raised on the caller's thread
                 with pool.cond:
                     failures.append(exc)
@@ -842,7 +882,7 @@ class VerificationEngine:
                     pool.cond.notify_all()
                 return
             with pool.cond:
-                done[n] = replace(row, seconds=seconds)
+                done[n] = replace(row, seconds=seconds, started_at=row_start)
                 pool.running -= 1
                 pool.cond.notify_all()
 

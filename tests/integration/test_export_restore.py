@@ -1,13 +1,15 @@
 """Export writes the lifecycle format with its marker; restore reads only that format."""
 
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
-from integration.flow_estate import initialised, quick_tm  # noqa: F401
+from integration.flow_estate import copied, initialised, quick_tm  # noqa: F401
 from taskmanager.cli.commands.restore import EXPORT_FORMATS_MERGE_MAIN
 from taskmanager.cli.common import EXPORT_FORMAT
 from taskmanager.cli.main import app
@@ -30,7 +32,7 @@ def seeded(root: Path) -> None:
     initialised(root)
     for repo in ("api", "web"):
         (root / repo / ".git").mkdir(parents=True)
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     spec = ops.add_spec("S", slug="S1", review=False, fix=False)
     plan = ops.add_plan("P", spec, slug="P1", review=True, fix=True, merge=Merge.SPEC)
     a = ops.add_task("a", plan, slug="a", merge=Merge.PARENT, requires=["figma"])
@@ -38,8 +40,8 @@ def seeded(root: Path) -> None:
     # plan too, or that dependency and b's own containment close a cycle.
     ops.add_task("b", plan, slug="b", merge=Merge.PARENT, depends_on=[a])
     ops.update_node(a, review=True)
-    ops.update_node(plan, land_order=["api", "web"])
-    ops.add_condition(a, "staging up", CHECK, ConditionStage.LANDING)
+    ops.update_node(plan, merge_order=["api", "web"])
+    ops.add_condition(a, "staging up", CHECK, ConditionStage.MERGE)
 
 
 def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
@@ -51,7 +53,7 @@ def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
     assert json.loads((out / "_format.json").read_text()) == EXPORT_FORMAT
     plan = json.loads((out / "S1-P1.json").read_text())["plans"][0]
     a, b = plan["tasks"]
-    assert (plan["status"], plan["review"], plan["fix"], plan["land_order"]) == (
+    assert (plan["status"], plan["review"], plan["fix"], plan["merge_order"]) == (
         "READY",
         True,
         True,
@@ -64,7 +66,7 @@ def test_export_writes_the_format_marker_flags_conditions_and_bare_dependencies(
         "parent",
         ["figma"],
     )
-    assert a["conditions"] == [{"needs": "staging up", "command": CHECK, "stage": "landing"}]
+    assert a["conditions"] == [{"needs": "staging up", "command": CHECK, "stage": "merge"}]
     assert b["depends_on"] == ["S1-P1-a"]
 
 
@@ -107,12 +109,12 @@ def test_tasks_a_spec_or_nothing_holds_export_and_restore_byte_identically(
     source = tmp_path / "source"
     source.mkdir()
     seeded(source)
-    importer = create_container(source).get(BulkImporter)
+    importer = closed_with_test(create_container(source)).get(BulkImporter)
     importer.import_dict(
         {"spec": {"id": "S2", "title": "T"}, "tasks": [{"id": "ST", "title": "t"}]}
     )
     importer.import_dict({"tasks": [{"id": "LONE", "title": "l", "depends_on": ["S1-P1-a"]}]})
-    ops = create_container(source).get(Operations)
+    ops = closed_with_test(create_container(source)).get(Operations)
     ops.set_dependencies("S1-P1-b", ["ST"], [])
 
     e1, e2 = tmp_path / "e1", tmp_path / "e2"
@@ -137,8 +139,8 @@ def merge_main_export(tmp_path: Path, marker: dict[str, object]) -> tuple[Path, 
     source = tmp_path / "source"
     source.mkdir()
     seeded(source)
-    create_container(source).get(Operations).add_decision("Q?", slug="D1")
-    importer = create_container(source).get(BulkImporter)
+    closed_with_test(create_container(source)).get(Operations).add_decision("Q?", slug="D1")
+    importer = closed_with_test(create_container(source)).get(BulkImporter)
     importer.import_dict({"tasks": [{"id": "LONE", "title": "l"}]})
     current = tmp_path / "current"
     assert runner.invoke(app, ["export", str(current), "-C", str(source)]).exit_code == 0
@@ -187,7 +189,9 @@ def test_restore_refuses_merge_main_in_a_current_export_and_writes_nothing(
     assert res.exit_code == 1
     # Rich wraps a long line at the terminal width.
     assert MERGE_REFUSAL in " ".join(res.output.split())
-    assert NodeRepository(DatabaseManager(fresh / ".taskmanager")).list_nodes() == []
+    assert (
+        NodeRepository(closed_with_test(DatabaseManager(fresh / ".taskmanager"))).list_nodes() == []
+    )
 
 
 def completed_spec_export(directory: Path, version: int, completed_at: str | None) -> None:
@@ -202,7 +206,7 @@ def completed_spec_export(directory: Path, version: int, completed_at: str | Non
 
 
 def archived_in(root: Path, now: datetime, hours: int = 72) -> frozenset[str]:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     nodes = NodeRepository(db)
     specs = nodes.list_nodes(kind=NodeKind.SPEC)
     return frozenset(archive_schedule(specs, LedgerRepository(db), now, hours).due)
@@ -243,3 +247,148 @@ def test_restore_of_an_export_without_completion_times_counts_from_the_restore(
     assert restored_at > datetime(2026, 1, 1, tzinfo=UTC)
     assert archived_in(fresh, restored_at + timedelta(hours=71)) == frozenset()
     assert archived_in(fresh, restored_at + timedelta(hours=73)) == {"OLD"}
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+    return done.stdout
+
+
+def tm(root: Path, *args: str) -> tuple[int, str]:
+    done = runner.invoke(app, [*args, "-C", str(root)])
+    return done.exit_code, " ".join(done.output.split())
+
+
+def repository(root: Path, *branches: str) -> None:
+    root.mkdir(exist_ok=True)
+    git(root, "init", "-b", "main")
+    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-m", "root")
+    assert tm(root, "init")[0] == 0
+    for branch in branches:
+        git(root, "branch", branch)
+
+
+def planned(root: Path, *plans: str) -> None:
+    spec = {"id": "S", "title": "S", "target_repo": "."}
+    docs = [
+        {
+            "id": plan,
+            "title": plan,
+            "target_repo": ".",
+            "tasks": [{"id": f"{plan}-1", "title": "t", "target_repo": "."}],
+        }
+        for plan in plans
+    ]
+    source = root / "import.json"
+    source.write_text(json.dumps({"spec": spec, "plans": docs}))
+    assert tm(root, "import", "-f", str(source))[0] == 0
+    source.unlink()
+
+
+def reset(root: Path, node: str, status: str) -> None:
+    code, output = tm(root, "task", "reset", node, "--to", status, "--note", "seed")
+    assert code == 0, output
+
+
+def source_estate(root: Path) -> None:
+    repository(root, "tm/S", "tm/S-A", "tm/S-B", "tm/S-A-1", "tm/S-B-1")
+    planned(root, "S-A", "S-B", "S-C")
+    reset(root, "S-A-1", "DONE")
+    reset(root, "S-B-1", "DONE")
+    reset(root, "S-B", "IMPLEMENTED")
+
+
+def target_estate(root: Path) -> None:
+    repository(root, "tm/S-A-1")
+
+
+def completed_spec_estate(root: Path) -> None:
+    repository(root, "tm/S", "tm/S-A", "tm/S-A-1")
+    planned(root, "S-A")
+    reset(root, "S-A-1", "DONE")
+    reset(root, "S", "DONE")
+
+
+def exported_source(tmp_path: Path) -> Path:
+    source = tmp_path / "source"
+    copied("restore-order-source", source_estate, source, base=False, prove=False)
+    exported = tmp_path / "e1"
+    assert tm(source, "export", str(exported))[0] == 0
+    return exported
+
+
+def status_of(root: Path, node: str) -> str:
+    code, output = tm(root, "task", "get", node, "--json")
+    assert code == 0, output
+    return str(json.loads(output)["status"])
+
+
+def test_restore_rebuilds_a_spec_whose_completed_plan_precedes_its_other_plans(
+    tmp_path: Path,
+) -> None:
+    e1 = exported_source(tmp_path)
+    target = tmp_path / "target"
+    copied("restore-order-target", target_estate, target, base=False, prove=False)
+    worktree = tmp_path / "worktree"
+    git(target, "worktree", "add", str(worktree), "tm/S-A-1")
+
+    code, output = tm(target, "restore", str(e1))
+
+    assert code == 0, output
+    assert {n: status_of(target, n) for n in ("S", "S-A", "S-B", "S-C")} == {
+        "S": "READY",
+        "S-A": "DONE",
+        "S-B": "IMPLEMENTED",
+        "S-C": "READY",
+    }
+    assert {n: status_of(target, n) for n in ("S-A-1", "S-B-1", "S-C-1")} == {
+        "S-A-1": "DONE",
+        "S-B-1": "DONE",
+        "S-C-1": "READY",
+    }
+    e2 = tmp_path / "e2"
+    assert tm(target, "export", str(e2))[0] == 0
+    assert sorted(f.name for f in e1.glob("*.json")) == sorted(f.name for f in e2.glob("*.json"))
+    for f in sorted(e1.glob("*.json")):
+        assert f.read_bytes() == (e2 / f.name).read_bytes(), f.name
+    code, output = tm(target, "audit", "list", "--json")
+    assert code == 0, output
+    assert "rollup" not in output
+    assert not worktree.exists()
+    assert "tm/S-A-1" in git(target, "branch", "--list", "tm/S-A-1")
+    code, output = tm(target, "task", "add", "late", "--plan", "S-A")
+    assert code == 1
+    assert "S-A is DONE; reopen S-A first, or file a new plan instead" in output
+
+
+def test_restore_refuses_a_plan_under_a_spec_the_root_held_completed_before_it(
+    tmp_path: Path,
+) -> None:
+    e1 = exported_source(tmp_path)
+    target = tmp_path / "target"
+    copied("restore-order-completed", completed_spec_estate, target, base=False, prove=False)
+
+    code, output = tm(target, "restore", str(e1))
+
+    assert code == 1
+    assert "S-B: S is DONE; reopen S first, or file a new plan instead" in output
+    assert tm(target, "task", "get", "S-B")[0] != 0
+
+
+def test_restore_refuses_an_export_file_that_is_not_a_mapping(tmp_path: Path) -> None:
+    export = tmp_path / "e"
+    export.mkdir()
+    (export / "_format.json").write_text(json.dumps(EXPORT_FORMAT))
+    (export / "X.json").write_text("[]")
+    fresh = initialised(tmp_path / "fresh")
+
+    code, output = tm(fresh, "restore", str(export))
+
+    assert code == 1
+    assert (
+        f"import refused, nothing written: {export / 'X.json'}: the document is not a mapping"
+        in output
+    )
+    assert (
+        NodeRepository(closed_with_test(DatabaseManager(fresh / ".taskmanager"))).list_nodes() == []
+    )

@@ -11,6 +11,7 @@ import pytest
 import yaml
 from lifecycle_estate import add, attach_landing, section
 from support.clock import FakeClock
+from support.closing import closed_with_test
 from support.repos import copy_repo, git
 from typer.testing import CliRunner
 
@@ -25,7 +26,7 @@ from taskmanager.engine import doctor, gates
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import ConfigError, ConfigStore, Gate, ProjectConfig, RepoConfig
 from taskmanager.engine.decisions import read_decision
-from taskmanager.engine.landing import Landing
+from taskmanager.engine.merge import MergeJobs
 from taskmanager.web.events import Row, event_view
 
 PATTERN = r"^((?:GATE|COVERAGE) \S+)$"
@@ -173,10 +174,10 @@ def open_estate(
     config = configured(gate, **repo)
     write_config(estate, config)
     push_base(api, base or BASE)
-    return Claims.open(estate, config)
+    return closed_with_test(Claims.open(estate, config))
 
 
-def claimed(claims: Claims, node_id: str, files: dict[str, str]) -> tuple[Landing, str]:
+def claimed(claims: Claims, node_id: str, files: dict[str, str]) -> tuple[MergeJobs, str]:
     """A reviewed task whose branch commits `files` over main, claimed to merge: its landing job
     is recorded, not run."""
     add(claims, node_id, status=Status.REVIEWED, outcome=Outcome.APPROVE, review_cycles=1)
@@ -366,7 +367,7 @@ def test_a_gate_naming_no_failure_holds_its_repository_and_stops_a_landing_reach
     refused = runner.invoke(
         app, ["task", "start", "T2", "--agent", "a", "--session", "s", "-C", str(estate)]
     )
-    landing = Landing(
+    landing = MergeJobs(
         estate, bare, claims, CacheRepository(claims.nodes.db), claims.jobs, detach=False
     )
     state = landing.run(job_id)
@@ -424,9 +425,11 @@ def doctored(estate: Path) -> Path:
         }
     )
     write_config(estate, config)
-    cache = CacheRepository(DatabaseManager(estate / ".taskmanager"))
     run = gates.GateRun(0, frozenset(), "", seconds=200.0, cases=tuple(_cases(3)))
-    cache.put_gate_run("api", "t1", gates.template_hash(main), "tip", run, [])
+    with DatabaseManager(estate / ".taskmanager") as manager:
+        CacheRepository(manager).put_gate_run(
+            "api", "t1", gates.template_hash(main), "tip", run, []
+        )
     return estate
 
 

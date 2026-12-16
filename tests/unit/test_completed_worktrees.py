@@ -1,4 +1,4 @@
-"""Every write that leaves a node COMPLETED removes the worktree its branch is checked out in."""
+"""Every write that leaves a node DONE removes the worktree its branch is checked out in."""
 
 import logging
 from collections.abc import Callable
@@ -36,7 +36,7 @@ def reaper_runs_inline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gitops, "spawn_reaper", inline)
 
 
-# The node that reaches COMPLETED, its worktree, and the write that completes it.
+# The node that reaches DONE, its worktree, and the write that completes it.
 Completion = tuple[str, Path, Callable[[], object]]
 
 
@@ -67,7 +67,7 @@ def checked_out(claims: Claims, node_id: str) -> Path:
 
 
 def import_completed(claims: Claims, node_id: str, repo: str = "api") -> None:
-    task = {"id": node_id, "title": node_id, "status": "COMPLETED", "target_repo": repo}
+    task = {"id": node_id, "title": node_id, "status": "DONE", "target_repo": repo}
     BulkImporter(claims.nodes, claims.ops).import_dict(
         {"tasks": [{**task, "review": False, "fix": False}]}
     )
@@ -105,7 +105,7 @@ def superseding(claims: Claims) -> Completion:
 
 def answering(claims: Claims) -> Completion:
     add(claims, "P1", NodeKind.PLAN)
-    add(claims, "T0", parent="P1", status=Status.COMPLETED)
+    add(claims, "T0", parent="P1", status=Status.DONE)
     add(claims, "T1", parent="P1")
     decision = claims.ops.add_decision(
         "Is T1 still needed?", options=["a|Abandon it|T0 covers it|abandon"], blocks=["T1"]
@@ -120,7 +120,7 @@ def rolling_up(claims: Claims) -> Completion:
     api = claims.root / "api"
     on_branch(api, "tm/T1", "feature.py", "x = 1\n")
     git(api, "push", "-q", "origin", "tm/T1:main")
-    return "P1", worktree, lambda: claims.reset("T1", Status.COMPLETED, "landed by hand")
+    return "P1", worktree, lambda: claims.reset("T1", Status.DONE, "landed by hand")
 
 
 PATHS = [landing, importing, superseding, answering, rolling_up]
@@ -136,7 +136,7 @@ def test_completing_a_node_removes_its_worktree_and_keeps_its_branch(
 
     complete()
 
-    assert stored(claims, node_id).status == Status.COMPLETED
+    assert stored(claims, node_id).status == Status.DONE
     assert not worktree.exists()
     assert str(worktree) not in git(claims.root / "api", "worktree", "list")
     assert git(claims.root / "api", "branch", "--list", f"tm/{node_id}")
@@ -159,8 +159,8 @@ def test_completing_a_node_keeps_a_worktree_holding_uncommitted_work_and_removes
     import_completed(claims, "T2")
 
     assert (stored(claims, "T1").status, stored(claims, "T2").status) == (
-        Status.COMPLETED,
-        Status.COMPLETED,
+        Status.DONE,
+        Status.DONE,
     )
     assert (dirty / "notes.txt").read_text() == "keep me\n"
     assert not seeded.exists()
@@ -172,7 +172,7 @@ def test_completing_a_container_removes_its_worktree_folder(tmp_path: Path) -> N
 
     complete()
 
-    assert stored(claims, node_id).status == Status.COMPLETED
+    assert stored(claims, node_id).status == Status.DONE
     assert not worktree.parent.exists()
 
 
@@ -190,7 +190,7 @@ def test_completing_a_node_whose_worktree_git_cannot_fully_delete_leaves_no_unre
 
     import_completed(claims, "T1")
 
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
     assert not worktree.exists()
     assert not [p for p in worktree.parent.iterdir() if "trash" in p.name]
     assert str(worktree) not in git(claims.root / "api", "worktree", "list")
@@ -202,7 +202,7 @@ def test_a_refused_write_to_completed_keeps_the_worktree(tmp_path: Path) -> None
     worktree = checked_out(claims, "T1")
     cycle = {
         "tasks": [
-            {"id": "T1", "title": "T1", "status": "COMPLETED", "target_repo": "api"},
+            {"id": "T1", "title": "T1", "status": "DONE", "target_repo": "api"},
             {"id": "T2", "title": "T2", "target_repo": "api", "depends_on": ["T3"]},
             {"id": "T3", "title": "T3", "target_repo": "api", "depends_on": ["T2"]},
         ]
@@ -225,5 +225,5 @@ def test_completing_a_node_whose_repository_is_not_cloned_logs_nothing(
     with caplog.at_level(logging.WARNING):
         import_completed(claims, "T1", repo="web")
 
-    assert stored(claims, "T1").status == Status.COMPLETED
+    assert stored(claims, "T1").status == Status.DONE
     assert caplog.records == []

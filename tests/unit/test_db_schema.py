@@ -2,8 +2,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
 
-from taskmanager.core.status import EXITS, IN_STEP, SET_ASIDE, STABLE, DisplayStatus, Status
 from taskmanager.db.connection import DB_BUSY_TIMEOUT, DatabaseManager
 
 
@@ -40,7 +40,7 @@ def test_wal_mode_and_pragmas(memory_estate: DatabaseManager) -> None:
 
 
 def test_vec_nodes_virtual_table(tmp_path: Path) -> None:
-    db_mgr = DatabaseManager(tmp_path)
+    db_mgr = closed_with_test(DatabaseManager(tmp_path))
     dimensions = 4
     db_mgr.init_all(vector_dimensions=dimensions)
 
@@ -144,10 +144,10 @@ def test_foreign_key_cascade_deletion(memory_estate: DatabaseManager) -> None:
         )
         conn.execute(
             """
-            INSERT INTO file_locks (file_path, task_id, lock_type)
-            VALUES (?, ?, ?)
+            INSERT INTO file_locks (domain, file_path, task_id, lock_type)
+            VALUES (?, ?, ?, ?)
             """,
-            ("src/auth.py", "TASK-01", "write"),
+            ("AUTH", "src/auth.py", "TASK-01", "exclusive"),
         )
         conn.commit()
 
@@ -176,32 +176,6 @@ def test_foreign_key_violation_raises(memory_estate: DatabaseManager) -> None:
                 """,
             ("NONEXISTENT", "details", 1, "Details", "Section content"),
         )
-
-
-def test_landed_is_stable_and_neither_an_exit_in_step_nor_set_aside() -> None:
-    assert Status.LANDED in STABLE
-    assert Status.LANDED not in EXITS
-    assert Status.LANDED not in IN_STEP
-    assert Status.LANDED not in SET_ASIDE
-    assert DisplayStatus.LANDED == "LANDED"
-
-
-def test_fresh_estate_accepts_a_landed_node_and_a_review_claimed_from_it(
-    memory_estate: DatabaseManager,
-) -> None:
-    db_mgr = memory_estate
-
-    with db_mgr.get_state_connection() as conn:
-        conn.execute(
-            "INSERT INTO nodes (id, kind, title, status) VALUES ('T1', 'task', 'T', 'LANDED')"
-        )
-        conn.execute(
-            "INSERT INTO nodes (id, kind, title, status, claimed_from) "
-            "VALUES ('T2', 'task', 'T', 'REVIEWING', 'LANDED')"
-        )
-        conn.commit()
-        rows = conn.execute("SELECT id, status, claimed_from FROM nodes ORDER BY id").fetchall()
-    assert rows == [("T1", "LANDED", None), ("T2", "REVIEWING", "LANDED")]
 
 
 def test_fresh_estate_defaults_merge_to_spec_and_refuses_main(

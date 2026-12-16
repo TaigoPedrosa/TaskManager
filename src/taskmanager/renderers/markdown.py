@@ -1,10 +1,13 @@
 import json
+from datetime import UTC, datetime
 from typing import Any
 
+from taskmanager.core.durations import duration
 from taskmanager.core.enums import NodeKind, RelationType, RenderView
-from taskmanager.core.models import Node
+from taskmanager.core.models import Job, Node
 from taskmanager.core.models.verification import VerificationRecord
-from taskmanager.core.status import DecisionStatus, FindingState, Status
+from taskmanager.core.status import DecisionStatus, FindingState, JobKind, Status
+from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.decisions.model import answered_decisions_of
@@ -21,12 +24,14 @@ def _last_result(record: VerificationRecord | None) -> str:
     outcome = "timed out" if record.timed_out else "passed" if record.passed else "failed"
     sha = record.commit_sha[:7] if record.commit_sha else "no commit"
     where = "own branch" if record.on_own_branch else "base"
-    return f"{outcome} at {sha}, {where}, by {record.ran_by}"
+    took = "" if record.seconds is None else f", {record.seconds:.1f} s"
+    return f"{outcome} at {sha}, {where}{took}, by {record.ran_by}"
 
 
 class MarkdownRenderer:
-    def __init__(self, node_repo: NodeRepository) -> None:
+    def __init__(self, node_repo: NodeRepository, job_repo: JobRepository) -> None:
         self.node_repo = node_repo
+        self.job_repo = job_repo
 
     def render(self, node_id: str, view: RenderView | str = RenderView.FULL) -> str:
         node = self.node_repo.get_node(node_id)
@@ -149,6 +154,7 @@ class MarkdownRenderer:
                 else:
                     out.append(sec.content)
             out.extend(self._report(node_id))
+            out.extend(self._landings(node_id))
             return "\n\n".join(out) + "\n"
 
         raise ValueError(f"Unknown view '{view}'. Supported views: summary, subagent, full")
@@ -178,10 +184,32 @@ class MarkdownRenderer:
             out.append("\n".join(["### Notes", *(f"- {n.text}" for n in notes)]))
         return out
 
+    def _landings(self, node_id: str) -> list[str]:
+        now = datetime.now(tz=UTC)
+        lines = [self._landing_line(j, now) for j in self.job_repo.for_node(node_id)]
+        lines = [line for line in lines if line]
+        return ["\n".join(["### Landings", *lines])] if lines else []
+
+    @staticmethod
+    def _landing_line(job: Job, now: datetime) -> str:
+        if job.kind != JobKind.MERGE:
+            return ""
+        started = job.started_at.isoformat() if job.started_at else "—"
+        times = (
+            ("active", job.active_seconds(now)),
+            ("gate", job.gate_seconds()),
+            ("lock", job.lock_seconds()),
+            ("parked", job.parked_seconds(now)),
+        )
+        spent = ", ".join(f"{name} {duration(seconds) or '—'}" for name, seconds in times)
+        return (
+            f"- `{job.id}` {job.repo} → {job.target}, {job.state.value}, started {started}, {spent}"
+        )
+
     def _decisions(self, node_id: str) -> list[str]:
         lines: list[str] = []
         for d in answered_decisions_of(self.node_repo, node_id):
-            where = " (landing)" if d["stage"] == "landing" else ""
+            where = " (merge)" if d["stage"] == "merge" else ""
             lines.append(f"- `{d['id']}`{where}: {d['question']}")
             lines.append(f"  Chosen `{d['option'] or 'custom'}`: {d['label']}")
             lines.extend(f"  > {row}" if row else "  >" for row in d["note"].splitlines())
@@ -193,7 +221,7 @@ class MarkdownRenderer:
             for dep in self.node_repo.landing_dependencies(node_id)
             if (d := self.node_repo.get_node(dep)) is not None
         ]
-        return ["\n".join(["### Landing held by", *lines])] if lines else []
+        return ["\n".join(["### Merge held by", *lines])] if lines else []
 
     def _superseded(self, node: Node) -> list[str]:
         # Ahead of every section, so a superseded node's old deferral reads as history.
@@ -205,7 +233,7 @@ class MarkdownRenderer:
     def _children_with_open_findings(self, node: Any) -> list[str]:
         # Read from each child's findings on every render, never copied into a section. A child
         # with fix off completes with them open, and its parent's review is where they are fixed;
-        # one still short of COMPLETED has its own fix round coming.
+        # one still short of DONE has its own fix round coming.
         lines: list[str] = []
         for child_id in self.node_repo.get_children(node.id):
             child = self.node_repo.get_node(child_id)
@@ -214,7 +242,7 @@ class MarkdownRenderer:
                 for f in self.node_repo.get_findings(child_id)
                 if f.state == FindingState.OPEN
             ]
-            if child is not None and child.status == Status.COMPLETED and open_:
+            if child is not None and child.status == Status.DONE and open_:
                 numbers = ", ".join(f"#{n}" for n in open_)
                 lines.append(
                     f"- `{child.id}` ({child.title}): {numbers} in `tm finding list {child.id} --open`"
@@ -238,7 +266,7 @@ class MarkdownRenderer:
             parts.append("## Custom answers\n\nNot allowed; pick one of the options above.")
         landing = set(self.node_repo.landing_blocked(node.id))
         held = [
-            f"- `{n}`: its landing" if n in landing else f"- `{n}`"
+            f"- `{n}`: its merge" if n in landing else f"- `{n}`"
             for n in self.node_repo.get_blocked_by(node.id)
         ]
         if held:

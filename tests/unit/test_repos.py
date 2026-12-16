@@ -5,6 +5,8 @@ import threading
 from datetime import datetime
 
 from support.clock import FakeClock
+from support.closing import closed_with_test
+from support.leases import take_lease
 from test_estate import fast_templates  # noqa: F401
 
 from taskmanager.core.enums import (
@@ -116,10 +118,10 @@ def test_node_repo_list_nodes(memory_estate: DatabaseManager) -> None:
     db = memory_estate
     repo = NodeRepository(db)
 
-    repo.save_node(Node(id="AUTH-S01", kind=NodeKind.SPEC, title="Spec", status=Status.COMPLETED))
+    repo.save_node(Node(id="AUTH-S01", kind=NodeKind.SPEC, title="Spec", status=Status.DONE))
     repo.save_node(Node(id="AUTH-P01", kind=NodeKind.PLAN, title="Plan", status=Status.READY))
     repo.save_node(Node(id="AUTH-T01", kind=NodeKind.TASK, title="Task 1", status=Status.READY))
-    repo.save_node(Node(id="AUTH-T02", kind=NodeKind.TASK, title="Task 2", status=Status.COMPLETED))
+    repo.save_node(Node(id="AUTH-T02", kind=NodeKind.TASK, title="Task 2", status=Status.DONE))
 
     all_nodes = repo.list_nodes()
     assert len(all_nodes) == 4
@@ -128,11 +130,11 @@ def test_node_repo_list_nodes(memory_estate: DatabaseManager) -> None:
     assert len(tasks) == 2
     assert {n.id for n in tasks} == {"AUTH-T01", "AUTH-T02"}
 
-    completed = repo.list_nodes(status=Status.COMPLETED)
+    completed = repo.list_nodes(status=Status.DONE)
     assert len(completed) == 2
     assert {n.id for n in completed} == {"AUTH-S01", "AUTH-T02"}
 
-    completed_tasks = repo.list_nodes(kind=NodeKind.TASK, status=Status.COMPLETED)
+    completed_tasks = repo.list_nodes(kind=NodeKind.TASK, status=Status.DONE)
     assert len(completed_tasks) == 1
     assert completed_tasks[0].id == "AUTH-T02"
 
@@ -360,9 +362,11 @@ def test_runtime_repo_leases_and_locks(memory_estate: DatabaseManager) -> None:
         branch_name="tm/AUTH-T01",
         ttl_seconds=300,
     )
-    lock1 = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
-    lock2 = FileLock(file_path="src/auth/utils.py", task_id="AUTH-T01", lock_type=LockType.READ)
-    repo.acquire_lease(lease, [lock1, lock2])
+    lock1 = FileLock(domain="AUTH", file_path="src/auth/jwt.py", task_id="AUTH-T01")
+    lock2 = FileLock(
+        domain="AUTH", file_path="src/auth/utils.py", task_id="AUTH-T01", lock_type=LockType.SHARED
+    )
+    take_lease(repo, lease, [lock1, lock2])
 
     loaded = repo.get_lease("AUTH-T01")
     assert loaded is not None
@@ -374,21 +378,17 @@ def test_runtime_repo_leases_and_locks(memory_estate: DatabaseManager) -> None:
     assert loaded.branch_name == "tm/AUTH-T01"
     assert loaded.ttl_seconds == 300
 
-    assert repo.is_file_locked("src/auth/jwt.py")
-    assert repo.is_file_locked("src/auth/utils.py")
-    assert not repo.is_file_locked("src/auth/other.py")
-
-    conflicts = repo.get_conflicting_tasks(["src/auth/jwt.py", "src/auth/other.py"])
-    assert "src/auth/jwt.py" in conflicts
-    assert conflicts["src/auth/jwt.py"] == "Task: AUTH-T01, Agent: agent-1"
-    assert "src/auth/other.py" not in conflicts
+    assert [(k.file_path, k.lock_type) for k in repo.list_locks()] == [
+        ("src/auth/jwt.py", LockType.EXCLUSIVE),
+        ("src/auth/utils.py", LockType.SHARED),
+    ]
 
     assert repo.heartbeat("AUTH-T01") is True
     assert repo.heartbeat("NONEXISTENT") is False
 
     repo.release_lease("AUTH-T01")
     assert repo.get_lease("AUTH-T01") is None
-    assert not repo.is_file_locked("src/auth/jwt.py")
+    assert repo.list_locks() == []
 
 
 def test_runtime_repo_sweep_expired_leases(
@@ -406,17 +406,17 @@ def test_runtime_repo_sweep_expired_leases(
         last_heartbeat=clock.now(),
         ttl_seconds=1,
     )
-    lock = FileLock(file_path="src/auth/jwt.py", task_id="AUTH-T01")
-    repo.acquire_lease(lease, [lock])
+    lock = FileLock(domain="AUTH", file_path="src/auth/jwt.py", task_id="AUTH-T01")
+    take_lease(repo, lease, [lock])
 
     assert repo.get_lease("AUTH-T01") is not None
-    assert repo.is_file_locked("src/auth/jwt.py")
+    assert len(repo.list_locks()) == 1
 
     clock.advance(2)
     expired = repo.sweep_expired_leases()
     assert "AUTH-T01" in expired
     assert repo.get_lease("AUTH-T01") is None
-    assert not repo.is_file_locked("src/auth/jwt.py")
+    assert repo.list_locks() == []
 
 
 def test_ledger_repo_append_and_list(memory_estate: DatabaseManager) -> None:
@@ -525,6 +525,6 @@ def test_a_transaction_on_one_thread_does_not_swallow_another_threads_commit(
     except RuntimeError:
         pass
     other.join(10)
-    fresh = NodeRepository(DatabaseManager(db.taskmanager_dir))
+    fresh = NodeRepository(closed_with_test(DatabaseManager(db.taskmanager_dir)))
     assert fresh.get_node("IN-TX") is None
     assert fresh.get_node("OUTSIDE") is not None

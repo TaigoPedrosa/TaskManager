@@ -13,7 +13,15 @@ import yaml
 from click.testing import Result
 from fastapi.testclient import TestClient
 from lifecycle_estate import add, gated, make_estate, proved, stored, unsynced, worked  # noqa: F401
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.leases import take_lease
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    migrated_through_every_step,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -30,7 +38,7 @@ from taskmanager.core.status import (
     Outcome,
     Status,
 )
-from taskmanager.db.schema import STATE_SCHEMA_SQL, STATE_SCHEMA_VERSION
+from taskmanager.db import state_registry
 from taskmanager.engine import selection
 from taskmanager.engine.archive import archive_path, archive_spec, unarchive_spec
 from taskmanager.engine.claims import Claims
@@ -105,7 +113,7 @@ def test_a_landing_block_holds_only_the_merge_step_until_it_is_answered(tmp_path
     add(claims, "T-IMPL")
     add(claims, "T-REV", status=Status.IMPLEMENTED)
     add(claims, "T-FIX", status=Status.REVIEWED, outcome=Outcome.REJECT, review_cycles=1)
-    held = raise_decision(root, "release", "--blocks-landing", "T-MERGE,T-IMPL,T-REV,T-FIX")
+    held = raise_decision(root, "release", "--blocks-merge", "T-MERGE,T-IMPL,T-REV,T-FIX")
 
     found, waiting = offered(claims)
 
@@ -114,7 +122,7 @@ def test_a_landing_block_holds_only_the_merge_step_until_it_is_answered(tmp_path
     blocked = claims.start("T-MERGE", "merger", "s1")
     assert (blocked.action, blocked.reason) == (Action.BLOCKED, f"awaiting decision {held}")
     merging = got(root, "T-MERGE")
-    assert merging["depends_on"] == [{"id": held, "status": "OPEN", "stage": "landing"}]
+    assert merging["depends_on"] == [{"id": held, "status": "OPEN", "stage": "merge"}]
     assert (merging["state"], merging["awaiting_decisions"]) == ("AWAITING_DECISION", [held])
     implementing = got(root, "T-IMPL")
     assert (implementing["state"], implementing["awaiting_decisions"]) == ("READY", [])
@@ -129,23 +137,23 @@ def test_a_landing_block_reaches_the_decision_the_brief_and_the_web(tmp_path: Pa
     add(claims, "T1")
     held = raise_decision(root, "landing")
 
-    blocked = ok(root, "decision", "block", held, "--landing", "--tasks", "T1")
+    blocked = ok(root, "decision", "block", held, "--merge", "--tasks", "T1")
 
-    assert "T1 now wait on decision-landing for their landing" in blocked.stdout
+    assert "T1 now wait on decision-landing for their merge" in blocked.stdout
     doc = yaml.safe_load(ok(root, "decision", "get", held, "--yaml").stdout)
-    assert (doc["blocked_tasks"], doc["landing_blocked"]) == (["T1"], ["T1"])
-    assert f"Depends On: {held} (landing)" in " ".join(ok(root, "task", "get", "T1").stdout.split())
+    assert (doc["blocked_tasks"], doc["merge_blocked"]) == (["T1"], ["T1"])
+    assert f"Depends On: {held} (merge)" in " ".join(ok(root, "task", "get", "T1").stdout.split())
     for view in ("full", "subagent"):
         brief = ok(root, "render", "T1", "--view", view).stdout
-        assert f"### Landing held by\n- `{held}` (OPEN): landing?" in brief
-    assert "## Holds\n- `T1`: its landing" in ok(root, "render", held).stdout
-    client = TestClient(create_app(root))
-    [row] = client.get("/api/nodes/T1").json()["dependency_details"]
-    assert (row["id"], row["stage"], row["finished"]) == (held, "landing", False)
-    [dependent] = client.get(f"/api/nodes/{held}").json()["dependent_details"]
-    assert (dependent["id"], dependent["stage"]) == ("T1", "landing")
-    [decision] = [d for d in client.get("/api/estate").json()["decisions"] if d["id"] == held]
-    assert (decision["holds"], decision["landing"]) == (["T1"], ["T1"])
+        assert f"### Merge held by\n- `{held}` (OPEN): landing?" in brief
+    assert "## Holds\n- `T1`: its merge" in ok(root, "render", held).stdout
+    with TestClient(create_app(root)) as client:
+        [row] = client.get("/api/nodes/T1").json()["dependency_details"]
+        assert (row["id"], row["stage"], row["finished"]) == (held, "merge", False)
+        [dependent] = client.get(f"/api/nodes/{held}").json()["dependent_details"]
+        assert (dependent["id"], dependent["stage"]) == ("T1", "merge")
+        [decision] = [d for d in client.get("/api/estate").json()["decisions"] if d["id"] == held]
+        assert (decision["holds"], decision["merge"]) == (["T1"], ["T1"])
 
     assert "## Holds" not in ok(root, "render", raise_decision(root, "unheld")).stdout
     again = ok(root, "decision", "block", held, "--tasks", "T1")
@@ -153,18 +161,18 @@ def test_a_landing_block_reaches_the_decision_the_brief_and_the_web(tmp_path: Pa
     assert "T1 now wait on decision-landing for their next step" in again.stdout
     assert stage_of(root, "T1", held) == "claim"
     assert "## Holds\n- `T1`\n" in ok(root, "render", held).stdout + "\n"
-    assert "Landing held by" not in ok(root, "render", "T1").stdout
+    assert "Merge held by" not in ok(root, "render", "T1").stdout
     assert "Depends On: decision-landing\n" in ok(root, "task", "get", "T1").stdout
 
 
-def test_a_node_named_in_both_blocks_and_blocks_landing_is_refused(tmp_path: Path) -> None:
+def test_a_node_named_in_both_blocks_and_blocks_merge_is_refused(tmp_path: Path) -> None:
     claims, root = estate(tmp_path)
     add(claims, "T1")
 
-    res = tm(root, "decision", "add", "Q?", "--blocks", "T1", "--blocks-landing", "T1")
+    res = tm(root, "decision", "add", "Q?", "--blocks", "T1", "--blocks-merge", "T1")
 
     assert res.exit_code != 0
-    assert "T1 named in both --blocks and --blocks-landing: name each once" in res.output
+    assert "T1 named in both --blocks and --blocks-merge: name each once" in res.output
     assert claims.nodes.get_dependencies("T1") == []
 
 
@@ -172,7 +180,7 @@ def test_a_descendant_does_not_inherit_its_containers_landing_block(tmp_path: Pa
     claims, root = estate(tmp_path)
     add(claims, "P", NodeKind.PLAN)
     merge_next(claims, "P-T", parent="P")
-    landing = raise_decision(root, "plan-landing", "--blocks-landing", "P")
+    landing = raise_decision(root, "plan-landing", "--blocks-merge", "P")
 
     found, waiting = offered(claims)
     snap = claims.snapshots.build()
@@ -188,20 +196,22 @@ def test_a_descendant_does_not_inherit_its_containers_landing_block(tmp_path: Pa
 
     assert f"P-T: awaiting decision {claim}" in offered(claims)[1]
     assert claims.snapshots.build().edge_owners("P-T") == {claim: "P"}
-    details = TestClient(create_app(root)).get("/api/nodes/P-T").json()["dependency_details"]
+    with TestClient(create_app(root)) as client:
+        details = client.get("/api/nodes/P-T").json()["dependency_details"]
     assert [(r["id"], r["stage"], r["inherited_from"]) for r in details] == [(claim, "claim", "P")]
 
 
 def parked(claims: Claims, node_id: str, kind: JobKind) -> str:
     """A job of `kind` on `node_id` stopped for an agent, under the parked lease it keeps."""
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(
             task_id=node_id,
             agent_id="runner",
             session_id="s1",
             branch_name=f"tm/{node_id}",
             ttl_seconds=600,
-            action=Action.MERGE if kind == JobKind.LAND else Action.SYNC,
+            action=Action.MERGE if kind == JobKind.MERGE else Action.SYNC,
             token="parked",
         ),
         [],
@@ -225,8 +235,8 @@ def parked(claims: Claims, node_id: str, kind: JobKind) -> str:
 def test_a_parked_landing_is_not_handed_over_while_a_decision_holds_it(tmp_path: Path) -> None:
     claims, root = estate(tmp_path)
     add(claims, "T1", status=Status.MERGING, claimed_from=Status.REVIEWED, outcome=Outcome.APPROVE)
-    job = parked(claims, "T1", JobKind.LAND)
-    held = raise_decision(root, "parked", "--blocks-landing", "T1")
+    job = parked(claims, "T1", JobKind.MERGE)
+    held = raise_decision(root, "parked", "--blocks-merge", "T1")
 
     found, waiting = offered(claims)
     blocked = claims.start("T1", "merger", "s1")
@@ -235,7 +245,7 @@ def test_a_parked_landing_is_not_handed_over_while_a_decision_holds_it(tmp_path:
     assert f"T1: awaiting decision {held}" in waiting
     assert (blocked.action, blocked.reason) == (Action.BLOCKED, f"awaiting decision {held}")
     assert got(root, "T1")["state"] == "AWAITING_DECISION"
-    assert stage_of(root, "T1", held) == "landing"
+    assert stage_of(root, "T1", held) == "merge"
 
     answer(root, held)
 
@@ -249,7 +259,7 @@ def test_a_parked_sync_is_handed_over_whatever_decision_waits_on_its_node(tmp_pa
     claims, root = estate(tmp_path)
     add(claims, "T1", status=Status.IMPLEMENTING, claimed_from=Status.READY)
     job = parked(claims, "T1", JobKind.SYNC)
-    raise_decision(root, "sync-landing", "--blocks-landing", "T1")
+    raise_decision(root, "sync-landing", "--blocks-merge", "T1")
 
     assert offered(claims)[0] == {"T1": Action.SYNC}
     handed = claims.start("T1", "syncer", "s1")
@@ -262,7 +272,8 @@ def test_a_parked_sync_is_handed_over_whatever_decision_waits_on_its_node(tmp_pa
 
 
 def live_lease(claims: Claims, node_id: str) -> None:
-    claims.runtime.acquire_lease(
+    take_lease(
+        claims.runtime,
         Lease(
             task_id=node_id,
             agent_id="worker",
@@ -277,7 +288,7 @@ def live_lease(claims: Claims, node_id: str) -> None:
 
 
 def running_job(claims: Claims, node_id: str) -> None:
-    claims.jobs.create(Job(kind=JobKind.LAND, node_id=node_id, repo="api", target="main"))
+    claims.jobs.create(Job(kind=JobKind.MERGE, node_id=node_id, repo="api", target="main"))
 
 
 @pytest.mark.parametrize("arrange", [live_lease, running_job], ids=["lease", "job"])
@@ -290,17 +301,17 @@ def test_every_block_on_a_node_mid_step_is_stored(
     assert claims.ops.busy("T1")
 
     added = raise_decision(root, "added", "--blocks", "T1")
-    landing = raise_decision(root, "added-landing", "--blocks-landing", "T1")
+    landing = raise_decision(root, "added-landing", "--blocks-merge", "T1")
     linked = raise_decision(root, "linked")
-    ok(root, "decision", "block", linked, "--landing", "--tasks", "T1")
+    ok(root, "decision", "block", linked, "--merge", "--tasks", "T1")
     depended = raise_decision(root, "depended")
     ok(root, "task", "depends", "T1", "--add", depended)
 
     stages = {d["id"]: d["stage"] for d in got(root, "T1")["depends_on"]}
     assert stages == {
         added: "claim",
-        landing: "landing",
-        linked: "landing",
+        landing: "merge",
+        linked: "merge",
         depended: "claim",
     }
     dropped = tm(root, "task", "depends", "T1", "--remove", depended)
@@ -316,7 +327,7 @@ def test_a_block_raised_mid_step_holds_the_step_after_it(tmp_path: Path) -> None
     assert step.action == Action.IMPLEMENT
     worked(claims, "T1")
     proved(claims, "T1")
-    landing = raise_decision(root, "mid-landing", "--blocks-landing", "T1")
+    landing = raise_decision(root, "mid-landing", "--blocks-merge", "T1")
 
     assert claims.complete("T1", agent="worker", token=step.token) == Status.IMPLEMENTED
 
@@ -331,7 +342,7 @@ def test_a_landing_block_leaves_the_reopen_it_does_not_hold(tmp_path: Path) -> N
     claims, root = estate(tmp_path)
     add(claims, "T1", status=Status.DEFERRED)
     add(claims, "T2", status=Status.DEFERRED)
-    raise_decision(root, "after-reopen", "--blocks-landing", "T1,T2")
+    raise_decision(root, "after-reopen", "--blocks-merge", "T1,T2")
 
     assert claims.reopen("T1", "start again") == Status.READY
 
@@ -372,7 +383,7 @@ def test_a_landing_block_never_stands_in_for_a_failed_nodes_decision(tmp_path: P
     claims, root = estate(tmp_path)
     failed_and_answered(claims, "F1")
     failed_and_answered(claims, "F2")
-    landing = raise_decision(root, "f-landing", "--blocks-landing", "F1")
+    landing = raise_decision(root, "f-landing", "--blocks-merge", "F1")
     claim = raise_decision(root, "f-claim", "--blocks", "F2")
 
     payload, _ = discover(claims, specs=None, session="s1", slots=10, max_strong=10)
@@ -386,7 +397,7 @@ def test_a_landing_block_never_stands_in_for_a_failed_nodes_decision(tmp_path: P
 def test_a_landing_block_alone_leaves_a_failed_node_held_as_the_owners(tmp_path: Path) -> None:
     claims, root = estate(tmp_path)
     add(claims, "F1", status=Status.FAILED, investigations=1)
-    raise_decision(root, "owner-landing", "--blocks-landing", "F1")
+    raise_decision(root, "owner-landing", "--blocks-merge", "F1")
 
     assert f"F1: {OWNERS_FAILED}" in offered(claims)[1]
 
@@ -398,7 +409,7 @@ def red_target(claims: Claims, node_id: str, sha: str) -> None:
             idx=0,
             needs=f"red-target: api main at {sha[:12]} fails the 1 test(s)",
             command="true",
-            stage=ConditionStage.LANDING,
+            stage=ConditionStage.MERGE,
         )
     )
     mark = {
@@ -410,7 +421,7 @@ def red_target(claims: Claims, node_id: str, sha: str) -> None:
     }
     claims.jobs.create(
         Job(
-            kind=JobKind.LAND,
+            kind=JobKind.MERGE,
             node_id=node_id,
             repo="api",
             target="main",
@@ -454,7 +465,7 @@ def second_estate(tmp_path: Path) -> Path:
 def test_export_and_restore_carry_a_landing_block(tmp_path: Path) -> None:
     claims, root = estate(tmp_path)
     spec_with(claims, "S-P-a")
-    landing = raise_decision(root, "z-landing", "--blocks-landing", "S-P-a")
+    landing = raise_decision(root, "z-landing", "--blocks-merge", "S-P-a")
     claim = raise_decision(root, "a-claim", "--blocks", "S-P-a")
     out = tmp_path / "export"
 
@@ -462,12 +473,12 @@ def test_export_and_restore_carry_a_landing_block(tmp_path: Path) -> None:
 
     plan = json.loads((out / "S-P.json").read_text())
     [task] = [t for p in plan["plans"] for t in p["tasks"] if t["id"] == "S-P-a"]
-    assert task["depends_on"] == [claim, {"id": landing, "stage": "landing"}]
+    assert task["depends_on"] == [claim, {"id": landing, "stage": "merge"}]
     restored = second_estate(tmp_path)
     ok(restored, "restore", str(out))
     assert {d["id"]: d["stage"] for d in got(restored, "S-P-a")["depends_on"]} == {
         claim: "claim",
-        landing: "landing",
+        landing: "merge",
     }
 
 
@@ -497,15 +508,15 @@ def test_an_import_takes_a_landing_block_on_a_decision_only(tmp_path: Path) -> N
     claims, root = estate(tmp_path)
     decision = raise_decision(root, "imported")
 
-    on_work = imported(root, tmp_path, {"id": "S-P-b", "stage": "landing"})
+    on_work = imported(root, tmp_path, {"id": "S-P-b", "stage": "merge"})
     gated_edge = imported(root, tmp_path, {"id": "S-P-b", "gate": "REVIEWED"})
 
     assert on_work.exit_code != 0
     assert "S-P-c's landing waits on S-P-b, which is no decision" in on_work.output
     assert gated_edge.exit_code != 0 and "an edge carries no gate" in gated_edge.output
     assert claims.nodes.get_node("S-P-c") is None
-    assert imported(root, tmp_path, {"id": decision, "stage": "landing"}).exit_code == 0
-    assert stage_of(root, "S-P-c", decision) == "landing"
+    assert imported(root, tmp_path, {"id": decision, "stage": "merge"}).exit_code == 0
+    assert stage_of(root, "S-P-c", decision) == "merge"
 
 
 def finished_spec(claims: Claims, root: Path) -> tuple[str, str]:
@@ -522,14 +533,14 @@ def finished_spec(claims: Claims, root: Path) -> tuple[str, str]:
         ("Z-P", NodeKind.PLAN, "Z"),
         ("Z-P-a", NodeKind.TASK, "Z-P"),
     ):
-        add(claims, node_id, kind, parent=parent, status=Status.COMPLETED, merge=Merge.PARENT)
+        add(claims, node_id, kind, parent=parent, status=Status.DONE, merge=Merge.PARENT)
     for decision in (shared, inner):
         claims.nodes.add_relation(
             NodeRelation(
                 source_id="Z-P-a",
                 target_id=decision,
                 relation_type=RelationType.DEPENDS_ON,
-                stage=ConditionStage.LANDING,
+                stage=ConditionStage.MERGE,
             )
         )
     return shared, inner
@@ -543,16 +554,17 @@ def test_an_archived_landing_block_comes_back_with_its_spec(tmp_path: Path) -> N
 
     archived = archive_path(root)
     assert rows(archived, "SELECT source_id, target_id, stage FROM external_relations") == [
-        ("Z-P-a", shared, "landing")
+        ("Z-P-a", shared, "merge")
     ]
     assert rows(
-        archived, "SELECT source_id, target_id, stage FROM node_relations WHERE stage = 'landing'"
-    ) == [("Z-P-a", inner, "landing")]
-    decisions = TestClient(create_app(root)).get("/api/estate").json()["decisions"]
-    landing = {d["id"]: d["landing"] for d in decisions}
+        archived, "SELECT source_id, target_id, stage FROM node_relations WHERE stage = 'merge'"
+    ) == [("Z-P-a", inner, "merge")]
+    with TestClient(create_app(root)) as client:
+        decisions = client.get("/api/estate").json()["decisions"]
+    landing = {d["id"]: d["merge"] for d in decisions}
     assert (landing[shared], landing[inner]) == (["Z-P-a"], ["Z-P-a"])
     unarchive_spec(root, "Z")
-    assert stage_of(root, "Z-P-a", shared) == stage_of(root, "Z-P-a", inner) == "landing"
+    assert stage_of(root, "Z-P-a", shared) == stage_of(root, "Z-P-a", inner) == "merge"
 
 
 def at_schema_13(db: Path, *tables: str) -> None:
@@ -561,12 +573,12 @@ def at_schema_13(db: Path, *tables: str) -> None:
     with closing(sqlite3.connect(db)) as conn:
         for table in tables:
             conn.execute(f"ALTER TABLE {table} DROP COLUMN stage")
+        pre_registry(conn, 13)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
         before_schema_18(conn)
         conn.execute("ALTER TABLE node_findings DROP COLUMN tip")
-        conn.execute("PRAGMA user_version = 13")
         conn.commit()
 
 
@@ -583,7 +595,7 @@ def test_tm_db_migrate_from_schema_13_keeps_a_live_lease_and_every_edge_on_its_c
     archive_spec(root, "Z")
     add(claims, "T1")
     step = claims.start("T1", "agent-a", "s1")
-    raise_decision(root, "hot", "--blocks-landing", "T1")
+    raise_decision(root, "hot", "--blocks-merge", "T1")
     claims.nodes.db.close()
     state_db = root / ".taskmanager" / "state.db"
     at_schema_13(state_db, "node_relations")
@@ -592,15 +604,15 @@ def test_tm_db_migrate_from_schema_13_keeps_a_live_lease_and_every_edge_on_its_c
 
     migrated = " ".join(ok(root, "db", "migrate").stdout.split())
 
-    assert f"from schema 13 to {STATE_SCHEMA_VERSION}" in migrated
+    assert "from schema 13;" in migrated
     assert "Kept the lease of T1 (agent-a)" in migrated
-    assert rows(state_db, "PRAGMA user_version") == [(STATE_SCHEMA_VERSION,)] == [(23,)]
+    assert migrated_through_every_step(state_db)
     assert rows(state_db, "SELECT * FROM leases") == [(*lease, None, lease[6]) for lease in leases]
     assert set(rows(state_db, "SELECT stage FROM node_relations")) == {("claim",)}
     assert rows(archive_path(root), "SELECT stage FROM external_relations") == [("claim",)]
     fresh = sqlite3.connect(":memory:")
     try:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE name = 'node_relations'"
         assert rows(state_db, schema) == fresh.execute(schema).fetchall()
     finally:

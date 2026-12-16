@@ -4,6 +4,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from support.closing import closed_with_test
+from support.leases import take_lease
 
 import taskmanager
 from taskmanager.core.enums import NodeKind
@@ -12,7 +14,9 @@ from taskmanager.core.status import ConditionStage, DecisionStatus, Merge, Outco
 from taskmanager.db.connection import DatabaseManager, PreLifecycleEstate
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.db.schema import SCHEMA_VERSION, STATE_SCHEMA_VERSION
+from taskmanager.db.schema import REGISTRY_SENTINEL, SCHEMA_VERSION
+from taskmanager.db.state_registry import applied_through, steps
+from taskmanager.engine.archive import archive_path, archived_repo
 
 PRE_LIFECYCLE = (
     "this directory holds a pre-lifecycle estate: the owner moves it with `tm init --archive` to "
@@ -21,7 +25,7 @@ PRE_LIFECYCLE = (
 
 
 def _fresh(tmp_path: Path) -> DatabaseManager:
-    db = DatabaseManager(tmp_path / ".taskmanager")
+    db = closed_with_test(DatabaseManager(tmp_path / ".taskmanager"))
     db.init_all()
     return db
 
@@ -42,10 +46,13 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
 
-def test_init_creates_state_and_ledger_at_the_current_schema_version(tmp_path: Path) -> None:
+def test_init_creates_state_with_every_step_and_ledger_at_the_current_schema_version(
+    tmp_path: Path,
+) -> None:
     db = _fresh(tmp_path)
     with db.get_state_connection() as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (STATE_SCHEMA_VERSION,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (REGISTRY_SENTINEL,)
+        assert applied_through(conn, steps()[-1].name)
         assert {
             "nodes",
             "node_sections",
@@ -64,6 +71,44 @@ def test_init_creates_state_and_ledger_at_the_current_schema_version(tmp_path: P
         assert "ledger_events" in _tables(conn)
 
 
+def test_init_over_an_estate_leaves_its_schema_and_its_steps_as_they_are(tmp_path: Path) -> None:
+    db = _fresh(tmp_path)
+    with db.get_state_connection() as conn:
+        before = conn.execute("SELECT name, applied_at FROM state_steps_applied").fetchall()
+        schema = conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+
+    db.init_all()
+
+    with db.get_state_connection() as conn:
+        assert conn.execute("SELECT name, applied_at FROM state_steps_applied").fetchall() == before
+        assert (
+            conn.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == schema
+        )
+
+
+def test_a_fresh_archive_holds_the_baseline_with_every_step_beside_its_own_tables(
+    tmp_path: Path,
+) -> None:
+    db = _fresh(tmp_path)
+    closed_with_test(archived_repo(tmp_path).db)
+    shared = (
+        "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL "
+        "AND name NOT LIKE 'vec_nodes%' AND name NOT IN ('ledger_events', 'idx_ledger_target', "
+        "'external_relations', 'sqlite_autoindex_external_relations_1') ORDER BY name"
+    )
+
+    archive = sqlite3.connect(archive_path(tmp_path))
+    try:
+        assert archive.execute("PRAGMA user_version").fetchone() == (REGISTRY_SENTINEL,)
+        assert applied_through(archive, steps()[-1].name)
+        assert {"ledger_events", "external_relations"} <= _tables(archive)
+        held = archive.execute(shared).fetchall()
+    finally:
+        archive.close()
+    with db.get_state_connection() as conn:
+        assert held == conn.execute(shared).fetchall()
+
+
 @pytest.mark.parametrize("name", ["spec.db", "runtime.db", "ledger.db"])
 def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(estate: Path, name: str) -> None:
     tombstone = estate / ".taskmanager" / name
@@ -75,7 +120,7 @@ def test_init_leaves_a_tombstone_an_old_binary_fails_to_open(estate: Path, name:
 
 
 def test_a_tombstoned_directory_opens_as_the_new_estate(estate: Path) -> None:
-    again = DatabaseManager(estate / ".taskmanager")
+    again = closed_with_test(DatabaseManager(estate / ".taskmanager"))
     assert not again.is_pre_lifecycle()
     assert again.is_initialized()
 
@@ -95,7 +140,7 @@ def test_a_pre_lifecycle_estate_refuses_every_open_with_the_archive_instruction(
 ) -> None:
     tm_dir = tmp_path / ".taskmanager"
     before = _old_estate(tm_dir)
-    db = DatabaseManager(tm_dir)
+    db = closed_with_test(DatabaseManager(tm_dir))
     with pytest.raises(PreLifecycleEstate) as refused:
         call(db)
     assert str(refused.value) == PRE_LIFECYCLE
@@ -114,7 +159,7 @@ def test_archive_moves_the_old_estate_intact_and_a_fresh_init_follows(tmp_path: 
     assert re.fullmatch(r"archive-\d{8}T\d{12}Z", archive.name)
     assert {n: (archive / n).read_bytes() for n in before} == before
     assert (tm_dir / "config.yaml").read_text(encoding="utf-8") == "lease_ttl: 60\n"
-    db = DatabaseManager(tm_dir)
+    db = closed_with_test(DatabaseManager(tm_dir))
     db.init_all()
     assert NodeRepository(db).list_nodes() == []
 
@@ -144,7 +189,7 @@ def test_every_lifecycle_column_round_trips(memory_estate: DatabaseManager) -> N
         step_failures=1,
         branch="tm/T1@1",
         requires=["figma"],
-        land_order=["core", "web"],
+        merge_order=["core", "web"],
     )
     repo.save_node(node)
     loaded = repo.get_node("T1")
@@ -225,7 +270,7 @@ def test_conditions_are_numbered_listed_in_order_and_removed(
     repo.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
     first = repo.add_condition(Condition(node_id="T1", needs="staging up", command="true"))
     second = repo.add_condition(
-        Condition(node_id="T1", needs="gate green", command="exit 0", stage=ConditionStage.LANDING)
+        Condition(node_id="T1", needs="gate green", command="exit 0", stage=ConditionStage.MERGE)
     )
     assert (first.idx, second.idx) == (1, 2)
     assert repo.get_conditions("T1") == [first, second]
@@ -268,8 +313,8 @@ def test_a_lease_write_joins_an_open_node_transaction(memory_estate: DatabaseMan
     with pytest.raises(RuntimeError), nodes.transaction():
         assert db.in_transaction
         nodes.save_node(Node(id="T1", kind=NodeKind.TASK, title="t"))
-        leases.acquire_lease(
-            Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), []
+        take_lease(
+            leases, Lease(task_id="T1", agent_id="a", session_id="s", branch_name="tm/T1"), []
         )
         raise RuntimeError("the step failed after its lease was written")
     assert not db.in_transaction

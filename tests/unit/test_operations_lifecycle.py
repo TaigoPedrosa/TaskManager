@@ -3,10 +3,12 @@ roll up from their children, and every write passes the write rules before it co
 
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from lifecycle_estate import make_repo
+from support.closing import closed_with_test
 from support.repos import copy_repo
 from typer.testing import CliRunner
 
@@ -38,7 +40,7 @@ Env = tuple[NodeRepository, RuntimeRepository, LedgerRepository, Operations]
 
 
 def make_ops(root: Path) -> Env:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     node_repo = NodeRepository(db)
     runtime_repo = RuntimeRepository(db)
     ledger_repo = LedgerRepository(db)
@@ -187,14 +189,14 @@ def test_landing_on_a_parent_is_refused_for_a_test_command_naming_origin_main(
     assert get(node_repo, task).merge == Merge.SPEC
 
 
-@pytest.mark.parametrize("landed", [Status.COMPLETED, Status.LANDED])
-def test_a_new_child_under_a_plan_whose_code_landed_is_refused(env: Env, landed: Status) -> None:
+def test_a_new_child_under_a_plan_whose_code_landed_is_refused(env: Env) -> None:
     node_repo, _runtime, ledger, ops = env
     _spec, plan, _task = tree(ops)
-    set_status(node_repo, plan, landed)
+    set_status(node_repo, plan, Status.DONE)
     count = events(ledger)
-    reopen = f"reopen {plan} first, or " if landed == Status.COMPLETED else ""
-    with pytest.raises(OperationError, match=f"{plan} is {landed}; {reopen}file a new plan") as exc:
+    with pytest.raises(
+        OperationError, match=f"{plan} is DONE; reopen {plan} first, or file a new plan"
+    ) as exc:
         ops.add_task("Late", plan, slug="LATE")
     assert exc.value.status_code == 409
     assert node_repo.get_node(f"{plan}-LATE") is None
@@ -206,7 +208,7 @@ def test_a_new_child_under_a_plan_waiting_to_land_sends_the_plan_back_to_ready(
 ) -> None:
     node_repo, _runtime, _ledger, ops = env
     _spec, plan, task = tree(ops)
-    set_status(node_repo, task, Status.COMPLETED)
+    set_status(node_repo, task, Status.DONE)
     set_status(node_repo, plan, Status.IMPLEMENTED)
     ops.add_task("Late", plan, slug="LATE")
     assert get(node_repo, plan).status == Status.READY
@@ -295,7 +297,7 @@ def test_moving_a_landed_branch_is_refused_as_landed_code(env: Env, estate: Path
     git(work, "commit", "--allow-empty", "-m", "container work")
     git(work, "branch", "--no-track", f"tm/{task}", f"tm/{plan}")
     git(work, "checkout", "--detach")
-    set_status(node_repo, task, Status.LANDED)
+    set_status(node_repo, task, Status.DONE)
     with pytest.raises(OperationError, match="its code has landed; file a new task") as exc:
         ops.update_node(task, merge=Merge.SPEC)
     assert exc.value.status_code == 409
@@ -322,7 +324,7 @@ def test_superseding_the_last_unfinished_child_rolls_the_plan_up_to_implemented(
     monkeypatch.setattr(ops, "nothing_to_land", lambda _container: False)
     _spec, plan, done = tree(ops)
     extra = ops.add_task("Extra", plan, slug="T2")
-    set_status(node_repo, done, Status.COMPLETED)
+    set_status(node_repo, done, Status.DONE)
     ops.supersede(extra, done, "none")
     assert get(node_repo, extra).status == Status.SUPERSEDED
     assert get(node_repo, plan).status == Status.IMPLEMENTED
@@ -337,8 +339,8 @@ def test_moving_a_task_rolls_up_the_plan_it_leaves_and_reopens_the_one_it_joins(
     moving = ops.add_task("Moving", plan, slug="T2")
     other = ops.add_plan("Other", spec, slug="P2")
     finished = ops.add_task("Finished", other, slug="T3")
-    set_status(node_repo, done, Status.COMPLETED)
-    set_status(node_repo, finished, Status.COMPLETED)
+    set_status(node_repo, done, Status.DONE)
+    set_status(node_repo, finished, Status.DONE)
     set_status(node_repo, other, Status.IMPLEMENTED)
     ops.move_task(moving, other)
     assert get(node_repo, plan).status == Status.IMPLEMENTED
@@ -349,7 +351,7 @@ def test_land_order_is_refused_on_a_task(env: Env) -> None:
     _node_repo, _runtime, _ledger, ops = env
     _spec, _plan, task = tree(ops)
     with pytest.raises(OperationError) as exc:
-        ops.update_node(task, land_order=["api"])
+        ops.update_node(task, merge_order=["api"])
     assert exc.value.status_code == 400
 
 
@@ -357,10 +359,10 @@ def test_add_condition_stores_an_executable_check_and_remove_drops_it(env: Env) 
     node_repo, _runtime, ledger, ops = env
     _spec, _plan, task = tree(ops)
     added = ops.add_condition(
-        task, "staging is up", "curl -fsS https://staging.example/health", ConditionStage.LANDING
+        task, "staging is up", "curl -fsS https://staging.example/health", ConditionStage.MERGE
     )
     assert [(c.needs, c.stage) for c in node_repo.get_conditions(task)] == [
-        ("staging is up", ConditionStage.LANDING)
+        ("staging is up", ConditionStage.MERGE)
     ]
     count = events(ledger)
     ops.remove_condition(task, added.idx)
@@ -407,8 +409,8 @@ def test_a_plans_brief_lists_the_completed_children_that_left_findings_open(env:
     fixing = ops.add_task("Fixing", plan, slug="T3")
     ops.update_node(rejected, review=True, merge=Merge.PARENT, fix=False)
     for node_id, status, outcome in (
-        (rejected, Status.COMPLETED, Outcome.REJECT),
-        (approved, Status.COMPLETED, Outcome.APPROVE),
+        (rejected, Status.DONE, Outcome.REJECT),
+        (approved, Status.DONE, Outcome.APPROVE),
         (fixing, Status.REVIEWED, Outcome.APPROVE),
     ):
         node = get(node_repo, node_id)
@@ -423,7 +425,7 @@ def test_a_plans_brief_lists_the_completed_children_that_left_findings_open(env:
         node_repo.add_finding(Finding(node_id=node_id, severity=severity, at="a.py:1", breaks="x"))
     node_repo.answer_finding(rejected, 1, FindingState.CLOSED, "abc")
     node_repo.answer_finding(approved, 1, FindingState.DISPUTED, "why")
-    renderer = MarkdownRenderer(node_repo)
+    renderer = MarkdownRenderer(node_repo, JobRepository(node_repo.db))
 
     brief = renderer.render(plan, RenderView.SUBAGENT)
     assert "### Children with open findings" in brief
@@ -470,7 +472,7 @@ def test_a_move_completes_a_plan_left_with_nothing_to_land_and_keeps_one_with_co
     for plan in (empty, full):
         for slug in ("done", "moving"):
             ops.update_node(ops.add_task(slug, plan, slug=slug), repo="core")
-        set_status(node_repo, f"{plan}-done", Status.COMPLETED)
+        set_status(node_repo, f"{plan}-done", Status.DONE)
     git(work, "checkout", "-q", "-b", f"tm/{full}", "origin/main")
     (work / "code.py").write_text("x = 1\n")
     git(work, "add", "code.py")
@@ -480,7 +482,7 @@ def test_a_move_completes_a_plan_left_with_nothing_to_land_and_keeps_one_with_co
     ops.move_task(f"{empty}-moving", parked)
     ops.move_task(f"{full}-moving", parked)
 
-    assert get(node_repo, empty).status == Status.COMPLETED
+    assert get(node_repo, empty).status == Status.DONE
     assert get(node_repo, full).status == Status.IMPLEMENTED
 
 
@@ -491,7 +493,7 @@ def test_a_plan_whose_repository_is_not_cloned_is_not_read_as_having_nothing_to_
     _spec, plan, task = tree(ops)
     name_uncloned_repo(node_repo, task, "ghost")
     extra = ops.add_task("Extra", plan, slug="T2")
-    set_status(node_repo, task, Status.COMPLETED)
+    set_status(node_repo, task, Status.DONE)
     ops.supersede(extra, task, "none")
     assert get(node_repo, plan).status == Status.IMPLEMENTED
 
@@ -502,7 +504,7 @@ def test_a_plan_whose_tasks_name_no_repository_is_not_read_as_having_nothing_to_
     node_repo, _runtime, _ledger, ops = env
     _spec, plan, task = tree(ops)
     extra = ops.add_task("Extra", plan, slug="T2")
-    set_status(node_repo, task, Status.COMPLETED)
+    set_status(node_repo, task, Status.DONE)
     ops.supersede(extra, task, "none")
     assert get(node_repo, plan).status == Status.IMPLEMENTED
 
@@ -539,13 +541,13 @@ def test_an_update_racing_a_claim_keeps_the_claim_s_status(
 def test_an_open_write_transaction_holds_the_write_lock_before_its_first_write(
     estate: Path,
 ) -> None:
-    import sqlite3
-
-    db = DatabaseManager(estate / ".taskmanager")
-    other = sqlite3.connect(str(db.state_db), timeout=0)
-    with db.spec_transaction(), pytest.raises(sqlite3.OperationalError, match="locked"):
+    with (
+        DatabaseManager(estate / ".taskmanager") as db,
+        closing(sqlite3.connect(str(db.state_db), timeout=0)) as other,
+        db.spec_transaction(),
+        pytest.raises(sqlite3.OperationalError, match="locked"),
+    ):
         other.execute("BEGIN IMMEDIATE")
-    other.close()
 
 
 def test_a_set_aside_child_s_repository_does_not_keep_its_plan_from_completing(
@@ -558,10 +560,10 @@ def test_a_set_aside_child_s_repository_does_not_keep_its_plan_from_completing(
     ghost = ops.add_task("Ghost", plan, slug="T2")
     name_uncloned_repo(node_repo, ghost, "ghost")
     extra = ops.add_task("Extra", plan, slug="T3")
-    set_status(node_repo, task, Status.COMPLETED)
+    set_status(node_repo, task, Status.DONE)
     set_status(node_repo, ghost, Status.ABANDONED)
     ops.supersede(extra, task, "none")
-    assert get(node_repo, plan).status == Status.COMPLETED
+    assert get(node_repo, plan).status == Status.DONE
 
 
 def test_a_ledger_write_failing_after_its_transaction_commits_neither_fails_it_nor_drops_the_next(

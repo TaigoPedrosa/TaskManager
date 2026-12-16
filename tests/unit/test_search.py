@@ -4,6 +4,7 @@ from typing import Any
 
 import httpx
 import pytest
+from support.closing import closed_with_test
 
 from taskmanager.core.enums import EmbeddingProviderType, NodeKind
 from taskmanager.core.models import Node
@@ -22,7 +23,7 @@ from taskmanager.engine.search import (
 
 
 def narrow_vectors(root: Path) -> DatabaseManager:
-    db = DatabaseManager(root / ".taskmanager")
+    db = closed_with_test(DatabaseManager(root / ".taskmanager"))
     with db.get_state_connection() as conn:
         conn.execute("DROP TABLE vec_nodes")
         conn.execute(vec_nodes_sql(4))
@@ -32,7 +33,7 @@ def narrow_vectors(root: Path) -> DatabaseManager:
 
 def test_vector_serialization() -> None:
     provider = MockEmbeddingProvider(dimensions=4)
-    db = DatabaseManager(Path("/tmp"))
+    db = closed_with_test(DatabaseManager(Path("/tmp")))
     engine = SearchEngine(db, provider)
 
     vector = [1.0, 2.5, -3.0, 0.125]
@@ -119,9 +120,9 @@ def test_vector_search_kind_and_status_filtering(estate: Path) -> None:
 
     nodes = [
         Node(id="TASK-OPEN", kind=NodeKind.TASK, title="Task Open", status=Status.READY),
-        Node(id="TASK-DONE", kind=NodeKind.TASK, title="Task Done", status=Status.COMPLETED),
+        Node(id="TASK-DONE", kind=NodeKind.TASK, title="Task Done", status=Status.DONE),
         Node(id="PLAN-OPEN", kind=NodeKind.PLAN, title="Plan Open", status=Status.IMPLEMENTED),
-        Node(id="PLAN-DONE", kind=NodeKind.PLAN, title="Plan Done", status=Status.COMPLETED),
+        Node(id="PLAN-DONE", kind=NodeKind.PLAN, title="Plan Done", status=Status.DONE),
     ]
     for n in nodes:
         repo.save_node(n)
@@ -140,16 +141,16 @@ def test_vector_search_kind_and_status_filtering(estate: Path) -> None:
     assert {r["node_id"] for r in task_results} == {"TASK-OPEN", "TASK-DONE"}
     assert all(r["kind"] == "task" for r in task_results)
 
-    done_results = engine.search(query="", query_vector=target_vec, statuses=["COMPLETED"], limit=5)
+    done_results = engine.search(query="", query_vector=target_vec, statuses=["DONE"], limit=5)
     assert len(done_results) == 2
     assert {r["node_id"] for r in done_results} == {"TASK-DONE", "PLAN-DONE"}
-    assert all(r["status"] == "COMPLETED" for r in done_results)
+    assert all(r["status"] == "DONE" for r in done_results)
 
     combined_results = engine.search(
         query="",
         query_vector=target_vec,
         kinds=["plan"],
-        statuses=["COMPLETED"],
+        statuses=["DONE"],
         limit=5,
     )
     assert len(combined_results) == 1

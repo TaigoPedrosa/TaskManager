@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from claims_estate import copy_estate, seal
+from support.closing import closed_with_test
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
@@ -32,7 +33,7 @@ def root(root_template: Path, tmp_path: Path) -> Path:
 
 
 def seeded(root: Path) -> Path:
-    ops = create_container(root).get(Operations)
+    ops = closed_with_test(create_container(root)).get(Operations)
     ops.add_task("t", ops.add_plan("plan", ops.add_spec("spec", slug="S"), slug="P"), slug="t")
     for ordinal, (key, content) in enumerate(
         [("acceptance", "the acceptance line"), ("report", "the implementer's report")], 1
@@ -55,7 +56,7 @@ NOTES = "### Notes\n- the implementer's note\n"
 
 
 def brief(root: Path, status: Status, claimed_from: Status) -> str:
-    repo = create_container(root).get(NodeRepository)
+    repo = closed_with_test(create_container(root)).get(NodeRepository)
     node = repo.get_node(TASK)
     assert node is not None
     repo.save_node(node.model_copy(update={"status": status, "claimed_from": claimed_from}))

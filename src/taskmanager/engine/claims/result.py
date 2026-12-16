@@ -33,13 +33,12 @@ class ClaimResult:
     # `codegraph_lines` for each worktree the claim cut, or for a review the index of each commit
     # under review: advice only, the claim stands either way.
     codegraph: list[str] = field(default_factory=list)
-    # Repository name to the commit the node's latest landing there squashed to: what a review
-    # claimed from LANDED reads, since the target moves on under later landings. A repository
-    # whose landing left no squash is absent.
-    squashes: dict[str, str] = field(default_factory=dict)
     # Repository name to the cone its tree holds, or for a review the cone the reviewer cuts. A
     # full tree is absent and an empty list is the root files only.
     sparse: dict[str, list[str]] = field(default_factory=dict)
     # Repository name to the paths its worktree holds uncommitted when the claim hands it over, as
     # a reused worktree can after an earlier step; a clean worktree is absent.
     uncommitted: dict[str, list[str]] = field(default_factory=dict)
+    # Repository name to the revisions a review reads alone, each `<sha>^!`: the merge commit of
+    # every sync an agent resolved after the approve. Absent when the review reads the branch whole.
+    ranges: dict[str, list[str]] = field(default_factory=dict)

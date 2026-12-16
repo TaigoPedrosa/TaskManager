@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import xml.etree.ElementTree as ET
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -81,13 +82,15 @@ def gates_of(root: Path) -> list[Gate]:
 
 
 def test_the_gate_of_each_estate_the_harness_builds_names_its_failures(
-    estate: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    estate: Path,
+    tmp_path: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for who in ("AUTHOR", "COMMITTER"):
         monkeypatch.setenv(f"GIT_{who}_NAME", "seed")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "seed@example.com")
-    (tmp_path / "lc").mkdir()
-    claims = make_estate(tmp_path / "lc")
+    claims = make_estate(tmp_path_factory.mktemp("lc"))
     spec = importlib.util.spec_from_file_location("seed_estate", TESTS / "web" / "seed_estate.py")
     assert spec and spec.loader
     seed_estate = importlib.util.module_from_spec(spec)
@@ -194,10 +197,11 @@ def test_a_relocated_copy_names_the_shared_root_nowhere_after_a_claim_and_a_swee
 
     copy = seeds.relocate(shared, tmp_path / "copy", old)
     tm(copy, "task", "start", "S1-P1-b", "--agent", "y", "--session", "s")
-    Claims.open(copy).sweep()
+    with closing(Claims.open(copy)) as claims:
+        claims.sweep()
 
     assert seeds.holders(copy, old) == []
-    with sqlite3.connect(copy / ".taskmanager" / "state.db") as conn:
+    with closing(sqlite3.connect(copy / ".taskmanager" / "state.db")) as conn:
         paths = [r[0] for r in conn.execute("SELECT worktree_path FROM leases ORDER BY task_id")]
     assert paths and all(p.startswith(str(copy)) for p in paths)
     assert git(copy / "core", "worktree", "list").count(str(copy)) == len(paths) + 1

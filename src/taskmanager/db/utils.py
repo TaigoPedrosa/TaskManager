@@ -30,8 +30,13 @@ def lease_alive(ttl: int | None, last_heartbeat: datetime, now: datetime) -> boo
 # it for longer than this.
 PS_TIMEOUT_SECONDS = 5
 
-# The modules whose `run <job>` is a detached job runner: a landing or sync, and a step's command.
-JOB_RUNNERS = ("taskmanager.engine.landing", "taskmanager.engine.command")
+# The modules whose `run <job>` is a detached job runner: a merge or sync, and a step's command.
+# `engine.landing` is the merge runner's name before the rename, still running in an upgraded estate.
+JOB_RUNNERS = (
+    "taskmanager.engine.merge",
+    "taskmanager.engine.landing",
+    "taskmanager.engine.command",
+)
 
 
 def job_process_alive(job_id: str, pid: int) -> bool:

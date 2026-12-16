@@ -15,16 +15,24 @@ import pytest
 import yaml
 from click.testing import Result
 from integration.flow_estate import based, copied, initialised, quick_tm  # noqa: F401
+from support.closing import closed_with_test
 from support.owned import owned_args
-from support.schemas import before_schema_18, before_schema_19, before_schema_20, before_schema_21
+from support.schemas import (
+    before_schema_18,
+    before_schema_19,
+    before_schema_20,
+    before_schema_21,
+    pre_registry,
+)
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, RelationType
 from taskmanager.core.models import Finding, Node, NodeRelation
 from taskmanager.core.status import Severity, Status
+from taskmanager.db import state_registry
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import STATE_MIGRATIONS, STATE_SCHEMA_SQL
+from taskmanager.db.schema import STATE_MIGRATIONS
 from taskmanager.di.container import create_container
 from taskmanager.engine.archive import ARCHIVE_FILE, archive_path, archive_spec
 from taskmanager.engine.claims.findings import _hash_of
@@ -158,6 +166,7 @@ def test_tm_db_migrate_from_schema_17_folds_each_rule_drops_the_checks_and_keeps
         ok(root, "finding", "add", TASK, "--at", at, "--breaks", breaks, "--blocking")
     state_db = root / ".taskmanager" / "state.db"
     with closing(sqlite3.connect(state_db)) as conn:
+        pre_registry(conn, 17)
         before_schema_21(conn)
         before_schema_20(conn)
         before_schema_19(conn)
@@ -178,7 +187,6 @@ def test_tm_db_migrate_from_schema_17_folds_each_rule_drops_the_checks_and_keeps
             "INSERT INTO leases (task_id, agent_id, session_id, branch_name, action, review_hash, "
             "token) VALUES ('S1-P1', 'rev-2', 's', 'tm/S1-P1', 'review', 'stale', 'tok-2')"
         )
-        conn.execute("PRAGMA user_version = 17")
         conn.commit()
     leases = rows(state_db, f"SELECT {LEASE} FROM leases ORDER BY task_id")
 
@@ -187,11 +195,11 @@ def test_tm_db_migrate_from_schema_17_folds_each_rule_drops_the_checks_and_keeps
     assert f"{TASK} #1: the finding's rule is now its text's last line" in migrated
     assert f"{TASK} #2" not in migrated
     assert "dropped the checks table and the 1 row(s) it held" in migrated
-    findings = create_container(root).get(NodeRepository).get_findings(TASK)
+    findings = closed_with_test(create_container(root)).get(NodeRepository).get_findings(TASK)
     assert [f.breaks for f in findings] == ["reads every tenant\nrule: scope by tenant", "b", "c"]
     assert rows(state_db, "SELECT name FROM sqlite_master WHERE name LIKE '%check%'") == []
     with closing(sqlite3.connect(":memory:")) as fresh:
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(fresh)
         schema = "SELECT sql FROM sqlite_master WHERE tbl_name = 'node_findings' ORDER BY name"
         assert rows(state_db, schema) == fresh.execute(schema).fetchall()
     review_hash = LEASE.split(", ").index("review_hash")
@@ -215,8 +223,8 @@ def test_schema_18_on_an_estate_with_no_rule_and_no_check_changes_nothing_else()
         closing(sqlite3.connect(":memory:")) as conn,
         closing(sqlite3.connect(":memory:")) as fresh,
     ):
-        conn.executescript(STATE_SCHEMA_SQL)
-        fresh.executescript(STATE_SCHEMA_SQL)
+        state_registry.create(conn)
+        state_registry.create(fresh)
         before_schema_18(conn)
         conn.execute("INSERT INTO nodes (id, kind, title) VALUES ('T', 'task', 't')")
         conn.execute(
@@ -264,7 +272,10 @@ def test_restore_of_an_older_export_folds_each_rule_and_skips_its_check_rows(
 
     assert "skipped 2 check row tm no longer keeps" in restored
     assert "folded the rule of 1 finding into its text" in restored
-    assert [f.breaks for f in create_container(fresh).get(NodeRepository).get_findings(TASK)] == [
+    assert [
+        f.breaks
+        for f in closed_with_test(create_container(fresh)).get(NodeRepository).get_findings(TASK)
+    ] == [
         "a.py:1 breaks\nrule: scope by tenant",
         "a.py:2 breaks",
         "a.py:3 breaks",
@@ -286,9 +297,9 @@ def test_restore_of_a_current_export_says_nothing_of_retired_records(
 
 
 def archived_estate(root: Path) -> None:
-    nodes = create_container(root).get(NodeRepository)
+    nodes = closed_with_test(create_container(root)).get(NodeRepository)
     for node_id, kind in (("Z", NodeKind.SPEC), ("Z-T", NodeKind.TASK)):
-        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.COMPLETED))
+        nodes.save_node(Node(id=node_id, kind=kind, title=node_id, status=Status.DONE))
     nodes.add_relation(
         NodeRelation(source_id="Z", target_id="Z-T", relation_type=RelationType.CONTAINS)
     )
@@ -312,7 +323,7 @@ def test_restore_of_an_older_archive_folds_each_rule_and_skips_its_check_rows(
         if not plural:
             conn.execute("UPDATE node_findings SET rule = NULL WHERE number = 2")
         conn.execute("INSERT INTO node_checks VALUES ('Z-T', 1, 'a.py:g', 'green', NULL)")
-        conn.execute("PRAGMA user_version = 17")
+        pre_registry(conn, 17)
         conn.commit()
     fresh = initialised(tmp_path / "fresh")
 

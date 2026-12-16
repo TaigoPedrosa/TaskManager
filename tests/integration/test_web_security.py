@@ -226,9 +226,8 @@ def test_web_serves_a_client_that_reaches_its_bind_by_an_address(
 def test_the_host_pin_admits_an_address_or_the_bound_name_on_the_bound_port(
     root: Path, bind: str, host: str, status: int
 ) -> None:
-    client = TestClient(create_app(root, host=bind, port=6701))
-
-    assert client.get("/api/estate", headers={"host": host}).status_code == status
+    with TestClient(create_app(root, host=bind, port=6701)) as client:
+        assert client.get("/api/estate", headers={"host": host}).status_code == status
 
 
 def test_web_prints_an_ipv6_bind_as_a_bracketed_url(
