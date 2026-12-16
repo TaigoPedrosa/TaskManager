@@ -1,10 +1,14 @@
 """A path in `declared_files`, `shared_files` and a file verification is written once: `./a.py`,
 `a//b.py` and `a/./b.py` become `a.py`, `a/b.py` and `a/b.py`, so the lock grammar, which refuses
-those segments, reads every stored path."""
+those segments, reads every stored path. A verification's results follow its row to the key the
+plain path hashes to, so a row proved before the step stays proved."""
 
 import json
 import sqlite3
 from typing import Any, Final
+
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models import NodeVerification
 
 KIND: Final = "rewrite"
 LEGACY_VERSION: Final = None
@@ -53,18 +57,30 @@ def apply(conn: sqlite3.Connection) -> None:
     conn.executemany("UPDATE nodes SET frontmatter_json = ? WHERE id = ?", changed)
     conn.executemany("UPDATE nodes_fts SET frontmatter_text = ? WHERE node_id = ?", changed)
     marks = ", ".join("?" * len(_PATH_TYPES))
-    for row_id, node_id, kind, path, pattern in conn.execute(
-        "SELECT id, node_id, verification_type, target_path, COALESCE(expected_pattern, '') "
-        f"FROM node_verifications WHERE verification_type IN ({marks})",
+    for row_id, node_id, kind, path, pattern, query in conn.execute(
+        "SELECT id, node_id, verification_type, target_path, expected_pattern, "
+        f"codegraph_query_json FROM node_verifications WHERE verification_type IN ({marks})",
         _PATH_TYPES,
     ).fetchall():
         fixed = normal_path(path)
         if fixed == path:
             continue
+        stored = NodeVerification(
+            node_id=node_id,
+            verification_type=VerificationType(kind),
+            target_path=path,
+            expected_pattern=pattern,
+            codegraph_query_json=query,
+        )
+        plain = stored.model_copy(update={"target_path": fixed})
+        conn.execute(
+            "UPDATE verification_results SET row_key = ? WHERE node_id = ? AND row_key = ?",
+            (plain.row_key, node_id, stored.row_key),
+        )
         # Two rows that name one file keep the one already written plainly.
         taken = conn.execute(
             "SELECT 1 FROM node_verifications WHERE node_id = ? AND verification_type = ? "
-            "AND target_path = ? AND COALESCE(expected_pattern, '') = ?",
+            "AND target_path = ? AND COALESCE(expected_pattern, '') = COALESCE(?, '')",
             (node_id, kind, fixed, pattern),
         ).fetchone()
         if taken:

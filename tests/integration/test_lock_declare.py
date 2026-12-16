@@ -102,14 +102,6 @@ def _document(plan: str, *tasks: dict[str, Any], spec: str | None = None) -> str
 def _build(root: Path) -> None:
     clone = root / "core"
     publish(clone, {CONF_KEY: CONF, GUIDE_KEY: GUIDE})
-    _git(clone, "checkout", "-q", "-b", "tm/S-Q")
-    publish_branch = {CONF_KEY: CONF_TRIMMED, GUIDE_KEY: GUIDE_DUPLICATED}
-    for name, text in publish_branch.items():
-        (clone / name).write_text(text)
-    _git(clone, "add", "-A")
-    _git(clone, "commit", "-q", "-m", "plan branch")
-    _git(clone, "checkout", "-q", "main")
-
     _ok(
         root,
         "import",
@@ -147,6 +139,14 @@ def _build(root: Path) -> None:
             }
         ),
     )
+    # The plan branch moves on after the import, which read these keys where the claim will.
+    _git(clone, "checkout", "-q", "-b", "tm/S-Q")
+    publish_branch = {CONF_KEY: CONF_TRIMMED, GUIDE_KEY: GUIDE_DUPLICATED}
+    for name, text in publish_branch.items():
+        (clone / name).write_text(text)
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "plan branch")
+    _git(clone, "checkout", "-q", "main")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(ClaimsStart, "gate_unproved", lambda self, node, snap: None)
         prove_estate(root)

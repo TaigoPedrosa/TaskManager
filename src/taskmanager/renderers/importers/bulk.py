@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+import itertools
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -14,7 +15,7 @@ from taskmanager.core.models import (
     NodeVerification,
     Note,
 )
-from taskmanager.core.status import DecisionStatus, Status
+from taskmanager.core.status import DecisionStatus, Merge, Status
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
@@ -310,8 +311,10 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
     def _unlocated_keys(
         self, node: Node, parent: Node | None, spec: Node | None, keys: list[LockKey]
     ) -> list[str]:
-        """The refusals of `unlocated_keys` read at the head of the branch the task lands on, none
-        for a task whose repository is not cloned here or whose head cannot be read."""
+        """The refusals of `unlocated_keys` read where the task's claim cuts its branch: the
+        nearest branch of a container it lands on that exists, else the head of the branch its
+        chain lands on at the top. None for a task whose repository is not cloned here or whose
+        refs cannot be read."""
         repo = node.target_repo or (parent.target_repo if parent else None)
         if repo is None or all(k.key.kind == "file" for k in keys):
             return []
@@ -320,11 +323,27 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
             return []
         land_on = spec.frontmatter.get("land_on") if spec else None
         top = str(land_on or self.ops.landing_branch(node.id, repo))
-        refs = (self.ops.top_ref(repo, top), self.ops.top_ref(repo, self.ops.default_branch(repo)))
+        above = [n for n in (parent, spec) if n is not None]
+        refs = itertools.chain(
+            (f"refs/heads/{c.branch or f'tm/{c.id}'}" for c in self._landed_on(node, above)),
+            (self.ops.top_ref(repo, top), self.ops.top_ref(repo, self.ops.default_branch(repo))),
+        )
         ref = next((r for r in refs if gitops.rev_parse(repo_dir, r)), None)
         if ref is None:
             return []
         return unlocated_keys(node.id, keys, lambda path: gitops.show(repo_dir, ref, path))
+
+    def _landed_on(self, node: Node, above: list[Node]) -> Iterator[Node]:
+        """The containers whose branch `node` lands on, nearest first: those of the document
+        (`above`, nearest first), then the stored ones above the highest of them."""
+        child = node
+        while child.merge == Merge.PARENT and (
+            container := above.pop(0)
+            if above
+            else self.node_repo.get_node(self.ops.landing_parent(child.id) or "")
+        ):
+            yield container
+            child = container
 
     def _stage(
         self,

@@ -434,26 +434,25 @@ class ClaimsStart(ClaimsWorktrees, ClaimsSweep, ClaimsSync, ClaimsFindings):
         repo_dir = self.root / repo
         trees = [
             functools.partial(gitops.show, repo_dir, ref)
-            for ref in self._located_refs(node.id, repo, action)
+            for ref in self._located_refs(node.id, repo)
         ]
         problems = unlocated_keys(node.id, held, *trees)
         return "; ".join(problems) if problems else None
 
-    def _located_refs(self, node_id: str, repo: str, action: Action) -> list[str]:
-        """Where a key may exist: the claim's base, and for a fix also the commit each of the
-        task's branches was cut from, the live one and every one a fix after landing retired as
-        `<branch>@<n>`, so a name its own implement or an earlier fix removed still locates after
-        the branch was recut from a base that no longer holds it."""
+    def _located_refs(self, node_id: str, repo: str) -> list[str]:
+        """Where a key may exist: the claim's base, the tip of each of the task's branches (the live
+        one and every one a fix after landing retired as `<branch>@<n>`), and the commit each of
+        those was cut from. A name the task's own work added locates at a tip before it lands, and
+        one it removed locates at a fork point after the branch was continued or recut."""
         base = self._base_text_ref(node_id, repo)
-        if action != Action.FIX:
-            return [base]
         repo_dir = self.root / repo
         branch = self.branch_of(node_id)
         tips = [gitops.rev_parse(repo_dir, f"refs/heads/{branch}")]
         while retired := gitops.rev_parse(repo_dir, f"refs/heads/{branch}@{len(tips)}"):
             tips.append(retired)
-        forks = [gitops.fork_point(repo_dir, tip, base) for tip in tips if tip]
-        return list(dict.fromkeys([base, *(fork for fork in forks if fork)]))
+        held = [tip for tip in tips if tip]
+        forks = [gitops.fork_point(repo_dir, tip, base) for tip in held]
+        return list(dict.fromkeys([base, *held, *(fork for fork in forks if fork)]))
 
     def _base_text_ref(self, node_id: str, repo: str) -> str:
         """The ref the node's branch is cut from, read without creating it: the nearest container

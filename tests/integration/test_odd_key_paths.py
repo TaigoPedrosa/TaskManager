@@ -14,6 +14,8 @@ from typer.testing import CliRunner
 
 from integration.flow_estate import copied
 from taskmanager.cli.main import app
+from taskmanager.core.enums import VerificationType
+from taskmanager.core.models import NodeVerification
 
 ODD = ["app/[id]/page.tsx", "docs/a b.txt", "d#x/f.txt", "src/{a,b}.py"]
 
@@ -132,3 +134,36 @@ def test_a_verification_path_the_grammar_refuses_is_refused_not_a_traceback(root
     assert "Traceback" not in done.output
     assert "../x.py" in done.output
     assert _tm(root, "task", "get", "OK", "--json").exit_code == 0
+
+
+def test_migrate_keeps_a_proved_row_proved(root: Path) -> None:
+    assert (
+        _tm(root, "verify", "add", "OK", "--type", "file_exists", "--target", "v.py").exit_code == 0
+    )
+    seen = _tm(root, "verify", "run", "OK")
+    assert seen.exit_code == 1, seen.output
+    plain = NodeVerification(
+        node_id="OK", verification_type=VerificationType.FILE_EXISTS, target_path="v.py"
+    )
+    dotted = plain.model_copy(update={"target_path": "./v.py"})
+    conn = _state(root)
+    try:
+        conn.execute(
+            "UPDATE node_verifications SET target_path = './v.py' WHERE node_id = 'OK' "
+            "AND target_path = 'v.py'"
+        )
+        conn.execute(
+            "UPDATE verification_results SET row_key = ? WHERE node_id = 'OK' AND row_key = ?",
+            (dotted.row_key, plain.row_key),
+        )
+        conn.execute("DELETE FROM state_steps_applied WHERE name = '0004_normal_key_paths'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert _tm(root, "db", "migrate").exit_code == 0
+
+    done = _tm(root, "task", "start", "OK", "--agent", "a", "--session", "s")
+
+    assert done.exit_code == 0, done.output
+    assert "action: implement" in done.output

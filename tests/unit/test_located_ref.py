@@ -1,7 +1,8 @@
-"""A claim's keys are located in the tree it is cut from, and a fix's also in the commit each of its
-task's branches, live or retired, was cut from, so a name the task's own implement removed locates on
-every fix claim: before the task lands, after it lands, after a post-landing fix continued its
-branch, and after a fix recut it from the base."""
+"""A claim's keys are located in the tree it is cut from, in the tip of each of its task's branches,
+live or retired, and in the commit each of those was cut from. So a name the task's own implement
+added locates before the task lands, and one it removed locates on every fix claim: before the task
+lands, after it lands, after a post-landing fix continued its branch, and after a fix recut it from
+the base."""
 
 import subprocess
 from pathlib import Path
@@ -140,6 +141,27 @@ def test_a_second_fix_after_a_recut_locates_the_name_its_implement_removed(
     assert claims_over(repo, monkeypatch, REMOVED)._unlocated_reason(TASK, Action.FIX) is None
 
 
+ADDED = ("a.py::Config.load", "a.py::helper", "a.py::Config.retries_max")
+
+
+@pytest.mark.parametrize("action", [Action.FIX, Action.IMPLEMENT])
+def test_a_fix_before_landing_locates_a_key_its_implement_added_as_does_the_implement_claimed_again(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, action: Action
+) -> None:
+    commit(repo, "a.py", "class Config:\n    def load(self):\n        return 1\n", "config")
+    git(repo, "checkout", "-q", "-b", "tm/T")
+    commit(
+        repo,
+        "a.py",
+        "class Config:\n    retries_max = 3\n\n    def load(self):\n        return 1\n\n\n"
+        "def helper():\n    return 2\n",
+        "implement",
+    )
+    git(repo, "checkout", "-q", "plan")
+
+    assert claims_over(repo, monkeypatch, *ADDED)._unlocated_reason(TASK, action) is None
+
+
 def test_a_key_the_tasks_history_never_held_refuses_naming_its_nearest_ancestor(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,21 +175,13 @@ def test_a_key_the_tasks_history_never_held_refuses_naming_its_nearest_ancestor(
     assert NEVER_HELD in reason and "nearest existing ancestor is a.py" in reason
 
 
-def test_an_implement_locates_only_at_its_base(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    implement_removing_the_helper(repo)
-    land(repo)
-
-    reason = claims_over(repo, monkeypatch, REMOVED)._unlocated_reason(TASK, Action.IMPLEMENT)
-
-    assert reason is not None and REMOVED in reason
-
-
-def test_a_fix_whose_branch_is_gone_locates_at_its_base_alone(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("action", [Action.IMPLEMENT, Action.FIX])
+def test_a_claim_with_no_branch_locates_at_its_base_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, action: Action
 ) -> None:
     commit(repo, "a.py", "def other():\n    return 2\n", "the base moves on")
 
-    reason = claims_over(repo, monkeypatch, REMOVED)._unlocated_reason(TASK, Action.FIX)
+    reason = claims_over(repo, monkeypatch, REMOVED)._unlocated_reason(TASK, action)
 
     assert reason is not None and REMOVED in reason
 
