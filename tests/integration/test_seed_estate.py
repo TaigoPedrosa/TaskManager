@@ -113,7 +113,7 @@ def test_the_full_variant_holds_a_finished_spec_with_a_merged_a_deferred_and_a_s
     }
     assert nodes["FIN-P-d"]["status"] == "DEFERRED"
     assert nodes["FIN-P-s"]["status"] == "SUPERSEDED"
-    assert full["bodies"]["FIN-P-s"]["node"]["superseded_by"]["id"] == "FIN-P-t"
+    assert "superseded_by" not in full["bodies"]["FIN-P-s"]["node"]
     assert all(nodes[n]["status"] == "ABANDONED" for n in ("OLD", "OLD-P", "OLD-P-t"))
     assert full["estate"]["meta"]["specs"] == ["S1", "S2", "OLD", "FIN"]
 

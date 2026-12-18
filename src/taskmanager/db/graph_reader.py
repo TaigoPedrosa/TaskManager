@@ -90,6 +90,19 @@ def read_graph(db: DatabaseManager) -> GraphData:
                 if stage == ConditionStage.MERGE:
                     landing_edges.add((source, target))
 
+            # A cold store keeps an edge to a node of another store here; a successor it does not
+            # hold is still named, so the node it replaced reads as superseded.
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'external_relations'"
+            ).fetchone():
+                relations[RelationType.SUPERSEDES].extend(
+                    conn.execute(
+                        "SELECT source_id, target_id FROM external_relations "
+                        "WHERE relation_type = ? ORDER BY rowid ASC",
+                        (RelationType.SUPERSEDES.value,),
+                    ).fetchall()
+                )
+
             verifications: dict[str, list[NodeVerification]] = {}
             for r in conn.execute(
                 """

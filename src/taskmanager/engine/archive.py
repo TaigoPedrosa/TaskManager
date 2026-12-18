@@ -137,7 +137,7 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
             sorted(s.value for s in LIVE_JOBS),
         )
     ]
-    # An edge onto a DONE node reads as satisfied once the node is gone.
+    # An edge onto a DONE or SUPERSEDED node reads as satisfied once the node is gone.
     blockers += [
         f"{source} depends on {target}, which is {status}"
         for source, target, status in conn.execute(
@@ -145,20 +145,10 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
             SELECT r.source_id, r.target_id, n.status FROM main.node_relations r
             JOIN main.nodes n ON n.id = r.target_id
             WHERE r.relation_type = 'depends_on' AND r.target_id IN {IN_SUBTREE}
-            AND r.source_id NOT IN {IN_SUBTREE} AND n.status <> ?
+            AND r.source_id NOT IN {IN_SUBTREE} AND n.status NOT IN (?, ?)
             ORDER BY r.source_id, r.target_id
             """,
-            (Status.DONE.value,),
-        )
-    ]
-    blockers += [
-        f"{source} supersedes {target}"
-        for source, target in conn.execute(
-            f"""
-            SELECT source_id, target_id FROM main.node_relations
-            WHERE relation_type = 'supersedes' AND target_id IN {IN_SUBTREE}
-            AND source_id NOT IN {IN_SUBTREE} ORDER BY source_id, target_id
-            """
+            (Status.DONE.value, Status.SUPERSEDED.value),
         )
     ]
     # A decision with dependents outside the subtree is not in it, so these are its edges out.
