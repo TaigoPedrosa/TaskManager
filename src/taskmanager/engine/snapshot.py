@@ -551,7 +551,9 @@ class DisplayView:
         superseded."""
         data = self.snapshot.graph_data()
         end = replacement(data, node_id)
-        return None if end is None else {"id": end, "status": self.display(data.nodes[end])}
+        if end is None:
+            return None
+        return {"id": end, "status": self.display(data.nodes[end]) if end in data.nodes else ""}
 
 
 def display_view(node_repo: NodeRepository) -> DisplayView:
@@ -566,11 +568,13 @@ def display_view(node_repo: NodeRepository) -> DisplayView:
 
 def replacement(data: GraphData, node_id: str) -> str | None:
     """The end of `node_id`'s `supersedes` chain, followed while each node on it is SUPERSEDED,
-    so A superseded by B superseded by C names C. `seen` stops a cycle an import can store."""
+    so A superseded by B superseded by C names C. `seen` stops a cycle an import can store, and
+    the walk stops at a successor the store does not hold (a cold store's pending edge)."""
     successor = {old: new for new, old in data.relations[RelationType.SUPERSEDES]}
     end, seen = node_id, {node_id}
     while (
-        data.nodes[end].status == Status.SUPERSEDED
+        end in data.nodes
+        and data.nodes[end].status == Status.SUPERSEDED
         and (new := successor.get(end)) is not None
         and new not in seen
     ):

@@ -228,7 +228,13 @@ class MarkdownRenderer:
         if node.status != Status.SUPERSEDED:
             return []
         by = display_view(self.node_repo).superseded_by(node.id)
-        return [f"Superseded by {by['id']} ({by['status']})"] if by else []
+        if not by:
+            return []
+        return [
+            f"Superseded by {by['id']} ({by['status']})"
+            if by["status"]
+            else f"Superseded by {by['id']}"
+        ]
 
     def _children_with_open_findings(self, node: Any) -> list[str]:
         # Read from each child's findings on every render, never copied into a section. A child

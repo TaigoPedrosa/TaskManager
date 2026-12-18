@@ -409,15 +409,6 @@ def blocked_by_a_hot_edge_onto_an_abandoned_node(estate: Estate) -> str:
     return "HOT depends on S-T, which is ABANDONED"
 
 
-def blocked_by_a_hot_supersede(estate: Estate) -> str:
-    estate.spec("S")
-    estate.add("HOT", NodeKind.TASK)
-    estate.nodes.add_relation(
-        NodeRelation(source_id="HOT", target_id="S-task", relation_type=RelationType.SUPERSEDES)
-    )
-    return "HOT supersedes S-task"
-
-
 def blocked_by_a_shared_open_decision(estate: Estate) -> str:
     estate.spec("S")
     estate.add("HOT", NodeKind.TASK)
@@ -438,7 +429,6 @@ def blocked_by_a_shared_open_decision(estate: Estate) -> str:
         blocked_by_a_live_lease,
         blocked_by_a_running_job,
         blocked_by_a_hot_edge_onto_an_abandoned_node,
-        blocked_by_a_hot_supersede,
         blocked_by_a_shared_open_decision,
     ],
 )
@@ -451,6 +441,17 @@ def test_archive_refuses_and_names_each_blocker(estate: Estate, blocker) -> None
     assert named in res.stderr
     assert estate.nodes.get_node("S") is not None
     assert rows(archive_db(estate.root), "nodes") == []
+
+
+def test_archive_allows_a_hot_supersede_of_a_spec_node(estate: Estate) -> None:
+    estate.spec("S")
+    estate.add("HOT", NodeKind.TASK)
+    estate.nodes.add_relation(
+        NodeRelation(source_id="HOT", target_id="S-task", relation_type=RelationType.SUPERSEDES)
+    )
+
+    assert tm(estate.root, "spec", "archive", "S").exit_code == 0
+    assert estate.nodes.get_node("S") is None
 
 
 def test_archive_allows_a_hot_edge_onto_a_completed_node(estate: Estate) -> None:
