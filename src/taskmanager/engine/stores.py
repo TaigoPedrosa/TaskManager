@@ -184,13 +184,6 @@ def append_into(conn: sqlite3.Connection, src: str, dst: str, table: str, where:
     )
 
 
-def _ledgers(src: Store, dst: Store) -> tuple[str, ...]:
-    """The ledgers the subtree's rows leave: the source's, and the hot one, which keeps a cold
-    node's `<node>:<section>` rows written before a move carried them."""
-    held = (src.ledger, Store.hot.ledger)
-    return tuple(dict.fromkeys(name for name in held if name != dst.ledger))
-
-
 def _place_crossing(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
     """Each edge with one end in the subtree, where it sits once the subtree is in `dst`."""
     crossing = " UNION ".join(
@@ -238,15 +231,13 @@ def _copy(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
     inside = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
     replace_into(conn, src.state, dst.state, "node_relations", inside)
     _place_crossing(conn, src, dst)
-    for ledger in _ledgers(src, dst):
-        append_into(conn, ledger, dst.ledger, "ledger_events", _IN_LEDGER)
+    append_into(conn, src.ledger, dst.ledger, "ledger_events", _IN_LEDGER)
     if dst is Store.hot:
         _reindex(conn)
 
 
 def _drop_ledger(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
-    for ledger in _ledgers(src, dst):
-        conn.execute(f"DELETE FROM {ledger}.ledger_events WHERE {_IN_LEDGER}")
+    conn.execute(f"DELETE FROM {src.ledger}.ledger_events WHERE {_IN_LEDGER}")
 
 
 def _drop_state(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
