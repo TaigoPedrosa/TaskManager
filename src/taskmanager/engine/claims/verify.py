@@ -60,6 +60,7 @@ class ClaimsVerify(ClaimsCore):
         target: str,
         pattern: str | None,
         finding: int,
+        options: str | None = None,
         agent: str | None = None,
         token: str | None = None,
     ) -> NodeVerification:
@@ -68,5 +69,5 @@ class ClaimsVerify(ClaimsCore):
         with self.nodes.transaction():
             self._still_held(node_id, lease, agent, token)
             return self.ops.replace_verification(
-                node_id, verification_id, verification_type, target, pattern, finding
+                node_id, verification_id, verification_type, target, pattern, finding, options
             )

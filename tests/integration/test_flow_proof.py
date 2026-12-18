@@ -107,6 +107,7 @@ def test_a_task_lands_only_after_its_row_was_seen_red_and_passes_at_the_tip(root
     commit(worktree, "a.py")
     ok(root, "verify", "run", NODE, "--ref", f"tm/{NODE}")
     ok(root, *("task", "complete", NODE), *AGENT, "--token", step["token"])
+    parent = git(worktree, "rev-parse", "HEAD^")
 
     before = git(root / "core", "rev-parse", step["base"])
     landing = start(root)[1]
@@ -116,7 +117,8 @@ def test_a_task_lands_only_after_its_row_was_seen_red_and_passes_at_the_tip(root
     lander.run(landing["job"])
     doc = json.loads(ok(root, "task", "get", NODE, "--json").stdout)
     assert doc["status"] == "DONE"
-    assert (root / LOG).read_text().splitlines()[-1] == before
+    # The merge tree equals the tip's, whose pass is cached by tree, so the row is not run again.
+    assert (root / LOG).read_text().splitlines()[-1] == parent
     assert git(root / "core", "rev-parse", step["base"]) != before
 
 

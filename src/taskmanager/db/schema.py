@@ -9,11 +9,11 @@ from taskmanager.core.enums import VerificationType
 from taskmanager.core.failed_decision import FAILED_OPTION
 from taskmanager.core.models.verification import NodeVerification
 from taskmanager.core.status import DecisionEffect
-from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_RUNS_SQL
+from taskmanager.db.cache_schema import CACHE_SCHEMA_SQL, GATE_RUNS_SQL, VERIFY_PASSES_SQL
 from taskmanager.db.strip import Rewrite, migration_12
 from taskmanager.db.utils import to_db_timestamp
 
-__all__ = ["CACHE_SCHEMA_SQL", "GATE_RUNS_SQL", "VERIFY_RUNS_SQL"]
+__all__ = ["CACHE_SCHEMA_SQL", "GATE_RUNS_SQL", "VERIFY_PASSES_SQL"]
 
 # audit.db and cache.db: neither has moved past its first shape yet.
 SCHEMA_VERSION = 1

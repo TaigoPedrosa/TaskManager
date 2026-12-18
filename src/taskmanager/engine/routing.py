@@ -30,10 +30,13 @@ def model_for(
     if action == Action.FIX:
         if node.fix_for == Outcome.MERGE_FAILED:
             return models.merge
+        if sensitive:
+            return models.strong[0]
         # fix_round is the 1-based review round the fix answers; only a container reaches 3.
-        if fix_round >= 3 or cheapest not in models.strong:
+        if fix_round >= 3:
             return strongest
-        return cheapest
+        below_strong = [m for m in acceptable if m not in models.strong]
+        return below_strong[-1] if below_strong else cheapest
     if action in (Action.MERGE, Action.SYNC):
         return models.merge
     if action == Action.INVESTIGATE:

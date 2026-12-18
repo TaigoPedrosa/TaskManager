@@ -148,3 +148,100 @@ def test_a_lease_past_its_ttl_takes_a_write_without_the_token(estate: Path) -> N
     )
 
     assert tm(estate, "section", "set", "T1:acceptance", "text")[0] == 0
+
+
+def command_row(estate: Path) -> tuple[Claims, str, int]:
+    claims = claims_on(estate)
+    add(claims, "T1", files=["a.py"], status=Status.REVIEWED, outcome=Outcome.REJECT, checks=False)
+    claims.nodes.add_finding(
+        Finding(node_id="T1", severity=Severity.BLOCKING, at="a.py:f", breaks="it breaks")
+    )
+    code, output = tm(
+        estate, "verify", "add", "T1", "--type", "test_command", "--target", ".",
+        "--pattern", "old", "--tree", "--count-pattern", r"(\d+) passed", "--min-tests", "3",
+    )  # fmt: skip
+    assert code == 0, output
+    lease = claims.start("T1", "fixer", "s1")
+    assert lease.action == "fix"
+    return claims, lease.token, claims.nodes.get_verifications("T1")[0].id or 0
+
+
+def replace_with(estate: Path, vid: int, token: str, type: str, *extra: str) -> tuple[int, str]:
+    return tm(
+        estate, "verify", "replace", "T1", str(vid), "--finding", "1", "--type", type,
+        "--target", "x.txt", "--agent", "fixer", "--token", token, *extra,
+    )  # fmt: skip
+
+
+def options(claims: Claims) -> tuple[bool, str | None, int | None, str | None]:
+    v = claims.nodes.get_verifications("T1")[0]
+    return v.tree, v.count_pattern, v.min_tests, v.codegraph_query_json
+
+
+def test_a_replace_keeps_the_rows_tree_count_pattern_and_min_tests(estate: Path) -> None:
+    claims, token, vid = command_row(estate)
+
+    code, output = replace_with(estate, vid, token, "test_command", "--pattern", "new")
+
+    assert code == 0, output
+    assert options(claims)[:3] == (True, r"(\d+) passed", 3)
+    assert claims.nodes.get_verifications("T1")[0].expected_pattern == "new"
+
+
+def test_a_replace_takes_the_options_it_is_given(estate: Path) -> None:
+    claims, token, vid = command_row(estate)
+
+    code, output = replace_with(
+        estate, vid, token, "test_command", "--count-pattern", r"(\d+) ok", "--min-tests", "5"
+    )
+
+    assert code == 0, output
+    assert options(claims)[:3] == (True, r"(\d+) ok", 5)
+    code, output = replace_with(estate, vid, token, "file_exists", "--tree")
+    assert code == 1
+    assert "take a test_command" in output
+    code, output = replace_with(estate, vid, token, "codegraph_query", "--query-json", "[1")
+    assert code == 1
+    assert options(claims)[:3] == (True, r"(\d+) ok", 5)
+
+
+def test_a_replace_to_another_type_keeps_only_the_options_it_gives(estate: Path) -> None:
+    claims, token, vid = command_row(estate)
+
+    code, output = replace_with(
+        estate, vid, token, "codegraph_query", "--pattern", "f", "--query-json",
+        '{"kind": "function"}',
+    )  # fmt: skip
+
+    assert code == 0, output
+    assert options(claims) == (False, None, None, '{"kind": "function"}')
+    code, output = replace_with(estate, vid, token, "file_exists")
+    assert code == 0, output
+    assert options(claims)[3] is None
+
+
+def test_a_replace_refuses_the_options_a_verify_add_refuses(estate: Path) -> None:
+    claims, token, vid = command_row(estate)
+
+    code, output = replace_with(estate, vid, token, "test_command", "--count-pattern", "(\\d+")
+    assert code != 0
+    assert "count_pattern that is not a regex" in output
+    code, output = replace_with(estate, vid, token, "test_command", "--min-tests", "0")
+    assert code != 0
+    assert "min_tests" in output
+    code, output = replace_with(estate, vid, token, "file_contains", "--pattern", "(")
+    assert code != 0
+    assert "not a regex" in output
+    assert options(claims)[:3] == (True, r"(\d+) passed", 3)
+
+
+def test_a_replace_to_test_command_with_one_counting_option_is_refused(estate: Path) -> None:
+    claims, token, vid = command_row(estate)
+    code, output = replace_with(estate, vid, token, "file_exists")
+    assert code == 0, output
+
+    code, output = replace_with(estate, vid, token, "test_command", "--count-pattern", r"(\d+) ok")
+
+    assert code != 0
+    assert "count_pattern and min_tests together" in output
+    assert options(claims)[3] is None

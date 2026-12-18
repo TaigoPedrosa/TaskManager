@@ -73,7 +73,7 @@ test('two clicks on the calendar write the range into the field with an inclusiv
     const text = (t) => page.eval(`calText(${t}, store.now())`);
     await clickDay(page, a);
     assert.equal(await field(page), await text(a));
-    await page.eval(`${q(`.pop .day:not(.out)[data-day="${b}"]`)}.dispatchEvent(new Event('mouseover', { bubbles: true }))`);
+    await page.hover(`.pop .day:not(.out)[data-day="${b}"]`);
     assert.deepEqual(await shaded(page), await page.eval(`(() => { const out = []; for (let t = ${a}; t <= ${b}; t = calAdd(t, 1)) out.push(t); return out; })()`));
     await clickDay(page, b);
     assert.equal(await field(page), `${await text(a)} - ${await text(b)}`);

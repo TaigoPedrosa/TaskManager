@@ -292,9 +292,8 @@ def landing_job(claims: Claims, tree: Path, step: str) -> Job:
     )
 
 
-@pytest.mark.parametrize("path", ["_push", "_move_branch"])
 def test_a_landing_pushes_into_a_local_target_with_the_lock_held(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     claims, landing, repo = setup(tmp_path)
     tree = feature(repo, "f1", "a.txt")
@@ -306,11 +305,8 @@ def test_a_landing_pushes_into_a_local_target_with_the_lock_held(
         return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(gitops, "push", push)
-    monkeypatch.setattr(landing, "_at_top", lambda _job: path == "_push")
+    monkeypatch.setattr(landing, "_at_top", lambda _job: True)
 
-    if path == "_push":
-        landing._push(job_)
-    else:
-        landing._move_branch(job_, tree, "pushed", "merge", "checks")
+    landing._push(job_)
 
     assert held == [True]

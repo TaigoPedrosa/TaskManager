@@ -6,11 +6,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from lifecycle_estate import add, branch_at, gated, make_estate
 from support.clock import FakeClock
 from support.repos import copy_repo, git
 
-from taskmanager.core.enums import VerificationType
+from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
+from taskmanager.core.status import Merge
 from taskmanager.engine.config import ConfigError, ConfigStore
 from taskmanager.engine.verification import VerificationEngine, VerificationResult, _Pool
 
@@ -217,3 +219,40 @@ def test_a_row_that_raises_ends_the_run_with_its_error(
 
     with pytest.raises(RuntimeError, match="row broke"):
         engine.verify_all([command("true")])
+
+
+class SpentOnceFirstRowRan:
+    """A clock that reads the whole budget as spent once the first row has left its marker."""
+
+    def __init__(self, marker: Path) -> None:
+        self.marker = marker
+
+    def monotonic(self) -> float:
+        return 1000.0 + (BUDGET if self.marker.exists() else 0)
+
+    def now(self) -> datetime:
+        return datetime(2030, 1, 1, tzinfo=UTC)
+
+
+def test_tm_verify_run_of_a_container_spends_one_budget_on_its_whole_set(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path, config=gated("api").model_copy(update={"verify_jobs": 1}))
+    add(claims, "P", NodeKind.PLAN)
+    for task, row in (("P-a", f"touch {tmp_path / 'spent'}"), ("P-b", "true")):
+        add(claims, task, parent="P", merge=Merge.PARENT, checks=False)
+        claims.nodes.add_verification(
+            NodeVerification(
+                node_id=task,
+                verification_type=VerificationType.TEST_COMMAND,
+                target_path=task,
+                expected_pattern=row,
+            )
+        )
+        branch_at(tmp_path / "estate" / "api", f"tm/{task}")
+    claims.ops.verification_engine.clock = SpentOnceFirstRowRan(tmp_path / "spent")
+
+    first, second = claims.ops.verify_sets("P")
+
+    assert (first.node_id, first.passed) == ("P-a", True)
+    assert second.node_id == "P-b"
+    assert [(r.passed, r.timed_out) for r in second.results] == [(False, True)]
+    assert second.results[0].message == f"not run: verification budget of {BUDGET} s spent"

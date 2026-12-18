@@ -179,7 +179,7 @@ def _counted(
             return 0, f"test report {names} holds 0 tests"
         count = len(cases)
     if tests_ran:
-        found = re.search(tests_ran, output)
+        found = re.search(tests_ran, output, re.MULTILINE)
         if found is None or not found[1].isdigit():
             return 0, f"the gate's output never matched tests_ran {tests_ran!r} with a count"
         if int(found[1]) == 0:

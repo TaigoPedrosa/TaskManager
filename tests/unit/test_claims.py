@@ -161,7 +161,7 @@ def test_a_container_fix_is_routed_by_the_one_based_review_round_it_answers(
 ) -> None:
     claims = make_estate(tmp_path, repos=(), config=gated("api"))
 
-    for review_cycles, model in [(1, "strong"), (2, "strong"), (3, "claude-fable-5-1")]:
+    for review_cycles, model in [(1, "standard"), (2, "standard"), (3, "strong")]:
         plan = f"P{review_cycles}"
         add(
             claims,
@@ -172,7 +172,7 @@ def test_a_container_fix_is_routed_by_the_one_based_review_round_it_answers(
             status=Status.REVIEWED,
             outcome=Outcome.REJECT,
             review_cycles=review_cycles,
-            models=["strong", "claude-fable-5-1"],
+            models=["standard", "strong"],
         )
 
         result = claims.start(plan, "fixer", "s1")

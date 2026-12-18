@@ -363,12 +363,12 @@ def _new_verifications(
 ) -> list[Refusal]:
     if before.data is None or after.data is None:
         return []
-    # Only the write that stores the check is refused, so one already stored never blocks a
-    # write around it.
-    stored = {v.id for v in before.data.verifications.get(node_id, ())}
+    # Only the write that stores or rewrites the check is refused, so one already stored never
+    # blocks a write around it.
+    stored = {v.id: v for v in before.data.verifications.get(node_id, ())}
     refusals: list[Refusal] = []
     for v in after.data.verifications.get(node_id, ()):
-        if v.id in stored:
+        if stored.get(v.id) == v:
             continue
         # A restore takes an older export's retired rows back as they were stored; running
         # one fails it with the same message.

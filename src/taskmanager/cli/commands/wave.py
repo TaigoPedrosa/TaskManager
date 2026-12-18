@@ -63,6 +63,12 @@ def wave_discover(
         list[str] | None,
         typer.Option("--hold-merge", help="Node id whose merge is not offered, repeatable"),
     ] = None,
+    only: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--only", help="Node id to choose among, repeatable; omitted means every node"
+        ),
+    ] = None,
     reserve: Annotated[
         str | None,
         typer.Option(
@@ -114,6 +120,7 @@ def wave_discover(
         reserve,
         harness,
         reserve_limit,
+        only,
         max_standard=claims.config.dispatch.max_standard,
         max_light=claims.config.dispatch.max_light,
     )

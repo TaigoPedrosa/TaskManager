@@ -73,6 +73,8 @@ const literal = s => q(s).replaceAll('.', '[.]')
 // after MAX_POLLS waits keeps running on its own and a later run picks it up.
 const WAIT_SECONDS = 540
 const MAX_POLLS = 8
+// A node is claimed this many times in one run: its first claim, and one more after each sync that succeeded.
+const MAX_CLAIMS = 3
 // tm task start-result exits with the claim's own code once it has one, and with these two before.
 const START_RUNNING = 4
 const START_DEAD = 5
@@ -175,13 +177,14 @@ async function runId() {
 // `--lines` keeps the runner echoing short quote-free lines: a haiku runner retyping nested JSON
 // into a structured field drops keys. Returns the batch, or null when the transcription fails
 // its exit code or the shell's cksum.
-const discoverCmd = run => [
+const discoverCmd = (run, { only = [], limit = A.maxBatch } = {}) => [
   `${TM} wave discover --lines --reserve ${q(run)}`,
   ...SPECS.map(s => `--spec ${q(s)}`),
   `--session ${q(SESSION)}`,
   `--harness ${HARNESS}`,
-  ...(A.maxBatch ? [`--reserve-limit ${q(A.maxBatch)}`] : []),
+  ...(limit ? [`--reserve-limit ${q(limit)}`] : []),
   ...(A.exclude || []).map(x => `--exclude ${q(x)}`),
+  ...only.map(x => `--only ${q(x)}`),
 ].join(' ')
 
 // Every held node prints an H line with all its waits, so the estate's held list grows without
@@ -191,14 +194,14 @@ const FOLD_HELD = `awk -v s=${q(SESSION)} '$1=="H"{h++;next}{print}END{if(h)prin
 const foldedCheck = cmd =>
   `out=$(${cmd} 2>&1); rc=$?; out=$(printf '%s\\n' "$out" | ${FOLD_HELD}); printf '%s\\n' "$out"; printf '__CHECK '; printf '%s' "$out" | cksum; exit $rc`
 
-async function discover(attempt, run) {
-  const r = await op('discover', `attempt-${attempt}`,
-    foldedCheck(discoverCmd(run)),
+async function discover(label, run, scope) {
+  const r = await op('discover', label,
+    foldedCheck(discoverCmd(run, scope)),
     CHECKED,
     { attempts: 1, valid: m => cksum(m[1]) === m[2] })
   if (!r) return null
   if (r.exit !== 0) {
-    log(`discovery attempt ${attempt} exited ${r.exit}: ${r.m[1].split('\n')[0]}`)
+    log(`discovery ${label} exited ${r.exit}: ${r.m[1].split('\n')[0]}`)
     return null
   }
   const plan = { chosen: [], held: [], waiting_for_slot: 0 }
@@ -223,8 +226,8 @@ async function unreserve(ids, label) {
 
 // A discovery whose relay failed took reservations the script never read. The shell chooses the
 // run's nodes again under the same run id, which replaces them, and frees the ids it prints.
-async function unreserveRun(run) {
-  const ids = `$(${discoverCmd(run)} 2>/dev/null | awk '$1=="N"{print $2}')`
+async function unreserveRun(run, scope) {
+  const ids = `$(${discoverCmd(run, scope)} 2>/dev/null | awk '$1=="N"{print $2}')`
   const r = await op('unreserve', 'run', `ids=${ids}; [ -z "$ids" ] || ${TM} wave unreserve --session ${q(SESSION)} $ids >/dev/null 2>&1`, /^__EXIT:(\d+)\s*$/)
   if (!r || r.exit !== 0) log('unreserve of the failed discovery: tm refused or the runner failed; the reservations lapse in 600 s')
 }
@@ -653,12 +656,13 @@ const resumes = j => Number(j['result.resumed'] || 0)
 
 // tm parks the lease of a job stopped for an agent and refuses `tm job resume` to anyone a claim
 // did not hand it to, so an agent is dispatched only on the claim that handed the job over; any
-// other stop returns to run(), whose next claim is that hand-over.
+// other stop returns to run(), whose next claim is that hand-over. It returns the last state of the
+// job it read, or null when none could be read.
 async function merge(n, c, trail, handed) {
   let id = c.job
   for (let poll = 0; poll < MAX_POLLS; poll++) {
     const j = await job(n, id, true)
-    if (!j) return trail.push(`${c.action}: job ${id} status could not be read`)
+    if (!j) return trail.push(`${c.action}: job ${id} status could not be read`), null
     if (j.state === 'running') continue
     // A container lands one repository per job, each chained to the next under the same lease.
     if (j.state === 'succeeded' && j['result.next']) {
@@ -667,8 +671,8 @@ async function merge(n, c, trail, handed) {
       handed = false
       continue
     }
-    if (j.state !== 'needs_agent') return trail.push(`${c.action}: ${j.state}; tm job status ${id} for detail`)
-    if (!handed || id !== c.job) return trail.push(`${c.action} stopped for an agent; the next claim hands it over`)
+    if (j.state !== 'needs_agent') return trail.push(`${c.action}: ${j.state}; tm job status ${id} for detail`), j.state
+    if (!handed || id !== c.job) return trail.push(`${c.action} stopped for an agent; the next claim hands it over`), j.state
     handed = false
     const model = modelOf(c.model)
     const r = await agent(`${head(n, c, model, 'merge')}
@@ -682,11 +686,15 @@ ${j.kind === 'merge' ? `When the merge fails what the target does not, close wit
     // A job resumed and stopped again is parked and counted by tm itself; releasing it too would
     // count the same stop twice and throw away the job the next agent takes over.
     if (k && k.state === 'needs_agent' && resumes(k) > resumes(j)) {
-      return trail.push(`${c.action} stopped again after the agent resumed it; the next claim hands it over`)
+      return trail.push(`${c.action} stopped again after the agent resumed it; the next claim hands it over`), k.state
     }
-    if (!k || k.state === 'needs_agent') return release(n, trail, `the ${c.action} agent left the job stopped`, c.token)
+    if (!k || k.state === 'needs_agent') {
+      await release(n, trail, `the ${c.action} agent left the job stopped`, c.token)
+      return 'needs_agent'
+    }
   }
   trail.push(`${c.action}: job ${id} still running after ${MAX_POLLS} waits; a later run picks it up`)
+  return 'running'
 }
 
 // The rule files whose `paths:` globs match the node's declared files, and the unscoped ones.
@@ -695,34 +703,62 @@ async function ruleFiles(n) {
   return r && r.exit === 0 ? r.m[1].split('\n').filter(Boolean) : null
 }
 
+// The node's own discovery, under a run id minted for it: a discovery under the run's id would
+// replace the run's other reservations. Returns whether discovery chose the node.
+async function reclaimable(n, trail) {
+  const run = await runId()
+  const scope = { only: [n.id], limit: 1 }
+  const plan = run && await discover(`reclaim-${n.id}`, run, scope)
+  if (!plan) {
+    if (run) await unreserveRun(run, scope)
+    trail.push('its sync succeeded; discovery could not be read, so the next run claims it')
+    return false
+  }
+  if (!plan.chosen.some(c => c.id === n.id)) {
+    trail.push('its sync succeeded; discovery chose it no step, so the next run claims it')
+    return false
+  }
+  return true
+}
+
 async function run(n) {
   const trail = []
   const end = status => ({ id: n.id, status, trail })
   // A run that returns before tm task start frees the reservation its discovery took.
   const skip = async status => (await unreserve([n.id], n.id), end(status))
-  const s = await read(n)
+  let s = await read(n)
   if (!s) return skip('unreadable')
   if (TERMINAL.has(s.status) || !s.next_action) return skip(s.status)
-  const c = await start(n, trail)
-  if (!c) return end(s.status)
-  if (c.action === 'blocked' && !c.job) return trail.push(`blocked: ${c.reason}`), end('blocked')
-  // The claim holds a lease and a worktree from here on, so anything that throws releases it.
-  try {
-    if (RULES_DIR) RULE_FILES.set(n.id, await ruleFiles(n))
-    if (c.action in CLAIMED) {
-      const after = await work(n, c, s, trail)
+  for (let claims = 1; ; claims++) {
+    const c = await start(n, trail)
+    if (!c) return end(s.status)
+    if (c.action === 'blocked' && !c.job) return trail.push(`blocked: ${c.reason}`), end('blocked')
+    // The claim holds a lease and a worktree from here on, so anything that throws releases it.
+    try {
+      if (RULES_DIR) RULE_FILES.set(n.id, await ruleFiles(n))
+      if (c.action in CLAIMED) {
+        const after = await work(n, c, s, trail)
+        return end(after ? after.status : 'unreadable')
+      }
+      // A merge claim of a node already MERGING, and every sync claim, is a hand-over of a stopped job.
+      const handed = c.action === 'sync' || (c.action === 'merge' && s.status === 'MERGING')
+      const state = await merge(n, c.action === 'blocked' ? { ...c, action: 'sync' } : c, trail, handed)
+      const after = await read(n)
+      if (c.action !== 'blocked' || state !== 'succeeded') return end(after ? after.status : 'unreadable')
+      if (claims >= MAX_CLAIMS) {
+        trail.push(`claimed ${claims} times in this run; the next run claims it`)
+        return end(after ? after.status : 'unreadable')
+      }
+      if (!after || TERMINAL.has(after.status) || !after.next_action || !await reclaimable(n, trail)) {
+        return end(after ? after.status : 'unreadable')
+      }
+      s = after
+    } catch (e) {
+      trail.push(`failed: ${clip(e && e.message)}`)
+      await release(n, trail, 'its step threw', c.token)
+      const after = await read(n)
       return end(after ? after.status : 'unreadable')
     }
-    // A merge claim of a node already MERGING, and every sync claim, is a hand-over of a stopped job.
-    const handed = c.action === 'sync' || (c.action === 'merge' && s.status === 'MERGING')
-    await merge(n, c.action === 'blocked' ? { ...c, action: 'sync' } : c, trail, handed)
-    const after = await read(n)
-    return end(after ? after.status : 'unreadable')
-  } catch (e) {
-    trail.push(`failed: ${clip(e && e.message)}`)
-    await release(n, trail, 'its step threw', c.token)
-    const after = await read(n)
-    return end(after ? after.status : 'unreadable')
   }
 }
 
@@ -737,7 +773,7 @@ const RUN = await runId()
 if (!RUN) throw new Error('no run id could be read; nothing was discovered or claimed')
 let plan = null
 for (let i = 1; i <= 3 && !plan; i++) {
-  plan = await discover(i, RUN)
+  plan = await discover(`attempt-${i}`, RUN)
   if (!plan) log(`discovery attempt ${i} failed its exit code or checksum`)
 }
 if (!plan) {

@@ -242,7 +242,7 @@ class PushStep(Stops):
         self, job: Job, worktree: Path, done: str, again: str, regate: str
     ) -> str | JobState:
         """Moves a local container branch to the worktree's HEAD by compare-and-swap, under the
-        branch's lock; a branch that moved meanwhile is merged in and gated again. The move is
+        branch's lock alone; a branch that moved meanwhile is merged in and gated again. The move is
         the repository's own push, so a checkout of the branch moves with its files, and one
         with uncommitted changes refuses it rather than being left with the move staged."""
         tries = int(job.result.get("push_tries", 0))
@@ -260,9 +260,12 @@ class PushStep(Stops):
             if (stopped := self._squash(job, worktree)) is not None:
                 return stopped
             base = str(job.result["base_sha"])
-            run = self._publish(job, worktree, None, f"{ref}:{base}")
+            # Every mover of this branch is serialised by the branch lock held here, so the push
+            # lock would only add a wait that outlasts a waiter's branch-lock patience.
+            run = self._timed_push(job, worktree, None, f"{ref}:{base}")
             if run.returncode == 0:
                 return done
+            self._restore_checkout(job, worktree)
             moved = gitops.rev_parse(repo_dir, ref)
         finally:
             self._release_branch(job.repo, job.target, job.id)

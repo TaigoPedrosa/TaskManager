@@ -11,17 +11,21 @@ import pytest
 from fastapi.testclient import TestClient
 from lifecycle_estate import (
     add,
+    attach_landing,
+    branch_at,
     gated,
     git,
     make_estate,
+    on_branch,
     stored,
     unsynced,  # noqa: F401
 )
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
-from taskmanager.core.enums import NodeKind
-from taskmanager.core.status import Merge, Status
+from taskmanager.core.enums import NodeKind, VerificationType
+from taskmanager.core.models import NodeVerification
+from taskmanager.core.status import JobState, Merge, Outcome, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.engine.chains import (
@@ -259,3 +263,42 @@ def test_import_refuses_a_migration_chain_across_targets(root: Path) -> None:
         "C-P-a: writes api's migrations on release/x while D-P-a writes them on main; land one "
         "of them first, or land both on one target"
     ) in output
+
+
+def test_a_plan_holding_a_merge_spec_task_lands_without_running_its_rows(tmp_path: Path) -> None:
+    claims = make_estate(tmp_path, config=gated("api"))
+    api = claims.root / "api"
+    add(claims, "S", SPEC)
+    add(
+        claims,
+        "P",
+        PLAN,
+        parent="S",
+        merge=PARENT,
+        review=True,
+        fix=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.APPROVE,
+        review_cycles=1,
+    )
+    for task, merge in (("P-a", PARENT), ("P-b", ON_SPEC)):
+        add(claims, task, parent="P", merge=merge, status=Status.DONE, checks=False)
+        claims.nodes.add_verification(
+            NodeVerification(
+                node_id=task,
+                verification_type=VerificationType.FILE_EXISTS,
+                target_path=f"{task}.txt",
+            )
+        )
+    branch_at(api, "tm/S")
+    on_branch(api, "tm/P", "P-a.txt", "a\n")
+    landing = attach_landing(claims)
+
+    claim = claims.start("P", "merger", "s1")
+    assert claim.job is not None, claim.reason
+
+    assert landing.run(claim.job) == JobState.SUCCEEDED
+    job = claims.jobs.get(claim.job)
+    assert job is not None
+    assert "[P-a]" in job.result["own_verify"]
+    assert "P-b" not in job.result["own_verify"]

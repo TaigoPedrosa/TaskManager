@@ -57,7 +57,7 @@ The spec's target is the branch its frontmatter `merge_on` names, else each repo
 
 tm takes the third row itself for a declared migration path. Take any other row below the first only after writing into the plan's `body` what a defect in that node costs when only the spec's review finds it and which tasks' waits the row changes. Before the last row, weigh its alternatives: one plan for both tasks, or the whole-plan wait.
 
-`acceptable_models` lists tiers (`light`, `standard`, `strong`), cheapest first: the first implements, the last fixes a rejected review, and an empty list is the project's `models.default`. Name the cheapest tier that can build the task from its brief; on a node whose review runs on `strong`, name `strong` after it, so the fix of what that review rejects runs there. The first of a node's frontmatter `review_models` names its review's model; with none, the review of a sensitive node, a plan and a spec runs on `strong`, and any other on the tier that implemented the task. `requires` names what the agent must reach, such as `figma`.
+`acceptable_models` lists tiers (`light`, `standard`, `strong`), cheapest first: the first implements, the last that `models.strong` does not list fixes a rejected review, and an empty list is the project's `models.default`. Name the cheapest tier that can build the task from its brief; a `strong` entry after it runs a container's third round. The first of a node's frontmatter `review_models` names its review's model; with none, the review of a sensitive node, a plan and a spec runs on `strong`, and any other on the tier that implemented the task. `requires` names what the agent must reach, such as `figma`.
 
 On a container whose tasks touch several repositories, `merge_order` (else the project's `repo_order`) is the order they merge in: a repository that has merged stays merged when a later one fails, so each merges before the ones that consume it. `commit`, in the spec's frontmatter, is the subject of the spec's commit (a string, or a map from repository to subject), else `<spec-id>: <spec title>`.
 
@@ -90,8 +90,8 @@ A `test_command` runs from the tm root with the ref in `TM_VERIFY_REF`; with `tr
 
 - **It fails when the behaviour its acceptance lines name breaks, and only then**: it runs the code and asserts what comes out, the same whatever the wall clock and the machine's load; where a line names time or order, the task's `body` names what its test moves instead of waiting (the worked example's clock). Reading the source proves only that something is there, which is all a deliverable with no behaviour has (`file_exists`, `file_contains` for the line an existing file gains, or `codegraph_query`), or that it is gone: `file_absent` for a removed file, and for a removed name a `test_command` that fails when `git grep` finds it at the ref in the task's declared files.
 - **It has failed before the work**, for want of what this task alone adds (§6): in a file a task it depends on creates, the command selects this task's tests by name, since that file's absence is the other task's.
-- **Every task carries at least one**, and a plan's or spec's own rows run at its merge, in the first repository it merges in, with every task's under it (`tm verify run <container-id>` runs it, each row labelled by its node); a check of joined behaviour is a row of the task that joins it (§1).
-- **It runs at its task's merge and again at the merge of every container above it**, on code later tasks have changed, each time within the project's `verify_timeout` ({{verify_timeout}} seconds), and one that runs out stops that merge. So it names only test files in the task's `declared_files`, never a directory or a glob (a guide or skill test only in a task editing it), runs single-process (no `-n`, `--numprocesses` or `--dist`, no `node --test-concurrency` above 1), sets no `timeout` and no `systemd-run` since tm wraps and times every row, holds no command substitution but `$(mktemp -d)`, and asserts only what stays true until the spec merges. The rule skips a quoted heredoc's body only where `cat`, or `python3` taking it as its program, reads it outside any compound command and prints to no file, no descriptor but 1 and 2 and no other command, in a row where no word, quoted text included, names a shell or starts with a path and no command is `source`, `.`, `eval`, `exec`, `command`, `builtin`, or holds a `/` or `$`. A test too slow for `verify_timeout` is left to a gate, and its task's verification proves only that the test is there (`file_exists`); where no gate's command runs it, that is a decision (§8).
+- **Every task carries at least one**, and a plan's or spec's own rows run at its merge, in the first repository it merges in, with the tasks whose code it carries under it (`tm verify run <container-id>` runs it, each row labelled by its node); a check of joined behaviour is a row of the task that joins it (§1).
+- **It runs at its task's merge and again at the merge of each container its code passes through and of any that merges onto the target**, within `verify_timeout` ({{verify_timeout}} seconds) each time; one that runs out stops that merge. So it names only test files in the task's `declared_files`, never a directory or a glob (a guide or skill test only in a task editing it), runs single-process (no `-n`, `--numprocesses` or `--dist`, no `node --test-concurrency` above 1), sets no `timeout` and no `systemd-run` since tm wraps and times every row, holds no command substitution but `$(mktemp -d)`, and asserts only what holds until the spec merges. The rule skips a quoted heredoc's body only where `cat`, or `python3` taking it as its program, reads it outside any compound command and prints to no file, no descriptor but 1 and 2 and no other command, in a row where no word, quoted text included, names a shell or starts with a path and no command is `source`, `.`, `eval`, `exec`, `command`, `builtin`, or holds a `/` or `$`. A test too slow for `verify_timeout` is left to a gate, its task's verification proving only that the test is there (`file_exists`); where no gate runs it, that is a decision (§8).
 
 ## 6. Import it, prove it, read it back
 
@@ -141,7 +141,7 @@ Raise one for what only the owner can supply. A ruling: the design is silent, co
 
 ## Worked example
 
-Imports as written, with every flag at its default, the first row of §3: the spec merges onto its `merge_on`, `feature/notify`, as one commit in `backend`, reviewed there once and fixed on the `strong` tier. With `repos.backend.gates.main` set, `tm wave discover` offers `NOTIFY-EMAIL-SENDER` and `NOTIFY-EMAIL-TEMPLATES` first; `NOTIFY-EMAIL-API` starts once both have merged, and only its merge waits on the approval.
+Imports as written, with every flag at its default, the first row of §3: the spec merges onto its `merge_on`, `feature/notify`, as one commit in `backend`, reviewed there once and fixed on `standard`, and on `strong` from the third round. With `repos.backend.gates.main` set, `tm wave discover` offers `NOTIFY-EMAIL-SENDER` and `NOTIFY-EMAIL-TEMPLATES` first; `NOTIFY-EMAIL-API` starts once both have merged, and only its merge waits on the approval.
 
 <!-- tm:example -->
 
@@ -149,7 +149,7 @@ Imports as written, with every flag at its default, the first row of §3: the sp
 spec:
   id: NOTIFY
   title: Outbound notifications
-  acceptable_models: [strong]
+  acceptable_models: [standard, strong]
   frontmatter:
     merge_on: feature/notify
     review_models: [strong]
