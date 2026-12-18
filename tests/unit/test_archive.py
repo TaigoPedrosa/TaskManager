@@ -37,15 +37,16 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
+from taskmanager.engine import stores
 from taskmanager.engine.archive import (
     ArchiveSchedule,
     archive_due,
     archive_schedule,
     archive_spec,
-    copy_to_archive,
     missing_node_error,
 )
 from taskmanager.engine.snapshot import SnapshotBuilder
+from taskmanager.engine.stores import Store
 
 NOW = datetime(2026, 10, 8, 12, 0, tzinfo=UTC)
 
@@ -506,7 +507,7 @@ def test_an_archive_interrupted_after_its_copy_finishes_on_rerun(estate: Estate)
     rich_spec(estate)
     before = {t: rows(state(estate.root), t) for t in HOT_TABLES}
     before_events = events(estate.root, "audit.db")
-    copy_to_archive(estate.root, "S")
+    stores.copy(estate.root, "S", Store.hot, Store.archive)
 
     res = tm(estate.root, "spec", "archive", "S")
 

@@ -24,11 +24,12 @@ from taskmanager.core.status import JobKind, JobState
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.di.container import TaskManagerProvider, create_container
-from taskmanager.engine import archive, command, conditions, doctor, gates
+from taskmanager.engine import archive, command, conditions, doctor, gates, stores
 from taskmanager.engine import merge as merge_runner
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.operations import OperationError
+from taskmanager.engine.stores import Store
 
 runner = CliRunner()
 NODE = "S1-P1-a"
@@ -145,7 +146,7 @@ def test_the_command_job_runner_leaves_no_connection_open(
 def test_each_single_call_opener_closes_the_manager_it_made(root: Path) -> None:
     with leaving_nothing_open(root):
         archive.archive_blockers(root, "S1")
-        archive.copy_to_archive(root, "S1")
+        stores.copy(root, "S1", Store.hot, Store.archive)
         archive.unarchive_spec(root, "S1")
         with pytest.raises(OperationError, match="cannot be archived"):
             archive.archive_spec(root, "S1")

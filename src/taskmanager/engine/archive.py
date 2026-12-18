@@ -1,13 +1,12 @@
-"""Which finished specs the web leaves out of its counts, and the move of a finished spec with its
-whole subtree out of the hot databases into `archive.db`.
+"""Which finished specs the web leaves out of its counts, and when a finished spec with its whole
+subtree may leave the hot databases for `archive.db` over `stores.move`.
 
 The web reads the ledger and the clock on every snapshot rather than storing anything, so a spec
 crosses into its archive without any write; `archive_spec` is the move that does write."""
 
-import os
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Callable, Iterable
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -15,12 +14,10 @@ from typing import Final, NamedTuple
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import LedgerEvent, Node
 from taskmanager.core.status import DecisionStatus, Status
-from taskmanager.db import state_registry
 from taskmanager.db.connection import DatabaseManager, StateConnection, check_state_schema
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import (
-    LEDGER_SCHEMA_SQL,
     OwedMove,
     claude_ids_as_tiers_in_nodes,
     job_step_case,
@@ -31,31 +28,14 @@ from taskmanager.db.schema import (
     record_owed_moves,
 )
 from taskmanager.db.utils import lease_alive, parse_db_datetime
+from taskmanager.engine import stores
 from taskmanager.engine.claims import LIVE_JOBS
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import OperationError
+from taskmanager.engine.stores import AUTO_ID_TABLES, IN_SUBTREE, SUBTREE_TABLES, Store
 
 UNARCHIVE_COMMAND: Final = "unarchive"
 FINISHED: Final = frozenset({Status.DONE, Status.ABANDONED, Status.SUPERSEDED})
-# A table is copied after the one it references. `node_relations` follows, with the rows whose two
-# ends are in the subtree; a row with one end outside it waits in the archive's `external_relations`,
-# since a foreign key keeps `node_relations` to nodes the archive holds.
-_SUBTREE_TABLES: Final = (
-    ("nodes", "id"),
-    ("node_sections", "node_id"),
-    ("node_verifications", "node_id"),
-    ("node_conditions", "node_id"),
-    ("node_findings", "node_id"),
-    ("node_notes", "node_id"),
-    ("verification_results", "node_id"),
-    ("jobs", "node_id"),
-)
-_AUTO_ID_TABLES: Final = frozenset({"node_verifications", "verification_results"})
-_IN_SUBTREE: Final = "(SELECT id FROM temp.subtree)"
-_CROSSING: Final = f"(source_id IN {_IN_SUBTREE}) <> (target_id IN {_IN_SUBTREE})"
-_BOTH_HOT: Final = (
-    "source_id IN (SELECT id FROM main.nodes) AND target_id IN (SELECT id FROM main.nodes)"
-)
 
 
 class ArchiveSchedule(NamedTuple):
@@ -104,94 +84,21 @@ def archive_schedule(
     return ArchiveSchedule(due, min(boundaries, default=None))
 
 
-_EXTERNAL_RELATIONS_SQL: Final = """
-CREATE TABLE IF NOT EXISTS external_relations (
-    source_id TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    relation_type TEXT NOT NULL,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    stage TEXT NOT NULL DEFAULT 'claim' CHECK (stage IN ('claim', 'merge')),
-    PRIMARY KEY (source_id, target_id, relation_type)
-);
-"""
-_RELATION_COLUMNS: Final = "source_id, target_id, relation_type, metadata_json, stage"
-
-
-ARCHIVE_FILE: Final = "archive.db"
+ARCHIVE_FILE: Final = Store.archive.file
 
 
 def archive_path(root: Path) -> Path:
-    return root / ".taskmanager" / ARCHIVE_FILE
-
-
-def _ensure_archive(root: Path) -> None:
-    path = archive_path(root)
-    if path.exists():
-        return
-    # Built beside the target and renamed, so a reader never opens a half-made file.
-    staged = path.with_name(f"{path.name}.tmp")
-    staged.unlink(missing_ok=True)
-    conn = sqlite3.connect(staged)
-    try:
-        state_registry.create(conn)
-        conn.commit()
-        conn.executescript(LEDGER_SCHEMA_SQL + _EXTERNAL_RELATIONS_SQL)
-    finally:
-        conn.close()
-    os.replace(staged, path)
+    return stores.path(root, Store.archive)
 
 
 def archived_repo(root: Path) -> NodeRepository:
     """The archived nodes, read-only; `tm db migrate` keeps archive.db at state.db's schema."""
-    _ensure_archive(root)
+    stores.ensure(root, Store.archive)
     db = DatabaseManager(root / ".taskmanager")
     db.state_db = db.ledger_db = archive_path(root)
     with db.get_state_connection() as conn:
         conn.execute("PRAGMA query_only = ON")
     return NodeRepository(db)
-
-
-@contextmanager
-def _subtree(db: DatabaseManager, spec_id: str, source: str) -> Iterator[sqlite3.Connection]:
-    """The state connection with archive.db and audit.db attached and `temp.subtree` holding the
-    ids of `spec_id`'s subtree as `source` ("main" or "archive") stores them: the spec, everything
-    it contains, and each decision that blocks only nodes among them."""
-    with db.get_state_connection() as conn:
-        for name, path in (("archive", archive_path(db.dir.parent)), ("audit", db.ledger_db)):
-            conn.execute(f"ATTACH DATABASE ? AS {name}", (str(path),))
-        try:
-            conn.execute("CREATE TEMP TABLE subtree (id TEXT PRIMARY KEY)")
-            conn.execute(
-                f"""
-                WITH RECURSIVE tree(id) AS (
-                    SELECT id FROM {source}.nodes WHERE id = ?
-                    UNION
-                    SELECT r.target_id FROM {source}.node_relations r
-                    JOIN tree ON r.source_id = tree.id WHERE r.relation_type = 'contains'
-                )
-                INSERT INTO temp.subtree SELECT id FROM tree
-                """,
-                (spec_id,),
-            )
-            blocked_only_here = conn.execute(
-                f"""
-                SELECT DISTINCT r.target_id FROM {source}.node_relations r
-                JOIN {source}.nodes d ON d.id = r.target_id AND d.kind = 'decision'
-                WHERE r.relation_type = 'depends_on' AND r.source_id IN {_IN_SUBTREE}
-                AND NOT EXISTS (
-                    SELECT 1 FROM {source}.node_relations o
-                    WHERE o.target_id = r.target_id AND o.relation_type = 'depends_on'
-                    AND o.source_id NOT IN {_IN_SUBTREE}
-                )
-                """
-            ).fetchall()
-            conn.executemany("INSERT OR IGNORE INTO temp.subtree VALUES (?)", blocked_only_here)
-            conn.commit()
-            yield conn
-        finally:
-            conn.execute("DROP TABLE IF EXISTS temp.subtree")
-            conn.execute("DETACH DATABASE archive")
-            conn.execute("DETACH DATABASE audit")
 
 
 def _stored(path: Path, spec_id: str) -> tuple[str, str] | None:
@@ -206,7 +113,7 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
         f"{node_id} is {status}, not finished"
         for node_id, status in conn.execute(
             f"""
-            SELECT id, status FROM main.nodes WHERE id IN {_IN_SUBTREE}
+            SELECT id, status FROM main.nodes WHERE id IN {IN_SUBTREE}
             AND IIF(kind = 'decision', status = ?, status NOT IN (?, ?, ?)) ORDER BY id
             """,
             (DecisionStatus.OPEN.value, *sorted(s.value for s in FINISHED)),
@@ -217,7 +124,7 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
         f"{node_id} holds a live lease"
         for node_id, ttl, beat in conn.execute(
             f"SELECT task_id, ttl_seconds, last_heartbeat FROM main.leases "
-            f"WHERE task_id IN {_IN_SUBTREE} ORDER BY task_id"
+            f"WHERE task_id IN {IN_SUBTREE} ORDER BY task_id"
         )
         if lease_alive(ttl, parse_db_datetime(beat), now)
     ]
@@ -225,7 +132,7 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
     blockers += [
         f"{node_id} has a {state} job"
         for node_id, state in conn.execute(
-            f"SELECT node_id, state FROM main.jobs WHERE node_id IN {_IN_SUBTREE} "
+            f"SELECT node_id, state FROM main.jobs WHERE node_id IN {IN_SUBTREE} "
             f"AND state IN ({live}) ORDER BY node_id",
             sorted(s.value for s in LIVE_JOBS),
         )
@@ -237,8 +144,8 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
             f"""
             SELECT r.source_id, r.target_id, n.status FROM main.node_relations r
             JOIN main.nodes n ON n.id = r.target_id
-            WHERE r.relation_type = 'depends_on' AND r.target_id IN {_IN_SUBTREE}
-            AND r.source_id NOT IN {_IN_SUBTREE} AND n.status <> ?
+            WHERE r.relation_type = 'depends_on' AND r.target_id IN {IN_SUBTREE}
+            AND r.source_id NOT IN {IN_SUBTREE} AND n.status <> ?
             ORDER BY r.source_id, r.target_id
             """,
             (Status.DONE.value,),
@@ -249,8 +156,8 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
         for source, target in conn.execute(
             f"""
             SELECT source_id, target_id FROM main.node_relations
-            WHERE relation_type = 'supersedes' AND target_id IN {_IN_SUBTREE}
-            AND source_id NOT IN {_IN_SUBTREE} ORDER BY source_id, target_id
+            WHERE relation_type = 'supersedes' AND target_id IN {IN_SUBTREE}
+            AND source_id NOT IN {IN_SUBTREE} ORDER BY source_id, target_id
             """
         )
     ]
@@ -261,8 +168,8 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
             f"""
             SELECT DISTINCT r.target_id FROM main.node_relations r
             JOIN main.nodes d ON d.id = r.target_id
-            WHERE r.relation_type = 'depends_on' AND r.source_id IN {_IN_SUBTREE}
-            AND r.target_id NOT IN {_IN_SUBTREE} AND d.kind = 'decision' AND d.status = ?
+            WHERE r.relation_type = 'depends_on' AND r.source_id IN {IN_SUBTREE}
+            AND r.target_id NOT IN {IN_SUBTREE} AND d.kind = 'decision' AND d.status = ?
             ORDER BY r.target_id
             """,
             (DecisionStatus.OPEN.value,),
@@ -274,8 +181,8 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
         for decision, subject in conn.execute(
             f"""
             SELECT id, json_extract(frontmatter_json, '$.decision.subject') FROM main.nodes
-            WHERE kind = 'decision' AND status = ? AND id NOT IN {_IN_SUBTREE}
-            AND json_extract(frontmatter_json, '$.decision.subject') IN {_IN_SUBTREE}
+            WHERE kind = 'decision' AND status = ? AND id NOT IN {IN_SUBTREE}
+            AND json_extract(frontmatter_json, '$.decision.subject') IN {IN_SUBTREE}
             ORDER BY id
             """,
             (DecisionStatus.OPEN.value,),
@@ -315,21 +222,11 @@ def missing_node_error(root: Path, node_id: str) -> OperationError:
 
 def archive_blockers(root: Path, spec_id: str) -> list[str]:
     """Why `spec_id` cannot be archived now, one line each; empty when it can."""
-    _ensure_archive(root)
     with DatabaseManager(root / ".taskmanager") as db:
         if _stored(db.state_db, spec_id) is None:
             return [f"spec '{spec_id}' is not in the hot databases"]
-        with _subtree(db, spec_id, "main") as conn:
+        with stores.subtree(db, spec_id, Store.hot) as conn:
             return _blockers(conn)
-
-
-def _shared_columns(conn: sqlite3.Connection, src: str, dst: str, table: str) -> str:
-    """`table`'s columns both stores hold: an archive written at an older schema lacks the ones
-    added since, which take their defaults."""
-    held = {row[1] for row in conn.execute(f"PRAGMA {src}.table_info({table})")}
-    return ", ".join(
-        row[1] for row in conn.execute(f"PRAGMA {dst}.table_info({table})") if row[1] in held
-    )
 
 
 def _holds_table(conn: sqlite3.Connection, schema: str, table: str) -> bool:
@@ -351,8 +248,7 @@ _ARCHIVED_FRONTMATTER: Final = (
 _LANDING_AS_MERGE: Final = "CASE {0} WHEN 'landing' THEN 'merge' ELSE {0} END"
 
 
-def _replace_into(conn: sqlite3.Connection, src: str, dst: str, table: str, where: str) -> None:
-    columns = _shared_columns(conn, src, dst, table)
+def _restore_into(conn: sqlite3.Connection, table: str, where: str) -> None:
     # An archive exported before DONE stores the end state as COMPLETED, and one exported before
     # the review moved ahead of a container's merge a status of LANDED, which the CHECK refuses:
     # `_owed_in` reads what such a node owes before the copy.
@@ -377,157 +273,37 @@ def _replace_into(conn: sqlite3.Connection, src: str, dst: str, table: str, wher
             "step": job_step_case(),
         },
     }.get(table, {})
-    extra = ""
-    if table == "nodes" and _holds_column(conn, src, table, "land_order"):
+    added = {}
+    if table == "nodes" and _holds_column(conn, "incoming", table, "land_order"):
         # An archive exported before the merge keys stores the repository order and the spec's
         # branch under their old names.
         renamed = {**renamed, "frontmatter_json": _ARCHIVED_FRONTMATTER}
-        extra = ", land_order"
-    selected = ", ".join(renamed.get(c, c) for c in columns.split(", ")) + extra
-    if extra:
-        columns += ", merge_order"
-    conn.execute(
-        f"INSERT OR REPLACE INTO {dst}.{table} ({columns}) "
-        f"SELECT {selected} FROM {src}.{table} WHERE {where}"
-    )
-
-
-def _append_into(conn: sqlite3.Connection, src: str, dst: str, table: str, where: str) -> None:
-    """Rows of a table keyed by AUTOINCREMENT, which numbers each store on its own: the id stays
-    behind, and a row whose other columns the destination holds already is not copied twice."""
-    columns = _shared_columns(conn, src, dst, table).split(", ")
-    columns.remove("id")
-    held = " AND ".join(f"d.{c} IS s.{c}" for c in columns)
-    names = ", ".join(columns)
-    conn.execute(
-        f"INSERT INTO {dst}.{table} ({names}) "
-        f"SELECT {names} FROM {src}.{table} s WHERE ({where}) "
-        f"AND NOT EXISTS (SELECT 1 FROM {dst}.{table} d WHERE {held}) ORDER BY s.id"
-    )
-
-
-def _copy(conn: sqlite3.Connection, src: tuple[str, str], dst: tuple[str, str]) -> None:
-    """The subtree's rows from `src` to `dst`, each a (state, ledger) pair of schema names. A
-    replace keyed by the rows' own ids, so running it again leaves each row once."""
-    for table, key in _SUBTREE_TABLES:
-        copy = _append_into if table in _AUTO_ID_TABLES else _replace_into
-        copy(conn, src[0], dst[0], table, f"{key} IN {_IN_SUBTREE}")
-    ends = f"source_id IN {_IN_SUBTREE} AND target_id IN {_IN_SUBTREE}"
-    _replace_into(conn, src[0], dst[0], "node_relations", ends)
-    if dst[0] == "archive":
-        conn.execute(
-            f"INSERT OR REPLACE INTO archive.external_relations ({_RELATION_COLUMNS}) "
-            f"SELECT {_RELATION_COLUMNS} FROM main.node_relations WHERE {_CROSSING}"
-        )
-    else:
-        # Only an edge whose other end is hot again; the rest wait for that end to come back.
-        conn.execute(
-            f"INSERT OR REPLACE INTO main.node_relations ({_RELATION_COLUMNS}) "
-            f"SELECT {_RELATION_COLUMNS} FROM archive.external_relations "
-            f"WHERE {_CROSSING} AND {_BOTH_HOT}"
-        )
-    _append_into(conn, src[1], dst[1], "ledger_events", f"target_id IN {_IN_SUBTREE}")
-
-
-def _drop_state(conn: sqlite3.Connection, schema: str) -> None:
-    if schema == "main":
-        for table, key in (("nodes_fts", "node_id"), ("index_state", "node_id")):
-            conn.execute(f"DELETE FROM main.{table} WHERE {key} IN {_IN_SUBTREE}")
-        has_vectors = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'vec_nodes'")
-        if has_vectors.fetchone():
-            conn.execute(f"DELETE FROM main.vec_nodes WHERE node_id IN {_IN_SUBTREE}")
-        # A lapsed lease holds nothing, and its file locks go with it.
-        conn.execute(f"DELETE FROM main.leases WHERE task_id IN {_IN_SUBTREE}")
-    else:
-        conn.execute(f"DELETE FROM archive.external_relations WHERE {_CROSSING} AND {_BOTH_HOT}")
-    # Every table below `nodes` cascades from it.
-    conn.execute(f"DELETE FROM {schema}.nodes WHERE id IN {_IN_SUBTREE}")
-
-
-def _reindex(conn: sqlite3.Connection) -> None:
-    """Full-text rows for the restored nodes, as `save_node` keeps them; their embeddings come
-    back with the next index run."""
-    conn.execute(f"DELETE FROM main.nodes_fts WHERE node_id IN {_IN_SUBTREE}")
-    conn.execute(
-        f"""
-        INSERT INTO main.nodes_fts (rowid, node_id, title, frontmatter_text, content_text)
-        SELECT n.rowid, n.id, n.title, n.frontmatter_json, COALESCE((
-            SELECT GROUP_CONCAT(content, ' ') FROM (
-                SELECT content FROM main.node_sections WHERE node_id = n.id ORDER BY ordinal
-            )
-        ), '')
-        FROM main.nodes n WHERE n.id IN {_IN_SUBTREE}
-        """
-    )
-
-
-def _move(
-    db: DatabaseManager,
-    conn: sqlite3.Connection,
-    spec_id: str,
-    src: tuple[str, str],
-    dst: tuple[str, str],
-) -> None:
-    """Copy, then delete the source's ledger rows, then its state rows. Each step commits alone
-    and the spec stays in the source until the last one, so a run that stops anywhere is finished
-    by running the move again."""
-    held = conn.execute(f"SELECT created_at FROM {dst[0]}.nodes WHERE id = ?", (spec_id,))
-    there = held.fetchone()
-    here = conn.execute(f"SELECT created_at FROM {src[0]}.nodes WHERE id = ?", (spec_id,))
-    if there is not None and there != here.fetchone():
-        raise OperationError(
-            f"'{spec_id}' names a different spec in the destination: nothing was moved", 409
-        )
-    with db.spec_transaction():
-        _copy(conn, src, dst)
-        if dst[0] == "main":
-            _reindex(conn)
-    with db.spec_transaction():
-        conn.execute(f"DELETE FROM {src[1]}.ledger_events WHERE target_id IN {_IN_SUBTREE}")
-    with db.spec_transaction():
-        _drop_state(conn, src[0])
-
-
-_HOT: Final = ("main", "audit")
-_COLD: Final = ("archive", "archive")
-
-
-def copy_to_archive(root: Path, spec_id: str) -> None:
-    """The first half of `archive_spec`: the subtree's rows copied, nothing deleted."""
-    _ensure_archive(root)
-    with (
-        DatabaseManager(root / ".taskmanager") as db,
-        _subtree(db, spec_id, "main") as conn,
-        db.spec_transaction(),
-    ):
-        _copy(conn, _HOT, _COLD)
+        added = {"merge_order": "land_order"}
+    stores.replace_into(conn, "incoming", "main", table, where, renamed=renamed, added=added)
 
 
 def archive_spec(root: Path, spec_id: str) -> None:
-    _ensure_archive(root)
-    with DatabaseManager(root / ".taskmanager") as db:
-        hot = _stored(db.state_db, spec_id)
-        if hot is None:
-            if _stored(archive_path(root), spec_id) is None:
-                raise OperationError(f"spec '{spec_id}' not found", 404)
-            return
-        if hot[0] != NodeKind.SPEC.value:
-            raise OperationError(f"'{spec_id}' is a {hot[0]}: only a spec is archived", 400)
-        with _subtree(db, spec_id, "main") as conn:
-            if blockers := _blockers(conn):
-                raise OperationError(f"'{spec_id}' cannot be archived: {'; '.join(blockers)}", 409)
-            _move(db, conn, spec_id, _HOT, _COLD)
+    stores.ensure(root, Store.archive)
+    hot = _stored(stores.path(root, Store.hot), spec_id)
+    if hot is None:
+        if _stored(archive_path(root), spec_id) is None:
+            raise OperationError(f"spec '{spec_id}' not found", 404)
+        return
+    if hot[0] != NodeKind.SPEC.value:
+        raise OperationError(f"'{spec_id}' is a {hot[0]}: only a spec is archived", 400)
+    if blockers := archive_blockers(root, spec_id):
+        raise OperationError(f"'{spec_id}' cannot be archived: {'; '.join(blockers)}", 409)
+    stores.move(root, spec_id, Store.hot, Store.archive)
 
 
 def unarchive_spec(root: Path, spec_id: str) -> None:
-    _ensure_archive(root)
+    stores.ensure(root, Store.archive)
+    if _stored(archive_path(root), spec_id) is None:
+        if _stored(stores.path(root, Store.hot), spec_id) is None:
+            raise OperationError(f"spec '{spec_id}' not found", 404)
+        return
+    stores.move(root, spec_id, Store.archive, Store.hot)
     with DatabaseManager(root / ".taskmanager") as db:
-        if _stored(archive_path(root), spec_id) is None:
-            if _stored(db.state_db, spec_id) is None:
-                raise OperationError(f"spec '{spec_id}' not found", 404)
-            return
-        with _subtree(db, spec_id, "archive") as conn:
-            _move(db, conn, spec_id, _COLD, _HOT)
         LedgerRepository(db).append(
             LedgerEvent(
                 timestamp=datetime.now(tz=UTC),
@@ -541,7 +317,7 @@ def unarchive_spec(root: Path, spec_id: str) -> None:
 def refuse_clashing_archive(root: Path, incoming: Path) -> None:
     """Refuses before any write when a node in the archive at `incoming` shares its id with a
     different node here, in the hot databases or the archive."""
-    _ensure_archive(root)
+    stores.ensure(root, Store.archive)
     with (
         DatabaseManager(root / ".taskmanager") as db,
         closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn,
@@ -595,7 +371,7 @@ def _retired_in(conn: sqlite3.Connection) -> list[str]:
 
 def _phases_in_merge_words(conn: sqlite3.Connection) -> None:
     rows = conn.execute(
-        f"SELECT id, phases_json FROM main.jobs WHERE node_id IN {_IN_SUBTREE} "
+        f"SELECT id, phases_json FROM main.jobs WHERE node_id IN {IN_SUBTREE} "
         "AND kind = 'merge' AND phases_json <> '[]'"
     ).fetchall()
     conn.executemany(
@@ -614,7 +390,7 @@ def _owed_in(conn: sqlite3.Connection) -> list[OwedMove]:
     )
     return owed_moves(
         conn.execute(
-            f"SELECT {columns} FROM incoming.nodes WHERE id IN {_IN_SUBTREE} ORDER BY id"
+            f"SELECT {columns} FROM incoming.nodes WHERE id IN {IN_SUBTREE} ORDER BY id"
         ).fetchall()
     )
 
@@ -623,31 +399,36 @@ def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> li
     """Adds every spec of the archive at `incoming` to this one; what it holds already stays.
     `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold are tiers.
     Returns one line for each kind of record it changed or left behind."""
-    _ensure_archive(root)
+    stores.ensure(root, Store.archive)
     with closing(sqlite3.connect(archive_path(root), factory=StateConnection)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
         conn.execute("CREATE TEMP TABLE subtree AS SELECT id FROM incoming.nodes")
         with conn:
             moved = _owed_in(conn)
-            for table, key in _SUBTREE_TABLES:
+            for table, key in SUBTREE_TABLES:
                 # An archive exported before a table existed holds none of its rows.
                 if not _holds_table(conn, "incoming", table):
                     continue
-                copy = _append_into if table in _AUTO_ID_TABLES else _replace_into
-                copy(conn, "incoming", "main", table, f"{key} IN {_IN_SUBTREE}")
-            ends = f"source_id IN {_IN_SUBTREE} AND target_id IN {_IN_SUBTREE}"
-            _replace_into(conn, "incoming", "main", "node_relations", ends)
-            _replace_into(conn, "incoming", "main", "external_relations", "1")
+                where = f"{key} IN {IN_SUBTREE}"
+                if table in AUTO_ID_TABLES:
+                    stores.append_into(conn, "incoming", "main", table, where)
+                else:
+                    _restore_into(conn, table, where)
+            ends = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
+            _restore_into(conn, "node_relations", ends)
+            _restore_into(conn, "external_relations", "1")
             _phases_in_merge_words(conn)
             # As the state migration moves a stored one; an archived node is history, so no
             # decision follows.
             move_owed(conn, moved)
-            _append_into(conn, "incoming", "main", "ledger_events", f"target_id IN {_IN_SUBTREE}")
-            merge_words_in_ledger(conn, f"main.ledger_events WHERE target_id IN {_IN_SUBTREE}")
+            stores.append_into(
+                conn, "incoming", "main", "ledger_events", f"target_id IN {IN_SUBTREE}"
+            )
+            merge_words_in_ledger(conn, f"main.ledger_events WHERE target_id IN {IN_SUBTREE}")
             record_owed_moves(conn, moved)
             if claude_ids:
-                claude_ids_as_tiers_in_nodes(conn, f"main.nodes WHERE id IN {_IN_SUBTREE}")
+                claude_ids_as_tiers_in_nodes(conn, f"main.nodes WHERE id IN {IN_SUBTREE}")
             return _retired_in(conn)
 
 

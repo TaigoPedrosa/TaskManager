@@ -36,9 +36,11 @@ from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import Action, JobState, Status
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.engine.archive import _ensure_archive, archive_path
+from taskmanager.engine import stores
+from taskmanager.engine.archive import archive_path
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.decisions import read_decision
+from taskmanager.engine.stores import Store
 from taskmanager.web.app import create_app
 
 # The estate helpers sit beside the unit tests, with no __init__.py.
@@ -353,7 +355,7 @@ def test_a_schema_10_estate_migrates_through_to_the_new_version_and_tm_boots_on_
 
 
 def test_an_archive_holding_a_completed_node_migrates_with_no_decision(estate: Path) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     archive = archive_path(estate)
     with closing(sqlite3.connect(archive)) as conn:
         without_step(conn, STEP)
