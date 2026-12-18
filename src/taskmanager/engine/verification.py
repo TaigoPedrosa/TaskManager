@@ -7,6 +7,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -43,15 +44,18 @@ class VerificationResult:
     started_at: datetime | None = None
     # The pass on this commit was recorded by an earlier run, which took `seconds`.
     cached: bool = False
+    # The verification id of the row whose run this one reports: an identical row in the same run.
+    shared: int | None = None
     # The commit the row read, None when its ref resolves to none.
     commit_sha: str | None = None
 
 
 def result_line(r: VerificationResult) -> str:
-    """`PASS test_command <label> (cached, 4.2 s): <message>`; a result that holds no seconds
-    shows none."""
+    """`PASS test_command <label> (cached, 4.2 s): <message>`, or `(shared with #7, 4.2 s)`; a
+    result that holds no seconds shows none."""
     took = "" if r.seconds is None else f"{r.seconds:.1f} s"
-    timing = f" ({'cached, ' if r.cached else ''}{took})" if took or r.cached else ""
+    lead = "cached, " if r.cached else f"shared with #{r.shared}, " if r.shared is not None else ""
+    timing = f" ({lead}{took})" if took or lead else ""
     status = "PASS" if r.passed else "FAIL"
     return f"{status} {r.verification_type} {r.target_path}{timing}: {r.message}"
 
@@ -180,7 +184,7 @@ def row_option_error(ver: NodeVerification) -> str | None:
     if not {"count_pattern", "min_tests"} <= options.keys():
         return f"{where} sets count_pattern and min_tests together, or neither"
     try:
-        groups = re.compile(options["count_pattern"]).groups
+        groups = re.compile(options["count_pattern"], re.MULTILINE).groups
     except re.error, TypeError:
         return f"{where} has a count_pattern that is not a regex"
     if groups != 1:
@@ -199,7 +203,7 @@ def count_failure(ver: NodeVerification, output: str) -> str | None:
     if pattern is None or floor is None:
         return None
     last = None
-    for last in re.finditer(pattern, output):
+    for last in re.finditer(pattern, output, re.MULTILINE):
         pass
     digits = last.group(1) if last else None
     if digits is None or not digits.isdigit():
@@ -786,8 +790,8 @@ class VerificationEngine:
     ) -> list[VerificationResult]:
         """Each row's result, in row order. Path and codegraph rows run first, one after the
         other, since `indexed_tree` builds and evicts its cache with no lock; the `test_command`
-        rows then run `jobs` at a time. A row that passed on its commit is reported from the
-        cache instead of run. With `budget`, the seconds the whole set may take, rows still
+        rows then run `jobs` at a time. A row that passed on its commit's tree is reported from
+        the cache instead of run. With `budget`, the seconds the whole set may take, rows still
         running when they are spent are killed and rows not yet started do not run; both count
         as timed out. Each result names the commit its row read."""
         clock = clock or self.clock
@@ -802,6 +806,7 @@ class VerificationEngine:
             return at
 
         pooled: list[tuple[int, NodeVerification, str | None, str | None]] = []
+        trees: dict[int, str] = {}
         for i, v in enumerate(verifications):
             repo, branch = repos.get(v.node_id), branches.get(v.node_id)
             at = refs.get(v.node_id, ref)
@@ -814,7 +819,9 @@ class VerificationEngine:
                 continue
             at = resolved(repo, branch, at)
             sha = self._commit(repo, at)
-            seconds = self._passed_seconds(repo, sha, v)
+            if sha is not None and (tree := gitops.tree_of(self.root / (repo or "."), sha)):
+                trees[i] = tree
+            seconds = self._passed_seconds(repo, trees.get(i), v)
             if seconds is not None:
                 results[i] = VerificationResult(
                     v.id,
@@ -828,23 +835,42 @@ class VerificationEngine:
                 )
                 continue
             pooled.append((i, v, at, sha))
+        firsts: dict[tuple[str, str, str], int] = {}
+        folded: dict[int, int] = {}
+        unique: list[tuple[int, NodeVerification, str | None, str | None]] = []
+        for entry in pooled:
+            i, v = entry[0], entry[1]
+            if i not in trees:
+                unique.append(entry)
+                continue
+            key = (repos.get(v.node_id) or ".", trees[i], v.row_key)
+            if key in firsts:
+                folded[i] = firsts[key]
+            else:
+                firsts[key] = i
+                unique.append(entry)
         pool = _Pool(budget)
         scratch: list[Path] = []
         try:
-            venvs = self._row_venvs(pooled, repos, scratch, timeout, budget, clock, started)
-            ran = self._run_pool(pooled, pool, jobs, timeout, clock, started, repos, venvs)
+            venvs = self._row_venvs(unique, repos, scratch, timeout, budget, clock, started)
+            ran = self._run_pool(unique, pool, jobs, timeout, clock, started, repos, venvs)
         finally:
             for directory in scratch:
                 shutil.rmtree(directory, ignore_errors=True)
-        for (i, v, _, sha), done in zip(pooled, ran, strict=True):
+        for (i, v, _, sha), done in zip(unique, ran, strict=True):
             results[i] = replace(done, commit_sha=sha)
-            if (
-                done.passed
-                and self.cache is not None
-                and sha is not None
-                and done.seconds is not None
-            ):
-                self._record_pass(self.cache, repos.get(v.node_id), sha, v, done.seconds)
+            if done.passed and self.cache is not None and i in trees and done.seconds is not None:
+                self._record_pass(self.cache, repos.get(v.node_id), trees[i], v, done.seconds)
+        shas = {j: sha for j, _, _, sha in pooled}
+        for i, first in folded.items():
+            results[i] = replace(
+                results[first],
+                verification_id=verifications[i].id,
+                target_path=verifications[i].target_path,
+                verification_type=verifications[i].verification_type,
+                shared=verifications[first].id,
+                commit_sha=shas[i],
+            )
         return [results[i] for i in range(len(verifications))]
 
     def _run_pool(
@@ -957,21 +983,34 @@ class VerificationEngine:
         return gitops.rev_parse(self.root / (repo or "."), ref) or None
 
     def _passed_seconds(
-        self, repo: str | None, sha: str | None, ver: NodeVerification
+        self, repo: str | None, tree: str | None, ver: NodeVerification
     ) -> float | None:
-        if self.cache is None or sha is None:
+        """A cache that cannot be read costs the row a run, never its result."""
+        if self.cache is None or tree is None:
             return None
-        with contextlib.suppress(sqlite3.Error, OSError):
-            return self.cache.get_verify_run(repo or ".", sha, ver.row_key)
-        return None
+        try:
+            return self.cache.get_verify_pass(repo or ".", tree, ver.row_key)
+        except (sqlite3.Error, OSError) as exc:
+            print(
+                f"could not read the cached pass of {ver.node_id}: "
+                f"{ver.verification_type} {ver.target_path}: {exc}; running it",
+                file=sys.stderr,
+            )
+            return None
 
     def _record_pass(
         self,
         cache: CacheRepository,
         repo: str | None,
-        sha: str,
+        tree: str,
         ver: NodeVerification,
         seconds: float,
     ) -> None:
-        with contextlib.suppress(sqlite3.Error, OSError):
-            cache.put_verify_run(repo or ".", sha, ver.row_key, seconds)
+        try:
+            cache.put_verify_pass(repo or ".", tree, ver.row_key, seconds)
+        except (sqlite3.Error, OSError) as exc:
+            print(
+                f"could not cache the pass of {ver.node_id}: "
+                f"{ver.verification_type} {ver.target_path}: {exc}; its result stands",
+                file=sys.stderr,
+            )

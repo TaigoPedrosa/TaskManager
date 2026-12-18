@@ -1788,6 +1788,22 @@
   "taskmanager.cli.commands.verify": {
    "branches": 0.0,
    "functions": {
+    "_row_options": [
+     "tests/integration/test_cli.py",
+     "tests/integration/test_cli_lifecycle.py",
+     "tests/integration/test_cli_machine_output.py",
+     "tests/integration/test_investigate_flow.py",
+     "tests/integration/test_seed_estate.py",
+     "tests/integration/test_web_estate_seam.py",
+     "tests/integration/test_web_events_seam.py",
+     "tests/unit/test_codegraph_cache.py",
+     "tests/unit/test_codegraph_verification.py",
+     "tests/unit/test_estate_investigate.py",
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_neutral_verify.py",
+     "tests/unit/test_row_rule.py",
+     "tests/unit/test_verify_replace.py"
+    ],
     "verify_add": [
      "tests/integration/test_cli.py",
      "tests/integration/test_cli_lifecycle.py",
@@ -5574,6 +5590,10 @@
      "tests/unit/test_verify_unborn_target.py",
      "tests/unit/test_web_ui.py"
     ],
+    "CacheRepository._drop_verify_runs": [
+     "tests/unit/test_split_cache_schema.py",
+     "tests/unit/test_verify_cache.py"
+    ],
     "CacheRepository.all_conditions": [
      "tests/integration/test_cli.py",
      "tests/integration/test_cli_input_handling.py",
@@ -5662,6 +5682,10 @@
      "tests/unit/test_monitor.py",
      "tests/unit/test_reservations.py"
     ],
+    "CacheRepository.get_verify_pass": [
+     "tests/unit/test_split_cache_schema.py",
+     "tests/unit/test_verify_cache.py"
+    ],
     "CacheRepository.put_baseline": [
      "tests/integration/test_land_on.py",
      "tests/unit/test_coordination.py",
@@ -5683,6 +5707,10 @@
      "tests/unit/test_heuristics.py",
      "tests/unit/test_monitor.py",
      "tests/unit/test_reservations.py"
+    ],
+    "CacheRepository.put_verify_pass": [
+     "tests/unit/test_split_cache_schema.py",
+     "tests/unit/test_verify_cache.py"
     ],
     "CacheRepository.swap_condition": [
      "tests/integration/test_cli_lifecycle.py",
@@ -31704,6 +31732,9 @@
      "tests/unit/test_support.py",
      "tests/unit/test_target_repo_checks.py"
     ],
+    "VerifiedSet.shared": [
+     "tests/unit/test_verify_cache.py"
+    ],
     "_land_on": [
      "tests/integration/test_cli.py",
      "tests/integration/test_cli_errors.py",
@@ -32783,6 +32814,9 @@
      "tests/unit/test_remote.py",
      "tests/unit/test_run_wrapper.py",
      "tests/unit/test_verify_unborn_target.py"
+    ],
+    "merged_options": [
+     "tests/unit/test_verify_replace.py"
     ]
    }
   },

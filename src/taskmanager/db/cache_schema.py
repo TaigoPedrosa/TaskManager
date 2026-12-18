@@ -1,16 +1,18 @@
 # cache.db is never migrated, so a reader or writer runs this statement itself before it touches
-# the table.
-VERIFY_RUNS_SQL = """
-CREATE TABLE IF NOT EXISTS verify_runs (
+# the table. A pass is keyed by the tree it read, so a commit holding the same tree reuses it.
+VERIFY_PASSES_SQL = """
+CREATE TABLE IF NOT EXISTS verify_passes (
     repo TEXT NOT NULL,
-    commit_sha TEXT NOT NULL,
+    tree_sha TEXT NOT NULL,
     row_key TEXT NOT NULL,
     seconds REAL NOT NULL,
-    PRIMARY KEY (repo, commit_sha, row_key)
+    PRIMARY KEY (repo, tree_sha, row_key)
 )
 """
+# A cache.db made before passes were keyed by tree loses its commit-keyed table on first use.
+DROP_VERIFY_RUNS_SQL = "DROP TABLE IF EXISTS verify_runs"
 # A record of each gate run's times: no landing reads it as a gate result. Created on use, as
-# verify_runs is.
+# verify_passes is.
 GATE_RUNS_SQL = """
 CREATE TABLE IF NOT EXISTS gate_runs (
     repo TEXT NOT NULL,
@@ -53,7 +55,9 @@ CREATE TABLE IF NOT EXISTS condition_results (
     PRIMARY KEY (node_id, idx)
 );
 
-{VERIFY_RUNS_SQL};
+{VERIFY_PASSES_SQL};
+
+{DROP_VERIFY_RUNS_SQL};
 
 {GATE_RUNS_SQL};
 """

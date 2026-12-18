@@ -322,6 +322,10 @@ class VerifiedSet:
     def cached(self) -> int:
         return sum(r.cached for r in self.results)
 
+    @property
+    def shared(self) -> int:
+        return sum(r.shared is not None for r in self.results)
+
 
 class OperationsCore:
     def __init__(

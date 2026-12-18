@@ -211,6 +211,8 @@ def _verified(c: _Ctx) -> Reading:
     # An event that holds neither key reads as the count alone.
     if "cached" in c.p:
         detail += f", {c.p['cached']} cached"
+    if "shared" in c.p:
+        detail += f", {c.p['shared']} shared"
     if "seconds" in c.p:
         detail += f", {c.p['seconds']} s"
     if c.p["passed"]:

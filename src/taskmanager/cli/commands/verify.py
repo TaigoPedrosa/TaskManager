@@ -29,6 +29,26 @@ from taskmanager.engine.operations import OperationError, Operations
 from taskmanager.engine.verification import result_line
 
 
+def _row_options(
+    type: VerificationType,
+    tree: bool,
+    count_pattern: str | None,
+    min_tests: int | None,
+    query_json: str | None,
+) -> str | None:
+    """The `codegraph_query_json` a row's option flags make, refusing a command option on a row
+    that is not a test_command or that also names a query."""
+    if (tree or count_pattern is not None or min_tests is not None) and (
+        type != VerificationType.TEST_COMMAND or query_json is not None
+    ):
+        _stderr.print(
+            "[red]--tree, --count-pattern and --min-tests take a test_command and no "
+            "--query-json[/red]"
+        )
+        raise typer.Exit(code=1)
+    return command_options(tree, count_pattern, min_tests) or query_json
+
+
 @verify_app.command("add")
 def verify_add(
     task_id: str,
@@ -71,15 +91,7 @@ def verify_add(
     root = _get_root(path)
     container = _get_container(root)
     ops = container.get(Operations)
-    if (tree or count_pattern is not None or min_tests is not None) and (
-        type != VerificationType.TEST_COMMAND or query_json is not None
-    ):
-        _stderr.print(
-            "[red]--tree, --count-pattern and --min-tests take a test_command and no "
-            "--query-json[/red]"
-        )
-        raise typer.Exit(code=1)
-    options = command_options(tree, count_pattern, min_tests) or query_json
+    options = _row_options(type, tree, count_pattern, min_tests, query_json)
     with _refusing():
         ops.add_verification(task_id, type, target, pattern, options, token)
     print(f"[green]Added {type.value} verification to task {task_id}[/green]")
@@ -174,14 +186,47 @@ def verify_replace(
     pattern: Annotated[
         str | None, typer.Option("--pattern", help="Expected pattern or test command")
     ] = None,
+    query_json: Annotated[
+        str | None,
+        typer.Option(
+            "--query-json", help='A codegraph_query\'s flags as a JSON object: {"kind": "function"}'
+        ),
+    ] = None,
+    tree: Annotated[
+        bool,
+        typer.Option(
+            "--tree",
+            help="Run a test_command with its cwd at a worktree of the task's repository at the ref",
+        ),
+    ] = False,
+    count_pattern: Annotated[
+        str | None,
+        typer.Option(
+            "--count-pattern",
+            help="A test_command's regex with one group that reads how many tests ran",
+        ),
+    ] = None,
+    min_tests: Annotated[
+        int | None,
+        typer.Option("--min-tests", help="The fewest tests the count read may be"),
+    ] = None,
     agent: _AgentOption = None,
     token: _TokenOption = None,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Replace one check in place from the fix step holding the task, naming the finding."""
+    options = _row_options(type, tree, count_pattern, min_tests, query_json)
     with _refusing():
         _claims(_get_root(path), agent).replace_verification(
-            task_id, verification_id, type, target, pattern, finding, agent=agent, token=token
+            task_id,
+            verification_id,
+            type,
+            target,
+            pattern,
+            finding,
+            options,
+            agent=agent,
+            token=token,
         )
     print(f"[green]Replaced verification {verification_id} of {escape(task_id)}[/green]")
 
@@ -240,7 +285,10 @@ def verify_run(
             typer.echo(f"{done.node_id}:")
         for r in done.results:
             typer.echo(result_line(r))
-        typer.echo(f"ran {len(done.results)} rows in {done.seconds:.1f} s, {done.cached} cached")
+        tail = f", {done.shared} shared" if done.shared else ""
+        typer.echo(
+            f"ran {len(done.results)} rows in {done.seconds:.1f} s, {done.cached} cached{tail}"
+        )
 
     if not all_passed:
         raise typer.Exit(code=1)

@@ -376,3 +376,36 @@ def test_a_reserved_node_the_lifecycle_cannot_read_does_not_stop_another_session
 
     monkeypatch.setattr(Claims, "next_step", unreadable)
     assert chosen(batch(claims)) == [("OK", "implement")]
+
+
+def test_only_chooses_among_the_named_nodes(estate: Path) -> None:
+    claims = open_estate(estate, config=gated("api"))
+    add(claims, "T1", priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, only=["T2"])
+
+    assert chosen(data) == [("T2", "implement")]
+
+
+def test_only_leaves_a_named_node_waiting_when_no_slot_is_free(estate: Path) -> None:
+    claims = open_estate(estate, config=gated("api"))
+    add(claims, "T0")
+    hold(claims, "T0", "s1", Status.IMPLEMENTING, Action.IMPLEMENT)
+    add(claims, "T1", priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, slots=1, only=["T1"])
+
+    assert (chosen(data), data["waiting_for_slot"]) == ([], 1)
+
+
+def test_only_respects_the_strong_cap(estate: Path) -> None:
+    claims = open_estate(estate, config=gated("api"))
+    add(claims, "T1", models=["strong"], priority=90)
+    add(claims, "T2", priority=80)
+
+    data = batch(claims, max_strong=0, only=["T1"])
+
+    assert chosen(data) == []
+    assert "T1: no free strong-model slot" in data["held"]

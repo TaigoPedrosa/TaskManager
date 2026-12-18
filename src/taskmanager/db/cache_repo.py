@@ -5,9 +5,9 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 from taskmanager.core.models import GateRun
-from taskmanager.db.cache_schema import GATE_BASELINES_TESTS_RAN_SQL
+from taskmanager.db.cache_schema import DROP_VERIFY_RUNS_SQL, GATE_BASELINES_TESTS_RAN_SQL
 from taskmanager.db.connection import DatabaseManager
-from taskmanager.db.schema import GATE_RUNS_SQL, VERIFY_RUNS_SQL
+from taskmanager.db.schema import GATE_RUNS_SQL, VERIFY_PASSES_SQL
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 
 BASELINES_READ = 50
@@ -25,12 +25,13 @@ class GateTimes(NamedTuple):
 
 class CacheRepository:
     """Results worth reusing across commands: gate baselines per target sha, condition exit
-    codes, rows passed per commit, and the times of gate runs. Every write commits at once;
+    codes, rows passed per tree, and the times of gate runs. Every write commits at once;
     nothing here joins a `state.db` transaction."""
 
     def __init__(self, db_mgr: DatabaseManager) -> None:
         self.db = db_mgr
         self._baselines_counted = False
+        self._runs_dropped = False
 
     def _count_baselines(self, conn: sqlite3.Connection) -> None:
         """Gives a `gate_baselines` table made before baselines kept their test count the
@@ -106,23 +107,34 @@ class CacheRepository:
             )
             conn.commit()
 
-    def get_verify_run(self, repo: str, commit_sha: str, row_key: str) -> float | None:
-        """The seconds the row last took when it passed on this commit; None when it has not."""
+    def _drop_verify_runs(self, conn: sqlite3.Connection) -> None:
+        """Drops the commit-keyed `verify_runs` a cache.db made before passes were keyed by
+        tree still holds."""
+        if self._runs_dropped:
+            return
+        conn.execute(DROP_VERIFY_RUNS_SQL)
+        conn.commit()
+        self._runs_dropped = True
+
+    def get_verify_pass(self, repo: str, tree_sha: str, row_key: str) -> float | None:
+        """The seconds the row last took when it passed on this tree; None when it has not."""
         with self.db.get_cache_connection() as conn:
-            conn.execute(VERIFY_RUNS_SQL)
+            self._drop_verify_runs(conn)
+            conn.execute(VERIFY_PASSES_SQL)
             row = conn.execute(
-                "SELECT seconds FROM verify_runs WHERE repo = ? AND commit_sha = ? AND row_key = ?",
-                (repo, commit_sha, row_key),
+                "SELECT seconds FROM verify_passes WHERE repo = ? AND tree_sha = ? AND row_key = ?",
+                (repo, tree_sha, row_key),
             ).fetchone()
         return None if row is None else float(row[0])
 
-    def put_verify_run(self, repo: str, commit_sha: str, row_key: str, seconds: float) -> None:
+    def put_verify_pass(self, repo: str, tree_sha: str, row_key: str, seconds: float) -> None:
         with self.db.get_cache_connection() as conn:
-            conn.execute(VERIFY_RUNS_SQL)
+            self._drop_verify_runs(conn)
+            conn.execute(VERIFY_PASSES_SQL)
             conn.execute(
-                "INSERT INTO verify_runs (repo, commit_sha, row_key, seconds) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(repo, commit_sha, row_key) DO UPDATE SET seconds = excluded.seconds",
-                (repo, commit_sha, row_key, seconds),
+                "INSERT INTO verify_passes (repo, tree_sha, row_key, seconds) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(repo, tree_sha, row_key) DO UPDATE SET seconds = excluded.seconds",
+                (repo, tree_sha, row_key, seconds),
             )
             conn.commit()
 

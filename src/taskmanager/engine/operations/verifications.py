@@ -1,3 +1,4 @@
+import json
 import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -24,6 +25,20 @@ from taskmanager.engine.verification import (
     VerificationResult,
     codegraph_flags,
 )
+
+
+def merged_options(
+    stored: NodeVerification, verification_type: VerificationType, given: str | None
+) -> str | None:
+    """The `codegraph_query_json` of a replaced row: a row of the same type keeps the options the
+    call does not give, a test_command key by key; a row of another type keeps only the given."""
+    if verification_type != stored.verification_type:
+        return given
+    if given is None:
+        return stored.codegraph_query_json
+    if verification_type != VerificationType.TEST_COMMAND or stored.codegraph_query_json is None:
+        return given
+    return json.dumps({**json.loads(stored.codegraph_query_json), **json.loads(given)})
 
 
 class VerificationWrites(OperationsCore):
@@ -99,10 +114,20 @@ class VerificationWrites(OperationsCore):
         target: str,
         pattern: str | None,
         finding: int,
+        options: str | None = None,
     ) -> NodeVerification:
-        """Rewrites one row in place, keeping its id, for the finding it answers."""
-        if not any(v.id == verification_id for v in self.node_repo.get_verifications(task_id)):
+        """Rewrites one row in place, keeping its id, for the finding it answers. A row of the
+        same type keeps the options the call does not give; another type keeps only its own."""
+        stored = next(
+            (v for v in self.node_repo.get_verifications(task_id) if v.id == verification_id),
+            None,
+        )
+        if stored is None:
             raise OperationError(f"Task '{task_id}' has no verification {verification_id}", 404)
+        try:
+            codegraph_flags(options)
+        except ValueError as e:
+            raise OperationError(f"{task_id}: codegraph_query {target!r} {e}", 400) from None
         if not any(f.number == finding for f in self.node_repo.get_findings(task_id)):
             raise OperationError(f"{task_id} has no finding #{finding}", 404)
         ver = NodeVerification(
@@ -111,6 +136,7 @@ class VerificationWrites(OperationsCore):
             verification_type=verification_type,
             target_path=target,
             expected_pattern=pattern,
+            codegraph_query_json=merged_options(stored, verification_type, options),
         )
         self._refuse_unlockable(ver)
         with self._checked({task_id}):
@@ -138,7 +164,8 @@ class VerificationWrites(OperationsCore):
     ) -> tuple[list[NodeVerification], dict[str, str | None]]:
         """The rows a run or a landing of `node_id` checks and the repository each row's node
         targets, by node id. A container's set is its own rows, read in the first repository it
-        lands in, then every counted descendant task's."""
+        lands in, then each counted descendant task whose landing chain passes through it, or
+        every one when the container lands on the top branch."""
         node = self.node_repo.get_node(node_id)
         if node is None:
             raise OperationError(f"task '{node_id}' not found", 404)
@@ -148,15 +175,24 @@ class VerificationWrites(OperationsCore):
         repo_for: dict[str, str | None] = {
             node_id: next(iter(self.repos_of(node_id)), None) or node.target_repo
         }
+        at_top = self.landing_parent(node_id) is None
         for d in self.counted_descendants(node_id):
             child = self.node_repo.get_node(d)
             if child is not None and child.kind == NodeKind.TASK:
+                if not at_top:
+                    step = self.landing_parent(d)
+                    while step is not None and step != node_id:
+                        step = self.landing_parent(step)
+                    if step is None:
+                        continue
                 ids.append(d)
                 repo_for[d] = child.target_repo
         return [v for i in ids for v in self.node_repo.get_verifications(i)], repo_for
 
     def verify_sets(self, task_id: str | None, ref: str | None = None) -> list[VerifiedSet]:
-        """Each task's rows run as one set under its own `verify_budget`, in task order."""
+        """Each task's rows run as one set under its own `verify_budget`, in task order; a
+        container's whole set runs under one, its results split per node. A set's seconds are
+        the wall time of the run that produced it, so a cached or shared row adds none."""
         if ref is not None and not task_id:
             raise OperationError("--ref checks one task's repo; pass a task id", 400)
 
@@ -187,8 +223,13 @@ class VerificationWrites(OperationsCore):
         }
         config = ConfigStore(self._project_root()).project()
         engine = self.verification_engine
+        head = self.node_repo.get_node(task_id) if task_id else None
+        container = head is not None and head.kind in CONTAINERS
+        groups = [list(by_node)] if container else [[n] for n in by_node]
         sets: list[VerifiedSet] = []
-        for n, rows in by_node.items():
+        wall = 0.0
+        for group in groups:
+            rows = [v for n in group for v in by_node[n]]
             began = engine.clock.monotonic()
             results = engine.verify_all(
                 rows,
@@ -199,14 +240,25 @@ class VerificationWrites(OperationsCore):
                 budget=config.verify_budget,
                 ref_for_node=refs,
             )
-            if refs[n] is None and not all(r.passed for r in results):
-                why = self._unread(n, repo_for_node[n], branches[n])
-                results = [
-                    r if r.passed or why is None else replace(r, message=f"{r.message}; {why}")
-                    for r in results
-                ]
-            sets.append(VerifiedSet(n, results, engine.clock.monotonic() - began))
+            elapsed = engine.clock.monotonic() - began
+            wall += elapsed
+            why = {
+                n: self._unread(n, repo_for_node[n], branches[n])
+                for n in group
+                if refs[n] is None
+                and not all(r.passed for v, r in zip(rows, results, strict=True) if v.node_id == n)
+            }
+            results = [
+                replace(r, message=f"{r.message}; {why[v.node_id]}")
+                if not r.passed and why.get(v.node_id)
+                else r
+                for v, r in zip(rows, results, strict=True)
+            ]
             self.record_results(rows, results)
+            for n in group:
+                own = [r for v, r in zip(rows, results, strict=True) if v.node_id == n]
+                sets.append(VerifiedSet(n, own, elapsed))
+        shared = sum(s.shared for s in sets)
         self._ledger(
             LedgerCommand.VERIFICATION_RUN,
             target_id=task_id,
@@ -214,7 +266,8 @@ class VerificationWrites(OperationsCore):
                 "passed": all(s.passed for s in sets),
                 "count": sum(len(s.results) for s in sets),
                 "cached": sum(r.cached for s in sets for r in s.results),
-                "seconds": round(sum(s.seconds for s in sets), 1),
+                **({"shared": shared} if shared else {}),
+                "seconds": round(wall, 1),
             },
         )
         return sets

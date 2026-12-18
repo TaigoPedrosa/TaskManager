@@ -24,7 +24,7 @@ The node resumes where its cap stopped it, and an owner-granted investigation ru
 
 - Correct the brief or the acceptance: `tm section set <node-id> <key> --file <path>`, after `tm section get` of the same key. An acceptance line that changes takes the verification that checks it with it, as `tm guide plan` §7 describes.
 - Add a task under the node's parent, as `tm guide plan` §7 describes.
-- Widen the models: `tm task update <node-id> --models <tiers>`. The first tier implements and the last fixes a rejected review, so put the tier the resumed step needs in that place.
+- Widen the models: `tm task update <node-id> --models <tiers>`. The first tier implements and the last that `models.strong` does not list fixes, so put the tier the resumed step needs there.
 - Split the node: `tm task complete <node-id> --agent <name> --token <token> --superseded-by <ids>` closes the step and supersedes the node in one write. The ids must exist before it, and every dependent moves to the first id only, so add an edge from each dependent to the others with `tm task depends`.
 
 On a spec or a plan, add and split no children: hand it back (§5).

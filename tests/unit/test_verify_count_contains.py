@@ -16,6 +16,7 @@ from taskmanager.core.lockscope import declared_paths
 from taskmanager.core.models import NodeVerification
 from taskmanager.core.models.verification import command_options
 from taskmanager.db.node_repo import node_keys
+from taskmanager.engine import gates
 from taskmanager.engine.verification import (
     VerificationEngine,
     content_regex,
@@ -362,3 +363,21 @@ def test_verify_add_refuses_counting_options_on_other_rows(estate: Path, args: l
     refused = runner.invoke(app, ["verify", "add", "S-T", *args, "-C", str(estate)])
 
     assert refused.exit_code == 1
+
+
+def test_an_anchored_count_pattern_reads_the_tap_pass_line(estate: Path) -> None:
+    pattern = r"^# pass (\d+)"
+    tap = "echo 'ok 1 - a'; echo 'ok 2 - b'; echo 'ok 3 - c'; echo '# tests 3'; echo '# pass {n}'"
+
+    assert run(estate, counted(tap.format(n=3), pattern, 2)).passed
+    failed = run(estate, counted(tap.format(n=1), pattern, 2))
+    assert not failed.passed
+    assert failed.message == "1 tests ran, fewer than min_tests 2"
+
+
+def test_an_anchored_tests_ran_reads_its_line_in_the_gate_output(tmp_path: Path) -> None:
+    run_ = gates.run_gate(
+        "echo collecting; echo '7 passed in 1.2s'", tmp_path, 10, None, r"^(\d+) passed"
+    )
+
+    assert (run_.exit_code, run_.no_tests, run_.tests_ran) == (0, None, 7)

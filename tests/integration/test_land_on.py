@@ -157,7 +157,8 @@ def test_each_spec_lands_on_its_own_target_and_main_never_moves(tmp_path: Path) 
     code, out = tm(claims.root, "verify", "run", "S1-P-A")
     assert code == 0, out
     assert f"git ref origin/{RELEASE} in api" in " ".join(out.split())
-    assert (claims.root / REF_LOG).read_text().splitlines()[-1] == f"origin/{RELEASE}"
+    assert "cached" in out, out
+    assert len((claims.root / REF_LOG).read_text().splitlines()) == 2
 
     implement(claims, "S2-T", "t.py")
     review(claims, "S2-T")

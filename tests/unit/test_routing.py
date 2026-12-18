@@ -7,7 +7,7 @@ from lifecycle_estate import add, gated
 
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.models import Node
-from taskmanager.core.status import Action, Outcome
+from taskmanager.core.status import Action, Outcome, Status
 from taskmanager.engine.config import ConfigStore, ModelsConfig
 from taskmanager.engine.discovery import discover
 from taskmanager.engine.routing import TIERS, model_for, resolve
@@ -46,11 +46,6 @@ def test_a_claim_names_the_listed_model_id_verbatim() -> None:
         (Action.REVIEW, NodeKind.TASK, ["small", "big-1"], [], None, 0, "small"),
         (Action.REVIEW, NodeKind.PLAN, ["small", "gpt-9"], [], None, 0, "big-1"),
         (Action.REVIEW, NodeKind.SPEC, [], [], None, 0, "big-1"),
-        (Action.FIX, NodeKind.TASK, ["big-1", "big-2"], [], Outcome.REJECT, 1, "big-1"),
-        (Action.FIX, NodeKind.TASK, ["small", "mid"], [], Outcome.REJECT, 1, "mid"),
-        (Action.FIX, NodeKind.PLAN, ["big-1", "top"], [], Outcome.REJECT, 2, "big-1"),
-        (Action.FIX, NodeKind.PLAN, ["big-1", "top"], [], Outcome.REJECT, 3, "top"),
-        (Action.FIX, NodeKind.TASK, [], [], Outcome.REJECT, 1, "cfg-default"),
         (Action.FIX, NodeKind.TASK, ["big-1"], [], Outcome.MERGE_FAILED, 0, "cfg-merge"),
         (Action.MERGE, NodeKind.TASK, ["big-1"], [], None, 0, "cfg-merge"),
         (Action.SYNC, NodeKind.PLAN, ["big-1"], [], None, 0, "cfg-merge"),
@@ -67,6 +62,52 @@ def test_each_step_is_routed_to_a_model_id_from_the_node_or_config(
 ) -> None:
     built = node(kind, models, review_models, fix_for)
     assert model_for(action, built, fix_round, MODELS) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "models", "fix_round", "expected"),
+    [
+        (NodeKind.TASK, ["small", "big-1"], 1, "small"),
+        (NodeKind.TASK, ["small", "big-1"], 0, "small"),
+        (NodeKind.TASK, ["small", "mid"], 1, "mid"),
+        (NodeKind.TASK, ["light-1"], 1, "light-1"),
+        (NodeKind.TASK, ["big-1"], 1, "big-1"),
+        (NodeKind.TASK, ["big-1", "big-2"], 1, "big-1"),
+        (NodeKind.TASK, [], 1, "cfg-default"),
+        (NodeKind.PLAN, ["small", "big-1"], 2, "small"),
+        (NodeKind.PLAN, ["small", "big-1"], 3, "big-1"),
+    ],
+)
+def test_a_fix_runs_on_the_strongest_accepted_tier_below_strong(
+    kind: NodeKind, models: list[str], fix_round: int, expected: str
+) -> None:
+    built = node(kind, models, [], Outcome.REJECT)
+    assert model_for(Action.FIX, built, fix_round, MODELS) == expected
+
+
+def test_a_sensitive_nodes_fix_runs_on_strong() -> None:
+    built = node(NodeKind.TASK, ["small"], [], Outcome.REJECT)
+    assert model_for(Action.FIX, built, 1, MODELS, sensitive=True) == "big-1"
+
+
+def test_a_standard_and_strong_task_fixes_on_standard_under_the_default_config(
+    estate: Path,
+) -> None:
+    claims = make_estate(estate, config=gated("api"))
+    add(
+        claims,
+        "T1",
+        review=True,
+        fix=True,
+        status=Status.REVIEWED,
+        outcome=Outcome.REJECT,
+        review_cycles=1,
+        models=["standard", "strong"],
+    )
+
+    result = claims.start("T1", "fixer", "s1")
+
+    assert (result.action, result.route) == (Action.FIX, "standard")
 
 
 def test_a_blocked_answer_has_no_model() -> None:

@@ -188,6 +188,7 @@ def discover(
     reserve: str | None = None,
     harness: str | None = None,
     reserve_limit: int | None = None,
+    only: list[str] | None = None,
     *,
     max_standard: int | None = None,
     max_light: int | None = None,
@@ -229,6 +230,8 @@ def discover(
             for c in found
             if c.node.id not in leased_now or (c.job is not None and leased_now[c.node.id])
         ]
+        if only:
+            found = [c for c in found if c.node.id in only]
         reserved = claims.runtime.live_reservations(now)
         leased = {lease.task_id for lease in running}
         pending = [_model(claims, snap, node_id) for node_id in reserved if node_id not in leased]

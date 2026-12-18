@@ -1077,28 +1077,98 @@ test('a running job is polled with --wait, under the long runner timeout, until 
   assert.deepEqual(work, [])
 })
 
-test('a blocked claim naming a sync job waits it out, and a later run is what retries the claim', async () => {
+const blockedSync = (extra = []) => ({
+  T1: [
+    json({ action: 'blocked', reason: 'syncing tm/P1', job: 'S1' }, 3),
+    ...extra,
+  ],
+})
+const reclaimOf = ops => discovers(ops).filter(c => / --only /.test(c))
+
+test('a node whose sync succeeds is claimed again in the same run and its step runs', async () => {
   const tm = makeTm({
     chosen: [T1],
     nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
-    start: {
-      T1: [
-        json({ action: 'blocked', reason: 'syncing tm/P1', job: 'S1' }, 3),
-        () => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1', base: 'tm/P1' })),
-      ],
-    },
+    start: blockedSync([() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1', base: 'tm/P1' }))]),
     job: { S1: [jobAt('succeeded', { id: 'S1', kind: 'sync' })] },
   })
   const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
+  const { ops, work } = await runWave({ args: ARGS, tm, agents })
+  assert.equal(starts(ops).length, 2)
+  assert.equal(reclaimOf(ops).length, 1)
+  assert.deepEqual(work.map(w => w.opts.label), ['implement:T1'])
+})
 
-  const waitTick = await runWave({ args: ARGS, tm, agents })
-  const order = waitTick.ops.filter(c => / task start | job status /.test(c)).map(c => (/ job status /.test(c) ? 'job' : 'start'))
-  assert.deepEqual(order, ['start', 'job'])
-  assert.deepEqual(waitTick.work, [])
+test('a re-claim whose discovery cannot be read frees what it reserved under its fresh run id', async () => {
+  const tm = freeingRun(makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
+    start: blockedSync(),
+    job: { S1: [jobAt('succeeded', { id: 'S1', kind: 'sync' })] },
+    corrupt: inner => / --only /.test(inner) && / wave discover /.test(inner),
+  }))
+  const seen = []
+  const reply = tm.reply
+  tm.reply = cmd => (seen.push(cmd), reply(cmd))
+  const { work } = await runWave({ args: ARGS, tm })
+  const frees = seen.filter(c => FREES_RUN.test(c))
+  assert.equal(frees.length, 1)
+  assert.match(frees[0], /--only T1 /)
+  assert.doesNotMatch(frees[0], new RegExp(`--reserve ${RUN1} `))
+  assert.deepEqual(work, [])
+})
 
-  const retryTick = await runWave({ args: ARGS, tm, agents })
-  assert.equal(starts(retryTick.ops).length, 1)
-  assert.deepEqual(retryTick.work.map(w => w.opts.label), ['implement:T1'])
+test('a node whose sync succeeds but finds no free slot waits for the next run', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
+    start: blockedSync(),
+    job: { S1: [jobAt('succeeded', { id: 'S1', kind: 'sync' })] },
+    discover: cmd => (/ --only /.test(cmd) ? discovery([], { waiting_for_slot: 1 }) : discovery([T1])),
+  })
+  const { ops, work } = await runWave({ args: ARGS, tm })
+  assert.equal(starts(ops).length, 1)
+  assert.equal(reclaimOf(ops).length, 1)
+  assert.deepEqual(work, [])
+})
+
+test('a sync that stops for an agent is left to the next run', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
+    start: blockedSync(),
+    job: { S1: [jobAt('needs_agent', { id: 'S1', kind: 'sync', target: 'tm/P1', step: 'build', result: 'conflict' })] },
+  })
+  const { ops, work } = await runWave({ args: ARGS, tm })
+  assert.equal(starts(ops).length, 1)
+  assert.equal(reclaimOf(ops).length, 0)
+  assert.deepEqual(work, [])
+})
+
+test('a node claimed three times in one run is left to the next run', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
+    start: { T1: [json({ action: 'blocked', reason: 'syncing tm/P1', job: 'S1' }, 3)] },
+    job: { S1: [jobAt('succeeded', { id: 'S1', kind: 'sync' })] },
+  })
+  const { ops } = await runWave({ args: ARGS, tm })
+  assert.equal(starts(ops).length, 3)
+  assert.equal(reclaimOf(ops).length, 2)
+})
+
+test('the re-claim reserves under a fresh run id', async () => {
+  const tm = makeTm({
+    chosen: [T1],
+    nodes: { T1: node('READY', 'implement', { merge: 'parent' }) },
+    start: blockedSync([() => (tm.set('T1', { status: 'IMPLEMENTING', next_action: null }), claim('implement', { worktree: '/wt/core-T1', base: 'tm/P1' }))]),
+    job: { S1: [jobAt('succeeded', { id: 'S1', kind: 'sync' })] },
+  })
+  const agents = () => (tm.set('T1', { status: 'IMPLEMENTED', next_action: null }), 'done')
+  const { ops } = await runWave({ args: ARGS, tm, agents })
+  const [first, again] = discovers(ops)
+  assert.match(first, new RegExp(`--reserve ${RUN1} `))
+  assert.match(again, /--reserve 00000000000000000000000000000002 .* --reserve-limit 1 --only T1 /)
 })
 
 test('a sync stopped for an agent is handed over by a later claim, on the family it names', async () => {

@@ -1,7 +1,9 @@
+import fcntl
 import runpy
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -10,11 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from lifecycle_estate import add
+from lifecycle_estate import add, unsynced  # noqa: F401
 from support.clock import FakeClock
 from support.owned import job_tok
 from support.repos import git
 from test_gate_attribution import PATTERN, claimed, open_estate
+from test_landing_push_lock import feature, landing_job
+from test_landing_push_lock import setup as push_estate
 
 from taskmanager.core.enums import VerificationType
 from taskmanager.core.models import Job, NodeVerification
@@ -23,6 +27,7 @@ from taskmanager.db import connection
 from taskmanager.db.cache_repo import CacheRepository
 from taskmanager.db.utils import to_db_timestamp
 from taskmanager.engine import gates
+from taskmanager.engine import git as gitops
 from taskmanager.engine import merge as merge_runner
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import Gate
@@ -30,6 +35,7 @@ from taskmanager.engine.gates import GateRun
 from taskmanager.engine.git import worktree_entries
 from taskmanager.engine.merge import MergeJobs
 from taskmanager.engine.merge import jobs as jobs_module
+from taskmanager.engine.merge import push as push_module
 from taskmanager.engine.operations import OperationError
 
 GATE = Gate(command="true", failing_pattern=PATTERN, timeout=60)
@@ -499,3 +505,71 @@ def test_a_write_that_meets_the_lock_after_the_stop_ends_the_run_not_with_a_busy
 
     assert landing.run(job_id) == JobState.RUNNING
     assert not worktree.exists()
+
+
+def hold_push_lock(claims: Claims) -> Path:
+    lock = claims.root / ".taskmanager" / "locks" / "push-api-main"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    return lock
+
+
+@pytest.mark.usefixtures("unsynced")
+def test_a_branch_move_never_waits_on_the_push_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, landing, repo = push_estate(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    job_ = landing_job(claims, tree, "push")
+    monkeypatch.setattr(landing, "_at_top", lambda _job: False)
+    monkeypatch.setattr(push_module, "PUSH_LOCK_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(push_module, "PUSH_LOCK_POLL_SECONDS", 0.01)
+
+    with hold_push_lock(claims).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        step = landing._move_branch(job_, tree, "pushed", "merge", "checks")
+
+    assert step == "pushed"
+    assert gitops.rev_parse(repo, "main") == gitops.rev_parse(tree, "HEAD")
+
+
+@pytest.mark.usefixtures("unsynced")
+def test_a_top_landing_without_a_remote_still_takes_the_push_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, landing, repo = push_estate(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    monkeypatch.setattr(push_module, "PUSH_LOCK_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(push_module, "PUSH_LOCK_POLL_SECONDS", 0.01)
+    pushed: list[object] = []
+    monkeypatch.setattr(gitops, "push", lambda *a, **_k: pushed.append(a))
+
+    with hold_push_lock(claims).open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        run = landing._publish(landing_job(claims, tree, "push"), tree, None, None)
+
+    assert run.returncode == 1
+    assert "waiting for another push into main" in run.stderr
+    assert pushed == []
+
+
+@pytest.mark.usefixtures("unsynced")
+def test_a_failed_branch_move_restores_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claims, landing, repo = push_estate(tmp_path)
+    tree = feature(repo, "f1", "a.txt")
+    job_ = landing_job(claims, tree, "push")
+    head = gitops.rev_parse(repo, "HEAD")
+    monkeypatch.setattr(landing, "_at_top", lambda _job: False)
+
+    def half_applied(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+        git(repo, "read-tree", "-u", "--reset", gitops.rev_parse(tree, "HEAD"))
+        return subprocess.CompletedProcess([], 1, "", "lost")
+
+    monkeypatch.setattr(gitops, "push", half_applied)
+
+    landing._move_branch(job_, tree, "pushed", "merge", "checks")
+
+    assert git(repo, "status", "--porcelain") == ""
+    assert gitops.rev_parse(repo, "HEAD") == head
+    assert not (repo / "a.txt").exists()

@@ -1,15 +1,17 @@
 """A container's landing and `tm verify run <container>` run one row set: the container's own
 rows and every counted descendant task's, each labelled by its node."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from lifecycle_estate import add, branch_at, gated, make_estate, unsynced  # noqa: F401
+from lifecycle_estate import add, branch_at, gated, git, make_estate, unsynced  # noqa: F401
 from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.core.enums import NodeKind, VerificationType
 from taskmanager.core.models import NodeVerification
+from taskmanager.core.models.verification import VerificationRecord
 from taskmanager.core.status import Merge, Status
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.operations.core import OperationError
@@ -125,3 +127,59 @@ def test_verify_run_of_a_task_prints_no_node_label(tmp_path: Path) -> None:
 
     assert res.exit_code == 1, res.output
     assert "P-a:" not in res.output
+
+
+def carried(tmp_path: Path) -> Claims:
+    """Spec S holds plan P, which merges on S; A merges on P and B on S, each with one row."""
+    claims = make_estate(tmp_path, config=gated("api"))
+    add(claims, "S", NodeKind.SPEC)
+    add(claims, "P", NodeKind.PLAN, parent="S", merge=Merge.PARENT)
+    add(claims, "P-a", parent="P", merge=Merge.PARENT, checks=False)
+    add(claims, "P-b", parent="P", merge=Merge.SPEC, checks=False)
+    check(claims, "S", "s.txt")
+    check(claims, "P", "README.md")
+    check(claims, "P-a", "a.txt")
+    check(claims, "P-b", "b.txt")
+    return claims
+
+
+def test_a_parent_merging_plan_leaves_out_a_merge_spec_tasks_rows(tmp_path: Path) -> None:
+    claims = carried(tmp_path)
+
+    rows, repo_for = claims.ops.verification_set("P")
+
+    assert [v.node_id for v in rows] == ["P", "P-a"]
+    assert repo_for == {"P": "api", "P-a": "api"}
+
+
+def test_a_container_landing_on_the_target_keeps_every_descendants_rows(tmp_path: Path) -> None:
+    claims = carried(tmp_path)
+
+    rows, _ = claims.ops.verification_set("S")
+
+    assert [v.node_id for v in rows] == ["S", "P-a", "P-b"]
+
+
+def test_a_plan_close_needs_no_result_for_a_task_it_does_not_carry(tmp_path: Path) -> None:
+    claims = carried(tmp_path)
+    root = tmp_path / "estate"
+    branch_at(root / "api", "tm/P")
+    tip = git(root / "api", "rev-parse", "tm/P")
+    for node_id in ("P", "P-a"):
+        claims.nodes.add_verification_results(
+            [
+                VerificationRecord(
+                    node_id=node_id,
+                    row_key=v.row_key,
+                    commit_sha=tip,
+                    on_own_branch=True,
+                    passed=True,
+                    timed_out=False,
+                    ran_at=datetime.now(tz=UTC),
+                    ran_by="t",
+                )
+                for v in claims.nodes.get_verifications(node_id)
+            ]
+        )
+
+    claims._require_green_tip(claims.node("P"))
