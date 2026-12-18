@@ -5,6 +5,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.33] - 2026-12-18
+
+### Added
+
+- `tm wave discover --only <node-id>` chooses among the named nodes alone, once per id.
+- A node whose sync succeeds takes its next step in the same run when a slot is free.
+- A row that passed on a tree is not rerun at a commit with that tree; its result line reads
+  `cached` with the reused run's seconds.
+- Identical rows in one verify run run once, the others reporting `shared with #<id>`.
+
+### Changed
+
+- A fix runs on the last tier of `acceptable_models` that `models.strong` does not list, else the
+  first; a sensitive node's fix runs on `strong`, and so does a fix after the third rejecting
+  review.
+- A container's rows are its own and those of the tasks whose code it carries, run as one set
+  under one `verify_budget`. A plan's merge no longer runs the rows of `merge:` spec descendants on a
+  branch that does not hold their code yet.
+- `tm verify replace` keeps the row's `--tree`, `--count-pattern` and `--min-tests` unless given,
+  takes them as `tm verify add` does, and refuses what `tm verify add` refuses.
+- A verify run's printed and ledgered seconds are the wall time it took.
+
+### Fixed
+
+- `count_pattern` and a gate's `tests_ran` match per line, so a pattern anchored with `^` reads TAP
+  and pytest output.
+- A branch move never waits on the push lock.
+- A re-claim discovery in tm-wave whose relay fails frees the reservation it made.
+- The window picker's range test hovers through the real pointer, so it passes beside the other
+  browser rows.
+
 ## [0.3.32] - 2026-12-16
 
 ### Added
@@ -1294,7 +1325,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A web visualizer with a live socket, and a static exporter.
 - The taskmanager and dispatcher skills, packaged as a Claude Code plugin.
 
-[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.32...HEAD
+[Unreleased]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.33...HEAD
+[0.3.33]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.32...v0.3.33
 [0.3.32]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.31...v0.3.32
 [0.3.31]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.30...v0.3.31
 [0.3.30]: https://github.com/TaigoPedrosa/TaskManager/compare/v0.3.29...v0.3.30
