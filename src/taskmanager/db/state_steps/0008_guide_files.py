@@ -9,12 +9,13 @@ it stopped on."""
 import contextlib
 import json
 import sqlite3
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
 
 import sqlite_vec  # type: ignore[import-untyped]
 
-from taskmanager.engine.guides import guides_dir, roles_for_keys
+from taskmanager.engine.guides import guides_dir, role_for_key, roles_for_keys
 
 KIND: Final = "rewrite"
 LEGACY_VERSION: Final = None
@@ -51,13 +52,15 @@ def _state_file(conn: sqlite3.Connection) -> Path | None:
 
 def _section_events(audit: Path) -> list[tuple[int, str, str]]:
     """Each section event of the node, as its ledger id, command and section key, oldest first."""
+    prefix = f"{NODE}:"
     with contextlib.closing(sqlite3.connect(audit)) as ledger:
+        # LIKE folds ASCII case, which would take the history of a node named `GUIDE`.
         rows = ledger.execute(
-            "SELECT id, command, target_id FROM ledger_events WHERE target_id LIKE ? "
+            "SELECT id, command, target_id FROM ledger_events WHERE substr(target_id, 1, ?) = ? "
             f"AND command IN ({', '.join('?' * len(_SECTION_COMMANDS))}) ORDER BY id",
-            (f"{NODE}:%", *_SECTION_COMMANDS),
+            (len(prefix), prefix, *_SECTION_COMMANDS),
         ).fetchall()
-    return [(row_id, command, target.removeprefix(f"{NODE}:")) for row_id, command, target in rows]
+    return [(row_id, command, target.removeprefix(prefix)) for row_id, command, target in rows]
 
 
 def _rewrite_history(
@@ -100,6 +103,17 @@ def _remove_node(conn: sqlite3.Connection) -> None:
             )
 
 
+def _by_claim(current: Iterable[str], past: Iterable[str]) -> list[str]:
+    """The keys in the order they claim a role: a current section before a key only the history
+    holds, so `tm guide <role>` still prints what it printed, and among each, a key that is its
+    own role before one that only maps to it."""
+    held = set(current)
+    return sorted(
+        held | set(past),
+        key=lambda key: (key not in held, role_for_key(key) != key, key),
+    )
+
+
 def apply(conn: sqlite3.Connection) -> None:
     state = _state_file(conn)
     if state is None or not conn.execute("SELECT 1 FROM nodes WHERE id = ?", (NODE,)).fetchone():
@@ -113,7 +127,7 @@ def apply(conn: sqlite3.Connection) -> None:
     audit = state.with_name("audit.db")
     # Connecting to a missing ledger would create it.
     events = _section_events(audit) if audit.exists() else []
-    roles = roles_for_keys(sorted(set(sections) | {key for _, _, key in events}))
+    roles = roles_for_keys(_by_claim(sections, {key for _, _, key in events}))
     folder = guides_dir(state.parent.parent)
     for key, content in sections.items():
         folder.mkdir(parents=True, exist_ok=True)

@@ -320,3 +320,80 @@ def test_the_step_never_stops(tmp_path: Path) -> None:
     assert not any(_naming(root).values()), _naming(root)
     with closing(_state(root)) as conn:
         assert state_registry.applied_through(conn, STEP)
+
+
+def _section_event(root: Path, command: str, target: str) -> None:
+    with closing(_audit(root)) as audit:
+        audit.execute(
+            "INSERT INTO ledger_events (actor_id, command, target_id, payload_json) "
+            "VALUES ('cli', ?, ?, '{}')",
+            (command, target),
+        )
+        audit.commit()
+
+
+def test_the_section_history_of_a_node_named_guide_in_another_case_stays_its_own(
+    root: Path,
+) -> None:
+    _section_event(root, "section_set", "GUIDE:review")
+    _section_event(root, "section_remove", "Guide:review")
+
+    _migrate(root)
+
+    with closing(_audit(root)) as audit:
+        rows = audit.execute(
+            "SELECT command, target_id, payload_json FROM ledger_events "
+            "WHERE target_id IN ('GUIDE:review', 'Guide:review') ORDER BY id"
+        ).fetchall()
+    assert rows == [
+        ("section_set", "GUIDE:review", "{}"),
+        ("section_remove", "Guide:review", "{}"),
+    ]
+    assert guides.roles(root) == ["fix", "implement", "topic-add"]
+
+
+@pytest.mark.parametrize(("removed", "current"), [("Review", "review"), ("review", "Review")])
+def test_a_current_section_takes_its_role_before_a_removed_key_mapping_to_it(
+    root: Path, removed: str, current: str
+) -> None:
+    _section_event(root, "section_set", f"{GUIDE}:{removed}")
+    _section_event(root, "section_remove", f"{GUIDE}:{removed}")
+    # The node's lease refuses `tm section set`, so the section is written as it would store it.
+    with closing(_state(root)) as conn:
+        conn.execute(
+            "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+            "VALUES (?, ?, 9, '## Review', '\nRead the diff.\n')",
+            (GUIDE, current),
+        )
+        conn.commit()
+    _section_event(root, "section_set", f"{GUIDE}:{current}")
+
+    _migrate(root)
+
+    assert guides.read(root, "review") == "Read the diff.\n"
+    assert guides.roles(root) == ["fix", "implement", "review", "topic-add"]
+    assert _ledger(root)[-3:] == [
+        ("guide_add", "guide:review-2", {"role": "review-2", "why": "", "text": None}),
+        ("guide_remove", "guide:review-2", {"role": "review-2", "why": "", "text": None}),
+        ("guide_add", "guide:review", {"role": "review", "why": "", "text": None}),
+    ]
+
+
+def test_a_section_whose_key_is_its_role_takes_it_before_a_section_mapping_to_it(
+    root: Path,
+) -> None:
+    with closing(_state(root)) as conn:
+        conn.executemany(
+            "INSERT INTO node_sections (node_id, section_key, ordinal, header, content) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (GUIDE, "Review", 9, "## Review", "\nRead the plan.\n"),
+                (GUIDE, "review", 10, "## Review", "\nRead the diff.\n"),
+            ],
+        )
+        conn.commit()
+
+    _migrate(root)
+
+    assert guides.read(root, "review") == "Read the diff.\n"
+    assert guides.read(root, "review-2") == "Read the plan.\n"
