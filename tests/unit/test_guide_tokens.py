@@ -179,10 +179,23 @@ def test_a_guide_prints_the_defaults_without_an_estate(tmp_path: Path) -> None:
 
 
 def test_braces_in_the_addendum_print_as_written(root: Path) -> None:
-    runner.invoke(app, ["spec", "add", "Project guide", "--slug", "guide", "-C", str(root)])
+    rule = root / "rule.md"
+    rule.write_text("keep {{verify_timeout}} as is", encoding="utf-8")
     runner.invoke(
         app,
-        ["section", "set", "guide:implement", "keep {{verify_timeout}} as is", "-C", str(root)],
+        [
+            "guide",
+            "add",
+            "implement",
+            "--file",
+            str(rule),
+            "--why",
+            "w",
+            "--by",
+            "t",
+            "-C",
+            str(root),
+        ],
     )
     out = runner.invoke(app, ["guide", "implement", "-C", str(root)]).output
     assert "keep {{verify_timeout}} as is" in out
