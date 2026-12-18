@@ -55,10 +55,6 @@ from taskmanager.engine.verification import (
 
 _log = logging.getLogger(__name__)
 
-# The section a project bootstraps once and every `tm guide` overlay hangs off; `section set`
-# points a user here when they try to write to it before it exists.
-GUIDE_NODE = "guide"
-
 
 def is_owed_key(section_key: str) -> bool:
     return section_key.strip().lower() == "owed"
@@ -626,6 +622,8 @@ class OperationsCore:
         from taskmanager.engine.archive import archived_owner
 
         if explicit is not None:
+            if explicit == "guide":
+                raise OperationError("'guide' names the project guide's events, not a node", 409)
             if self.node_repo.get_node(explicit) is not None:
                 raise OperationError(f"'{explicit}' already exists", 409)
             if (owner := archived_owner(self._project_root(), explicit)) is not None:

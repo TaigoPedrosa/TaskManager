@@ -1,7 +1,6 @@
 from taskmanager.engine.operations.attachments import AttachmentWrites
 from taskmanager.engine.operations.conditions import ConditionWrites
 from taskmanager.engine.operations.core import (
-    GUIDE_NODE,
     OperationError,
     check_slug,
     child_defaults,
@@ -28,7 +27,6 @@ class Operations(
 
 
 __all__ = [
-    "GUIDE_NODE",
     "OperationError",
     "Operations",
     "check_slug",

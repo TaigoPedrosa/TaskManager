@@ -508,9 +508,23 @@ def test_guide_serves_the_builtin_text_then_the_project_addendum(tmp_path: Path)
     assert plain.exit_code == 0 and "How TaskManager works" in plain.stdout
     assert "project addendum" not in listed.stdout
 
-    runner.invoke(app, ["spec", "add", "Project guide", "--slug", "guide", "-C", str(tmp_path)])
+    rule = tmp_path / "rule.md"
+    rule.write_text("Local rule: ask first.", encoding="utf-8")
     runner.invoke(
-        app, ["section", "set", "guide:overview", "Local rule: ask first.", "-C", str(tmp_path)]
+        app,
+        [
+            "guide",
+            "add",
+            "overview",
+            "--file",
+            str(rule),
+            "--why",
+            "w",
+            "--by",
+            "t",
+            "-C",
+            str(tmp_path),
+        ],
     )
     both = runner.invoke(app, ["guide", "overview", "-C", str(tmp_path)])
     assert both.stdout.index("How TaskManager works") < both.stdout.index("Local rule: ask first.")
@@ -522,9 +536,23 @@ def test_guide_serves_the_builtin_text_then_the_project_addendum(tmp_path: Path)
 
 def test_guide_lists_a_project_only_topic(tmp_path: Path) -> None:
     init(tmp_path)
-    runner.invoke(app, ["spec", "add", "Project guide", "--slug", "guide", "-C", str(tmp_path)])
+    rule = tmp_path / "rule.md"
+    rule.write_text("Use the design system.", encoding="utf-8")
     runner.invoke(
-        app, ["section", "set", "guide:frontend", "Use the design system.", "-C", str(tmp_path)]
+        app,
+        [
+            "guide",
+            "add",
+            "frontend",
+            "--file",
+            str(rule),
+            "--why",
+            "w",
+            "--by",
+            "t",
+            "-C",
+            str(tmp_path),
+        ],
     )
     listed = runner.invoke(app, ["guide", "-C", str(tmp_path)]).stdout
     assert "frontend: (project topic)" in listed
@@ -584,10 +612,10 @@ def test_supersede_refuses_a_missing_replacement_and_a_node_under_a_live_lease(
 
 def test_a_section_needs_its_node_and_a_frontmatter_key_can_be_set(tmp_path: Path) -> None:
     _seed_estate(tmp_path)
-    missing = runner.invoke(app, ["section", "set", "guide:implement", "x", "-C", str(tmp_path)])
+    missing = runner.invoke(app, ["section", "set", "ghost:implement", "x", "-C", str(tmp_path)])
     assert (
         missing.exit_code == 1
-        and "tm spec add" in missing.output
+        and "No node 'ghost'" in missing.output
         and "Traceback" not in missing.output
     )
     res = runner.invoke(

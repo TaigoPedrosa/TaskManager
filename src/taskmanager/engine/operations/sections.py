@@ -8,7 +8,6 @@ from taskmanager.core.models import (
 )
 from taskmanager.core.status import Action
 from taskmanager.engine.operations.core import (
-    GUIDE_NODE,
     OperationError,
     OperationsCore,
     is_owed_key,
@@ -93,12 +92,7 @@ class SectionWrites(OperationsCore):
         if self.node_repo.get_node(node_id) is not None:
             self.refuse_leased_brief(node_id, token)
         if self.node_repo.get_node(node_id) is None:
-            hint = (
-                " Create it once with `tm spec add 'Project guide' --slug guide`."
-                if node_id == GUIDE_NODE
-                else ""
-            )
-            raise OperationError(f"No node '{node_id}' to hold the section.{hint}", 404)
+            raise OperationError(f"No node '{node_id}' to hold the section.", 404)
         self._write_section(node_id, section_key, content, header)
         self._ledger(LedgerCommand.SECTION_SET, target_id=f"{node_id}:{section_key}")
 
