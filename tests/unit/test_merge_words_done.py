@@ -20,7 +20,9 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.state_registry import applied_through, steps
-from taskmanager.engine.archive import ARCHIVE_FILE, _ensure_archive, archive_path
+from taskmanager.engine import stores
+from taskmanager.engine.archive import ARCHIVE_FILE, archive_path
+from taskmanager.engine.stores import Store
 from taskmanager.web.app import create_app
 
 STEP = "0005_merge_words"
@@ -94,7 +96,7 @@ def test_the_migration_reads_done_where_a_completed_node_was_and_keeps_a_live_le
 def test_the_migration_rewrites_an_archived_completed_node_and_raises_no_decision(
     estate: Path,
 ) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     stored_before_the_step(archive_path(estate), lease=False)
     before = NodeRepository(closed_with_test(DatabaseManager(estate / ".taskmanager"))).list_nodes()
 
@@ -175,7 +177,7 @@ def test_an_export_names_its_format_9_and_a_restore_reads_completed_of_the_forma
 def test_a_restored_older_archive_holds_its_completed_nodes_as_done(
     tmp_path: Path, estate: Path
 ) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     stored_before_the_step(archive_path(estate), lease=False)
     old = tmp_path / "old"
     old.mkdir()
@@ -252,7 +254,7 @@ def test_ledger_rows_say_done_after_the_step_and_keep_each_nodes_completion_time
 def test_restored_archive_ledger_says_done_in_its_events_and_completion_time(
     tmp_path: Path, estate: Path
 ) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     with closing(sqlite3.connect(archive_path(estate))) as conn:
         without_step(conn, STEP)
         conn.execute(

@@ -55,7 +55,8 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.runtime_repo import RuntimeRepository
-from taskmanager.engine.archive import _ensure_archive, archive_spec, copy_to_archive
+from taskmanager.engine import stores
+from taskmanager.engine.archive import archive_spec
 from taskmanager.engine.claims import Claims
 from taskmanager.engine.config import (
     DispatchConfig,
@@ -67,6 +68,7 @@ from taskmanager.engine.config import (
 )
 from taskmanager.engine.decisions import DecisionAnswer, DecisionData, DecisionOption
 from taskmanager.engine.snapshot import DisplayView, SnapshotBuilder
+from taskmanager.engine.stores import Store
 from taskmanager.web import estate
 from taskmanager.web.app import create_app
 from taskmanager.web.archived import archive_stores, close_stores
@@ -99,7 +101,7 @@ def unsynced() -> Generator[None]:
 _BUILT: dict[str, Path] = {}
 
 
-def stores(factory: pytest.TempPathFactory | None = None) -> Path:
+def store_templates(factory: pytest.TempPathFactory | None = None) -> Path:
     """The databases `init_all` writes and the archive's, built once per process under the run's
     base temp directory; the first call hands the factory."""
     if "stores" not in _BUILT:
@@ -115,7 +117,7 @@ def _build_stores(factory: pytest.TempPathFactory) -> Path:
         tm_dir.mkdir()
         with DatabaseManager(tm_dir) as manager:
             manager.init_all()
-        _ensure_archive(root)
+        stores.ensure(root, Store.archive)
         # A connection left open would checkpoint into the template when it is collected.
         gc.collect()
         checkpoint(root)
@@ -126,7 +128,7 @@ def _build_stores(factory: pytest.TempPathFactory) -> Path:
 
 def copy_stores(tm_dir: Path, *, archive: bool = False) -> None:
     ignore = None if archive else shutil.ignore_patterns("archive.db")
-    shutil.copytree(stores(), tm_dir, symlinks=True, dirs_exist_ok=True, ignore=ignore)
+    shutil.copytree(store_templates(), tm_dir, symlinks=True, dirs_exist_ok=True, ignore=ignore)
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -134,7 +136,7 @@ def fast_templates(tmp_path_factory: pytest.TempPathFactory) -> Generator[None]:
     """Builds the estate and repository templates under the module's own cost, not the first
     test's, and runs the module without waiting on the disk."""
     with unsynced():
-        stores(tmp_path_factory)
+        store_templates(tmp_path_factory)
         template()
         yield
 
@@ -401,7 +403,7 @@ def test_a_spec_whose_archive_stopped_half_way_reads_from_the_hot_store(
     _decision(e, "decision-x", DecisionData(), DecisionStatus.WITHDRAWN)
     e.relate("U", "decision-x", RelationType.DEPENDS_ON)
     e.section("decision-x", "context", "before")
-    copy_to_archive(e.root, "S")
+    stores.copy(e.root, "S", Store.hot, Store.archive)
     e.section("decision-x", "context", "after")
 
     doc = e.build()

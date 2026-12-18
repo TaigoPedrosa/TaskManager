@@ -24,15 +24,16 @@ from taskmanager.db.connection import (
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.state_registry import applied_through, steps
+from taskmanager.engine import stores
 from taskmanager.engine.archive import (
     archive_path,
     archived_repo,
-    copy_to_archive,
     merge_archive,
     refuse_clashing_archive,
 )
 from taskmanager.engine.config import EmbeddingsConfig
 from taskmanager.engine.search import MockEmbeddingProvider, SearchEngine
+from taskmanager.engine.stores import Store
 
 RESTART = (
     f"state.db took the state steps {NEWER_STEP} after this tm process opened it: restart it "
@@ -280,7 +281,7 @@ def test_the_restore_clash_check_refuses_a_state_db_that_moved_and_writes_nothin
     tmp_path: Path,
 ) -> None:
     source = _estate(tmp_path / "source")
-    copy_to_archive(source.parent, "S1")
+    stores.copy(source.parent, "S1", Store.hot, Store.archive)
     db = _opened(_estate(tmp_path / "here"))
     _archived(db.dir.parent)
     _take_a_newer_step(db.state_db)
@@ -297,7 +298,7 @@ def test_the_restore_clash_check_refuses_a_state_db_that_moved_and_writes_nothin
 def test_a_merge_into_an_archive_that_moved_is_rolled_back_at_commit(tmp_path: Path) -> None:
     source = _estate(tmp_path / "source")
     NodeRepository(_manager(source)).save_node(Node(id="S2", kind=NodeKind.SPEC, title="incoming"))
-    copy_to_archive(source.parent, "S2")
+    stores.copy(source.parent, "S2", Store.hot, Store.archive)
     here = _estate(tmp_path / "here").parent
     _archived(here)
     _take_a_newer_step(archive_path(here))

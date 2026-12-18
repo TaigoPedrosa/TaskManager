@@ -16,7 +16,9 @@ from typer.testing import CliRunner
 
 from taskmanager.cli.main import app
 from taskmanager.db.state_registry import applied_through
-from taskmanager.engine.archive import ARCHIVE_FILE, _ensure_archive, archive_path
+from taskmanager.engine import stores
+from taskmanager.engine.archive import ARCHIVE_FILE, archive_path
+from taskmanager.engine.stores import Store
 from taskmanager.web.app import create_app
 
 STEP = "0005_merge_words"
@@ -266,7 +268,7 @@ def test_a_restored_older_archive_holds_its_keys_under_the_new_names(
 ) -> None:
     spec_with_keys(repo)
     assert invoke("spec", "add", "T", "--slug", "T", "-C", str(repo))[0] == 0
-    _ensure_archive(repo)
+    stores.ensure(repo, Store.archive)
     archive = archive_path(repo)
     with closing(sqlite3.connect(archive)) as conn:
         conn.execute(

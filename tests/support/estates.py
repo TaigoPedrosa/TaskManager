@@ -13,8 +13,9 @@ from typer.testing import CliRunner
 from support.seeds import checkpoint
 from taskmanager.cli.main import app
 from taskmanager.db.connection import DatabaseManager
-from taskmanager.engine.archive import _ensure_archive
+from taskmanager.engine import stores
 from taskmanager.engine.claims.start import ClaimsStart
+from taskmanager.engine.stores import Store
 
 FAILING_PATTERN = r"^(FAIL \S+)$"
 
@@ -54,7 +55,7 @@ def init_estate(root: Path) -> None:
         done = runner.invoke(app, [*args, "-C", str(root)])
         assert done.exit_code == 0, f"tm {' '.join(args)}: {done.output} {done.exception!r}"
     # Building archive.db costs seconds on first use; every copy of the template skips it.
-    _ensure_archive(root)
+    stores.ensure(root, Store.archive)
 
 
 @pytest.fixture(scope="session")

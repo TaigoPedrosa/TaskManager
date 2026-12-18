@@ -12,7 +12,9 @@ from typer.testing import CliRunner
 from taskmanager.cli.main import app
 from taskmanager.core.status import ConditionStage, FindingSource
 from taskmanager.db.state_registry import applied_through
-from taskmanager.engine.archive import ARCHIVE_FILE, _ensure_archive, archive_path
+from taskmanager.engine import stores
+from taskmanager.engine.archive import ARCHIVE_FILE, archive_path
+from taskmanager.engine.stores import Store
 
 STEP = "0005_merge_words"
 CHECK = "true"
@@ -174,7 +176,7 @@ def test_a_restore_of_the_format_before_reads_landing_as_merge(tmp_path: Path) -
 def test_a_restored_older_archive_holds_its_landing_stages_and_sources_as_merge(
     tmp_path: Path, estate: Path
 ) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     with closing(sqlite3.connect(archive_path(estate))) as conn:
         for node in ("A", "B"):
             conn.execute(

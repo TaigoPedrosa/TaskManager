@@ -17,9 +17,9 @@ from taskmanager.core.enums import NodeKind
 from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
+from taskmanager.engine import stores
 from taskmanager.engine.archive import (
     ARCHIVE_FILE,
-    _ensure_archive,
     archive_blockers,
     archive_due,
     archive_path,
@@ -28,6 +28,7 @@ from taskmanager.engine.archive import (
 )
 from taskmanager.engine.decisions import read_decision
 from taskmanager.engine.operations.decisions import DecisionWrites
+from taskmanager.engine.stores import Store
 
 STEP = "0005_merge_words"
 runner = CliRunner()
@@ -241,7 +242,7 @@ def test_a_run_stopped_inside_the_decision_loop_leaves_the_rerun_raising_only_th
 
 
 def test_archive_db_takes_the_same_rewrite_and_raises_no_decision(estate: Path) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     stored_before_the_step(archive_path(estate), leases=False)
 
     code, output = invoke("db", "migrate", "-C", str(estate))
@@ -334,7 +335,7 @@ def test_a_restored_export_of_the_format_before_maps_an_owed_node_with_its_decis
 def test_a_restored_older_archive_takes_the_rewrite_and_raises_no_decision(
     tmp_path: Path, estate: Path
 ) -> None:
-    _ensure_archive(estate)
+    stores.ensure(estate, Store.archive)
     stored_before_the_step(archive_path(estate), leases=False)
     old = tmp_path / "old"
     old.mkdir()
