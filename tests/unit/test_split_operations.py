@@ -4,7 +4,6 @@ import pytest
 from support.reexports import imported_through, reexports
 
 CORE_NAMES = {
-    "GUIDE_NODE",
     "GitBranchFacts",
     "MERGE_REFUSAL",
     "OperationError",

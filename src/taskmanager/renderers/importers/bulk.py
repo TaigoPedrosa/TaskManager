@@ -400,6 +400,10 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 # Imported here: archive.py reaches this module through the container.
                 from taskmanager.engine.archive import archived_owner
 
+                if raw["id"] == "guide":
+                    raise ValueError(
+                        f"{REFUSED}'guide' names the project guide's events, not a node"
+                    )
                 root = self.node_repo.db.taskmanager_dir.parent
                 if (owner := archived_owner(root, str(raw["id"]))) is not None:
                     raise ValueError(

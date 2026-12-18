@@ -90,6 +90,10 @@ def _resolved(tokens: tuple[str, ...]) -> tuple[str, Any, tuple[str, ...]]:
     rest = list(tokens)
     while getattr(cmd, "commands", None) and rest and not rest[0].startswith("-"):
         sub = cmd.commands.get(rest[0])
+        if sub is None and getattr(cmd.commands.get("topic"), "hidden", False):
+            named.append("topic")
+            cmd = cmd.commands["topic"]
+            break
         assert sub is not None, f"`{' '.join(named)}` has no subcommand {rest[0]!r}"
         named.append(rest.pop(0))
         cmd = sub

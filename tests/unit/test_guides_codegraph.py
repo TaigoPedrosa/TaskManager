@@ -400,10 +400,11 @@ def test_guide_puts_the_block_between_the_builtin_text_and_the_project_addendum(
 ) -> None:
     block = _block(ready, "implement")
     runner = CliRunner()
+    rule = ready / "rule.md"
+    rule.write_text("Local rule: ask first.", encoding="utf-8")
     for args in (
         ["init"],
-        ["spec", "add", "Project guide", "--slug", "guide"],
-        ["section", "set", "guide:implement", "Local rule: ask first."],
+        ["guide", "add", "implement", "--file", str(rule), "--why", "w", "--by", "t"],
     ):
         result = runner.invoke(app, [*args, "-C", str(ready)])
         assert result.exit_code == 0, result.output
