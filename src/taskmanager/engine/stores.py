@@ -52,7 +52,7 @@ _CROSSING: Final = f"(source_id IN {IN_SUBTREE}) <> (target_id IN {IN_SUBTREE})"
 _TOUCHING: Final = f"(source_id IN {IN_SUBTREE} OR target_id IN {IN_SUBTREE})"
 _OTHER_END: Final = f"IIF(source_id IN {IN_SUBTREE}, target_id, source_id)"
 # A node's own rows and its `<node>:<section>` rows.
-_IN_LEDGER: Final = (
+IN_LEDGER: Final = (
     f"(target_id IN {IN_SUBTREE} "
     f"OR substr(target_id, 1, instr(target_id, ':') - 1) IN {IN_SUBTREE})"
 )
@@ -231,13 +231,13 @@ def _copy(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
     inside = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
     replace_into(conn, src.state, dst.state, "node_relations", inside)
     _place_crossing(conn, src, dst)
-    append_into(conn, src.ledger, dst.ledger, "ledger_events", _IN_LEDGER)
+    append_into(conn, src.ledger, dst.ledger, "ledger_events", IN_LEDGER)
     if dst is Store.hot:
         _reindex(conn)
 
 
 def _drop_ledger(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
-    conn.execute(f"DELETE FROM {src.ledger}.ledger_events WHERE {_IN_LEDGER}")
+    conn.execute(f"DELETE FROM {src.ledger}.ledger_events WHERE {IN_LEDGER}")
 
 
 def _drop_state(conn: sqlite3.Connection, src: Store, dst: Store) -> None:

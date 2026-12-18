@@ -741,6 +741,27 @@ def test_restore_merges_the_exported_archive_into_the_destination_archive(
     assert len([e for e in events(dest, "archive.db") if e[3] == "FROM"]) == 2
 
 
+def test_restore_keeps_an_archived_specs_section_ledger_rows(
+    schema_template: Path, tmp_path: Path
+) -> None:
+    source, dest, export = tmp_path / "a", tmp_path / "b", tmp_path / "export"
+    for directory in (source, dest):
+        clone(schema_template, directory)
+    rich_spec(Estate(source))
+    assert tm(source, "section", "set", "S-T1:brief", "what it builds").exit_code == 0
+    assert tm(source, "spec", "archive", "S").exit_code == 0
+    assert tm(source, "export", str(export)).exit_code == 0
+
+    assert tm(dest, "restore", str(export)).exit_code == 0
+
+    def sections(db_name: str) -> list[tuple[object, ...]]:
+        return [e[2:4] for e in events(dest, db_name) if e[3] == "S-T1:brief"]
+
+    assert sections("archive.db") == [("section_set", "S-T1:brief")]
+    assert tm(dest, "spec", "unarchive", "S").exit_code == 0
+    assert sections("audit.db") == [("section_set", "S-T1:brief")]
+
+
 def test_an_archive_from_before_the_job_times_restores_with_them_empty(
     schema_template: Path, tmp_path: Path
 ) -> None:

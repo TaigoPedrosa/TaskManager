@@ -32,7 +32,7 @@ from taskmanager.engine import stores
 from taskmanager.engine.claims import LIVE_JOBS
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.operations import OperationError
-from taskmanager.engine.stores import AUTO_ID_TABLES, IN_SUBTREE, SUBTREE_TABLES, Store
+from taskmanager.engine.stores import AUTO_ID_TABLES, IN_LEDGER, IN_SUBTREE, SUBTREE_TABLES, Store
 
 UNARCHIVE_COMMAND: Final = "unarchive"
 FINISHED: Final = frozenset({Status.DONE, Status.ABANDONED, Status.SUPERSEDED})
@@ -422,10 +422,8 @@ def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> li
             # As the state migration moves a stored one; an archived node is history, so no
             # decision follows.
             move_owed(conn, moved)
-            stores.append_into(
-                conn, "incoming", "main", "ledger_events", f"target_id IN {IN_SUBTREE}"
-            )
-            merge_words_in_ledger(conn, f"main.ledger_events WHERE target_id IN {IN_SUBTREE}")
+            stores.append_into(conn, "incoming", "main", "ledger_events", IN_LEDGER)
+            merge_words_in_ledger(conn, f"main.ledger_events WHERE {IN_LEDGER}")
             record_owed_moves(conn, moved)
             if claude_ids:
                 claude_ids_as_tiers_in_nodes(conn, f"main.nodes WHERE id IN {IN_SUBTREE}")
