@@ -14672,6 +14672,37 @@
     ]
    }
   },
+  "taskmanager.db.state_steps.0008_guide_files": {
+   "branches": 1.0,
+   "functions": {
+    "_by_claim": [
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "_remove_node": [
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "_rewrite_history": [
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "_section_events": [
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "_state_file": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guides.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "apply": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guides.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ]
+   }
+  },
   "taskmanager.db.state_steps.baseline": {
    "branches": 1.0,
    "functions": {}
@@ -28260,6 +28291,60 @@
      "tests/unit/test_git_worktrees.py",
      "tests/unit/test_landing.py",
      "tests/unit/test_landing_robustness.py"
+    ]
+   }
+  },
+  "taskmanager.engine.guides": {
+   "branches": 1.0,
+   "functions": {
+    "_check_role": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guide_tokens.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py"
+    ],
+    "guides_dir": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guide_tokens.py",
+     "tests/unit/test_guides.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "history": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "read": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guide_tokens.py",
+     "tests/unit/test_guides.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "role_for_key": [
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "roles": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guide_tokens.py",
+     "tests/unit/test_guides.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "roles_for_keys": [
+     "tests/unit/test_project_guides.py",
+     "tests/unit/test_state_step_guide_files.py"
+    ],
+    "write": [
+     "tests/unit/test_estate_workflow.py",
+     "tests/unit/test_guide_tokens.py",
+     "tests/unit/test_guides_codegraph.py",
+     "tests/unit/test_project_guides.py"
     ]
    }
   },
