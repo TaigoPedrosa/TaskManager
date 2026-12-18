@@ -136,6 +136,10 @@ def _keeps_the_decisions(conn: sqlite3.Connection) -> None:
     """A database the tests take back holds no decision the step rewrote."""
 
 
+def _keeps_the_guide_files(conn: sqlite3.Connection) -> None:
+    """A database the tests take back holds no guide node to put back."""
+
+
 # What takes each state step's change back out; a step this table lacks fails every test that
 # builds an older estate, until its undo is written here.
 _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
@@ -147,6 +151,7 @@ _UNDO: dict[str, Callable[[sqlite3.Connection], None]] = {
     "0005_merge_words": _without_merge_words,
     "0006_effects_take_dependents": _keeps_the_decisions,
     "0007_failed_decision_investigates": _keeps_the_decisions,
+    "0008_guide_files": _keeps_the_guide_files,
 }
 
 
