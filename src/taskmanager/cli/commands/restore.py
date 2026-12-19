@@ -92,6 +92,7 @@ READABLE_EXPORT_FORMATS = (
 )
 
 
+GUIDE_NODE = "guide"
 CURRENT_WORDS = (EXPORT_FORMATS_WITHOUT_GUIDE_FILES[-1], EXPORT_FORMAT)
 
 
@@ -168,7 +169,7 @@ def _guide_spec_files(docs: list[dict[str, Any]]) -> dict[str, str]:
     files: dict[str, str] = {}
     for doc in list(docs):
         spec = doc.get("spec")
-        if not isinstance(spec, dict) or spec.get("id") != guides.GUIDE_NODE:
+        if not isinstance(spec, dict) or spec.get("id") != GUIDE_NODE:
             continue
         for child in [*(doc.get("plans") or []), *(doc.get("tasks") or [])]:
             # No parent is left to merge into, so each lands on its own target.
