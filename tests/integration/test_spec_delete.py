@@ -761,6 +761,22 @@ def test_restore_refuses_a_cold_spec_naming_a_different_spec_held_deleted_here(
     assert {store: snapshot(db(other, store)) for store in Store} == before
 
 
+def test_a_restore_of_an_export_without_deleted_db_makes_none(
+    estate: Path, fresh_estate_template: Path, tmp_path: Path
+) -> None:
+    spec(estate, "S")
+    export, fresh = tmp_path / "export", tmp_path / "fresh"
+    shutil.copytree(fresh_estate_template, fresh, symlinks=True)
+    tm(estate, "export", str(export))
+    assert (export / Store.archive.file).is_file()
+    assert not (export / Store.deleted.file).exists()
+
+    tm(fresh, "restore", str(export))
+
+    assert not db(fresh, Store.deleted).exists()
+    assert rows(db(fresh, Store.archive), "nodes") == []
+
+
 def test_render_deleted_prints_a_deleted_spec(estate: Path) -> None:
     spec(estate, "S")
     delete(estate)

@@ -305,11 +305,12 @@ def refuse_clashing_archive(root: Path, incoming: Path) -> None:
         closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn,
     ):
         check_state_schema(conn)
-        for cold in COLD:
-            stores.ensure(root, cold)
+        # A cold store this estate never made holds nothing to clash with, and stays unmade.
+        held = [Store.hot, *(cold for cold in COLD if stores.path(root, cold).exists())]
+        for cold in held[1:]:
             conn.execute(f"ATTACH DATABASE ? AS {cold.state}", (str(stores.path(root, cold)),))
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
-        for store in Store:
+        for store in held:
             clash = conn.execute(
                 f"SELECT i.id FROM incoming.nodes i JOIN {store.state}.nodes d ON d.id = i.id "
                 "WHERE d.kind <> i.kind OR d.created_at <> i.created_at ORDER BY i.id LIMIT 1"
