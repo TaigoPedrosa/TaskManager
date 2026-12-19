@@ -310,10 +310,10 @@ def restore_cmd(
             raise typer.Exit(code=1) from exc
     container = _get_container(root)
     container.get(DatabaseManager).init_all()
-    cold = [store for store in COLD if (directory / store.file).is_file()]
+    cold = [held for held in COLD if (directory / held.file).is_file()]
     with _refusing():
-        for store in cold:
-            refuse_clashing_archive(root, directory / store.file)
+        for held in cold:
+            refuse_clashing_archive(root, directory / held.file)
     importer = _RefusingImporter(container.get(BulkImporter), str(directory))
 
     if not docs and decisions_doc is None and not cold:
@@ -403,12 +403,12 @@ def restore_cmd(
                 timestamp=parse_db_datetime(at),
             )
         )
-    for store in cold:
-        retired = merge_archive(root, directory / store.file, store=store, claude_ids=claude_ids)
-        stripped.lines += [f"{store.file} {line}" for line in retired]
-        with closing(sqlite3.connect(stores.path(root, store))) as conn, conn:
+    for held in cold:
+        retired = merge_archive(root, directory / held.file, store=held, claude_ids=claude_ids)
+        stripped.lines += [f"{held.file} {line}" for line in retired]
+        with closing(sqlite3.connect(stores.path(root, held))) as conn, conn:
             archived = strip_rows(conn)
-        stripped.lines += [f"{store.file} {line}" for line in archived.lines]
+        stripped.lines += [f"{held.file} {line}" for line in archived.lines]
         stripped.wrappers += archived.wrappers
     if exported is not None:
         with _user_errors():
