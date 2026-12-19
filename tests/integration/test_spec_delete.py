@@ -289,6 +289,25 @@ def test_spec_list_deleted_names_from_deleted_at_by_and_why(estate: Path) -> Non
     assert "--archived and --deleted name two stores" in refused.stderr
 
 
+def test_spec_list_deleted_keeps_only_the_status_and_state_asked_for(estate: Path) -> None:
+    abandon(estate, spec(estate, "S"))
+    spec(estate, "R")
+    delete(estate)
+    delete(estate, "R")
+
+    def listed(*args: str) -> list[str]:
+        return [
+            row["id"]
+            for row in json.loads(tm(estate, "spec", "list", "--deleted", "--json", *args))
+        ]
+
+    assert listed() == ["S", "R"]
+    assert listed("--status", "ABANDONED") == ["S"]
+    assert listed("--state", "ABANDONED") == ["S"]
+    assert listed("--status", "READY") == ["R"]
+    assert listed("--state", "DONE") == []
+
+
 def blocked_when_done(root: Path) -> str:
     sql(db(root, Store.hot), "UPDATE nodes SET status = 'DONE', on_target = 1 WHERE id = 'S'")
     return "'S' is DONE: its work is on its target"

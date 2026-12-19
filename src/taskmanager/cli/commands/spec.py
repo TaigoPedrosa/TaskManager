@@ -28,6 +28,7 @@ from taskmanager.core.status import DisplayStatus, Status
 from taskmanager.engine.archive import archive_spec, archived_repo, unarchive_spec
 from taskmanager.engine.deleted import delete_spec, deletions, undelete_spec
 from taskmanager.engine.operations import Operations
+from taskmanager.engine.stores import deleted_repo
 
 
 @spec_app.command("add")
@@ -91,8 +92,12 @@ def spec_list(
         _stderr.print("[red]--archived and --deleted name two stores: pass one[/red]")
         raise typer.Exit(code=1)
     if deleted:
-        _get_container(root)
-        _list_deleted(deletions(root), json_output or yaml_output, yaml_output)
+        container = _get_container(root)
+        trash = deleted_repo(root)
+        _close_on_exit(trash.db.close)
+        kept = {r["id"] for r in _list_rows(container, NodeKind.SPEC, status, state, trash)}
+        logged = [row for row in deletions(root) if row["id"] in kept]
+        _list_deleted(logged, json_output or yaml_output, yaml_output)
         return
     cold = archived_repo(root) if archived else None
     if cold is not None:
