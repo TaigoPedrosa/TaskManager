@@ -13,6 +13,7 @@ from taskmanager.db.connection import DatabaseManager
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.utils import parse_db_datetime, to_db_timestamp
 
+GUIDE_NODE = "guide"
 ROLE_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 # Verbs of the `tm guide` group, so a role of this name could never be addressed as a topic.
 RESERVED_ROLES = frozenset({"add", "edit", "remove"})

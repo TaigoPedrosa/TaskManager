@@ -25,7 +25,7 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.utils import to_db_timestamp
-from taskmanager.engine import stores
+from taskmanager.engine import guides, stores
 from taskmanager.engine.archive import completion_times
 from taskmanager.engine.claims import LIVE_JOBS, Claims
 from taskmanager.engine.config import ConfigStore
@@ -217,9 +217,15 @@ def export_cmd(
     if (directory / "_format.json").is_file():
         for stale in directory.glob("*.json"):
             stale.unlink()
+        shutil.rmtree(directory / "guides", ignore_errors=True)
     for name, doc in documents.items():
         (directory / name).write_text(
             json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    for role in guides.roles(root):
+        (directory / "guides").mkdir(exist_ok=True)
+        (directory / "guides" / f"{role}.md").write_text(
+            guides.read(root, role) or "", encoding="utf-8"
         )
     assets_src = root / ".taskmanager" / "assets"
     if assets_src.is_dir():

@@ -79,7 +79,7 @@ def _emit(data: Any, as_yaml: bool = False) -> None:
 # has had no investigation and has none due. Versions 1 to 7 carry no `landings`, so a restored
 # node has no landing record. Versions 1 to 8 name the end state COMPLETED, which a restore reads
 # as DONE.
-EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 9}
+EXPORT_FORMAT: dict[str, Any] = {"format": "tm-lifecycle", "version": 10}
 
 
 # Config keys whose value holds only on the machine that set it: an export leaves them out, and

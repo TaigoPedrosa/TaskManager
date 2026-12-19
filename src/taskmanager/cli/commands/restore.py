@@ -49,14 +49,11 @@ from taskmanager.db.schema import (
 )
 from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
 from taskmanager.db.utils import parse_db_datetime
-from taskmanager.engine import stores
-from taskmanager.engine.archive import (
-    folded_rules_line,
-    merge_archive,
-    refuse_clashing_archive,
-)
+from taskmanager.engine import guides, stores
+from taskmanager.engine.archive import refuse_clashing_archive
 from taskmanager.engine.config import ConfigError, ConfigStore, hooks_in_merge_words
-from taskmanager.engine.stores import COLD
+from taskmanager.engine.operations import OperationError
+from taskmanager.engine.stores import COLD, folded_rules_line, merge_into
 from taskmanager.engine.validation import RETIRED_KEYS, RETIRED_SECTIONS
 from taskmanager.renderers.importers import BulkImporter
 from taskmanager.renderers.importers.jobs import (
@@ -80,13 +77,22 @@ EXPORT_FORMATS_CLAUDE_IDS = (
 )
 
 
-READABLE_EXPORT_FORMATS = (
-    *EXPORT_FORMATS_CLAUDE_IDS,
+EXPORT_FORMATS_WITHOUT_GUIDE_FILES = (
     {"format": "tm-lifecycle", "version": 6},
     {"format": "tm-lifecycle", "version": 7},
     {"format": "tm-lifecycle", "version": 8},
+    {"format": "tm-lifecycle", "version": 9},
+)
+
+
+READABLE_EXPORT_FORMATS = (
+    *EXPORT_FORMATS_CLAUDE_IDS,
+    *EXPORT_FORMATS_WITHOUT_GUIDE_FILES,
     EXPORT_FORMAT,
 )
+
+
+CURRENT_WORDS = (EXPORT_FORMATS_WITHOUT_GUIDE_FILES[-1], EXPORT_FORMAT)
 
 
 def _stages_in_merge_words(node: dict[str, Any]) -> None:
@@ -153,6 +159,53 @@ def _owed_in_merge_words(node: dict[str, Any]) -> None:
         )
     else:
         merge["content"] = with_owed_line(str(merge.get("content") or ""), owed, status)
+
+
+def _guide_spec_files(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """An export taken while the project guide was the sections of node `guide` holds that node as
+    a spec document. Takes it out of `docs`, leaving its children standing alone, and returns each
+    section as the file of the role its key maps to, as the state migration writes them."""
+    files: dict[str, str] = {}
+    for doc in list(docs):
+        spec = doc.get("spec")
+        if not isinstance(spec, dict) or spec.get("id") != guides.GUIDE_NODE:
+            continue
+        for child in [*(doc.get("plans") or []), *(doc.get("tasks") or [])]:
+            # No parent is left to merge into, so each lands on its own target.
+            if child.get("merge") == Merge.PARENT.value:
+                child["merge"] = Merge.SPEC.value
+        if doc.get("plans"):
+            doc["spec"] = None
+            continue
+        sections = {s["key"]: s.get("content") or "" for s in spec.get("sections") or []}
+        keys = sorted(sections, key=lambda key: (guides.role_for_key(key) != key, key))
+        for key, role in guides.roles_for_keys(keys).items():
+            files[role] = sections[key].lstrip("\n")
+        del doc["spec"]
+        if not doc.get("tasks"):
+            docs.remove(doc)
+    return files
+
+
+def _guide_files_in(directory: Path) -> dict[str, str]:
+    folder = directory / "guides"
+    if not folder.is_dir():
+        return {}
+    return {p.stem: p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.md"))}
+
+
+def _refuse_guide_files(root: Path, incoming: dict[str, str]) -> None:
+    """Refuses before any write a role that is no guide role, or whose file here differs from the
+    incoming one."""
+    for role, text in incoming.items():
+        if not guides.ROLE_PATTERN.fullmatch(role) or role in guides.RESERVED_ROLES:
+            raise OperationError(f"'{role}' is not a guide role: nothing was restored", 409)
+        held = guides.read(root, role)
+        if held is not None and held != text:
+            raise OperationError(
+                f"guide '{role}' differs from the file in the destination: nothing was restored",
+                409,
+            )
 
 
 def _results_of(node_id: str, exported: list[dict[str, Any]]) -> list[VerificationRecord]:
@@ -260,6 +313,10 @@ def restore_cmd(
             _refuse_import(str(f), "the document is not a mapping")
         docs.append(doc)
     decisions_doc = docs.pop() if decisions_file.exists() else None
+    guide_files = _guide_spec_files(docs)
+    for role, text in _guide_files_in(directory).items():
+        if guide_files.setdefault(role, text) != text:
+            _refuse_import(str(directory), f"guide '{role}' is held twice and differs")
 
     def nodes_of(doc: dict[str, Any]) -> list[dict[str, Any]]:
         plans = doc.get("plans", [])
@@ -296,7 +353,7 @@ def restore_cmd(
     stripped.lines += retired_lines
     if stripped.document is not None:
         exported = stripped.document
-    if export_format != EXPORT_FORMAT and exported is not None:
+    if export_format not in CURRENT_WORDS and exported is not None:
         exported = hooks_in_merge_words(exported) or exported
     if exported is not None:
         store = ConfigStore(root)
@@ -314,9 +371,10 @@ def restore_cmd(
     with _refusing():
         for held in cold:
             refuse_clashing_archive(root, directory / held.file)
+        _refuse_guide_files(root, guide_files)
     importer = _RefusingImporter(container.get(BulkImporter), str(directory))
 
-    if not docs and decisions_doc is None and not cold:
+    if not docs and decisions_doc is None and not cold and not guide_files:
         _stderr.print(f"[red]No export files in {directory}[/red]")
         raise typer.Exit(code=1)
 
@@ -324,7 +382,7 @@ def restore_cmd(
         for node in exported_nodes:
             if node.get("merge") == "main":
                 node["merge"] = Merge.SPEC.value
-    if export_format != EXPORT_FORMAT:
+    if export_format not in CURRENT_WORDS:
         for node in exported_nodes:
             for key in ("status", "state"):
                 if node.get(key) == "COMPLETED":
@@ -385,6 +443,9 @@ def restore_cmd(
         for node_id, records in results.items():
             node_repo.replace_verification_results(node_id, records)
         write_landings(container.get(JobRepository), landings)
+    for role, text in guide_files.items():
+        if guides.read(root, role) is None:
+            guides.write(root, role, text, "tm", "restored", "add")
     assets_dir = directory / "assets"
     if assets_dir.is_dir():
         assets_dest = root / ".taskmanager" / "assets"
@@ -404,7 +465,7 @@ def restore_cmd(
             )
         )
     for held in cold:
-        retired = merge_archive(root, directory / held.file, store=held, claude_ids=claude_ids)
+        retired = merge_into(root, directory / held.file, held, claude_ids=claude_ids)
         stripped.lines += [f"{held.file} {line}" for line in retired]
         with closing(sqlite3.connect(stores.path(root, held))) as conn, conn:
             archived = strip_rows(conn)

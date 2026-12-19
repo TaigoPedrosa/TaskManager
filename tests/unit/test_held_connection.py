@@ -28,12 +28,11 @@ from taskmanager.engine import stores
 from taskmanager.engine.archive import (
     archive_path,
     archived_repo,
-    merge_archive,
     refuse_clashing_archive,
 )
 from taskmanager.engine.config import EmbeddingsConfig
 from taskmanager.engine.search import MockEmbeddingProvider, SearchEngine
-from taskmanager.engine.stores import Store
+from taskmanager.engine.stores import Store, merge_into
 
 RESTART = (
     f"state.db took the state steps {NEWER_STEP} after this tm process opened it: restart it "
@@ -304,7 +303,7 @@ def test_a_merge_into_an_archive_that_moved_is_rolled_back_at_commit(tmp_path: P
     _take_a_newer_step(archive_path(here))
 
     with pytest.raises(StateSchemaTooNew) as refused:
-        merge_archive(here, archive_path(source.parent))
+        merge_into(here, archive_path(source.parent), Store.archive)
 
     assert str(refused.value) == RESTART
     assert _title(archive_path(here), "S2") is None
