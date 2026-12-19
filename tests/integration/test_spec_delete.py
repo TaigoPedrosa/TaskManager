@@ -534,6 +534,37 @@ def test_a_blocker_that_appears_after_the_first_read_refuses_the_move(
     assert deletions(estate) == []
 
 
+@pytest.mark.parametrize("before", [1, 2, 3])
+def test_a_task_added_beneath_the_spec_while_it_moves_goes_with_it(
+    estate: Path, monkeypatch: pytest.MonkeyPatch, before: int
+) -> None:
+    """The task commits just before the move's `before`-th transaction takes the write lock."""
+    ids = [*spec(estate, "S"), "S-P-U"]
+    real = stores.DatabaseManager
+    transactions = []
+
+    class Racing(real):  # type: ignore[misc, valid-type]
+        @contextmanager
+        def spec_transaction(self) -> Iterator[sqlite3.Connection]:
+            transactions.append(self)
+            if len(transactions) == before:
+                tm(estate, "task", "add", "Late", "--plan", "S-P", "--slug", "U")
+            with super().spec_transaction() as conn:
+                yield conn
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stores, "DatabaseManager", Racing)
+        delete(estate)
+
+    assert len(transactions) == len(stores._STEPS)
+    assert [row[0] for row in rows(db(estate, Store.hot), "nodes")] == []
+    assert [row[0] for row in rows(db(estate, Store.deleted), "nodes")] == ids
+    held = rows(db(estate, Store.deleted), "node_relations")
+    assert ("S-P", "S-P-U", "contains") in [row[:3] for row in held]
+    assert events(audit(estate), ids) == []
+    assert ("task_add", "S-P-U") in [row[2:4] for row in events(db(estate, Store.deleted), ids)]
+
+
 @pytest.mark.parametrize("commits", [1, 2])
 def test_a_stopped_delete_or_undelete_is_finished_by_running_it_again(
     estate: Path, monkeypatch: pytest.MonkeyPatch, commits: int

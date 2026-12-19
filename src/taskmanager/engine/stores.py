@@ -152,6 +152,36 @@ def owner_in(root: Path, node_id: str) -> tuple[Store, str] | None:
     return None
 
 
+def _fill(conn: sqlite3.Connection, spec_id: str, store: Store) -> None:
+    """`temp.subtree` as `store` holds `spec_id`'s subtree now."""
+    conn.execute("DELETE FROM temp.subtree")
+    conn.execute(
+        f"""
+        WITH RECURSIVE tree(id) AS (
+            SELECT id FROM {store.state}.nodes WHERE id = ?
+            UNION
+            SELECT r.target_id FROM {store.state}.node_relations r
+            JOIN tree ON r.source_id = tree.id WHERE r.relation_type = 'contains'
+        )
+        INSERT INTO temp.subtree SELECT id FROM tree
+        """,
+        (spec_id,),
+    )
+    blocked_only_here = conn.execute(
+        f"""
+        SELECT DISTINCT r.target_id FROM {store.state}.node_relations r
+        JOIN {store.state}.nodes d ON d.id = r.target_id AND d.kind = 'decision'
+        WHERE r.relation_type = 'depends_on' AND r.source_id IN {IN_SUBTREE}
+        AND NOT EXISTS (
+            SELECT 1 FROM {store.state}.node_relations o
+            WHERE o.target_id = r.target_id AND o.relation_type = 'depends_on'
+            AND o.source_id NOT IN {IN_SUBTREE}
+        )
+        """
+    ).fetchall()
+    conn.executemany("INSERT OR IGNORE INTO temp.subtree VALUES (?)", blocked_only_here)
+
+
 @contextmanager
 def subtree(db: DatabaseManager, spec_id: str, store: Store) -> Iterator[sqlite3.Connection]:
     """The state connection with the hot ledger and every cold store attached and `temp.subtree`
@@ -167,31 +197,7 @@ def subtree(db: DatabaseManager, spec_id: str, store: Store) -> Iterator[sqlite3
             conn.execute(f"ATTACH DATABASE ? AS {name}", (str(file),))
         try:
             conn.execute("CREATE TEMP TABLE subtree (id TEXT PRIMARY KEY)")
-            conn.execute(
-                f"""
-                WITH RECURSIVE tree(id) AS (
-                    SELECT id FROM {store.state}.nodes WHERE id = ?
-                    UNION
-                    SELECT r.target_id FROM {store.state}.node_relations r
-                    JOIN tree ON r.source_id = tree.id WHERE r.relation_type = 'contains'
-                )
-                INSERT INTO temp.subtree SELECT id FROM tree
-                """,
-                (spec_id,),
-            )
-            blocked_only_here = conn.execute(
-                f"""
-                SELECT DISTINCT r.target_id FROM {store.state}.node_relations r
-                JOIN {store.state}.nodes d ON d.id = r.target_id AND d.kind = 'decision'
-                WHERE r.relation_type = 'depends_on' AND r.source_id IN {IN_SUBTREE}
-                AND NOT EXISTS (
-                    SELECT 1 FROM {store.state}.node_relations o
-                    WHERE o.target_id = r.target_id AND o.relation_type = 'depends_on'
-                    AND o.source_id NOT IN {IN_SUBTREE}
-                )
-                """
-            ).fetchall()
-            conn.executemany("INSERT OR IGNORE INTO temp.subtree VALUES (?)", blocked_only_here)
+            _fill(conn, spec_id, store)
             conn.commit()
             yield conn
         finally:
@@ -338,6 +344,14 @@ def _drop_state(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
         )
 
 
+def _arrived(conn: sqlite3.Connection, dst: Store) -> bool:
+    """A node of the subtree `dst` lacks, added beneath it after the copy."""
+    found = conn.execute(
+        f"SELECT 1 FROM temp.subtree WHERE id NOT IN (SELECT id FROM {dst.state}.nodes) LIMIT 1"
+    )
+    return found.fetchone() is not None
+
+
 # Each commits alone, and the spec stays in the source until the last.
 _STEPS: Final = (_copy, _drop_ledger, _drop_state)
 
@@ -382,7 +396,11 @@ def move(
     """Carries `spec_id`'s subtree, its edges and its ledger rows from `src` to `dst`. A run that
     stops after any commit is finished by running the move again. `check` refuses inside the
     first transaction, under the write lock, before anything is copied; `copied` writes in that
-    transaction after the copy, and `dropped` in the last one, after the source's rows go."""
+    transaction after the copy, and `dropped` in the last one, after the source's rows go.
+
+    Each transaction reads the subtree again under the write lock, so `check` sees a node added
+    beneath it before the first, and a later one carries a node added since through every step
+    it missed."""
     with DatabaseManager(root / ".taskmanager") as db, subtree(db, spec_id, src) as conn:
         held, there = (
             conn.execute(
@@ -397,9 +415,13 @@ def move(
         last = len(_STEPS) - 1
         for index, step in enumerate(_STEPS):
             with db.spec_transaction():
+                _fill(conn, spec_id, src)
                 if index == 0:
                     _refuse_elsewhere(conn, spec_id, src, dst)
                     check(conn)
+                elif _arrived(conn, dst):
+                    for missed in _STEPS[:index]:
+                        missed(conn, src, dst)
                 step(conn, src, dst)
                 if index == 0:
                     copied(conn)
