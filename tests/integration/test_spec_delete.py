@@ -737,6 +737,30 @@ def test_export_and_restore_carry_a_deleted_spec_that_undelete_brings_back(
     assert ("S-P-T", "H-P-T", "depends_on") in edges(db(other, Store.hot), "node_relations")
 
 
+@pytest.mark.parametrize("there", ["delete", "archive"])
+def test_restore_refuses_a_cold_spec_naming_a_different_spec_held_deleted_here(
+    estate: Path, estate_template: Path, tmp_path: Path, there: str
+) -> None:
+    ids = spec(estate, "S")
+    abandon(estate, ids)
+    if there == "archive":
+        tm(estate, "spec", "archive", "S")
+    else:
+        delete(estate)
+    export, other = tmp_path / "export", tmp_path / "other"
+    tm(estate, "export", str(export))
+    shutil.copytree(estate_template, other, symlinks=True)
+    spec(other, "S")
+    delete(other)
+    before = {store: snapshot(db(other, store)) for store in Store}
+
+    refused = run(other, "restore", str(export))
+
+    assert refused.exit_code == 1
+    assert "'S' names a different node in the destination: nothing was restored" in refused.stderr
+    assert {store: snapshot(db(other, store)) for store in Store} == before
+
+
 def test_render_deleted_prints_a_deleted_spec(estate: Path) -> None:
     spec(estate, "S")
     delete(estate)
