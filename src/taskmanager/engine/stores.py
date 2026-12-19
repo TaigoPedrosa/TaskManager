@@ -16,9 +16,19 @@ from types import MappingProxyType
 from typing import Final
 
 from taskmanager.db import state_registry
-from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.connection import DatabaseManager, StateConnection
 from taskmanager.db.node_repo import NodeRepository
-from taskmanager.db.schema import LEDGER_SCHEMA_SQL
+from taskmanager.db.schema import (
+    LEDGER_SCHEMA_SQL,
+    OwedMove,
+    claude_ids_as_tiers_in_nodes,
+    job_step_case,
+    merge_words_in_ledger,
+    move_owed,
+    owed_moves,
+    phases_in_merge_words,
+    record_owed_moves,
+)
 from taskmanager.engine.operations import OperationError
 
 
@@ -427,3 +437,151 @@ def move(
                     copied(conn)
                 if index == last:
                     dropped(conn)
+
+
+def _holds_table(conn: sqlite3.Connection, schema: str, table: str) -> bool:
+    found = conn.execute(
+        f"SELECT 1 FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    )
+    return found.fetchone() is not None
+
+
+def _holds_column(conn: sqlite3.Connection, schema: str, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA {schema}.table_info({table})"))
+
+
+_ARCHIVED_FRONTMATTER: Final = (
+    "CASE WHEN json_type(frontmatter_json, '$.land_on') IS NOT NULL THEN "
+    "json_remove(json_set(frontmatter_json, '$.merge_on', "
+    "json_extract(frontmatter_json, '$.land_on')), '$.land_on') ELSE frontmatter_json END"
+)
+_LANDING_AS_MERGE: Final = "CASE {0} WHEN 'landing' THEN 'merge' ELSE {0} END"
+
+
+def _restore_into(conn: sqlite3.Connection, table: str, where: str) -> None:
+    # An archive exported before DONE stores the end state as COMPLETED, and one exported before
+    # the review moved ahead of a container's merge a status of LANDED, which the CHECK refuses:
+    # `_owed_in` reads what such a node owes before the copy.
+    # An archive exported before the merge words names a landing job's kind and steps by the old
+    # words, which the jobs table's CHECK refuses.
+    renamed = {
+        "nodes": {
+            "status": "CASE status WHEN 'COMPLETED' THEN 'DONE' WHEN 'LANDED' THEN 'DONE' "
+            "ELSE status END",
+            "claimed_from": "NULLIF(claimed_from, 'LANDED')",
+            "resume_at": "NULLIF(resume_at, 'LANDED')",
+        },
+        "node_conditions": {"stage": _LANDING_AS_MERGE.format("stage")},
+        "node_relations": {"stage": _LANDING_AS_MERGE.format("stage")},
+        "external_relations": {"stage": _LANDING_AS_MERGE.format("stage")},
+        "node_findings": {
+            "source": _LANDING_AS_MERGE.format("source"),
+            "at": f"CASE WHEN source = 'landing' THEN {_LANDING_AS_MERGE.format('at')} ELSE at END",
+        },
+        "jobs": {
+            "kind": "CASE kind WHEN 'land' THEN 'merge' ELSE kind END",
+            "step": job_step_case(),
+        },
+    }.get(table, {})
+    added = {}
+    if table == "nodes" and _holds_column(conn, "incoming", table, "land_order"):
+        # An archive exported before the merge keys stores the repository order and the spec's
+        # branch under their old names.
+        renamed = {**renamed, "frontmatter_json": _ARCHIVED_FRONTMATTER}
+        added = {"merge_order": "land_order"}
+    replace_into(conn, "incoming", "main", table, where, renamed=renamed, added=added)
+
+
+def folded_rules_line(count: int) -> str:
+    """What a restore says of the findings whose rule it made the last line of their text."""
+    return (
+        "folded the rule of 1 finding into its text"
+        if count == 1
+        else f"folded the rule of {count} findings into their text"
+    )
+
+
+def _retired_in(conn: sqlite3.Connection) -> list[str]:
+    """An archive written before schema 18 keeps a finding's rule in its own column and the
+    checks table: each rule becomes its finding's last line, as the migration folds it, and the
+    check rows stay behind. One line for each kind."""
+    lines = []
+    held = {row[1] for row in conn.execute("PRAGMA incoming.table_info(node_findings)")}
+    if "rule" in held:
+        ruled = "trim(COALESCE(i.rule, '')) <> ''"
+        folded = conn.execute(
+            "UPDATE main.node_findings "
+            "SET breaks = main.node_findings.breaks || char(10) || 'rule: ' || i.rule "
+            "FROM incoming.node_findings i WHERE i.node_id = main.node_findings.node_id "
+            f"AND i.number = main.node_findings.number AND {ruled}"
+        ).rowcount
+        if folded:
+            lines.append(folded_rules_line(folded))
+    if _holds_table(conn, "incoming", "node_checks"):
+        (checks,) = conn.execute("SELECT COUNT(*) FROM incoming.node_checks").fetchone()
+        if checks:
+            lines.append(f"skipped {checks} check row tm no longer keeps")
+    return lines
+
+
+def _phases_in_merge_words(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        f"SELECT id, phases_json FROM main.jobs WHERE node_id IN {IN_SUBTREE} "
+        "AND kind = 'merge' AND phases_json <> '[]'"
+    ).fetchall()
+    conn.executemany(
+        "UPDATE main.jobs SET phases_json = ? WHERE id = ?",
+        [(phases_in_merge_words(raw), job_id) for job_id, raw in rows],
+    )
+
+
+def _owed_in(conn: sqlite3.Connection) -> list[OwedMove]:
+    """What each incoming node owes on code already on its target, read from the columns the
+    incoming archive holds; one exported before a column existed reads it as unset."""
+    held = {row[1] for row in conn.execute("PRAGMA incoming.table_info(nodes)")}
+    columns = ", ".join(
+        c if c in held else "NULL"
+        for c in ("id", "kind", "status", "claimed_from", "resume_at", "on_target", "outcome")
+    )
+    return owed_moves(
+        conn.execute(
+            f"SELECT {columns} FROM incoming.nodes WHERE id IN {IN_SUBTREE} ORDER BY id"
+        ).fetchall()
+    )
+
+
+def merge_into(root: Path, incoming: Path, store: Store, *, claude_ids: bool = False) -> list[str]:
+    """Adds every spec of the cold store at `incoming` to this estate's `store`; what it holds
+    already stays. `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold
+    are tiers. Returns one line for each kind of record it changed or left behind."""
+    ensure(root, store)
+    with closing(sqlite3.connect(path(root, store), factory=StateConnection)) as conn:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
+        conn.execute("CREATE TEMP TABLE subtree AS SELECT id FROM incoming.nodes")
+        with conn:
+            moved = _owed_in(conn)
+            for table, key in SUBTREE_TABLES:
+                # An archive exported before a table existed holds none of its rows.
+                if not _holds_table(conn, "incoming", table):
+                    continue
+                where = f"{key} IN {IN_SUBTREE}"
+                if table in AUTO_ID_TABLES:
+                    append_into(conn, "incoming", "main", table, where)
+                else:
+                    _restore_into(conn, table, where)
+            ends = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
+            _restore_into(conn, "node_relations", ends)
+            _restore_into(conn, "external_relations", "1")
+            if store is Store.deleted:
+                replace_into(conn, "incoming", "main", "deletions", "1")
+            _phases_in_merge_words(conn)
+            # As the state migration moves a stored one; an archived node is history, so no
+            # decision follows.
+            move_owed(conn, moved)
+            append_into(conn, "incoming", "main", "ledger_events", IN_LEDGER)
+            merge_words_in_ledger(conn, f"main.ledger_events WHERE {IN_LEDGER}")
+            record_owed_moves(conn, moved)
+            if claude_ids:
+                claude_ids_as_tiers_in_nodes(conn, f"main.nodes WHERE id IN {IN_SUBTREE}")
+            return _retired_in(conn)
