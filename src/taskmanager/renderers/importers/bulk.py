@@ -398,18 +398,15 @@ class BulkImporter(NodeParsing, VerificationParsing, EdgeRules, FindingParsing):
                 except OperationError as exc:
                     raise ValueError(f"{REFUSED}id {exc}") from None
                 # Imported here: archive.py reaches this module through the container.
-                from taskmanager.engine.archive import archived_owner
+                from taskmanager.engine.archive import cold_refusal
 
                 if raw["id"] == "guide":
                     raise ValueError(
                         f"{REFUSED}'guide' names the project guide's events, not a node"
                     )
                 root = self.node_repo.db.taskmanager_dir.parent
-                if (owner := archived_owner(root, str(raw["id"]))) is not None:
-                    raise ValueError(
-                        f"{REFUSED}'{raw['id']}' is archived: run tm spec unarchive {owner} "
-                        "to bring it back"
-                    )
+                if (refusal := cold_refusal(root, str(raw["id"]))) is not None:
+                    raise ValueError(f"{REFUSED}{refusal}")
             elif parent is not None and not self._reparents(existing, parent, move):
                 self._refuse_reparent(existing, parent)
             try:

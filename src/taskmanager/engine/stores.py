@@ -1,5 +1,6 @@
-"""The stores a spec's records live in, the hot databases and a cold store beside them, and the one
-move that carries a spec with its whole subtree, its edges and its history from one to another.
+"""The stores a spec's records live in, the hot databases and the cold stores beside them (the
+archive and the deleted store), and the one move that carries a spec with its whole subtree, its
+edges and its history from one to another.
 
 An edge whose two ends sit in one store is a row of that store's `node_relations`. An edge whose
 ends sit in two stores is a row of the `external_relations` of each cold store holding an end:
@@ -7,8 +8,8 @@ ends sit in two stores is a row of the `external_relations` of each cold store h
 
 import os
 import sqlite3
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing, contextmanager
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
@@ -16,6 +17,7 @@ from typing import Final
 
 from taskmanager.db import state_registry
 from taskmanager.db.connection import DatabaseManager
+from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.schema import LEDGER_SCHEMA_SQL
 from taskmanager.engine.operations import OperationError
 
@@ -26,6 +28,7 @@ class Store(Enum):
 
     hot = ("main", "audit", "state.db")
     archive = ("archive", "archive", "archive.db")
+    deleted = ("deleted", "deleted", "deleted.db")
 
     def __init__(self, state: str, ledger: str, file: str) -> None:
         self.state = state
@@ -67,6 +70,18 @@ CREATE TABLE IF NOT EXISTS external_relations (
     PRIMARY KEY (source_id, target_id, relation_type)
 );
 """
+# Where each deleted spec came from, and who deleted it and why. A table, never only ledger rows:
+# the ledger drops a row it fails to write, and undelete reads this back.
+_DELETIONS_SQL: Final = """
+CREATE TABLE IF NOT EXISTS deletions (
+    spec_id TEXT PRIMARY KEY,
+    from_store TEXT NOT NULL CHECK (from_store IN ('hot', 'archive')),
+    deleted_at TEXT NOT NULL,
+    by TEXT NOT NULL,
+    why TEXT NOT NULL
+);
+"""
+_OWN_TABLES: Final[Mapping[Store, str]] = MappingProxyType({Store.deleted: _DELETIONS_SQL})
 _AS_IS: Final[Mapping[str, str]] = MappingProxyType({})
 
 
@@ -87,10 +102,84 @@ def ensure(root: Path, store: Store) -> None:
     try:
         state_registry.create(conn)
         conn.commit()
-        conn.executescript(LEDGER_SCHEMA_SQL + _EXTERNAL_RELATIONS_SQL)
+        conn.executescript(LEDGER_SCHEMA_SQL + _EXTERNAL_RELATIONS_SQL + _OWN_TABLES.get(store, ""))
     finally:
         conn.close()
     os.replace(staged, target)
+
+
+def cold_repo(root: Path, store: Store) -> NodeRepository:
+    """A cold store's nodes, read-only, its file made first when absent; `tm db migrate` keeps
+    it at state.db's schema."""
+    ensure(root, store)
+    db = DatabaseManager(root / ".taskmanager")
+    db.state_db = db.ledger_db = path(root, store)
+    with db.get_state_connection() as conn:
+        conn.execute("PRAGMA query_only = ON")
+    return NodeRepository(db)
+
+
+def deleted_repo(root: Path) -> NodeRepository:
+    return cold_repo(root, Store.deleted)
+
+
+def stored(file: Path, node_id: str) -> tuple[str, str] | None:
+    """The kind and creation time of `node_id` in the database at `file`, None when absent."""
+    with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT kind, created_at FROM nodes WHERE id = ?", (node_id,)).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
+def owner_in(root: Path, node_id: str) -> tuple[Store, str] | None:
+    """The cold store holding `node_id` and the top node of the tree there that holds it (the
+    spec it belongs to); None when neither cold store holds it."""
+    for store in COLD:
+        file = path(root, store)
+        if not file.exists() or stored(file, node_id) is None:
+            continue
+        top, seen = node_id, {node_id}
+        with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True)) as conn:
+            while parent := conn.execute(
+                "SELECT source_id FROM node_relations WHERE target_id = ? "
+                "AND relation_type IN ('contains', 'depends_on') ORDER BY relation_type LIMIT 1",
+                (top,),
+            ).fetchone():
+                if parent[0] in seen:
+                    break
+                top = parent[0]
+                seen.add(top)
+        return store, top
+    return None
+
+
+def _fill(conn: sqlite3.Connection, spec_id: str, store: Store) -> None:
+    """`temp.subtree` as `store` holds `spec_id`'s subtree now."""
+    conn.execute("DELETE FROM temp.subtree")
+    conn.execute(
+        f"""
+        WITH RECURSIVE tree(id) AS (
+            SELECT id FROM {store.state}.nodes WHERE id = ?
+            UNION
+            SELECT r.target_id FROM {store.state}.node_relations r
+            JOIN tree ON r.source_id = tree.id WHERE r.relation_type = 'contains'
+        )
+        INSERT INTO temp.subtree SELECT id FROM tree
+        """,
+        (spec_id,),
+    )
+    blocked_only_here = conn.execute(
+        f"""
+        SELECT DISTINCT r.target_id FROM {store.state}.node_relations r
+        JOIN {store.state}.nodes d ON d.id = r.target_id AND d.kind = 'decision'
+        WHERE r.relation_type = 'depends_on' AND r.source_id IN {IN_SUBTREE}
+        AND NOT EXISTS (
+            SELECT 1 FROM {store.state}.node_relations o
+            WHERE o.target_id = r.target_id AND o.relation_type = 'depends_on'
+            AND o.source_id NOT IN {IN_SUBTREE}
+        )
+        """
+    ).fetchall()
+    conn.executemany("INSERT OR IGNORE INTO temp.subtree VALUES (?)", blocked_only_here)
 
 
 @contextmanager
@@ -108,31 +197,7 @@ def subtree(db: DatabaseManager, spec_id: str, store: Store) -> Iterator[sqlite3
             conn.execute(f"ATTACH DATABASE ? AS {name}", (str(file),))
         try:
             conn.execute("CREATE TEMP TABLE subtree (id TEXT PRIMARY KEY)")
-            conn.execute(
-                f"""
-                WITH RECURSIVE tree(id) AS (
-                    SELECT id FROM {store.state}.nodes WHERE id = ?
-                    UNION
-                    SELECT r.target_id FROM {store.state}.node_relations r
-                    JOIN tree ON r.source_id = tree.id WHERE r.relation_type = 'contains'
-                )
-                INSERT INTO temp.subtree SELECT id FROM tree
-                """,
-                (spec_id,),
-            )
-            blocked_only_here = conn.execute(
-                f"""
-                SELECT DISTINCT r.target_id FROM {store.state}.node_relations r
-                JOIN {store.state}.nodes d ON d.id = r.target_id AND d.kind = 'decision'
-                WHERE r.relation_type = 'depends_on' AND r.source_id IN {IN_SUBTREE}
-                AND NOT EXISTS (
-                    SELECT 1 FROM {store.state}.node_relations o
-                    WHERE o.target_id = r.target_id AND o.relation_type = 'depends_on'
-                    AND o.source_id NOT IN {IN_SUBTREE}
-                )
-                """
-            ).fetchall()
-            conn.executemany("INSERT OR IGNORE INTO temp.subtree VALUES (?)", blocked_only_here)
+            _fill(conn, spec_id, store)
             conn.commit()
             yield conn
         finally:
@@ -231,13 +296,24 @@ def _copy(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
     inside = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
     replace_into(conn, src.state, dst.state, "node_relations", inside)
     _place_crossing(conn, src, dst)
-    append_into(conn, src.ledger, dst.ledger, "ledger_events", IN_LEDGER)
+    for ledger in _ledgers(src, dst):
+        append_into(conn, ledger, dst.ledger, "ledger_events", IN_LEDGER)
     if dst is Store.hot:
         _reindex(conn)
 
 
+def _ledgers(src: Store, dst: Store) -> tuple[str, ...]:
+    """The ledgers the subtree's rows leave: the source's, and between two cold stores the hot
+    one too, which still holds the `<node>:<section>` rows an archive written before they moved
+    left behind."""
+    if Store.hot in (src, dst):
+        return (src.ledger,)
+    return (src.ledger, Store.hot.ledger)
+
+
 def _drop_ledger(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
-    conn.execute(f"DELETE FROM {src.ledger}.ledger_events WHERE {IN_LEDGER}")
+    for ledger in _ledgers(src, dst):
+        conn.execute(f"DELETE FROM {ledger}.ledger_events WHERE {IN_LEDGER}")
 
 
 def _drop_state(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
@@ -268,8 +344,22 @@ def _drop_state(conn: sqlite3.Connection, src: Store, dst: Store) -> None:
         )
 
 
+def _arrived(conn: sqlite3.Connection, dst: Store) -> bool:
+    """A node of the subtree `dst` lacks, added beneath it after the copy."""
+    found = conn.execute(
+        f"SELECT 1 FROM temp.subtree WHERE id NOT IN (SELECT id FROM {dst.state}.nodes) LIMIT 1"
+    )
+    return found.fetchone() is not None
+
+
 # Each commits alone, and the spec stays in the source until the last.
 _STEPS: Final = (_copy, _drop_ledger, _drop_state)
+
+Hook = Callable[[sqlite3.Connection], None]
+
+
+def _skip(conn: sqlite3.Connection) -> None:
+    pass
 
 
 def copy(root: Path, spec_id: str, src: Store, dst: Store) -> None:
@@ -282,9 +372,35 @@ def copy(root: Path, spec_id: str, src: Store, dst: Store) -> None:
         _copy(conn, src, dst)
 
 
-def move(root: Path, spec_id: str, src: Store, dst: Store) -> None:
+def _refuse_elsewhere(conn: sqlite3.Connection, spec_id: str, src: Store, dst: Store) -> None:
+    """Under the write lock: another move of the same spec started first, or finished."""
+    for store in Store:
+        if store in (src, dst):
+            continue
+        if conn.execute(f"SELECT 1 FROM {store.state}.nodes WHERE id = ?", (spec_id,)).fetchone():
+            raise OperationError(f"'{spec_id}' is being moved to {store.name}", 409)
+    if not conn.execute(f"SELECT 1 FROM {src.state}.nodes WHERE id = ?", (spec_id,)).fetchone():
+        raise OperationError(f"spec '{spec_id}' not found", 404)
+
+
+def move(
+    root: Path,
+    spec_id: str,
+    src: Store,
+    dst: Store,
+    *,
+    check: Hook = _skip,
+    copied: Hook = _skip,
+    dropped: Hook = _skip,
+) -> None:
     """Carries `spec_id`'s subtree, its edges and its ledger rows from `src` to `dst`. A run that
-    stops after any commit is finished by running the move again."""
+    stops after any commit is finished by running the move again. `check` refuses inside the
+    first transaction, under the write lock, before anything is copied; `copied` writes in that
+    transaction after the copy, and `dropped` in the last one, after the source's rows go.
+
+    Each transaction reads the subtree again under the write lock, so `check` sees a node added
+    beneath it before the first, and a later one carries a node added since through every step
+    it missed."""
     with DatabaseManager(root / ".taskmanager") as db, subtree(db, spec_id, src) as conn:
         held, there = (
             conn.execute(
@@ -296,6 +412,18 @@ def move(root: Path, spec_id: str, src: Store, dst: Store) -> None:
             raise OperationError(
                 f"'{spec_id}' names a different spec in the destination: nothing was moved", 409
             )
-        for step in _STEPS:
+        last = len(_STEPS) - 1
+        for index, step in enumerate(_STEPS):
             with db.spec_transaction():
+                _fill(conn, spec_id, src)
+                if index == 0:
+                    _refuse_elsewhere(conn, spec_id, src, dst)
+                    check(conn)
+                elif _arrived(conn, dst):
+                    for missed in _STEPS[:index]:
+                        missed(conn, src, dst)
                 step(conn, src, dst)
+                if index == 0:
+                    copied(conn)
+                if index == last:
+                    dropped(conn)

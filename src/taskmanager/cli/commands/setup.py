@@ -28,10 +28,10 @@ from taskmanager.core.enums import LedgerCommand
 from taskmanager.db.connection import DatabaseManager, JobsRunning, StateNotInitialized
 from taskmanager.db.graph_reader import read_graph
 from taskmanager.db.schema import REGISTRY_SENTINEL
-from taskmanager.engine import doctor, harnesses, setup
-from taskmanager.engine.archive import archive_path
+from taskmanager.engine import doctor, harnesses, setup, stores
 from taskmanager.engine.config import TIERS, ConfigStore
 from taskmanager.engine.rows import refused_rows
+from taskmanager.engine.stores import Store
 
 
 @app.command("init")
@@ -265,7 +265,7 @@ def db_migrate(
     API, <mark> being the schema a pre-registry estate is at or the last state step a registry
     estate holds. Then take a pre-registry estate through the schema chain to v0.3.30's and
     apply every named state step it lacks, each in its own transaction, printing one line per
-    step; archive.db likewise.
+    step; archive.db and deleted.db likewise.
     Crossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing
     schema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,
     clamps the stored limits, raises verify_timeout to the largest timeout taken out of a
@@ -281,8 +281,9 @@ def db_migrate(
     _refuse_pre_lifecycle(root)
     config = ConfigStore(root)
     _migrate_hot(root, DatabaseManager(root / ".taskmanager"), config)
-    if archive_path(root).exists():
-        _migrate_archive(root, config)
+    for store in stores.COLD:
+        if stores.path(root, store).exists():
+            _migrate_cold(root, store, config)
     _raise_owed_reviews(root)
 
 
@@ -367,29 +368,29 @@ def _migrate_hot(root: Path, db: DatabaseManager, config: ConfigStore) -> None:
             )
 
 
-def _migrate_archive(root: Path, config: ConfigStore) -> None:
-    # archive.db holds the state schema too, and reading it refuses any other version.
-    with DatabaseManager(root / ".taskmanager") as archive:
-        _migrate_archive_db(root, archive, config)
+def _migrate_cold(root: Path, store: Store, config: ConfigStore) -> None:
+    # A cold store holds the state schema too, and reading it refuses any other version.
+    with DatabaseManager(root / ".taskmanager") as cold:
+        _migrate_cold_db(root, store, cold, config)
 
 
-def _migrate_archive_db(root: Path, archive: DatabaseManager, config: ConfigStore) -> None:
-    archive.state_db = archive_path(root)
-    archive_stripped: list[str] = []
+def _migrate_cold_db(root: Path, store: Store, cold: DatabaseManager, config: ConfigStore) -> None:
+    cold.state_db = stores.path(root, store)
+    cold_stripped: list[str] = []
 
-    def keep_archive_wrapper(found: int) -> None:
-        # An archived row's wrapper lands in run_wrapper too while state.db's rows left it unset;
-        # its timeout does not raise verify_timeout, since an archived row never runs.
+    def keep_cold_wrapper(found: int) -> None:
+        # A cold row's wrapper lands in run_wrapper too while state.db's rows left it unset; its
+        # timeout does not raise verify_timeout, since a cold row never runs.
         if found < 12:
-            archive_stripped.extend(config.migrate_stored(archive.wrappers))
+            cold_stripped.extend(config.migrate_stored(cold.wrappers))
 
-    # Only state.db's jobs run: archive.db's rows are history, whatever their state reads.
-    archived = archive.migrate_state(keep_archive_wrapper, jobs_hold=False)
-    if archived is not None:
-        print(_migrated_line("archive.db", archived, archive))
-    for line in _step_lines("archive.db", archive):
+    # Only state.db's jobs run: a cold store's rows are history, whatever their state reads.
+    migrated = cold.migrate_state(keep_cold_wrapper, jobs_hold=False)
+    if migrated is not None:
+        print(_migrated_line(store.file, migrated, cold))
+    for line in _step_lines(store.file, cold):
         print(escape(line))
-    for line in archive.migrated:
-        print(f"archive.db {escape(line)}")
-    for line in archive_stripped:
+    for line in cold.migrated:
+        print(f"{store.file} {escape(line)}")
+    for line in cold_stripped:
         print(escape(line))

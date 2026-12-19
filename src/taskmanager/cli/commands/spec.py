@@ -1,9 +1,11 @@
+import os
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich import print
 from rich.markup import escape
+from rich.table import Table
 
 from taskmanager.cli.app import spec_app
 from taskmanager.cli.common import (
@@ -18,12 +20,15 @@ from taskmanager.cli.common import (
     _print_container,
     _print_rows,
     _refusing,
+    _stderr,
     _text_input,
 )
 from taskmanager.core.enums import NodeKind
 from taskmanager.core.status import DisplayStatus, Status
 from taskmanager.engine.archive import archive_spec, archived_repo, unarchive_spec
+from taskmanager.engine.deleted import delete_spec, deletions, undelete_spec
 from taskmanager.engine.operations import Operations
+from taskmanager.engine.stores import deleted_repo
 
 
 @spec_app.command("add")
@@ -71,6 +76,10 @@ def spec_list(
     archived: Annotated[
         bool, typer.Option("--archived", help="List the archived specs instead")
     ] = False,
+    deleted: Annotated[
+        bool,
+        typer.Option("--deleted", help="List the deleted specs: from, when, by whom and why"),
+    ] = False,
     json_output: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
     yaml_output: Annotated[
         bool, typer.Option("--yaml", help="Output as YAML (fewer tokens than JSON)")
@@ -79,6 +88,17 @@ def spec_list(
 ) -> None:
     """List specs with their derived state."""
     root = _get_root(path)
+    if archived and deleted:
+        _stderr.print("[red]--archived and --deleted name two stores: pass one[/red]")
+        raise typer.Exit(code=1)
+    if deleted:
+        container = _get_container(root)
+        trash = deleted_repo(root)
+        _close_on_exit(trash.db.close)
+        kept = {r["id"] for r in _list_rows(container, NodeKind.SPEC, status, state, trash)}
+        logged = [row for row in deletions(root) if row["id"] in kept]
+        _list_deleted(logged, json_output or yaml_output, yaml_output)
+        return
     cold = archived_repo(root) if archived else None
     if cold is not None:
         _close_on_exit(cold.db.close)
@@ -113,6 +133,63 @@ def spec_unarchive(
     with _refusing():
         unarchive_spec(root, spec_id)
     print(f"[green]Unarchived spec {escape(spec_id)}[/green]")
+
+
+def _list_deleted(rows: list[dict[str, str]], machine: bool, as_yaml: bool) -> None:
+    if machine:
+        _emit(rows, as_yaml)
+        return
+    table = Table(title="Deleted specifications")
+    for column in ("ID", "Title", "Status", "From", "Deleted at", "By", "Why"):
+        table.add_column(column)
+    for row in rows:
+        table.add_row(*(escape(value) for value in row.values()))
+    print(table)
+
+
+_DeleteBy = Annotated[
+    str | None, typer.Option("--by", help="Who moves it; $TM_SESSION when absent")
+]
+
+
+def _mover(by: str | None) -> str:
+    writer = by or os.environ.get("TM_SESSION") or None
+    if writer is None:
+        _stderr.print("[red]name who moves it with --by, or set TM_SESSION[/red]")
+        raise typer.Exit(code=1)
+    return writer
+
+
+@spec_app.command("delete")
+def spec_delete(
+    spec_id: str,
+    why: Annotated[str, typer.Option("--why", help="Why the spec is trash")],
+    by: _DeleteBy = None,
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """Move a spec that put nothing on its target, with its subtree and history, into the
+    deleted store; its id stays taken."""
+    root = _get_root(path)
+    writer = _mover(by)
+    _get_container(root)
+    with _refusing():
+        delete_spec(root, spec_id, writer, why)
+    print(f"[green]Deleted spec {escape(spec_id)}[/green]")
+
+
+@spec_app.command("undelete")
+def spec_undelete(
+    spec_id: str,
+    by: _DeleteBy = None,
+    path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
+) -> None:
+    """Move a deleted spec back to the store it was deleted from."""
+    root = _get_root(path)
+    writer = _mover(by)
+    _get_container(root)
+    with _refusing():
+        undelete_spec(root, spec_id, writer)
+    print(f"[green]Undeleted spec {escape(spec_id)}[/green]")
 
 
 @spec_app.command("get")

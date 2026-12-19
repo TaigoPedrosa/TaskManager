@@ -615,26 +615,25 @@ class OperationsCore:
 
     def _new_id(self, explicit: str | None, auto_prefix: str) -> str:
         """The id a new node takes: `explicit`, refused when taken, else the first free
-        `<auto_prefix><n>`. An id held in archive.db is taken. Every add calls this inside its
-        write transaction, so a concurrent add cannot pick the same id and `save_node` cannot
-        upsert over the other's node."""
-        # Imported here: archive.py raises this module's OperationError.
-        from taskmanager.engine.archive import archived_owner
+        `<auto_prefix><n>`. An id held in archive.db or deleted.db is taken. Every add calls
+        this inside its write transaction, so a concurrent add cannot pick the same id and
+        `save_node` cannot upsert over the other's node."""
+        # Imported here: archive.py and stores.py raise this module's OperationError.
+        from taskmanager.engine.archive import cold_refusal
+        from taskmanager.engine.stores import owner_in
 
         if explicit is not None:
             if explicit == "guide":
                 raise OperationError("'guide' names the project guide's events, not a node", 409)
             if self.node_repo.get_node(explicit) is not None:
                 raise OperationError(f"'{explicit}' already exists", 409)
-            if (owner := archived_owner(self._project_root(), explicit)) is not None:
-                raise OperationError(
-                    f"'{explicit}' is archived: run tm spec unarchive {owner} to bring it back", 409
-                )
+            if (refusal := cold_refusal(self._project_root(), explicit)) is not None:
+                raise OperationError(refusal, 409)
             return explicit
         counter = 1
         while (
             self.node_repo.get_node(f"{auto_prefix}{counter}") is not None
-            or archived_owner(self._project_root(), f"{auto_prefix}{counter}") is not None
+            or owner_in(self._project_root(), f"{auto_prefix}{counter}") is not None
         ):
             counter += 1
         return f"{auto_prefix}{counter}"

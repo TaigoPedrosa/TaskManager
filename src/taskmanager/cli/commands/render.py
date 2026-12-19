@@ -21,6 +21,7 @@ from taskmanager.core.naming import QualifiedPath
 from taskmanager.db.job_repo import JobRepository
 from taskmanager.engine.archive import archived_repo
 from taskmanager.engine.heuristics import RecommendationEngine
+from taskmanager.engine.stores import deleted_repo
 from taskmanager.renderers.markdown import MarkdownRenderer
 
 
@@ -111,13 +112,19 @@ def render(
     archived: Annotated[
         bool, typer.Option("--archived", help="Render from the archived specs")
     ] = False,
+    deleted: Annotated[
+        bool, typer.Option("--deleted", help="Render from the deleted specs")
+    ] = False,
     path: Annotated[Path | None, typer.Option("--path", "-C")] = None,
 ) -> None:
     """Print nodes as markdown: full, summary, or the subagent brief."""
     root = _get_root(path)
     container = _get_container(root)
-    if archived:
-        stored = archived_repo(root)
+    if archived and deleted:
+        _stderr.print("[red]--archived and --deleted name two stores: pass one[/red]")
+        raise typer.Exit(code=1)
+    if archived or deleted:
+        stored = archived_repo(root) if archived else deleted_repo(root)
         _close_on_exit(stored.db.close)
         renderer = MarkdownRenderer(stored, JobRepository(stored.db))
     else:
