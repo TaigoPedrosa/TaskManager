@@ -31,6 +31,7 @@ from taskmanager.db.utils import lease_alive, parse_db_datetime
 from taskmanager.engine import stores
 from taskmanager.engine.claims import LIVE_JOBS
 from taskmanager.engine.config import ConfigStore
+from taskmanager.engine.deleted import UNDELETE_COMMAND
 from taskmanager.engine.operations import OperationError
 from taskmanager.engine.stores import AUTO_ID_TABLES, IN_LEDGER, IN_SUBTREE, SUBTREE_TABLES, Store
 
@@ -66,8 +67,8 @@ def archive_schedule(
     specs: Iterable[Node], ledger: LedgerRepository, now: datetime, hours: int
 ) -> ArchiveSchedule:
     """Which of `specs` are finished for longer than `hours`, and when the rest come due. A spec
-    brought back by `unarchive_spec` counts its hours from then, so it is not archived again
-    at once."""
+    brought back by `unarchive_spec` or `undelete_spec` counts its hours from then, so it is not
+    archived again at once."""
     if hours <= 0:
         return ArchiveSchedule([], None)
     keep_for = timedelta(hours=hours)
@@ -75,6 +76,8 @@ def archive_schedule(
     boundaries: list[datetime] = []
     finished = completion_times(specs, ledger, FINISHED)
     brought_back = ledger.last_command_at(UNARCHIVE_COMMAND)
+    for spec_id, at in ledger.last_command_at(UNDELETE_COMMAND).items():
+        brought_back[spec_id] = max(at, brought_back.get(spec_id, at))
     for spec_id, completed_at in sorted(finished.items()):
         finished_at = max(completed_at, brought_back.get(spec_id, completed_at))
         if finished_at + keep_for <= now:
@@ -92,20 +95,8 @@ def archive_path(root: Path) -> Path:
 
 
 def archived_repo(root: Path) -> NodeRepository:
-    """The archived nodes, read-only; `tm db migrate` keeps archive.db at state.db's schema."""
-    stores.ensure(root, Store.archive)
-    db = DatabaseManager(root / ".taskmanager")
-    db.state_db = db.ledger_db = archive_path(root)
-    with db.get_state_connection() as conn:
-        conn.execute("PRAGMA query_only = ON")
-    return NodeRepository(db)
-
-
-def _stored(path: Path, spec_id: str) -> tuple[str, str] | None:
-    """The kind and creation time of `spec_id` in the database at `path`, None when absent."""
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-        row = conn.execute("SELECT kind, created_at FROM nodes WHERE id = ?", (spec_id,)).fetchone()
-    return None if row is None else (row[0], row[1])
+    """The archived nodes, read-only."""
+    return stores.cold_repo(root, Store.archive)
 
 
 def _blockers(conn: sqlite3.Connection) -> list[str]:
@@ -181,39 +172,34 @@ def _blockers(conn: sqlite3.Connection) -> list[str]:
     return blockers
 
 
-def archived_owner(root: Path, node_id: str) -> str | None:
-    """The top node of the archived tree that holds `node_id` (the spec it belongs to), None when
-    archive.db does not hold it."""
-    path = archive_path(root)
-    if not path.exists() or _stored(path, node_id) is None:
+_BRING_BACK: Final = {
+    Store.archive: ("archived", "unarchive"),
+    Store.deleted: ("deleted", "undelete"),
+}
+
+
+def cold_refusal(root: Path, node_id: str) -> str | None:
+    """Why `node_id` is taken though no hot node holds it: a cold store holds it with its spec,
+    and the verb that brings that spec back. None when neither cold store holds it."""
+    if (found := stores.owner_in(root, node_id)) is None:
         return None
-    seen = {node_id}
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-        while parent := conn.execute(
-            "SELECT source_id FROM node_relations WHERE target_id = ? "
-            "AND relation_type IN ('contains', 'depends_on') ORDER BY relation_type LIMIT 1",
-            (node_id,),
-        ).fetchone():
-            if parent[0] in seen:
-                break
-            node_id = parent[0]
-            seen.add(node_id)
-    return node_id
+    store, owner = found
+    state, verb = _BRING_BACK[store]
+    return f"'{node_id}' is {state}: run tm spec {verb} {owner} to bring it back"
 
 
 def missing_node_error(root: Path, node_id: str) -> OperationError:
-    """Why `node_id` cannot be read: archived with the spec that holds it, or not there."""
-    if (owner := archived_owner(root, node_id)) is not None:
-        return OperationError(
-            f"'{node_id}' is archived: run tm spec unarchive {owner} to bring it back", 404
-        )
+    """Why `node_id` cannot be read: moved to a cold store with the spec that holds it, or not
+    there."""
+    if (refusal := cold_refusal(root, node_id)) is not None:
+        return OperationError(refusal, 404)
     return OperationError(f"node '{node_id}' not found", 404)
 
 
 def archive_blockers(root: Path, spec_id: str) -> list[str]:
     """Why `spec_id` cannot be archived now, one line each; empty when it can."""
     with DatabaseManager(root / ".taskmanager") as db:
-        if _stored(db.state_db, spec_id) is None:
+        if stores.stored(db.state_db, spec_id) is None:
             return [f"spec '{spec_id}' is not in the hot databases"]
         with stores.subtree(db, spec_id, Store.hot) as conn:
             return _blockers(conn)
@@ -274,9 +260,9 @@ def _restore_into(conn: sqlite3.Connection, table: str, where: str) -> None:
 
 def archive_spec(root: Path, spec_id: str) -> None:
     stores.ensure(root, Store.archive)
-    hot = _stored(stores.path(root, Store.hot), spec_id)
+    hot = stores.stored(stores.path(root, Store.hot), spec_id)
     if hot is None:
-        if _stored(archive_path(root), spec_id) is None:
+        if stores.stored(archive_path(root), spec_id) is None:
             raise OperationError(f"spec '{spec_id}' not found", 404)
         return
     if hot[0] != NodeKind.SPEC.value:
@@ -288,8 +274,8 @@ def archive_spec(root: Path, spec_id: str) -> None:
 
 def unarchive_spec(root: Path, spec_id: str) -> None:
     stores.ensure(root, Store.archive)
-    if _stored(archive_path(root), spec_id) is None:
-        if _stored(stores.path(root, Store.hot), spec_id) is None:
+    if stores.stored(archive_path(root), spec_id) is None:
+        if stores.stored(stores.path(root, Store.hot), spec_id) is None:
             raise OperationError(f"spec '{spec_id}' not found", 404)
         return
     stores.move(root, spec_id, Store.archive, Store.hot)

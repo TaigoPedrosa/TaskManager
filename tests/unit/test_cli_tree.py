@@ -150,6 +150,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"choices":["summary","subagent","full"],"default":"<RenderView.FULL: \'full\'>","help":"View projection: summary, subagent, or full","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"view","nargs":1,"opts":["--view","-v"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"False","help":"Also render every child, depth-first (a spec\'s plans and their tasks)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"recursive","nargs":1,"opts":["--recursive","-r"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Render from the archived specs","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"archived","nargs":1,"opts":["--archived"],"required":false,"secondary":[],"type":"boolean"}',
+            '{"default":"False","help":"Render from the deleted specs","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"deleted","nargs":1,"opts":["--deleted"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
@@ -283,7 +284,12 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
-    "spec": ("Manage specifications", False, ("add", "archive", "get", "list", "unarchive"), ()),
+    "spec": (
+        "Manage specifications",
+        False,
+        ("add", "archive", "delete", "get", "list", "unarchive", "undelete"),
+        (),
+    ),
     "spec add": (
         "Create a spec, the top-level node that lands on its own branch.",
         False,
@@ -308,6 +314,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"choices":["READY","IMPLEMENTING","IMPLEMENTED","REVIEWING","REVIEWED","FIXING","FIXED","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED"],"default":"None","help":"Filter by stored status","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"status","nargs":1,"opts":["--status"],"required":false,"secondary":[],"type":"choice"}',
             '{"choices":["READY","IMPLEMENTING","REVIEWING","FIXING","MERGING","INVESTIGATING","DONE","FAILED","DEFERRED","ABANDONED","SUPERSEDED","WAITING_REVIEW","WAITING_FIX","WAITING_MERGE","WAITING_MERGE_AGENT","WAITING_INVESTIGATE","STALE","AWAITING_DECISION","BLOCKED_BY_TASK","BLOCKED_BY_CONDITION","BLOCKED_BY_SYNC","BLOCKED_BY_LEASE"],"default":"None","help":"Filter by derived state (BLOCKED_BY_TASK, STALE, WAITING_REVIEW, ...)","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"state","nargs":1,"opts":["--state"],"required":false,"secondary":[],"type":"choice"}',
             '{"default":"False","help":"List the archived specs instead","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"archived","nargs":1,"opts":["--archived"],"required":false,"secondary":[],"type":"boolean"}',
+            '{"default":"False","help":"List the deleted specs: from, when, by whom and why","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"deleted","nargs":1,"opts":["--deleted"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as YAML (fewer tokens than JSON)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"yaml_output","nargs":1,"opts":["--yaml"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
@@ -339,6 +346,27 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"spec_id","nargs":1,"opts":["spec_id"],"required":true,"secondary":[],"type":"str"}',
             '{"default":"False","help":"Output as JSON","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"json_output","nargs":1,"opts":["--json"],"required":false,"secondary":[],"type":"boolean"}',
             '{"default":"False","help":"Output as YAML (fewer tokens than JSON)","hidden":false,"is_flag":true,"kind":"TyperOption","multiple":false,"name":"yaml_output","nargs":1,"opts":["--yaml"],"required":false,"secondary":[],"type":"boolean"}',
+            '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
+        ),
+    ),
+    "spec undelete": (
+        "Move a deleted spec back to the store it was deleted from.",
+        False,
+        (),
+        (
+            '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"spec_id","nargs":1,"opts":["spec_id"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Who moves it; $TM_SESSION when absent","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"by","nargs":1,"opts":["--by"],"required":false,"secondary":[],"type":"str"}',
+            '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
+        ),
+    ),
+    "spec delete": (
+        "Move a spec that put nothing on its target, with its subtree and history, into the\ndeleted store; its id stays taken.",
+        False,
+        (),
+        (
+            '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperArgument","multiple":false,"name":"spec_id","nargs":1,"opts":["spec_id"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Why the spec is trash","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"why","nargs":1,"opts":["--why"],"required":true,"secondary":[],"type":"str"}',
+            '{"default":"None","help":"Who moves it; $TM_SESSION when absent","hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"by","nargs":1,"opts":["--by"],"required":false,"secondary":[],"type":"str"}',
             '{"default":"None","help":null,"hidden":false,"is_flag":false,"kind":"TyperOption","multiple":false,"name":"path","nargs":1,"opts":["--path","-C"],"required":false,"secondary":[],"type":"path"}',
         ),
     ),
@@ -1224,7 +1252,7 @@ COMMANDS: dict[str, tuple[str | None, bool, tuple[str, ...], tuple[str, ...]]] =
     ),
     "db": ("The estate's state.db schema", False, ("migrate",), ()),
     "db migrate": (
-        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<mark>.bak with SQLite's backup\nAPI, <mark> being the schema a pre-registry estate is at or the last state step a registry\nestate holds. Then take a pre-registry estate through the schema chain to v0.3.30's and\napply every named state step it lacks, each in its own transaction, printing one line per\nstep; archive.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, raises verify_timeout to the largest timeout taken out of a\nstate.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken\nout. Every run lists each test_command row of an open node that breaks the row rule. Live\nleases are kept, save that of a node whose code is merged with a review or fix still owed,\nwhich moves to DONE with an `owed:` line on its :merge, and that of a plan or spec whose\nmerge was claimed before its first review and has not finished, which goes back to where\nthat merge was claimed from, its merge jobs ended, so its review runs before it merges; every\nrun then raises decision-owed-review-<node> for each `owed:` line that has no decision yet. A\nmerge or sync job still running refuses it with nothing written.",
+        "Copy .taskmanager/state.db to .taskmanager/state.db.schema<mark>.bak with SQLite's backup\nAPI, <mark> being the schema a pre-registry estate is at or the last state step a registry\nestate holds. Then take a pre-registry estate through the schema chain to v0.3.30's and\napply every named state step it lacks, each in its own transaction, printing one line per\nstep; archive.db and deleted.db likewise.\nCrossing schema 10 rewrites the Claude ids in config.yaml's models.* into tiers too; crossing\nschema 12 takes each `timeout` and `systemd-run` out of the stored rows and gate commands,\nclamps the stored limits, raises verify_timeout to the largest timeout taken out of a\nstate.db row, naming each row still above it, and sets run_wrapper to the first wrapper taken\nout. Every run lists each test_command row of an open node that breaks the row rule. Live\nleases are kept, save that of a node whose code is merged with a review or fix still owed,\nwhich moves to DONE with an `owed:` line on its :merge, and that of a plan or spec whose\nmerge was claimed before its first review and has not finished, which goes back to where\nthat merge was claimed from, its merge jobs ended, so its review runs before it merges; every\nrun then raises decision-owed-review-<node> for each `owed:` line that has no decision yet. A\nmerge or sync job still running refuses it with nothing written.",
         False,
         (),
         (
