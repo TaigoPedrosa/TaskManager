@@ -29,7 +29,7 @@ tm attach <spec-id> <file> --source <uri> --caption "<what it is>"
 
 A node that is `DONE` has merged. Never reset it, and never reopen a merged task: the defect is new work. When that work belongs under a `DONE` spec or plan, `tm task reopen` on that container takes it; the merged task stays as it is.
 
-A finished spec is archived on its own after a while. Read an archived node with `tm render <id> --archived`, and run `tm spec unarchive <spec-id>` before attaching to it or writing under it.
+A finished spec is archived on its own. Read an archived node with `tm render <id> --archived` (`--deleted` if deleted), and run `tm spec unarchive <spec-id>` before attaching to it or writing under it.
 
 1. **Attach the evidence first.** Screenshots, logs and links to a running system can expire. `tm attach <node-id> <file> --source <uri>` onto the completed node, before anything else.
 2. **Read the code that ran.** Find the build or commit the reporter actually used and read the code there, not on the branch or the target's tip. A task's `:merge` entry names the branch it merged onto its container; the commit on the target is the `squash: <repo> <sha>` line in the container's `:merge`.
