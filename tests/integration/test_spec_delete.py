@@ -406,7 +406,7 @@ def test_edges_into_it_a_lapsed_lease_and_a_merge_onto_its_own_branch_hold_nothi
     ids = spec(estate, "S")
     spec(estate, "H")
     archived = spec(estate, "A")
-    tm(estate, "task", "depends", "A-P-T", "--add", "S-P-T")
+    tm(estate, "task", "depends", "A-P-T", "--add", "S-P")
     abandon(estate, archived)
     tm(estate, "spec", "archive", "A")
     tm(estate, "task", "supersede", "S-P-T", "H-P-T")
@@ -418,11 +418,11 @@ def test_edges_into_it_a_lapsed_lease_and_a_merge_onto_its_own_branch_hold_nothi
 
     assert [row[0] for row in rows(db(estate, Store.deleted), "nodes")] == ids
     assert edges(db(estate, Store.deleted), "external_relations") == [
-        ("A-P-T", "S-P-T", "depends_on"),
+        ("A-P-T", "S-P", "depends_on"),
         ("H-P-T", "S-P-T", "supersedes"),
     ]
     assert edges(db(estate, Store.archive), "external_relations") == [
-        ("A-P-T", "S-P-T", "depends_on")
+        ("A-P-T", "S-P", "depends_on")
     ]
 
 
