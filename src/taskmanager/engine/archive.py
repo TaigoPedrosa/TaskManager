@@ -33,7 +33,14 @@ from taskmanager.engine.claims import LIVE_JOBS
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.deleted import UNDELETE_COMMAND
 from taskmanager.engine.operations import OperationError
-from taskmanager.engine.stores import AUTO_ID_TABLES, IN_LEDGER, IN_SUBTREE, SUBTREE_TABLES, Store
+from taskmanager.engine.stores import (
+    AUTO_ID_TABLES,
+    COLD,
+    IN_LEDGER,
+    IN_SUBTREE,
+    SUBTREE_TABLES,
+    Store,
+)
 
 UNARCHIVE_COMMAND: Final = "unarchive"
 FINISHED: Final = frozenset({Status.DONE, Status.ABANDONED, Status.SUPERSEDED})
@@ -291,19 +298,20 @@ def unarchive_spec(root: Path, spec_id: str) -> None:
 
 
 def refuse_clashing_archive(root: Path, incoming: Path) -> None:
-    """Refuses before any write when a node in the archive at `incoming` shares its id with a
-    different node here, in the hot databases or the archive."""
-    stores.ensure(root, Store.archive)
+    """Refuses before any write when a node in the cold store at `incoming` shares its id with a
+    different node here, in the hot databases or a cold store."""
     with (
         DatabaseManager(root / ".taskmanager") as db,
         closing(sqlite3.connect(db.state_db, factory=StateConnection)) as conn,
     ):
         check_state_schema(conn)
-        conn.execute("ATTACH DATABASE ? AS archive", (str(archive_path(root)),))
+        for cold in COLD:
+            stores.ensure(root, cold)
+            conn.execute(f"ATTACH DATABASE ? AS {cold.state}", (str(stores.path(root, cold)),))
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
-        for store in ("main", "archive"):
+        for store in Store:
             clash = conn.execute(
-                f"SELECT i.id FROM incoming.nodes i JOIN {store}.nodes d ON d.id = i.id "
+                f"SELECT i.id FROM incoming.nodes i JOIN {store.state}.nodes d ON d.id = i.id "
                 "WHERE d.kind <> i.kind OR d.created_at <> i.created_at ORDER BY i.id LIMIT 1"
             ).fetchone()
             if clash is not None:
@@ -371,12 +379,14 @@ def _owed_in(conn: sqlite3.Connection) -> list[OwedMove]:
     )
 
 
-def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> list[str]:
-    """Adds every spec of the archive at `incoming` to this one; what it holds already stays.
-    `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold are tiers.
-    Returns one line for each kind of record it changed or left behind."""
-    stores.ensure(root, Store.archive)
-    with closing(sqlite3.connect(archive_path(root), factory=StateConnection)) as conn:
+def merge_archive(
+    root: Path, incoming: Path, *, store: Store = Store.archive, claude_ids: bool = False
+) -> list[str]:
+    """Adds every spec of the cold store at `incoming` to this estate's `store`; what it holds
+    already stays. `claude_ids` says `incoming` predates tiers, so the Claude ids its nodes hold
+    are tiers. Returns one line for each kind of record it changed or left behind."""
+    stores.ensure(root, store)
+    with closing(sqlite3.connect(stores.path(root, store), factory=StateConnection)) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("ATTACH DATABASE ? AS incoming", (str(incoming),))
         conn.execute("CREATE TEMP TABLE subtree AS SELECT id FROM incoming.nodes")
@@ -394,6 +404,8 @@ def merge_archive(root: Path, incoming: Path, *, claude_ids: bool = False) -> li
             ends = f"source_id IN {IN_SUBTREE} AND target_id IN {IN_SUBTREE}"
             _restore_into(conn, "node_relations", ends)
             _restore_into(conn, "external_relations", "1")
+            if store is Store.deleted:
+                stores.replace_into(conn, "incoming", "main", "deletions", "1")
             _phases_in_merge_words(conn)
             # As the state migration moves a stored one; an archived node is history, so no
             # decision follows.

@@ -25,10 +25,12 @@ from taskmanager.db.job_repo import JobRepository
 from taskmanager.db.ledger_repo import LedgerRepository
 from taskmanager.db.node_repo import NodeRepository
 from taskmanager.db.utils import to_db_timestamp
-from taskmanager.engine.archive import ARCHIVE_FILE, archive_path, completion_times
+from taskmanager.engine import stores
+from taskmanager.engine.archive import completion_times
 from taskmanager.engine.claims import LIVE_JOBS, Claims
 from taskmanager.engine.config import ConfigStore
 from taskmanager.engine.snapshot import apply_cycle, cycle_of
+from taskmanager.engine.stores import COLD
 from taskmanager.renderers.importers.jobs import LANDINGS_KEY
 
 
@@ -226,11 +228,12 @@ def export_cmd(
         for f in sorted(assets_src.iterdir()):
             if f.is_file():
                 (assets_dst / f.name).write_bytes(f.read_bytes())
-    archive_copy = directory / ARCHIVE_FILE
-    archive_copy.unlink(missing_ok=True)
-    if archive_path(root).exists():
-        # The WAL holds recent writes the file copy would otherwise miss.
-        with closing(sqlite3.connect(archive_path(root))) as conn:
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        shutil.copyfile(archive_path(root), archive_copy)
+    for store in COLD:
+        held, cold_copy = stores.path(root, store), directory / store.file
+        cold_copy.unlink(missing_ok=True)
+        if held.exists():
+            # The WAL holds recent writes the file copy would otherwise miss.
+            with closing(sqlite3.connect(held)) as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            shutil.copyfile(held, cold_copy)
     print(f"[green]Exported {len(plans)} plans and {len(specs)} specs to {directory}[/green]")

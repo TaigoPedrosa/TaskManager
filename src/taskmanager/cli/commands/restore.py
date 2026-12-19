@@ -49,14 +49,14 @@ from taskmanager.db.schema import (
 )
 from taskmanager.db.strip import rewrite_stored, strip_rows, test_command_row
 from taskmanager.db.utils import parse_db_datetime
+from taskmanager.engine import stores
 from taskmanager.engine.archive import (
-    ARCHIVE_FILE,
-    archive_path,
     folded_rules_line,
     merge_archive,
     refuse_clashing_archive,
 )
 from taskmanager.engine.config import ConfigError, ConfigStore, hooks_in_merge_words
+from taskmanager.engine.stores import COLD
 from taskmanager.engine.validation import RETIRED_KEYS, RETIRED_SECTIONS
 from taskmanager.renderers.importers import BulkImporter
 from taskmanager.renderers.importers.jobs import (
@@ -310,12 +310,13 @@ def restore_cmd(
             raise typer.Exit(code=1) from exc
     container = _get_container(root)
     container.get(DatabaseManager).init_all()
-    if (directory / ARCHIVE_FILE).is_file():
-        with _refusing():
-            refuse_clashing_archive(root, directory / ARCHIVE_FILE)
+    cold = [store for store in COLD if (directory / store.file).is_file()]
+    with _refusing():
+        for store in cold:
+            refuse_clashing_archive(root, directory / store.file)
     importer = _RefusingImporter(container.get(BulkImporter), str(directory))
 
-    if not docs and decisions_doc is None and not (directory / ARCHIVE_FILE).is_file():
+    if not docs and decisions_doc is None and not cold:
         _stderr.print(f"[red]No export files in {directory}[/red]")
         raise typer.Exit(code=1)
 
@@ -402,12 +403,12 @@ def restore_cmd(
                 timestamp=parse_db_datetime(at),
             )
         )
-    if (directory / ARCHIVE_FILE).is_file():
-        retired = merge_archive(root, directory / ARCHIVE_FILE, claude_ids=claude_ids)
-        stripped.lines += [f"archive.db {line}" for line in retired]
-        with closing(sqlite3.connect(archive_path(root))) as conn, conn:
+    for store in cold:
+        retired = merge_archive(root, directory / store.file, store=store, claude_ids=claude_ids)
+        stripped.lines += [f"{store.file} {line}" for line in retired]
+        with closing(sqlite3.connect(stores.path(root, store))) as conn, conn:
             archived = strip_rows(conn)
-        stripped.lines += [f"archive.db {line}" for line in archived.lines]
+        stripped.lines += [f"{store.file} {line}" for line in archived.lines]
         stripped.wrappers += archived.wrappers
     if exported is not None:
         with _user_errors():

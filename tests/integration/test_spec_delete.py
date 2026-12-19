@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -701,6 +702,39 @@ def test_a_deleted_id_stays_taken_and_names_undelete(estate: Path, tmp_path: Pat
     missing = run(estate, "task", "reopen", "S1-P", "--note", "back")
     assert missing.exit_code == 1
     assert "'S1-P' is deleted: run tm spec undelete S1 to bring it back" in missing.stderr
+
+
+def test_export_and_restore_carry_a_deleted_spec_that_undelete_brings_back(
+    estate: Path, estate_template: Path, tmp_path: Path
+) -> None:
+    ids = trash(estate)
+    delete(estate)
+    held = snapshot(db(estate, Store.deleted))
+    history = events(db(estate, Store.deleted), ids)
+    export, other = tmp_path / "export", tmp_path / "other"
+    shutil.copytree(estate_template, other, symlinks=True)
+
+    tm(estate, "export", str(export))
+    tm(other, "restore", str(export))
+
+    assert snapshot(db(other, Store.deleted)) == held
+    assert events(db(other, Store.deleted), ids) == history
+    assert deletions(other) == [("S", "hot", "alice", "trash")]
+    assert edges(db(other, Store.deleted), "external_relations") == [
+        ("S-P-T", "H-P-T", "depends_on")
+    ]
+    taken = run(other, "spec", "add", "Again", "--slug", "S")
+    assert taken.exit_code == 1
+    assert "'S' is deleted: run tm spec undelete S" in taken.stderr
+
+    tm(other, "spec", "undelete", "S", "--by", "bob")
+
+    assert snapshot(db(other, Store.deleted)) == emptied()
+    assert deletions(other) == []
+    assert [row[0] for row in rows(db(other, Store.hot), "nodes")] == sorted(
+        ["H", "H-P", "H-P-T", *ids]
+    )
+    assert ("S-P-T", "H-P-T", "depends_on") in edges(db(other, Store.hot), "node_relations")
 
 
 def test_render_deleted_prints_a_deleted_spec(estate: Path) -> None:
